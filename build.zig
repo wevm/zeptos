@@ -729,7 +729,7 @@ pub fn build(b: *std.Build) void {
     // A chapter's tables live in its `dst`, and a table that several chapters share in `src/sim`.
     const sims = [_]struct { name: []const u8, seeds: u64, gate_seeds: u64, mutate_seeds: u64, imports: []const std.Build.Module.Import, tables: []const []const u8 }{
         .{ .name = "tree", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "tree", .module = sim_tree } }, .tables = &.{"specs/010-tree/dst/tree"} },
-        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = sim_mode }) } }, .tables = &.{"src/sim/engine"} },
+        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 450, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = sim_mode }) } }, .tables = &.{"src/sim/engine"} },
         // Each seed syncs a real file about 100 times, so it runs fewer seeds.
         .{ .name = "inbox", .seeds = 2000, .gate_seeds = 2000, .mutate_seeds = 600, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host } }, .tables = &.{"specs/008-inbox/dst/inbox"} },
         // Each seed runs real HTTP and file calls on the sim's `std.Io`, about 10 ms.
