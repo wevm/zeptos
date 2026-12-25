@@ -6668,6 +6668,7 @@ pub const Engine = struct {
         if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{
             .status = self.http_status,
             .body = body,
+            .retry_after_ms = headerValue(head, "retry-after-ms"),
             .retry_after = headerValue(head, "retry-after"),
         } }, "Chat Completions HTTP {d}: {s}", .{ self.http_status, body });
         // The API refuses a server summary

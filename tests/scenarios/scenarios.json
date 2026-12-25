@@ -1654,6 +1654,28 @@
     ]
   },
   {
+    "name": "generic-retry-ms",
+    "note": "A Chat Completions 429 waits for its retry-after-ms, the form in which each host passes on a Retry-After date.",
+    "fixture": "zeptos/generic-retry-ms.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-tool-edges",
     "fixture": "zeptos/generic-tool-edges.json",
     "provider": "openaiCompatible",
