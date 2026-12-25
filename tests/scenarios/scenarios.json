@@ -10019,6 +10019,50 @@
     ]
   },
   {
+    "name": "attachments-refused",
+    "note": "An attachment whose base64 no decoder reads is refused when it is sent: unused last bits that are set, then padding out of place. The session then takes another prompt.",
+    "fixture": "anthropic/hello.json",
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "what is this?",
+          "requestId": "r1",
+          "attachments": [
+            {
+              "mediaType": "image/png",
+              "data": "iVBORx=="
+            }
+          ]
+        }
+      },
+      {
+        "send": {
+          "prompt": "what is this?",
+          "requestId": "r1",
+          "attachments": [
+            {
+              "mediaType": "image/png",
+              "data": "iVB=Rw=="
+            }
+          ]
+        }
+      },
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "codex-attachments",
     "note": "The codex harness sends an image as input_image with high detail and a PDF as input_file.",
     "fixture": "zeptos/codex-ping.json",

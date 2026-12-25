@@ -824,7 +824,12 @@ fn run(
         // A step the session refuses reads as its error's name, as TypeScript's
         // `Session.ClosedError` reads `Closed`.
         run_state.step(step) catch |err| switch (err) {
-            error.Closed, error.RequestNotFound, error.CompactionFailed, error.QueueFull => {
+            error.Closed,
+            error.CompactionFailed,
+            error.InvalidCommand,
+            error.QueueFull,
+            error.RequestNotFound,
+            => {
                 var o: std.json.ObjectMap = .empty;
                 try o.put(arena, "error", .{ .string = @errorName(err) });
                 try results.append(.{ .object = o });

@@ -694,6 +694,8 @@ enum Scenario {
     switch error {
     case is Session.ClosedError: return "Closed"
     case let error as Session.CommandError where error.code == "queue-full": return "QueueFull"
+    case let error as Session.CommandError where error.code == "invalid-command":
+      return "InvalidCommand"
     case is Session.CompactionError: return "CompactionFailed"
     case is Session.RequestNotFoundError: return "RequestNotFound"
     default: return nil
