@@ -97,6 +97,12 @@
       "breaks": "a run that ends during the provider's summary leaves the compaction core idle (C4)",
       "find": "if (self.cstate.phase == .compacting) _ = self.cstep(.cancelled);",
       "replace": "if (self.cstate.phase == .compacting) _ = self.cstep(.failed);"
+    },
+    {
+      "id": "queued_cancel_hangs",
+      "breaks": "liveness: a run cancelled before the poll that begins it ends",
+      "find": "            (self.jstate.phase != .running or self.phase == .queued);",
+      "replace": "            (self.jstate.phase != .running);"
     }
   ]
 }
