@@ -96,6 +96,11 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
             .refusal = "InvalidText",
         },
         .{
+            .name = "a model that runs code in a template",
+            .listed = .{ .model = "${globalThis.x=1}" },
+            .refusal = "InvalidText",
+        },
+        .{
             .name = "an address without TLS",
             .listed = .{ .api = "http://api.acme.example/v1" },
             .refusal = "InsecureUrl",

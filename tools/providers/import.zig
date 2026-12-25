@@ -174,8 +174,12 @@ fn define(
     var models: std.ArrayList(catalog.Model) = .empty;
     for (listed.models.map.values()) |m| {
         try plain(listed.id, m.id);
-        // A model's line ends its id at a space.
-        if (std.mem.findScalar(u8, m.id, ' ') != null) return error.InvalidText;
+        // A model's line ends its id at a space, and `$` could start code in the text that holds the
+        // lines in TypeScript.
+        if (std.mem.findAny(u8, m.id, " $") != null) {
+            std.debug.print("{s} has a model with a space or a $: {s}\n", .{ listed.id, m.id });
+            return error.InvalidText;
+        }
         if (!std.mem.eql(u8, m.type, "chat")) continue;
         if (std.mem.eql(u8, m.status, "deprecated")) continue;
         const named = if (m.provider.npm) |npm|
