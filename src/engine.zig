@@ -1251,6 +1251,7 @@ pub const Engine = struct {
             .reply = .{
                 .gpa = gpa,
                 .max_bytes = limits.reply_bytes,
+                .max_result_bytes = limits.result_bytes,
                 .max_calls = @intCast(calls.len),
             },
             .cell_loop = .{
@@ -4567,7 +4568,13 @@ pub const Engine = struct {
         // call retries, so a retried call serializes history once.
         if (self.attempt.attempt <= 1) self.writeRequest() catch |err| return switch (err) {
             error.OutOfMemory => self.fail("out of memory for the request", .{}),
-            error.Full => self.fail("the request exceeded {d} bytes", .{self.limits.request_bytes}),
+            // Too long a request compacts here as one the provider refuses for its size does. A
+            // summary request fits, since the request before this one held all it summarizes.
+            error.Full => if (self.summarizing == null) self.overflow(
+                .provider,
+                "the request exceeded {d} bytes",
+                .{self.limits.request_bytes},
+            ) else self.fail("the request exceeded {d} bytes", .{self.limits.request_bytes}),
         };
         self.closeStream();
         self.stream = self.nextId();
@@ -4592,7 +4599,9 @@ pub const Engine = struct {
         while (true) {
             const capacity = @max(self.request.capacity, self.request_hint, 4096);
             try self.request.ensureTotalCapacity(self.gpa, capacity);
-            var out: json.Out = .init(self.request.allocatedSlice());
+            // The list may allocate more than it was asked for, and the limit still holds.
+            const room = self.request.allocatedSlice();
+            var out: json.Out = .init(room[0..@min(room.len, self.limits.request_bytes)]);
             write: {
                 const history = try self.requestHistory();
                 if (self.on(.codex) or self.on(.generic)) {
@@ -5505,12 +5514,14 @@ pub const Engine = struct {
     ) reply_mod.Error!Stored {
         const name = self.reply.toolName(self.reply.calls.items[index]);
         const server = if (serves_mcp and ok) self.mcpServer(name) else null;
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
         if (server == null) {
+            if (try self.storeRead(arena.allocator(), .{ .index = index, .ok = ok, .bytes = bytes })) |stored|
+                return stored;
             try self.setText(index, bytes);
             return .{ .ok = ok, .shown = bytes };
         }
-        var arena: std.heap.ArenaAllocator = .init(self.gpa);
-        defer arena.deinit();
         const form: cells_mod.mcp_result.Form = if (self.on(.claude)) .claude else .codex;
         const framed = cells_mod.mcp_result.frame(
             arena.allocator(),
@@ -5531,6 +5542,37 @@ pub const Engine = struct {
             .ok = !framed.is_error,
             .shown = self.reply.results.items[result.start..result.end],
         };
+    }
+
+    const no_room_text = "The results of this reply have no room for this file. Read it again in " ++
+        "a reply of its own.";
+
+    /// Stores a direct Read of an image, a PDF, or a notebook as blocks (`codemode.readBlocks`).
+    /// Null for any other answer. The Reads of a reply share its room in equal parts, so the order
+    /// they end in, which a resume may change, decides nothing. A larger file is an error the model
+    /// reads. `reply_bytes` of the room stay for the other calls.
+    fn storeRead(
+        self: *Engine,
+        arena: std.mem.Allocator,
+        answer: struct { index: u16, ok: bool, bytes: []const u8 },
+    ) reply_mod.Error!?Stored {
+        if (!self.on(.claude) or !answer.ok) return null;
+        if (!std.mem.eql(u8, self.reply.toolName(self.reply.calls.items[answer.index]), "Read"))
+            return null;
+        const blocks = try core.codemode.readBlocks(arena, answer.bytes) orelse return null;
+        var reads: u32 = 0;
+        for (self.reply.calls.items) |call|
+            reads += @intFromBool(std.mem.eql(u8, self.reply.toolName(call), "Read"));
+        std.debug.assert(reads > 0);
+        const room = self.limits.result_bytes -| self.limits.reply_bytes;
+        if (blocks.len > room / reads) {
+            try self.reply.setResult(answer.index, no_room_text);
+            return .{ .ok = false, .shown = no_room_text };
+        }
+        try self.reply.setRaw(answer.index, blocks);
+        const result = self.reply.calls.items[answer.index].result;
+        std.debug.assert(result.end > result.start);
+        return .{ .ok = true, .shown = self.reply.results.items[result.start..result.end] };
     }
 
     /// Sets call `index`'s result to the text `bytes`. The codex harness records it as Codex CLI
@@ -7259,7 +7301,8 @@ pub const Engine = struct {
         }
     }
 
-    /// The provider refused the model call for its size. The compaction core compacts the turn and
+    /// The provider refused the model call for its size, or it passed `request_bytes`, which counts
+    /// as the provider's refusal. The compaction core compacts the turn and
     /// the call goes again, or a second refusal in the turn fails it with the refusal's text (C9).
     /// With `journal` set the model step's result is `2`, which a resume replays as this refusal.
     fn overflow(
@@ -9623,12 +9666,32 @@ fn contextOverflow(status: u16, body: []const u8) bool {
     return false;
 }
 
+/// What an image or a PDF counts in an estimate, whatever its size: about the 1,600 tokens of the
+/// largest image the Messages API keeps at full size.
+const media_tokens = 2000;
+
 /// The token estimate of a text, UTF-16 code units divided by 4 and rounded up. Each byte that
-/// starts a UTF-8 sequence is one unit, and a four-byte sequence is two.
+/// starts a UTF-8 sequence is one unit, and a four-byte sequence is two. The base64 of an image or a
+/// PDF counts `media_tokens`.
 fn estimateTokens(bytes: []const u8) u64 {
+    var tokens: u64 = 0;
+    var units: u64 = 0;
+    var rest = bytes;
+    while (std.mem.find(u8, rest, "\"base64\",\"media_type\":\"")) |at| {
+        const data = std.mem.findPos(u8, rest, at, "\"data\":\"") orelse break;
+        const start = data + "\"data\":\"".len;
+        const end = std.mem.findScalarPos(u8, rest, start, '"') orelse break;
+        units += unitsOf(rest[0..start]);
+        tokens += media_tokens;
+        rest = rest[end..];
+    }
+    return tokens + (units + unitsOf(rest) + 3) / 4;
+}
+
+fn unitsOf(bytes: []const u8) u64 {
     var units: u64 = 0;
     for (bytes) |b| units += @as(u64, @intFromBool(b & 0xc0 != 0x80)) + @intFromBool(b >= 0xf0);
-    return (units + 3) / 4;
+    return units;
 }
 
 noinline fn appendJsonString(

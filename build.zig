@@ -1466,6 +1466,9 @@ pub fn build(b: *std.Build) void {
     // A repository's rules and skills reach the loader with no person in between.
     const rules_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"rules.test.fuzz:"} });
     if (selected(fuzz_only, "rules")) fuzz_step.dependOn(&b.addRunArtifact(rules_fuzz).step);
+    // So do the images, PDFs, and notebooks that Read returns.
+    const media_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/media.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"media.test.fuzz:"} });
+    if (selected(fuzz_only, "media")) fuzz_step.dependOn(&b.addRunArtifact(media_fuzz).step);
     // The retry headers of a provider's response, in the host's test build.
     // LLVM writes the coverage that the fuzzer follows, which the Debug backend does not.
     if (selected(fuzz_only, "net")) fuzz_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_test_module, .filters = &.{"net.test.fuzz:"}, .use_llvm = true })).step);
@@ -1491,6 +1494,7 @@ pub fn build(b: *std.Build) void {
     }
     // `test` runs the same corpus in the command line's mode, which builds in seconds.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = optimize }), .filters = &.{"rules.test.fuzz:"} })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/media.zig"), .target = target, .optimize = optimize }), .filters = &.{"media.test.fuzz:"} })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = optimize }), .filters = &.{"schema.test.fuzz:"} })).step);
 
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs

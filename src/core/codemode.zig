@@ -762,7 +762,8 @@ pub fn structured(
 /// A Claude nested call's value: the result object of a Bash call that ran, which the host
 /// returns for a nested call, with its exit code for the call's status line, or the result
 /// object of an agent tool that succeeded, such as `spawn_agent`'s
-/// `{agent_id, session_id, mode, status}`. Otherwise the cell receives the text.
+/// `{agent_id, session_id, mode, status}`, or a Read's content items. Otherwise the cell receives
+/// the text.
 pub fn claudeValue(
     arena: std.mem.Allocator,
     name: []const u8,
@@ -770,6 +771,9 @@ pub fn claudeValue(
     text: []const u8,
 ) error{OutOfMemory}!Value {
     if (!ok or !std.mem.startsWith(u8, text, "{")) return .{};
+    // A Read of an image, a PDF, or a notebook resolves to its content items.
+    if (std.mem.eql(u8, name, "Read"))
+        return .{ .json = if (try readBlocks(arena, text) != null) text else null };
     if (!std.mem.eql(u8, name, "Bash")) {
         if (isAgentTool(name)) return agentValue(arena, text);
         return .{};
@@ -785,6 +789,61 @@ pub fn claudeValue(
         else => {},
     };
     return value;
+}
+
+/// The `tool_result` blocks of a Read that returned an image, a PDF, or a notebook, from the content
+/// items `src/workspace/media.zig` writes, or null for any other text. The items' JSON strings go
+/// into the blocks as they are.
+pub fn readBlocks(
+    arena: std.mem.Allocator,
+    text: []const u8,
+) error{OutOfMemory}!?[]const u8 {
+    const head = "{\"content\":[";
+    if (!std.mem.startsWith(u8, text, head)) return null;
+    var rest = text[head.len..];
+    var out: std.ArrayList(u8) = .empty;
+    try out.append(arena, '[');
+    // Each turn takes at least one item's head from `rest`.
+    while (true) {
+        if (out.items.len > 1) try out.append(arena, ',');
+        if (quoted(&rest, "{\"text\":\"", "\",\"type\":\"input_text\"}")) |value| {
+            try out.print(arena, "{{\"type\":\"text\",\"text\":\"{s}\"}}", .{value});
+        } else {
+            const image = "{\"detail\":\"auto\",\"image_url\":\"";
+            const file = "{\"file_data\":\"";
+            const is_image = std.mem.startsWith(u8, rest, image);
+            const url = if (is_image)
+                quoted(&rest, image, "\",\"type\":\"input_image\"}")
+            else
+                quoted(&rest, file, "\",\"type\":\"input_file\"}");
+            const media = dataFile(url orelse return null) orelse return null;
+            if (media.kind.image() != is_image) return null;
+            try out.print(
+                arena,
+                "{{\"type\":\"{s}\",\"source\":{{\"type\":\"base64\",\"media_type\":\"{s}\"," ++
+                    "\"data\":\"{s}\"}}}}",
+                .{ if (is_image) "image" else "document", media.kind.mediaType(), media.data },
+            );
+        }
+        if (std.mem.eql(u8, rest, "]}")) break;
+        if (!std.mem.startsWith(u8, rest, ",")) return null;
+        rest = rest[1..];
+    }
+    try out.append(arena, ']');
+    return out.items;
+}
+
+/// Takes `head`, the rest of a JSON string, and `tail`, which starts with the string's closing
+/// quote, from the front of `rest`. Returns the string's text as written.
+fn quoted(rest: *[]const u8, head: []const u8, tail: []const u8) ?[]const u8 {
+    std.debug.assert(tail[0] == '"');
+    if (!std.mem.startsWith(u8, rest.*, head)) return null;
+    const text = rest.*[head.len..];
+    var end: u32 = 0;
+    while (end < text.len and text[end] != '"') end += if (text[end] == '\\') 2 else 1;
+    if (end > text.len or !std.mem.startsWith(u8, text[end..], tail)) return null;
+    rest.* = text[end + tail.len ..];
+    return text[0..end];
 }
 
 fn isAgentTool(name: []const u8) bool {
@@ -907,6 +966,12 @@ fn appendImage(
 /// The image of a `data:<media type>;base64,<data>` URL that the providers read, with the scheme and
 /// the type in any case, or null for any other URL.
 fn dataImage(url: []const u8) ?attachments.Attachment {
+    const file = dataFile(url) orelse return null;
+    return if (file.kind.image()) file else null;
+}
+
+/// The file in a base64 data URL of a type the providers read, or null for any other URL.
+fn dataFile(url: []const u8) ?attachments.Attachment {
     const comma = std.mem.indexOfScalar(u8, url, ',') orelse return null;
     const head = url[0..comma];
     const scheme = "data:";
@@ -918,7 +983,7 @@ fn dataImage(url: []const u8) ?attachments.Attachment {
     if (!attachments.validBase64(data)) return null;
     const media_type = head[scheme.len .. head.len - marker.len];
     for (std.enums.values(attachments.Kind)) |kind| {
-        if (!kind.image() or !std.ascii.eqlIgnoreCase(media_type, kind.mediaType())) continue;
+        if (!std.ascii.eqlIgnoreCase(media_type, kind.mediaType())) continue;
         return .{ .kind = kind, .data = data };
     }
     return null;
