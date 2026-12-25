@@ -202,8 +202,8 @@ pub const OpKind = enum(u16) {
     /// response's `x-should-retry`, `retry-after-ms`, and `retry-after` headers that are present,
     /// the first of each name, as `name: value` lines. Status 0 is a transport failure that a
     /// retry may fix, such as a refused connection, 1 one it cannot, such as a malformed head,
-    /// and 2 a deadline the host's connect or head wait missed. Their payload is the failure's
-    /// text.
+    /// 2 a deadline the host's connect or head wait missed, and 3 a request that never left the
+    /// machine, which has no network. Their payload is the failure's text.
     fetch = 1,
     /// Read up to `limit` bytes of the body of fetch `stream`. Completion status 0 with the
     /// bytes, where zero bytes means the body ended. Status 1 is a transport failure, and 2 a
@@ -3201,14 +3201,16 @@ pub const Engine = struct {
                 if (id != self.waiting) return;
                 self.waiting = 0;
                 // Status 0 and 1 are transport failures, with and without hope from a retry, and 2
-                // a missed connect or head deadline, which the error reports as a timeout.
+                // a missed connect or head deadline, which the error reports as a timeout. After 3
+                // the machine has no network, and the attempt does not count.
+                if (status == 3) return self.transportFailed(.offline, bytes);
                 if (status <= 2) return self.transportFailed(
-                    .{
+                    .{ .transport = .{
                         .retryable = status != 1,
                         .timeout = status == 2,
                         .unsent = false,
                         .opened = false,
-                    },
+                    } },
                     bytes,
                 );
                 self.http_status = std.math.cast(u16, status) orelse 0;
@@ -3226,7 +3228,12 @@ pub const Engine = struct {
                 if (self.http_status / 100 != 2) return self.errorBody(status, bytes);
                 // The stream had opened, so a timeout here is a stall.
                 if (status != 0) return self.transportFailed(
-                    .{ .retryable = true, .timeout = status == 2, .unsent = false, .opened = true },
+                    .{ .transport = .{
+                        .retryable = true,
+                        .timeout = status == 2,
+                        .unsent = false,
+                        .opened = true,
+                    } },
                     bytes,
                 );
                 // Some servers of Chat Completions close the stream after the finish reason and
@@ -4725,7 +4732,8 @@ pub const Engine = struct {
             self.summary_signature.clearRetainingCapacity();
         }
         // A retry sends the bytes its first attempt wrote, since history does not change while a
-        // call retries, so a retried call serializes history once.
+        // call retries, so a retried call serializes history once. Without a network the first
+        // attempt goes again, and writes the same bytes again.
         if (self.attempt.attempt <= 1) self.writeRequest() catch |err| return switch (err) {
             error.OutOfMemory => self.fail("out of memory for the request", .{}),
             // Too long a request compacts here as one the provider refuses for its size does. A
@@ -7574,22 +7582,19 @@ pub const Engine = struct {
 
     /// A transport failure: the `transport` text for Messages, and for Responses Codex CLI's
     /// `HttpRequest` text.
-    fn transportFailed(
-        self: *Engine,
-        transport: @FieldType(retry.Cause, "transport"),
-        bytes: []const u8,
-    ) void {
+    fn transportFailed(self: *Engine, cause: retry.Cause, bytes: []const u8) void {
+        std.debug.assert(cause == .transport or cause == .offline);
         if (self.on(.codex)) return self.attemptFailed(
-            .{ .transport = transport },
+            cause,
             "Responses HTTPS request failed: {s}",
             .{bytes},
         );
         if (self.on(.generic)) return self.attemptFailed(
-            .{ .transport = transport },
+            cause,
             "Chat Completions transport: {s}",
             .{bytes},
         );
-        self.attemptFailed(.{ .transport = transport }, "Messages transport: {s}", .{bytes});
+        self.attemptFailed(cause, "Messages transport: {s}", .{bytes});
     }
 
     /// One attempt of the model call failed. `core.retry` decides whether the engine waits and
@@ -10040,7 +10045,7 @@ fn classify(cause: retry.Cause) retry.Failure {
         ) else unreachable,
         .chat_http => |http| if (serves(.generic)) retry.classifyChatHttp(http) else unreachable,
         .http, .stream_error => if (serves(.claude)) retry.classifyMessages(cause) else unreachable,
-        .transport, .incomplete, .invalid => retry.classifyMessages(cause),
+        .transport, .offline, .incomplete, .invalid => retry.classifyMessages(cause),
     };
 }
 
@@ -10073,6 +10078,7 @@ fn errorClass(cause: retry.Cause, responses_lane: bool) []const u8 {
             for (classes) |c| if (std.mem.eql(u8, stream.kind, c[0])) return c[1];
             return "stream";
         },
+        .offline => "offline",
         .incomplete => "incomplete_stream",
         .invalid => "protocol",
         // Codex CLI's Responses retry classes.

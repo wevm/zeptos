@@ -14,11 +14,12 @@
  * answer. Each answer carries the host's monotonic clock in milliseconds, and a 0 ms one is
  * answered before the operations queued after it run, so it stamps the start of a cell call. A
  * failed response reports its retry headers with its status, and a read that times out reports
- * status 2, so the engine classifies the failure (`src/core/retry.zig`). An HTTP-date
- * `retry-after` reaches the engine as `retry-after-ms`, since the engine reads no clock. Each
- * attempt of a model call ends by `deadlines.attemptMs`, however often its stream sends bytes
- * (`specs/003-retry` R10). A throttled answer with a Retry-After holds the provider's later
- * requests in `limiter`, which the sessions of one provider share.
+ * status 2, so the engine classifies the failure (`src/core/retry.zig`). A request that failed for
+ * want of a network (`Network.ts`) reports status 3. An HTTP-date `retry-after` reaches the engine
+ * as `retry-after-ms`, since the engine reads no clock. Each attempt of a model call ends by
+ * `deadlines.attemptMs`, however often its stream sends bytes (`specs/003-retry` R10). A throttled
+ * answer with a Retry-After holds the provider's later requests in `limiter`, which the sessions of
+ * one provider share.
  *
  * At most `maxRunning` tool calls run at once, as `max_running` in `src/host/drive.zig`, and a
  * batch's later calls start as earlier ones end. A tool call past `deadlines.toolMs` is aborted
@@ -37,6 +38,7 @@ import * as Errors from '../Errors.js'
 import type * as Provider from '../Provider.js'
 import type * as Transport from '../Transport.js'
 import type * as Cell from './Cell.js'
+import * as Network from './Network.js'
 
 /** A compiled module's instance, which opens engines. */
 export type Module = {
@@ -561,13 +563,12 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
       ])
       // A drain leaves the request unanswered, and the close aborts it.
       if (response === undefined) return
-      // A transport's timeout, or the head deadline, is a failure a retry may fix.
-      if (response instanceof Error)
-        return complete(
-          op.id,
-          response.name === 'TimeoutError' ? 2 : 0,
-          encoder.encode(response.message),
-        )
+      // A transport's timeout, or the head deadline, is a failure a retry may fix. Without a
+      // network the request never left the machine, and its attempt does not count.
+      if (response instanceof Error) {
+        const status = Network.offline(response) ? 3 : response.name === 'TimeoutError' ? 2 : 0
+        return complete(op.id, status, encoder.encode(response.message))
+      }
       if (response.body)
         streams.set(op.id, { deadline, reader: response.body.getReader(), rest: undefined })
       const head = response.ok ? '' : retryHead(response.headers)

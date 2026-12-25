@@ -62,8 +62,8 @@
     {
       "id": "silent_retry",
       "breaks": "R6",
-      "find": "    state.phase = .waiting;\n    return .{ .wait = .{",
-      "replace": "    state.phase = .waiting;\n    if (true) return .none;\n    return .{ .wait = .{",
+      "find": "    state.waited_ms = after;\n    state.phase = .waiting;\n    return .{ .wait = .{",
+      "replace": "    state.waited_ms = after;\n    state.phase = .waiting;\n    if (true) return .none;\n    return .{ .wait = .{",
       "check": [
         "scenarios",
         "-Dscenario=rate-limit"
@@ -156,6 +156,26 @@
         "-Dscenario=retry-error-body-stall"
       ],
       "file": "src/engine.zig"
+    },
+    {
+      "id": "offline_counts",
+      "breaks": "R13",
+      "find": "    state.attempt = n - 1;\n",
+      "replace": "    state.attempt = n;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=retry-offline"
+      ]
+    },
+    {
+      "id": "offline_limit",
+      "breaks": "R13",
+      "find": "const offline_limit_ms: u32 = 3_600_000;",
+      "replace": "const offline_limit_ms: u32 = 7_200_000;",
+      "check": [
+        "sim",
+        "-Dsim=retry"
+      ]
     }
   ]
 }

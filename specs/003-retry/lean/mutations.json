@@ -91,6 +91,24 @@
       "breaks": "R4",
       "find": "  else if 502 ≤ h.status ∧ h.status ≤ 504 then .unavailable",
       "replace": "  else if 500 ≤ h.status ∧ h.status ≤ 504 then .unavailable"
+    },
+    {
+      "id": "offline_uses_attempt",
+      "breaks": "R13",
+      "find": "        attempt := s.attempt - 1\n",
+      "replace": "        attempt := s.attempt\n"
+    },
+    {
+      "id": "offline_forever",
+      "breaks": "R13",
+      "find": "  if s.offlineMs < 3600000 then\n    ({ s with",
+      "replace": "  if s.offlineMs ≤ 3600000 then\n    ({ s with"
+    },
+    {
+      "id": "offline_overshoots",
+      "breaks": "R13",
+      "find": "  min (backoff c (s.offlineWaits + 1)) (3600000 - s.offlineMs)\n",
+      "replace": "  backoff c (s.offlineWaits + 1)\n"
     }
   ]
 }

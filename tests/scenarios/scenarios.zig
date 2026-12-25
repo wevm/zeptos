@@ -103,6 +103,9 @@ const Scenario = struct {
     /// The model call deadlines, such as a short stall timeout for a stalled stream, and the
     /// deadline of an MCP tool call, which this SDK takes as `Mcp.Options.tool_ms`.
     deadlines: ?struct { stallMs: ?u64 = null, attemptMs: ?u64 = null, toolMs: ?u32 = null } = null,
+    /// How the first connects to the provider fail, in order: `offline` as on a machine without a
+    /// network, and `host` as an unreachable host on one that has a network.
+    refused: []const Refused = &.{},
     /// The most model calls in one turn, the default when null.
     modelCalls: ?u32 = null,
     /// `allow` answers every permit in `ask` mode with allow. Without it every gated call is
@@ -492,6 +495,43 @@ const watchdog_seconds = 120;
 var watched: struct { name: []const u8 = "", started: std.atomic.Value(u32) = .init(0) } = .{};
 
 /// Ends the process when one scenario runs longer than `watchdog_seconds`.
+const Refused = enum { offline, host };
+
+/// The `refused` connects of the running scenario. The scenarios run one at a time.
+const Network = struct {
+    var inner: *const std.Io.VTable = undefined;
+    var patched: std.Io.VTable = undefined;
+    var refused: []const Refused = &.{};
+    var down = false;
+
+    /// `io` with the connects of `list` refused.
+    fn over(io: std.Io, list: []const Refused) std.Io {
+        if (list.len == 0) return io;
+        inner = io.vtable;
+        patched = io.vtable.*;
+        patched.netConnectIp = connect;
+        refused = list;
+        down = false;
+        return .{ .userdata = io.userdata, .vtable = &patched };
+    }
+
+    fn connect(
+        userdata: ?*anyopaque,
+        address: *const std.Io.net.IpAddress,
+        options: std.Io.net.IpAddress.ConnectOptions,
+    ) std.Io.net.IpAddress.ConnectError!std.Io.net.Socket {
+        // The host looks for a route with a datagram socket, which loopback stands in for.
+        if (options.mode == .dgram) {
+            if (down) return error.NetworkUnreachable;
+            return inner.netConnectIp(userdata, &.{ .ip4 = .loopback(9) }, options);
+        }
+        if (refused.len == 0) return inner.netConnectIp(userdata, address, options);
+        down = refused[0] == .offline;
+        refused = refused[1..];
+        return if (down) error.NetworkUnreachable else error.HostUnreachable;
+    }
+};
+
 fn watchdog(io: std.Io) void {
     var last: u32 = 0;
     var idle: u32 = 0;
@@ -956,7 +996,7 @@ fn run(
         &hook_log,
         probe,
     ) else .{};
-    var client: zeptos.Client = try .init(gpa, io, .{
+    var client: zeptos.Client = try .init(gpa, Network.over(io, scenario.refused), .{
         .providers = &.{provider},
         .plugins = plugins.items,
         .defaults = &.{},
@@ -1019,6 +1059,7 @@ fn run(
     // How many events of each type `next` returned, for `until`.
     var seen: std.StringHashMapUnmanaged(u32) = .empty;
     var run_state: Run = .{
+        .io = io,
         .arena = arena,
         .client = &client,
         .options = options,
@@ -1275,6 +1316,8 @@ fn bySession(
 /// A `wait` step's outcome, with the TypeScript package's names, copied out of the session.
 /// The session a scenario's steps drive, and what they record.
 const Run = struct {
+    /// The runner's own I/O, which `Network` does not refuse.
+    io: std.Io,
     arena: std.mem.Allocator,
     client: *zeptos.Client,
     options: zeptos.Session.Options,
@@ -1320,7 +1363,7 @@ const Run = struct {
         std.debug.assert(probe.dead);
         if (self.open) self.session.deinit();
         self.open = false;
-        try restartMock(self.client.io, self.client.gpa, self.mock_url);
+        try restartMock(self.io, self.client.gpa, self.mock_url);
         probe.dead = false;
         self.session = for (0..400) |_| {
             break self.client.session(self.options) catch |err| {
@@ -1456,7 +1499,7 @@ const Run = struct {
             self.open = false;
             // The planted failure ended the process before it read its reply, as a crash does.
             if (self.probe) |p| if (p.refused != null)
-                try restartMock(self.client.io, self.client.gpa, self.mock_url);
+                try restartMock(self.io, self.client.gpa, self.mock_url);
             if (s.crashes) |n| try self.leaveCrashed(n);
             self.session = try self.client.session(self.options);
             self.open = true;

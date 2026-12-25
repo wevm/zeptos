@@ -3,7 +3,7 @@
 //! and the engine carries out the plan. A wait is a host timer, so the core reads no clock. Pure:
 //! no I/O, no clock, no allocation.
 //!
-//! Model: `specs/003-retry/tla/Retry.tla`. Laws: `specs/003-retry/README.md` (R1 to R10). Each rule
+//! Model: `specs/003-retry/tla/Retry.tla`. Laws: `specs/003-retry/README.md` (R1 to R13). Each rule
 //! below names its law.
 //!
 //! `classify` turns an HTTP status with its headers and body, a transport error, or a stream error
@@ -43,6 +43,8 @@ const throttled_attempts: u8 = 10;
 const throttled_wait_ms: u64 = 180_000;
 const patience_ms: u64 = 600_000;
 const longest_wait_ms: u64 = 60_000;
+/// How long one call waits for a network in all (R13).
+const offline_limit_ms: u32 = 3_600_000;
 const attempts_tools_on: u8 = 11;
 const attempts_tools_off: u8 = 3;
 
@@ -52,6 +54,9 @@ comptime {
     std.debug.assert(attempts_tools_off < attempts_tools_on);
     // The backoff shift below stays inside u64 for every attempt.
     std.debug.assert(attempts_tools_on < 32);
+    // Every offline wait after the sixth takes at least `cap_ms`, so the hour ends before their
+    // count passes a `u8`.
+    std.debug.assert(offline_limit_ms / cap_ms + 6 < std.math.maxInt(u8));
 }
 
 /// What failed, as `step` needs it. Each kind is one row of the model's failure kinds.
@@ -68,6 +73,8 @@ pub const Kind = enum(u8) {
     stream_throttled,
     /// A transport timeout on a sent request. After the stream opened it is a stall.
     timeout,
+    /// The machine has no network, so the request never left it: no attempt is used up.
+    offline,
 };
 
 pub const Failure = struct {
@@ -102,6 +109,7 @@ pub const Reason = enum(u8) {
     throttled_wait,
     patience,
     stalled_twice,
+    offline,
 };
 
 pub const State = struct {
@@ -112,8 +120,13 @@ pub const State = struct {
     /// The session's seed, from the host's entropy. It spreads the jitter across sessions.
     seed: u32 = 0,
     phase: Phase = .idle,
-    /// The attempt in flight or just failed, from 1. 0 before `start`.
+    /// The attempt in flight or just failed, from 1. 0 before `start`. An offline wait takes the
+    /// attempt back, so it is 0 again when the first one never left the machine.
     attempt: u8 = 0,
+    /// Offline waits so far, which set the next one's backoff and jitter.
+    offline_waits: u8 = 0,
+    /// Milliseconds of offline waits so far, which `waited_ms` leaves out.
+    offline_ms: u32 = 0,
     /// Milliseconds of retry waits so far, counted when each wait starts.
     waited_ms: u64 = 0,
     /// An earlier attempt of this call timed out.
@@ -129,11 +142,12 @@ pub const State = struct {
 
     comptime {
         // One per model call in flight.
-        std.debug.assert(@sizeOf(State) == 24);
+        std.debug.assert(@sizeOf(State) == 32);
     }
 };
 
-/// The data of the `model.attempt.retrying` event.
+/// The data of the `model.attempt.retrying` event. After an offline failure `next_attempt` is
+/// `attempt`, since the attempt never left the machine.
 pub const Retrying = struct {
     attempt: u8,
     next_attempt: u8,
@@ -200,6 +214,7 @@ fn fail(state: *State, failure: Failure) Plan {
     const n = state.attempt;
     std.debug.assert(n >= 1);
     std.debug.assert(n <= maxAttempts(state.tools_off));
+    if (failure.kind == .offline) return failOffline(state);
     const tools = !state.tools_off;
     // Patient only before the stream opened, and only with tools on.
     const patient = !failure.opened and tools and (failure.kind == .unavailable or
@@ -207,9 +222,8 @@ fn fail(state: *State, failure: Failure) Plan {
     // R3: the jitter is a function of the session's seed, the call index, and the attempt, so
     // the core reads no entropy itself. A Retry-After gets the same jitter above it, and wins
     // when it is longer. A plain wait's jitter stops at the ceiling the server's value is under.
-    const jitter = 100 + (@as(u64, state.seed) + @as(u64, state.index) * 31 + @as(u64, n) * 17) %
-        (jitter_percent + 1);
-    const backoff = @min(base_ms * (@as(u64, 1) << @intCast(n - 1)), cap_ms) * jitter / 100;
+    const jitter = jitterPercent(state, n);
+    const backoff = backoffMs(n) * jitter / 100;
     var delay = backoff;
     if (failure.retry_after_ms) |after| delay = @max(hinted(after, jitter, patient), backoff);
     // Throttled with tools on, which caps the call at 10 attempts.
@@ -255,6 +269,41 @@ fn fail(state: *State, failure: Failure) Plan {
     } };
 }
 
+/// R13: the request never left the machine, so the attempt does not count, and the call sends it
+/// again after its own backoff, until its offline waits total an hour.
+fn failOffline(state: *State) Plan {
+    const left = offline_limit_ms - state.offline_ms;
+    if (left == 0) return finish(state, .failed, .offline);
+    const n = state.attempt;
+    const m = state.offline_waits + 1;
+    const delay = @min(backoffMs(m) * jitterPercent(state, m) / 100, left);
+    std.debug.assert(delay > 0);
+    state.offline_waits = m;
+    state.offline_ms += @intCast(delay);
+    state.attempt = n - 1;
+    state.phase = .waiting;
+    return .{ .wait = .{
+        .attempt = n,
+        .next_attempt = n,
+        .max_attempts = maxAttempts(state.tools_off),
+        .delay_ms = delay,
+        .server_requested_delay = false,
+        .throttled = false,
+    } };
+}
+
+/// The backoff after `n` failures, before its jitter.
+fn backoffMs(n: u8) u64 {
+    std.debug.assert(n >= 1);
+    return @min(base_ms << @min(n - 1, 31), cap_ms);
+}
+
+/// R3: the percentage that spreads the `n`th wait, from 100 to 125.
+fn jitterPercent(state: *const State, n: u8) u64 {
+    const mixed = @as(u64, state.seed) + @as(u64, state.index) * 31 + @as(u64, n) * 17;
+    return 100 + mixed % (jitter_percent + 1);
+}
+
 /// A Retry-After with the jitter above it. A plain wait's jitter stops at the 60 s ceiling, or at
 /// the server's own value past it, so the jitter alone never ends a call (R4).
 fn hinted(after_ms: u64, jitter: u64, patient: bool) u64 {
@@ -296,6 +345,8 @@ pub const Cause = union(enum) {
     http: Http,
     /// A transport error, before or after the stream opened.
     transport: struct { retryable: bool, timeout: bool, unsent: bool, opened: bool },
+    /// The machine has no network, so the request never left it.
+    offline,
     /// An `error` event in the stream.
     stream_error: struct { kind: []const u8, message: []const u8 },
     /// The stream ended before `message_stop`.
@@ -379,6 +430,7 @@ pub fn classifyMessages(cause: Cause) Failure {
                 .server;
             return .{ .kind = kind, .opened = true };
         },
+        .offline => return .{ .kind = .offline },
         // A stream that ended before its last event is a server failure.
         .incomplete => return .{ .kind = .server, .opened = true },
         .invalid => return .{ .kind = .rejected },

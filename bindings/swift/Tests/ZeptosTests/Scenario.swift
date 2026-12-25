@@ -198,7 +198,22 @@ enum Scenario {
     }
   }
 
+  /// A connect that URLSession could not make.
+  struct Refused: LocalizedError, CustomNSError {
+    static let errorDomain = NSURLErrorDomain
+    let offline: Bool
+
+    var errorCode: Int {
+      offline ? NSURLErrorNotConnectedToInternet : NSURLErrorCannotConnectToHost
+    }
+
+    var errorDescription: String? {
+      "RequestFailed: \(offline ? "NetworkUnreachable" : "HostUnreachable")"
+    }
+  }
+
   @ZeptosActor final class Counts {
+    var refused = 0
     var seen: [String: Int] = [:]
     var calls: [String: Int] = [:]
     var hooks: [JSON] = []
@@ -252,18 +267,31 @@ enum Scenario {
       fixture: scenario["fixture"]?.string ?? "", mode: scenario["mode"]?.string ?? "replay",
       record: record)
     let baseUrl = mock.url
+    // Each refused request fails as URLSession does, worded as the Zig host words it.
+    let counts = Counts()
+    let refusals = (scenario["refused"]?.array ?? []).compactMap(\.string)
+    let transport =
+      refusals.isEmpty
+      ? nil
+      : http(
+        .init(fetch: { request in
+          if counts.refused == refusals.count { return try await http().request(request) }
+          let offline = refusals[counts.refused] == "offline"
+          counts.refused += 1
+          throw Refused(offline: offline)
+        }))
     let provider: Provider = {
       switch scenario["provider"]?.string {
       case "acme": return acme(.init(apiKey: "test-key", baseUrl: "\(baseUrl)/v1"))
       case "openai": return openai(.init(apiKey: "test-key", baseUrl: baseUrl))
       case "openaiCompatible":
         return openaiCompatible(.init(apiKey: "test-key", baseUrl: baseUrl))
-      default: return anthropic(.init(apiKey: "test-key", baseUrl: baseUrl))
+      default:
+        return anthropic(.init(apiKey: "test-key", baseUrl: baseUrl, transport: transport))
       }
     }()
 
     let recording = Recording()
-    let counts = Counts()
     let specs = scenario["tools"]?.array ?? []
     var plugins: [Plugin] = []
     // The plugin asks for Code Mode, as the Zig runner's does, so a session without a workspace

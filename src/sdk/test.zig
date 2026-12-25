@@ -742,6 +742,8 @@ const Bridge = struct {
     calls: u32 = 0,
     canceled: u32 = 0,
     closed: u32 = 0,
+    /// Requests that find no network first, which no other count holds.
+    offline: u32 = 0,
     seen: [4]Seen = undefined,
     drips: [4]Drip = undefined,
 
@@ -771,6 +773,10 @@ const Bridge = struct {
         sent: zeptos.Transport.Request,
     ) zeptos.Transport.Error!zeptos.Transport.Response {
         const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        if (self.offline > 0) {
+            self.offline -= 1;
+            return error.Offline;
+        }
         const n = self.calls;
         if (n == self.seen.len) return error.RequestFailed;
         self.calls += 1;
@@ -874,10 +880,11 @@ test "a provider's transport answers its requests in process, the reply streamed
 test "a transport's late head is canceled and retried, and its 429 holds for its retry-after-ms" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    // A call that never answers, then `zeptos/retry-429.json`: a 429 with `retry-after-ms: 1200`,
-    // then `Done.`.
+    // No network, a call that never answers, then `zeptos/retry-429.json`: a 429 with
+    // `retry-after-ms: 1200`, then `Done.`.
     var bridge: Bridge = try .load(arena_state.allocator(), "zeptos/retry-429.json", 3);
     bridge.hangs = 1;
+    bridge.offline = 1;
     var client: zeptos.Client = try .init(testing.allocator, io, .{
         .providers = &.{zeptos.providers.anthropic(.{
             .base_url = "bridge://local",
@@ -906,8 +913,9 @@ test "a transport's late head is canceled and retried, and its 429 holds for its
         },
         else => {},
     };
-    try testing.expectEqual(@as(usize, 2), classes.items.len);
-    try testing.expectEqualStrings("transport_timeout", classes.items[0]);
+    try testing.expectEqual(@as(usize, 3), classes.items.len);
+    try testing.expectEqualStrings("offline", classes.items[0]);
+    try testing.expectEqualStrings("transport_timeout", classes.items[1]);
     // The 429's own `retry-after-ms`, read from the transport's headers, bounds the wait from
     // below. The second attempt's backoff may be longer (`src/core/retry.zig`, `@max`).
     try testing.expect(throttle_ns.? >= 1200 * std.time.ns_per_ms);
