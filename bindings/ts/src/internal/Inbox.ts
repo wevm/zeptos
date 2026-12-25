@@ -405,7 +405,7 @@ export type Owner = {
   /**
    * Releases the lease when nothing waits and every claim is answered (X4), and frees the log.
    * With `cut`, the lease ends at once but does not read as released, since a turn is open
-   * (`spec/follow` F9).
+   * (`specs/009-follow` F9).
    */
   release(options?: { cut: boolean }): Promise<void>
   /** Calls `landed` for each row of the inbox that lands, while `signal` lets it. */

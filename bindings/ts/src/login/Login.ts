@@ -4,14 +4,14 @@
  * flows are native `zeptos`'s (`src/host/login.zig`), for the Claude and ChatGPT sign-ins. The file
  * is one login record, so `zeptos` and this module read the same `claude.json` and `chatgpt.json`.
  *
- * Refresh follows `spec/login` (G1 to G5), with two differences that the platform forces. A
+ * Refresh follows `specs/013-login` (G1 to G5), with two differences that the platform forces. A
  * provider's `plan` runs before each request and sees no 401, so `plan` refreshes a login past its
  * deadline, which G2 allows, and a token rejected before its deadline fails its request. Node has
  * no `flock`, so the lock is a `<name>.node-lock` file created exclusively, which `zeptos` also takes
  * after its own `flock`, so Node and `zeptos` processes exclude each other. The lock file names its
- * owner, as `zeptos`'s does (`spec/login/DESIGN.md`, The lock file). A refresh checks it still owns
- * the lock before it redeems, and writes the temporary file the reply goes into first. A refresh
- * the issuer refuses reads the login again, deletes it only when it still holds the refused
+ * owner, as `zeptos`'s does (`specs/013-login/README.md`, The lock file). A refresh checks it still
+ * owns the lock before it redeems, and writes the temporary file the reply goes into first. A
+ * refresh the issuer refuses reads the login again, deletes it only when it still holds the refused
  * token, and adopts a live login another process saved meanwhile.
  * @module
  */

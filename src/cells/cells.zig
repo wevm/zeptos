@@ -1,7 +1,7 @@
 //! The Code Mode cell loop, shared by every place a cell runs: the engine runs it for cells beside
 //! the brain, and a hand runs it for the cells a brain sends it. It composes `core.cells`, the
-//! live cells of a turn (`spec/cells`, C1 to C10), with `core.codemode`, the observation text and
-//! the values nested calls return, and talks to its host only through a `Sink`. It sends `cell`
+//! live cells of a turn (`specs/007-cells`, C1 to C10), with `core.codemode`, the observation text
+//! and the values nested calls return, and talks to its host only through a `Sink`. It sends `cell`
 //! operations to the cell runtime (`src/cell`), nested calls as `tool` operations, timers as
 //! `wait` operations, and cancels, and the host answers each through `answer`. An `exec` or `wait`
 //! call's result goes to `Sink.result`, a JSON string or a JSON array of content items, the same
@@ -76,8 +76,8 @@ const Waiting = struct {
 
 pub const Error = error{OutOfMemory};
 
-/// Cell yields (`spec/cells`): an `exec` yields after 30 s on the codex harness and 10 s on the
-/// claude harness, a `wait` after 10 s, a yield of 10 s or more gets 1 s of grace, and a `wait`
+/// Cell yields (`specs/007-cells`): an `exec` yields after 30 s on the codex harness and 10 s on
+/// the claude harness, a `wait` after 10 s, a yield of 10 s or more gets 1 s of grace, and a `wait`
 /// holds up to 5 s while nothing is reported.
 const exec_yield_ms = 30_000;
 const claude_exec_yield_ms = 10_000;
@@ -236,7 +236,7 @@ const Cell = struct {
     /// cell's writes with its result (`code-mode-runtime/src/runtime/mod.rs:329-333`).
     stores: std.ArrayList(Stored) = .empty,
     /// The snapshot of the cell's latest wait as base64 text, owned, or empty. The engine takes
-    /// it into the intent of the wait's first nested call (`spec/journal` J10).
+    /// it into the intent of the wait's first nested call (`specs/006-journal` J10).
     snapshot: []u8 = &.{},
     /// With no answers to replay, spawn emits the first wait's output again.
     thawing: bool = false,
@@ -297,7 +297,7 @@ pub const Loop = struct {
     /// restart thawed them. 0 when the loop's host never restarted a turn.
     lost_below: u32 = 0,
     /// Each cell operation asks the host for the cell's snapshot at its waits, which the engine
-    /// journals so a restart can thaw the cell (`spec/journal` J10).
+    /// journals so a restart can thaw the cell (`specs/006-journal` J10).
     snapshots: bool = false,
 
     pub fn deinit(self: *Loop) void {

@@ -1,4 +1,4 @@
-/// A session shared through a remote store, on one device (`spec/follow`), as
+/// A session shared through a remote store, on one device (`specs/009-follow`), as
 /// `internal/Follow.ts`. Two parts run it:
 ///
 /// - The view runs in each process of the device. It reads the copy of the log, `log/<id>`, and the

@@ -1,6 +1,6 @@
 #!/bin/sh
 # The checks a planted bug in src/core/journal.zig must fail: the lab and the J2 unit test. The
-# integration check each bug must also fail is its `check` in spec/journal/mutations.json.
+# integration check each bug must also fail is its `check` in specs/006-journal/tla/mutations.json.
 # tools/mutate.zig sets ZEPTOS_MUTANT to the patched copy. Without it the real file is checked.
 # Thin wrapper (AGENTS.md): no logic of its own. Args: <zig>, then the <graph.dot> of each of the
 # lab configs in build.zig.

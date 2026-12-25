@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/queue.zig` against `spec/queue/Queue.tla`.
+//! Conformance lab for `src/core/queue.zig` against `specs/004-queue/tla/Queue.tla`.
 //!
 //! Usage: queue_lab <graph.dot> <Cap> <MaxSteps> <MaxSteers>
 //!

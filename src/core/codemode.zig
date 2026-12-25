@@ -22,7 +22,7 @@
 //!   live, is one string with the header and its message.
 //!
 //! Wall times and how long a call ran are milliseconds the engine takes from the host's clock
-//! (`spec/cells`), formatted here. A nested call's value and duration come from its direct
+//! (`specs/007-cells`), formatted here. A nested call's value and duration come from its direct
 //! catalog text (`structured`): an `exec_command` or `write_stdin` call's duration is its
 //! process's wall time, and any other call's is 0.0 s, since only a process reports one. The codex
 //! harness has no running output for a call (`running_output` is the Claude harness's Bash

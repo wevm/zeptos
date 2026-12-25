@@ -133,7 +133,7 @@ With `--lenient`, zeptos-mock records a request that breaks a contract rule with
 
 ## The issuer rotates both tokens on every redemption
 
-With `--issuer`, zeptos-mock also stands in for a subscription login's OAuth issuer, as `spec/login/Login.tla` models one. Generation N holds the tokens `access-N` and `refresh-N`, starting at 1.
+With `--issuer`, zeptos-mock also stands in for a subscription login's OAuth issuer, as `specs/013-login/tla/Login.tla` models one. Generation N holds the tokens `access-N` and `refresh-N`, starting at 1.
 
 - `POST /v1/oauth/token` with `{"grant_type":"refresh_token","refresh_token":"refresh-N"}` for the newest N answers `{"access_token":"access-N+1","refresh_token":"refresh-N+1","expires_in":3600,"token_type":"Bearer","scope":"user:profile user:inference user:sessions:claude_code"}` and moves to the next generation. Any other refresh token receives 400 `{"error":"invalid_grant",...}`, since the issuer refuses a reused token.
 - `GET /oauth/authorize` with `response_type=code`, `code_challenge_method=S256`, a 43-byte `code_challenge`, a `redirect_uri`, and a `state` remembers the challenge and the redirect and answers 302 to `<redirect_uri>?code=code-K&state=<state>`, where K numbers the request. Otherwise it answers 400.

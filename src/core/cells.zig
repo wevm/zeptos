@@ -3,8 +3,8 @@
 //! reports an event, `step` answers with a `Plan`, and the engine carries out the plan. Pure: no
 //! I/O, no clock, no allocation. The cells are a fixed array of `max_cells` slots.
 //!
-//! Model: `spec/cells/Cells.tla`. Laws: `spec/cells/DESIGN.md` (C1 to C10). Each rule below names
-//! its law.
+//! Model: `specs/007-cells/tla/Cells.tla`. Laws: `specs/007-cells/README.md` (C1 to C10). Each rule
+//! below names its law.
 //!
 //! An `exec` call starts a cell and observes it. The observer gets the cell's result when it ends,
 //! or the running status once its yield timer fires, after which the cell runs on with no
@@ -68,7 +68,7 @@ pub const Event = union(enum) {
     /// engine sends it after every event while a call waits.
     next: u16,
     /// A restart thaws cell `id` from its snapshot: it runs on unobserved, with the thaw as its
-    /// operation in flight (`spec/journal` J10). The id names no live cell.
+    /// operation in flight (`specs/006-journal` J10). The id names no live cell.
     thaw: u32,
     /// The answer of slot `slot`'s cell operation: the cell waits on `calls` new nested calls, or
     /// `ended`. `output` says the report printed something, which ends a hold.

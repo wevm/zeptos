@@ -61,7 +61,7 @@ pub const Config = struct {
     /// flag. A child's settings are these with its own session id.
     settings: []const u8,
     max_depth: u8,
-    /// Who may manage whom by kinship (`spec/tree/DESIGN.md`, amended E4). The default is
+    /// Who may manage whom by kinship (`specs/010-tree/README.md`, amended E4). The default is
     /// strict ancestors only.
     policy: tree.Policy = .{},
     /// `send_agent_message` takes `"parent"` and `list_agents` a `relation` filter

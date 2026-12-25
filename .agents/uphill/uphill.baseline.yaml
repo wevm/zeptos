@@ -734,7 +734,6 @@ documentation:
     evals/tasks/three-modules/instruction.md: { baseline: pass }
     evals/tasks/write-greeting/instruction.md: { baseline: pass }
     examples/README.md: { baseline: pass }
-    spec/turn/DESIGN.md: { baseline: pass }
     src/core/harness/claude/README.md: { baseline: pass }
     src/core/harness/codex/README.md: { baseline: pass }
     src/core/harness/codex/danger_full_access.md: { baseline: pass }
@@ -755,7 +754,6 @@ documentation:
     evals/tasks/rename-function/instruction.md: { baseline: pass }
     evals/tasks/three-modules/instruction.md: { baseline: pass }
     evals/tasks/write-greeting/instruction.md: { baseline: pass }
-    spec/turn/DESIGN.md: { baseline: pass }
     src/core/harness/codex/danger_full_access.md: { baseline: pass }
     src/core/harness/codex/never.md: { baseline: pass }
     tests/fixtures/openai-chat/README.md: { baseline: pass }
@@ -763,9 +761,6 @@ documentation:
   paragraph-sentences:
     "*": { baseline: pass }
     DECISIONS.md: { baseline: fail }
-    spec/compaction/DESIGN.md: { baseline: fail }
-    spec/inbox/DESIGN.md: { baseline: fail }
-    spec/journal/DESIGN.md: { baseline: fail }
     src/core/harness/claude/code_mode.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-astra.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-luna.md: { baseline: fail }
@@ -803,7 +798,6 @@ documentation:
     evals/tasks/three-modules/instruction.md: { baseline: pass }
     evals/tasks/write-greeting/instruction.md: { baseline: pass }
     examples/README.md: { baseline: pass }
-    spec/turn/DESIGN.md: { baseline: pass }
     src/core/harness/claude/README.md: { baseline: pass }
     src/core/harness/codex/README.md: { baseline: pass }
     src/core/harness/codex/danger_full_access.md: { baseline: pass }
@@ -824,9 +818,6 @@ documentation:
     README.md: { baseline: fail }
     bench/results/2026-11-21-metrics.md: { baseline: fail }
     evals/results/2026-11-18-ollama-ab.md: { baseline: fail }
-    spec/compaction/DESIGN.md: { baseline: fail }
-    spec/hands/DESIGN.md: { baseline: fail }
-    spec/retry/DESIGN.md: { baseline: fail }
     src/core/harness/codex/codex-unknown-model.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-astra.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-luna.md: { baseline: fail }
@@ -861,9 +852,6 @@ documentation:
     evals/tasks/rename-function/instruction.md: { baseline: pass }
     evals/tasks/three-modules/instruction.md: { baseline: pass }
     evals/tasks/write-greeting/instruction.md: { baseline: pass }
-    spec/inbox/DESIGN.md: { baseline: pass }
-    spec/queue/DESIGN.md: { baseline: pass }
-    spec/turn/DESIGN.md: { baseline: pass }
     src/core/harness/claude/README.md: { baseline: pass }
     src/core/harness/claude/compact.md: { baseline: pass }
     src/core/harness/codex/danger_full_access.md: { baseline: pass }
@@ -875,11 +863,6 @@ documentation:
   verb-tenses:
     "*": { baseline: pass }
     DECISIONS.md: { baseline: fail }
-    spec/cells/DESIGN.md: { baseline: fail }
-    spec/queue/DESIGN.md: { baseline: fail }
-    spec/tools/DESIGN.md: { baseline: fail }
-    spec/tree/DESIGN.md: { baseline: fail }
-    spec/turn/DESIGN.md: { baseline: fail }
     src/core/harness/claude/compact.md: { baseline: fail }
     src/core/harness/codex/codex-unknown-model.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-astra.md: { baseline: fail }
@@ -889,7 +872,6 @@ documentation:
     src/core/harness/codex/known-gpt-daybreak-blue-latest.md: { baseline: fail }
   latin-abbreviations:
     "*": { baseline: pass }
-    spec/tree/DESIGN.md: { baseline: fail }
     src/core/harness/claude/compact.md: { baseline: fail }
     src/core/harness/codex/codex-unknown-model.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-astra.md: { baseline: fail }

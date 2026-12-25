@@ -66,7 +66,7 @@ const Scenario = struct {
         /// Whether each call of a cell sends its own events.
         nestedEvents: bool = true,
         compaction: ?struct { windowTokens: u64 } = null,
-        /// The session holds its lease and serves `inbox` steps (`spec/inbox`). Null holds it,
+        /// The session holds its lease and serves `inbox` steps (`specs/008-inbox`). Null holds it,
         /// since the scenario's client has a store.
         inbox: ?bool = null,
     },

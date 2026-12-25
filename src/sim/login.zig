@@ -1,5 +1,5 @@
 //! Deterministic simulation of the shared subscription login (`src/host/login.zig`,
-//! `spec/login`) with several `zeptos` processes on one home, one seed per run.
+//! `specs/013-login`) with several `zeptos` processes on one home, one seed per run.
 //!
 //! Each process opens the saved login and sends requests to a gateway that accepts an access
 //! token the issuer issued and that has not expired. After a 401 it runs the real
@@ -17,7 +17,7 @@
 //!
 //! A rotation whose successor no process saved, after a crash, a lost reply, or a failed save,
 //! leaves a spent refresh token in the login file. No client can recover from it
-//! (`spec/login/DESIGN.md`, What no client can close), so it excuses the checks below.
+//! (`specs/013-login/README.md`, What no client can close), so it excuses the checks below.
 //!
 //! Checks:
 //! - **No redundant rotation (G1, G2).** The issuer redeems only while the newest access token

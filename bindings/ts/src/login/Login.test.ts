@@ -544,7 +544,7 @@ describe('plan', () => {
     expect(await Fs.readFile(Path.join(home, 'claude.json'), 'utf8')).toBe(saved)
     expect((await Fs.readdir(home)).sort()).toStrictEqual(['claude.json'])
     // No process holds refresh-2, so the next refresh redeems the spent refresh-1, which no
-    // client can recover from (spec/login, G3).
+    // client can recover from (specs/013-login, G3).
     await expect(login.plan()).rejects.toMatchObject({ code: 'signed-out' })
     expect(await login.read()).toBe(undefined)
     await expect(Replay.verify()).rejects.toThrow('the refresh token is not the newest')

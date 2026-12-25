@@ -77,7 +77,7 @@ pub const Store = struct {
     /// Queues an engine command in session `id`'s inbox, where the store's server writes the row.
     /// Without it, a device appends the row itself. `after` is how many inbox rows the caller
     /// read. A `send` whose request already has a message past them is that message, so an attempt
-    /// that lands long after its retry queues nothing (`spec/follow` F7).
+    /// that lands long after its retry queues nothing (`specs/009-follow` F7).
     send: ?*const fn (
         ctx: ?*anyopaque,
         id: []const u8,

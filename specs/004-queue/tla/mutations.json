@@ -1,0 +1,103 @@
+{
+  "about": "Planted bugs in src/core/queue.zig, one per law of specs/004-queue/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/core/queue.zig",
+  "code": [
+    {
+      "id": "start_while_running",
+      "breaks": "Q1",
+      "find": "            if (state.turn != .idle) return .none;\n            if (state.queued == 0) return .none;",
+      "replace": "            if (state.queued == 0) return .none;",
+      "unreachable": "startNext in src/engine.zig asserts the engine is idle, and each caller checks that no turn runs, so the core never gets start during a run"
+    },
+    {
+      "id": "newest_first",
+      "breaks": "Q2",
+      "find": "            const id = state.queue[0];\n            dequeue(state, 0);",
+      "replace": "            const id = state.queue[state.queued - 1];\n            dequeue(state, state.queued - 1);",
+      "check": [
+        "scenarios",
+        "-Dscenario=queue-full"
+      ]
+    },
+    {
+      "id": "resend_enqueues",
+      "breaks": "Q3",
+      "find": "            if (!sent.steer or indexOf(state.queue[0..state.queued], sent.id) == null) return .none;",
+      "replace": "            if (state.queued < state.limit and indexOf(state.queue[0..state.queued], sent.id) != null) {\n                state.queue[state.queued] = sent.id;\n                state.queued += 1;\n            }\n            if (!sent.steer or indexOf(state.queue[0..state.queued], sent.id) == null) return .none;",
+      "check": [
+        "sim",
+        "-Dsim=engine"
+      ]
+    },
+    {
+      "id": "steer_and_run",
+      "breaks": "Q4",
+      "find": "    dequeue(state, at);\n    take(state, id);",
+      "replace": "    _ = at;\n    take(state, id);",
+      "check": [
+        "scenarios",
+        "-Dscenario=queue-steer"
+      ]
+    },
+    {
+      "id": "complete_with_pending",
+      "breaks": "Q5",
+      "find": "            if (state.pending == 0) {\n                state.turn = .closing;\n                return .complete;",
+      "replace": "            if (true) {\n                state.turn = .closing;\n                return .complete;",
+      "check": [
+        "sim",
+        "-Dsim=engine"
+      ]
+    },
+    {
+      "id": "run_cancelled",
+      "breaks": "Q6",
+      "find": "            const at = indexOf(state.queue[0..state.queued], id) orelse return .not_queued;\n            dequeue(state, at);\n            return .dequeued;",
+      "replace": "            _ = indexOf(state.queue[0..state.queued], id) orelse return .not_queued;\n            return .dequeued;",
+      "check": [
+        "sim",
+        "-Dsim=engine"
+      ]
+    },
+    {
+      "id": "no_cap",
+      "breaks": "Q7",
+      "find": "            if (state.queued >= state.limit) return .queue_full;\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=queue-full"
+      ]
+    },
+    {
+      "id": "stuck_after_finish",
+      "breaks": "Q8",
+      "find": "            state.taken = 0;\n            state.turn = .idle;",
+      "replace": "            state.taken = 0;\n            state.turn = .closing;",
+      "check": [
+        "scenarios",
+        "-Dscenario=two-turns"
+      ]
+    },
+    {
+      "id": "steer_needs_slot",
+      "breaks": "Q7",
+      "find": "            if (sent.steer and takes(state)) {\n",
+      "replace": "            if (state.queued >= state.limit) return .queue_full;\n            if (sent.steer and takes(state)) {\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=queue-full"
+      ]
+    },
+    {
+      "id": "no_steer_cap",
+      "breaks": "Q9",
+      "find": "    return state.turn == .accepting and state.taken < state.steer_limit;\n",
+      "replace": "    return state.turn == .accepting;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=queue-steer-cap"
+      ]
+    }
+  ]
+}

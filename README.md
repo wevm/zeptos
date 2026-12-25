@@ -1726,9 +1726,9 @@ Every stateful core in `src/core` has a proof packet under `spec/<module>/`. A p
 
 | Module | Evidence |
 | --- | --- |
-| `src/core/turn.zig` | Model-checked (`spec/turn`), conformance-tested (28 states, 51 edges, 300 random walks), 5 of 5 code mutations caught, exhaustively tested over its reachable domain |
-| `src/core/tools.zig` | Model-checked (`spec/tools`), conformance-tested (11,112 states, 50,012 edges), 7 of 7 code mutations caught |
-| `src/core/delegate.zig` | Model-checked (`spec/delegate`, 63 and 69 states), conformance-tested (123 and 130 edges, 1,000 random walks each), simulated (`src/sim/delegate.zig`, 256 seeds), 4 of 4 code mutations caught by the lab and 6 of 6 by the sim |
+| `src/core/turn.zig` | Model-checked (`specs/001-turn`), conformance-tested (28 states, 51 edges, 300 random walks), 5 of 5 code mutations caught, exhaustively tested over its reachable domain |
+| `src/core/tools.zig` | Model-checked (`specs/002-tools`), conformance-tested (11,112 states, 50,012 edges), 7 of 7 code mutations caught |
+| `src/core/delegate.zig` | Model-checked (`specs/012-delegate`, 63 and 69 states), conformance-tested (123 and 130 edges, 1,000 random walks each), simulated (`src/sim/delegate.zig`, 256 seeds), 4 of 4 code mutations caught by the lab and 6 of 6 by the sim |
 | `src/core/sse.zig` | Exhaustively tested (every split point of every recorded fixture, and byte at a time) |
 | `src/core/harness/claude.zig` | Conformance-tested: requests equal the reviewed `claude-direct-ping` and `claude-direct-bash` goldens in `tests/golden` after canonicalization |
 | `src/engine.zig`, `src/abi.zig` | Tested at every read size from 1 byte, zero allocations per streamed token, ABI pinned by `src/abi.golden` and comptime asserts |

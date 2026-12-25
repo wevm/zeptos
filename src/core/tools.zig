@@ -2,11 +2,11 @@
 //! and when the results go back. Pure: no I/O, no clock, no allocation. The caller owns the
 //! call array, sized by its limits.
 //!
-//! Model: `spec/tools/Tools.tla`. Laws: `spec/tools/DESIGN.md`. Each rule below names its law.
-//! With `parallel` on the whole reply is one batch, and with it off every call is a batch alone.
-//! Batches run in order, and results are kept by call position. Cancel does not wait for running
-//! calls. The oracle's per-tool parallel-safe set is empty in zeptos, so no call shares a batch
-//! by its tool alone.
+//! Model: `specs/002-tools/tla/Tools.tla`. Laws: `specs/002-tools/README.md`. Each rule below names
+//! its law. With `parallel` on the whole reply is one batch, and with it off every call is a batch
+//! alone. Batches run in order, and results are kept by call position. Cancel does not wait for
+//! running calls. The oracle's per-tool parallel-safe set is empty in zeptos, so no call shares a
+//! batch by its tool alone.
 const std = @import("std");
 
 pub const Phase = enum(u8) { waiting, permitting, running, done };

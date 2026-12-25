@@ -1,6 +1,6 @@
 //! Deterministic simulation of a session that several devices share through one remote store
-//! (`src/core/follow.zig` on `src/sdk/inbox.zig` and `src/sdk/store.zig`, `spec/follow`), one seed
-//! per run.
+//! (`src/core/follow.zig` on `src/sdk/inbox.zig` and `src/sdk/store.zig`, `specs/009-follow`), one
+//! seed per run.
 //!
 //! Each device keeps its pending list and its copy of the log in a disk of its own, which
 //! survives a crash. Its process types the user's inputs, reads the inbox and the log, and
@@ -709,8 +709,8 @@ const Brain = struct {
         }
     }
 
-    /// Releases the lease once nothing waits and every turn ended (`spec/follow` F9). False when
-    /// the brain must go on.
+    /// Releases the lease once nothing waits and every turn ended (`specs/009-follow` F9). False
+    /// when the brain must go on.
     fn release(b: *Brain) bool {
         for (b.turns.items) |turn| if (turn.admitted and !turn.told) return false;
         b.owner.release(b.p.w.sim.io(), .{});

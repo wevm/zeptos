@@ -1016,7 +1016,7 @@
   },
   {
     "name": "structured-output",
-    "note": "a reply without StructuredOutput gets one enforcement message, an invalid call gets the schema's errors, and a valid call ends the turn with its input as the output (spec/turn L7)",
+    "note": "a reply without StructuredOutput gets one enforcement message, an invalid call gets the schema's errors, and a valid call ends the turn with its input as the output (specs/001-turn L7)",
     "fixture": "anthropic/structured-output.json",
     "session": {
       "id": "s",
@@ -1052,7 +1052,7 @@
   },
   {
     "name": "structured-output-enforce",
-    "note": "a turn that ignores the enforcement message completes without an output after its second call (spec/turn L8)",
+    "note": "a turn that ignores the enforcement message completes without an output after its second call (specs/001-turn L8)",
     "fixture": "anthropic/structured-output-enforce.json",
     "session": {
       "id": "s",

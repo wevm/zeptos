@@ -26,14 +26,14 @@
 //! On Darwin the sync adds `F_FULLFSYNC` after `fsync`, since `fsync` there leaves the drive's
 //! cache unflushed (fsync(2) on macOS). A new file and a rename sync the directory, so the name
 //! survives a power loss too. The drive loop passes every `store` operation queued at once, so a step's result and
-//! the next step's intent share one sync, as `spec/journal` Decisions allow (results ride with
+//! the next step's intent share one sync, as `specs/006-journal` Decisions allow (results ride with
 //! the next write). A step acts only after its intent is synced, so each step costs one sync.
 //!
 //! Checkpoints: with `checkpoints` set, an append that holds an engine checkpoint record starts
 //! the file again from the last one. It writes `<name>.tmp` with the header and the entries from
 //! that checkpoint on, syncs it, renames it over the journal, and syncs the directory. The
-//! checkpoint holds the session as every earlier record left it (`spec/journal` J14), so a resume
-//! reads only the checkpoint and what follows it. The tree's log holds no engine records and
+//! checkpoint holds the session as every earlier record left it (`specs/006-journal` J14), so a
+//! resume reads only the checkpoint and what follows it. The tree's log holds no engine records and
 //! leaves `checkpoints` unset.
 //!
 //! Design choices:

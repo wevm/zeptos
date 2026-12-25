@@ -5,24 +5,24 @@
 //! answers messages, and turns each message into an engine command. Pure: no I/O, no clock, no
 //! allocation.
 //!
-//! Model: `spec/inbox/Inbox.tla`. Laws: `spec/inbox/DESIGN.md` (X1 to X7). Each rule below names
-//! its law. The owner claims in `seq` order and stops only when quiet, answers each message
-//! once, and a sender waits for the answer, withdraws a message still unclaimed when the lease
-//! frees, and reads a claimed one without an answer as lost.
+//! Model: `specs/008-inbox/tla/Inbox.tla`. Laws: `specs/008-inbox/README.md` (X1 to X7). Each rule
+//! below names its law. The owner claims in `seq` order and stops only when quiet, answers each
+//! message once, and a sender waits for the answer, withdraws a message still unclaimed when the
+//! lease frees, and reads a claimed one without an answer as lost.
 //!
 //! Decisions:
 //! - A sender tries the lease before it queues, and with the lease serves its request itself, so
-//!   a session needs no running owner (`spec/inbox/DESIGN.md`, Decisions).
+//!   a session needs no running owner (`specs/008-inbox/README.md`, Decisions).
 //! - At most `limit` messages wait unclaimed, and a send past it is refused with inbox-full (X7).
 //! - A message the owner handles names a request the journal may already hold, after a loss and
 //!   a resend. The owner answers with that request instead of admitting it again (X6), as the
-//!   engine answers a known request id (`spec/queue` Q3).
+//!   engine answers a known request id (`specs/004-queue` Q3).
 const std = @import("std");
 
 /// A message's place in the inbox, which the sender takes when it queues it.
 pub const Seq = u64;
 
-/// `limits.inbox` when the host sets none (`spec/inbox/DESIGN.md`, Decisions).
+/// `limits.inbox` when the host sets none (`specs/008-inbox/README.md`, Decisions).
 pub const default_limit = 64;
 
 pub const Role = enum(u8) {

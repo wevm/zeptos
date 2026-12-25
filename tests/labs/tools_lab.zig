@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/tools.zig` against `spec/tools/Tools.tla`.
+//! Conformance lab for `src/core/tools.zig` against `specs/002-tools/tla/Tools.tla`.
 //!
 //! Usage: tools_lab <graph.dot>
 //!

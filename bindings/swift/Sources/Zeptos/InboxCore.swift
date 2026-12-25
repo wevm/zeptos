@@ -6,7 +6,7 @@ import Foundation
 /// The module decides every row, and this file reads and appends them. A sender appends its
 /// message and waits for the owner's answer row (`send`). An owner holds the lease, renews it,
 /// claims each message, and appends its answer (`acquire`). Each rule here carries its law from
-/// `spec/inbox`.
+/// `specs/008-inbox`.
 enum InboxCore {
   /// How long a lease lasts unless its holder renews it, in ms.
   static let defaultLeaseMs = 30_000
@@ -211,7 +211,7 @@ enum InboxCore {
     /// most every 100 ms, or every 5 s from a store that reports each row.
     let poll: (Bool) async throws -> Claim?
     /// Releases the lease when nothing waits (X4). With `true`, the lease ends at once but does
-    /// not read as released, since a turn is open (`spec/follow` F9).
+    /// not read as released, since a turn is open (`specs/009-follow` F9).
     let release: (Bool) async -> Void
     /// Calls the closure for each row of the inbox that lands, until the signal aborts.
     let watch: (AbortSignal, @escaping @ZeptosActor () -> Void) -> Void

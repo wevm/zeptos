@@ -1243,8 +1243,8 @@ pub fn callDeadline(io: std.Io, timers: *const Timers, inbox: bool) ?std.Io.Cloc
 
 /// The engine's `wait` operations: a retry's delay and a Code Mode observer's yield. Each is
 /// answered with the host's monotonic clock in milliseconds once it fires, and a 0 ms one at
-/// once, which stamps the start of a cell call (`spec/cells`). Timers run beside tool calls: the
-/// loop waits for the first of a finished command and the earliest deadline. The Zig SDK's
+/// once, which stamps the start of a cell call (`specs/007-cells`). Timers run beside tool calls:
+/// the loop waits for the first of a finished command and the earliest deadline. The Zig SDK's
 /// session keeps one too.
 pub const Timers = struct {
     /// The cells' observers and a retry's delay, with room to spare.
@@ -1269,7 +1269,7 @@ pub const Timers = struct {
     ) engine.Error!void {
         if (cancelled(later, header.id)) return;
         // The engine writes the delay in milliseconds as decimal digits, and a retry's wait lasts
-        // at most the 600 s of patience (`spec/retry` R4).
+        // at most the 600 s of patience (`specs/003-retry` R4).
         const ms = std.fmt.parseInt(u32, payload, 10) catch 0;
         if (ms == 0) return fire(e, io, header.id);
         if (t.len == max) return e.complete(header.id, 1, full_text);

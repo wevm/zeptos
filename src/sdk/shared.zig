@@ -1,5 +1,5 @@
-//! A session that several devices share (`spec/follow`), opened with `Client.share` on a client
-//! with a `remote` store. After the TypeScript package's `Session.create` on such a client
+//! A session that several devices share (`specs/009-follow`), opened with `Client.share` on a
+//! client with a `remote` store. After the TypeScript package's `Session.create` on such a client
 //! (`bindings/ts/src/Session.ts`). The session reads this device's copy of the log in the client's
 //! `store`, keeps each input there until the log shows it, and follows the turns that another
 //! process runs. While the device has a provider and no process holds the session's lease, an

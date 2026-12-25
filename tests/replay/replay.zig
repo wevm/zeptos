@@ -783,7 +783,7 @@ pub fn main(init: std.process.Init) !void {
         // Four zeptos processes share one Claude login through one refresh, a login another process
         // rotated mid-turn is adopted after the 401 unless it is past its deadline, and a second
         // 401
-        // ends the request (spec/login, G1 to G5).
+        // ends the request (specs/013-login, G1 to G5).
         {
             const shared = try loginSharedRefresh(
                 arena,
@@ -1189,7 +1189,7 @@ const golden_cases = [_]OracleCase{
         .stdout = "Waiting.\nDone.\n",
         .counted = true,
     },
-    // Model calls that fail and are sent again after the planned wait (`spec/retry`).
+    // Model calls that fail and are sent again after the planned wait (`specs/003-retry`).
     .{
         .golden = "claude-direct-retry-500",
         .fixture = "zeptos/retry-500.json",
@@ -2810,7 +2810,7 @@ fn matchesCodex(
     }
     if (case.hand and case.stdio) {
         // H1: no frame to a hand carries a credential, neither the key nor an authorization
-        // field (spec/hands).
+        // field (specs/011-hands).
         const frames = try cwd.readFileAlloc(
             io,
             try std.fs.path.join(arena, &.{ base, "frames" }),
@@ -6223,7 +6223,7 @@ fn loginRefusedTwice(
 
 /// Runs `zeptos exec` on a saved login whose model request the script refuses with a 401, with the
 /// token URL on a port nothing listens on. zeptos fails the request and keeps the login, since an
-/// unreachable issuer says nothing about the refresh token (`release_fail`, spec/login).
+/// unreachable issuer says nothing about the refresh token (`release_fail`, specs/013-login).
 fn loginIssuerDown(
     arena: std.mem.Allocator,
     io: std.Io,

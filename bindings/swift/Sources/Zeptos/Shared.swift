@@ -1,7 +1,7 @@
 import Foundation
 
-/// Sessions on a client with `remote`, which several devices share (`spec/follow`): what a session
-/// shows, and the brain that runs beside it while the device may and no other process does.
+/// Sessions on a client with `remote`, which several devices share (`specs/009-follow`): what a
+/// session shows, and the brain that runs beside it while the device may and no other process does.
 extension Session {
   /// An input this device keeps until the session's log shows it, on a client with `remote`.
   public struct Pending: Sendable, Equatable {

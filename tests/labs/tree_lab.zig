@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/tree.zig` against `spec/tree/Tree.tla`.
+//! Conformance lab for `src/core/tree.zig` against `specs/010-tree/tla/Tree.tla`.
 //!
 //! Usage: tree_lab <graph.dot> <MaxDepth> <Cap> <Budget> <Kin>
 //!

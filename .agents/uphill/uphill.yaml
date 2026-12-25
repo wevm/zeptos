@@ -170,8 +170,8 @@ style:
   whitespace: false
 
 documentation:
-  # Headings use sentence case, and DECISIONS.md and spec/ headings state takeaways (AGENTS.md,
-  # Documents). The pack checks Title Case and fewer than four words.
+  # Headings use sentence case (AGENTS.md, Documents). The pack checks Title Case and fewer than
+  # four words.
   heading-case: false
   heading-words: false
 
