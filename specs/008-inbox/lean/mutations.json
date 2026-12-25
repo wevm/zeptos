@@ -61,6 +61,12 @@
       "breaks": "X1, the owner acts until its deadline",
       "find": "    (checked : t - t₀ < T - T / 4) (ends : done ≤ t + g)\n    (free : deadline t₀",
       "replace": "    (checked : t - t₀ < T) (ends : done ≤ t + g)\n    (free : deadline t₀"
+    },
+    {
+      "id": "stranded_waits",
+      "breaks": "X5, a sender whose claimer stopped waits for the next owner",
+      "find": "else ({ s with role := .idle }, .again)",
+      "replace": "else (s, .again)"
     }
   ]
 }

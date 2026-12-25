@@ -43,6 +43,8 @@
 //! - **Lost only by a stop (X5).** A message reads as lost only when its claimer crashed, stalled
 //!   past its lease, or lost it, and a withdraw row lands only once the lease is free by its
 //!   writer's clock.
+//! - **No sender waits for a new owner (X5).** A sender whose claimed message has no answer when
+//!   another process takes the lease returns within a poll and a few store calls.
 //! - **One call at a time (X1, J4).** No two tool calls run at once in any processes, and no
 //!   other process's lease row lands between a call's intent row and the call's end. Past the
 //!   margin, a call ends within three quarters of a term of the lease row that took its lease.
@@ -101,6 +103,8 @@ const Proc = struct {
     /// An owner while it holds the lease, whose clock the world may step.
     holding: bool = false,
     done: bool = false,
+    /// The virtual time at which a sender returned.
+    end_ns: i96 = 0,
     killed: bool = false,
 };
 
@@ -331,7 +335,7 @@ fn run(w: *World, p: *Proc) void {
                 else => return w.fail("p{d}'s send failed: {t}", .{ p.id, err }),
             };
             p.outcome = switch (answer) {
-                .queued => .answered,
+                .queued, .existing => .answered,
                 .unowned => .unowned,
                 .withdrawn => .withdrawn,
                 .lost => .lost,
@@ -342,6 +346,7 @@ fn run(w: *World, p: *Proc) void {
         },
         .owner => serve(w, p, handle.store()),
     }
+    p.end_ns = w.sim.elapsed().nanoseconds;
     p.done = true;
 }
 
@@ -377,7 +382,8 @@ fn serve(w: *World, p: *Proc, store: Store) void {
     p.holding = true;
     defer p.holding = false;
     // The session reads its journal when it opens, after it took the lease.
-    var known = journalLength(w, store) orelse {
+    var past: []const u8 = "";
+    var known = journalLength(w, store, gpa, &past) orelse {
         p.stalled = true;
         return owner.release(io, .{});
     };
@@ -416,17 +422,16 @@ fn serve(w: *World, p: *Proc, store: Store) void {
             "p{d} claimed a command that does not read: {s}",
             .{ p.id, claim.command },
         );
-        const request = w.gpa.dupe(u8, parsed.request_id) catch return w.fail("out of memory", .{});
-        p.ran.append(w.gpa, request) catch {
-            w.gpa.free(request);
-            return w.fail("out of memory", .{});
-        };
-        w.note("p{d} runs {s}", .{ p.id, request });
-        if (!call(w, p, &owner, store, &known)) {
+        const request = parsed.request_id;
+        // X6: the session answers a request that its journal holds and never runs it again.
+        const held = std.mem.indexOf(u8, past, request) != null;
+        w.note("p{d} {s} {s}", .{ p.id, if (held) "holds" else "runs", request });
+        const ok = if (held) true else call(w, p, &owner, store, &known, request);
+        if (!ok) {
             p.stalled = true;
             break;
         }
-        owner.answer(claim, "queued") catch |err| switch (err) {
+        owner.answer(claim, if (held) "existing" else "queued") catch |err| switch (err) {
             error.LeaseLost, error.StoreUnavailable => {
                 failing = true;
                 if (err == error.StoreUnavailable and p.stays) continue;
@@ -447,7 +452,9 @@ fn serve(w: *World, p: *Proc, store: Store) void {
 }
 
 /// The journal's length, which a session reads when it opens, or null when the store is down.
-fn journalLength(w: *World, store: Store) ?u32 {
+/// `past` takes the bytes of its rows. A request is `r` and one digit, so its id is in them only
+/// when an intent names it.
+fn journalLength(w: *World, store: Store, gpa: std.mem.Allocator, past: *[]const u8) ?u32 {
     var arena: std.heap.ArenaAllocator = .init(w.gpa);
     defer arena.deinit();
     var length: u32 = 0;
@@ -460,6 +467,7 @@ fn journalLength(w: *World, store: Store) ?u32 {
             arena.allocator(),
         ) catch return null;
         length += @intCast(rows.len);
+        for (rows) |row| past.* = gpa.print("{s}\n{s}", .{ past.*, row }) catch return null;
         if (rows.len < 256) return length;
     }
 }
@@ -470,10 +478,19 @@ const tick_ms = 100;
 
 /// One tool call as a session runs it (`append` and the drive loop in `src/sdk/session.zig`).
 /// Returns false once the session closes: its lease is gone or the journal refused a record.
-fn call(w: *World, p: *Proc, owner: *sdk.inbox.Owner, store: Store, known: *u32) bool {
+fn call(
+    w: *World,
+    p: *Proc,
+    owner: *sdk.inbox.Owner,
+    store: Store,
+    known: *u32,
+    request: []const u8,
+) bool {
     const io = w.sim.io();
     var row: [64]u8 = undefined;
-    const intent = std.fmt.bufPrint(&row, "{{\"intent\":{d}}}", .{p.id}) catch unreachable;
+    const intent = std.fmt.bufPrint(&row, "{{\"intent\":{d},\"request\":\"{s}\"}}", .{
+        p.id, request,
+    }) catch unreachable;
     owner.hold(io) catch return false;
     maybeStall(w, p, 20, "before the intent lands");
     store.append(store.ctx, "journal/" ++ session, known.*, &.{intent}) catch return false;
@@ -482,6 +499,10 @@ fn call(w: *World, p: *Proc, owner: *sdk.inbox.Owner, store: Store, known: *u32)
     maybeStall(w, p, 20, "after the intent landed");
     // X1: the call runs only when the term still holds once its intent landed.
     owner.hold(io) catch return false;
+    ran(w, p, request) catch {
+        w.fail("out of memory", .{});
+        return false;
+    };
     const start = w.sim.elapsed().nanoseconds;
     w.note("p{d} starts its call", .{p.id});
     var left = w.rng.random().uintLessThan(u32, 3 * w.lease_ms);
@@ -514,6 +535,21 @@ fn call(w: *World, p: *Proc, owner: *sdk.inbox.Owner, store: Store, known: *u32)
     return true;
 }
 
+/// Whether a message row's command names `request`.
+fn names(msg: ?std.json.Value, request: []const u8) bool {
+    const m = msg orelse return false;
+    if (m != .object) return false;
+    const id = m.object.get("request_id") orelse return false;
+    return id == .string and std.mem.eql(u8, id.string, request);
+}
+
+/// Records that `p` runs `request`.
+fn ran(w: *World, p: *Proc, request: []const u8) !void {
+    const copy = try w.gpa.dupe(u8, request);
+    errdefer w.gpa.free(copy);
+    try p.ran.append(w.gpa, copy);
+}
+
 /// The ledger checks once every process ended, from the rows alone.
 fn check(w: *World) void {
     var arena_state: std.heap.ArenaAllocator = .init(w.gpa);
@@ -542,7 +578,7 @@ fn check(w: *World) void {
     var until: u64 = 0;
     var unclaimed: u32 = 0;
     const first = arena.alloc(
-        ?struct { claim: bool, writer: u32 },
+        ?struct { claim: bool, writer: u32, row: u32 },
         rows.len + 1,
     ) catch return w.fail("out of memory", .{});
     @memset(first, null);
@@ -551,6 +587,8 @@ fn check(w: *World) void {
         rows.len + 1,
     ) catch return w.fail("out of memory", .{});
     @memset(answers, null);
+    // The unclaimed messages after each row.
+    const waiting = arena.alloc(u32, rows.len) catch return w.fail("out of memory", .{});
     for (rows, w.rows.items, 0..) |p, r, i| {
         if (p.lease != null) {
             // X4: a release leaves nothing behind.
@@ -588,7 +626,7 @@ fn check(w: *World) void {
                 .{ i, seq },
             );
             if (first[seq] == null) {
-                first[seq] = .{ .claim = p.claim != null, .writer = r.writer };
+                first[seq] = .{ .claim = p.claim != null, .writer = r.writer, .row = @intCast(i) };
                 unclaimed -= 1;
             }
         } else if (p.answer) |seq| {
@@ -602,17 +640,18 @@ fn check(w: *World) void {
             );
             answers[seq] = p.text;
         }
+        waiting[i] = unclaimed;
     }
 
     for (w.procs) |p| {
         if (p.kind != .sender or p.killed) continue;
-        // The message row whose command names this sender's request.
-        const seq: ?u32 = for (rows, 0..) |row, i| {
-            const m = row.msg orelse continue;
-            if (m != .object) continue;
-            const id = m.object.get("request_id") orelse continue;
-            if (id == .string and std.mem.eql(u8, id.string, p.request)) break @intCast(i + 1);
-        } else null;
+        // The last message row whose command names this sender's request, and how many there are.
+        var seq: ?u32 = null;
+        var sends: u32 = 0;
+        for (rows, 1..) |row, i| if (names(row.msg, p.request)) {
+            seq = @intCast(i);
+            sends += 1;
+        };
         const decided = if (seq) |s| first[s] else null;
         switch (p.outcome) {
             .answered => {
@@ -628,7 +667,9 @@ fn check(w: *World) void {
                     "{s} was answered with no answer row",
                     .{p.request},
                 );
-                if (!std.mem.eql(u8, text, "queued")) return w.fail(
+                // X6: only a message queued again finds its request in the journal.
+                const again = sends > 1 and std.mem.eql(u8, text, "existing");
+                if (!again and !std.mem.eql(u8, text, "queued")) return w.fail(
                     "{s} was answered {s}",
                     .{ p.request, text },
                 );
@@ -642,21 +683,28 @@ fn check(w: *World) void {
                     "X2: {s} read as withdrawn after p{d}'s claim",
                     .{ p.request, d.writer },
                 );
+                if (sends > 1) return w.fail(
+                    "X5: {s} read as withdrawn after an owner claimed it",
+                    .{p.request},
+                );
             },
             .lost => {
-                const d = decided orelse return w.fail(
-                    "X2: {s} read as lost with no claim",
-                    .{p.request},
-                );
-                if (!d.claim) return w.fail(
-                    "X2: {s} read as lost after its withdraw",
-                    .{p.request},
-                );
-                const claimer = w.procs[d.writer - 1];
-                // X5: only a claimer that stopped loses a message.
-                if (w.past != .clocks and !claimer.killed and !claimer.stalled) return w.fail(
+                // X5: only a claimer that stopped loses a message, which its sender may have queued
+                // again and withdrawn since.
+                var claimer: ?u32 = null;
+                const stopped = for (rows, 1..) |row, i| {
+                    if (!names(row.msg, p.request)) continue;
+                    const f = first[i] orelse continue;
+                    if (!f.claim) continue;
+                    claimer = f.writer;
+                    const q = w.procs[f.writer - 1];
+                    if (w.past == .clocks or q.killed or q.stalled) break true;
+                } else false;
+                const last = claimer orelse
+                    return w.fail("X2: {s} read as lost with no claim", .{p.request});
+                if (!stopped) return w.fail(
                     "X5: {s} read as lost while p{d} ran on",
-                    .{ p.request, d.writer },
+                    .{ p.request, last },
                 );
             },
             // A store that is down ends the send with an error, whatever it wrote.
@@ -672,26 +720,50 @@ fn check(w: *World) void {
         }
     }
 
-    // At most once: each request ran in one owner at most, the one whose claim came first.
-    var ran: std.StringHashMapUnmanaged(u32) = .empty;
+    // X5: another process's lease row ends each claim before it without an answer. The sender reads
+    // that row at its next poll and returns, or queues its message again once there is room.
+    const poll_ns: i96 = (500 + 8 * w.latency_ms) * std.time.ns_per_ms;
+    for (w.procs) |p| {
+        if (p.kind != .sender or p.killed or p.outcome == .unavailable) continue;
+        for (1..rows.len + 1) |seq| {
+            if (!names(rows[seq - 1].msg, p.request)) continue;
+            const f = first[seq] orelse continue;
+            if (!f.claim or answers[seq] != null) continue;
+            const taken = for (rows[f.row..], w.rows.items[f.row..], f.row..) |later, r, i| {
+                if (later.lease != null and r.writer != f.writer) break i;
+            } else continue;
+            const again = for (rows[taken..], w.rows.items[taken..]) |later, r| {
+                if (names(later.msg, p.request)) break r.at_ns;
+            } else null;
+            totals.again += @intFromBool(again != null);
+            const at = w.rows.items[taken].at_ns;
+            const ended = @min(p.end_ns, again orelse p.end_ns);
+            const full = for (waiting[taken..], w.rows.items[taken..]) |n, r| {
+                if (n >= w.limit and r.at_ns <= ended) break true;
+            } else false;
+            if (ended > at + poll_ns and !full)
+                return w.fail(
+                    "X5: {s} waited {d} ms after another process took its claimer's lease",
+                    .{ p.request, @divTrunc(ended - at, std.time.ns_per_ms) },
+                );
+        }
+    }
+
+    // At most once: each request ran in one owner at most, one that claimed a message with it.
+    var runs: std.StringHashMapUnmanaged(u32) = .empty;
     for (w.procs) |p| for (p.ran.items) |id| {
-        const entry = ran.getOrPut(arena, id) catch return w.fail("out of memory", .{});
+        const entry = runs.getOrPut(arena, id) catch return w.fail("out of memory", .{});
         if (entry.found_existing) return w.fail(
             "{s} ran in p{d} and p{d}",
             .{ id, entry.value_ptr.*, p.id },
         );
         entry.value_ptr.* = p.id;
-        const seq = for (rows, 0..) |row, i| {
-            const m = row.msg orelse continue;
-            if (m != .object) continue;
-            const r = m.object.get("request_id") orelse continue;
-            if (r == .string and std.mem.eql(u8, r.string, id)) break i + 1;
-        } else return w.fail("p{d} ran {s}, which no message row holds", .{ p.id, id });
-        const d = first[seq] orelse return w.fail("p{d} ran {s} with no claim", .{ p.id, id });
-        if (!d.claim or d.writer != p.id) return w.fail(
-            "X2: p{d} ran {s}, which p{d} decided first",
-            .{ p.id, id, d.writer },
-        );
+        const decided = for (rows, 1..) |row, i| {
+            if (!names(row.msg, id)) continue;
+            const f = first[i] orelse continue;
+            if (f.claim and f.writer == p.id) break true;
+        } else false;
+        if (!decided) return w.fail("X2: p{d} ran {s}, which it did not claim", .{ p.id, id });
     };
 
     // X1, J4: one call at a time, and no other process takes the lease while a call runs. Past the
@@ -887,6 +959,8 @@ var totals: struct {
     answered: u64 = 0,
     withdrawn: u64 = 0,
     lost: u64 = 0,
+    /// Messages that their senders queued again under another owner.
+    again: u64 = 0,
     stalls: u64 = 0,
     crashes: u64 = 0,
     calls: u64 = 0,
@@ -923,8 +997,8 @@ pub fn main(init: std.process.Init) !void {
     }
     std.debug.print(
         "inbox_log sim: {d} seeds from {d}, {d} failures ({d} rows, {d} answered, {d} " ++
-            "withdrawn, {d} lost, {d} stalled owners, {d} crashes, {d} calls, {d} clock " ++
-            "steps, {d} late rows, {d} calls past a takeover)\n",
+            "withdrawn, {d} lost, {d} queued again, {d} stalled owners, {d} crashes, " ++
+            "{d} calls, {d} clock steps, {d} late rows, {d} calls past a takeover)\n",
         .{
             seeds,
             first,
@@ -933,6 +1007,7 @@ pub fn main(init: std.process.Init) !void {
             totals.answered,
             totals.withdrawn,
             totals.lost,
+            totals.again,
             totals.stalls,
             totals.crashes,
             totals.calls,

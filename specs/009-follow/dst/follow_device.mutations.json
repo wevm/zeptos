@@ -23,8 +23,8 @@
     {
       "id": "claimer_forgotten",
       "breaks": "F1, a claim whose lease passed on never counts as lost",
-      "find": "ended = !live or !std.mem.eql(u8, by, d.log.lease.?.owner);",
-      "replace": "ended = by.len == 0 and live;"
+      "find": "                ended = true;\n",
+      "replace": "                ended = m.status == .withdrawn;\n"
     }
   ]
 }

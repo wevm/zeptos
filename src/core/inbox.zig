@@ -8,7 +8,8 @@
 //! Model: `specs/008-inbox/tla/Inbox.tla`. Laws: `specs/008-inbox/README.md` (X1 to X7). Each rule
 //! below names its law. The owner claims in `seq` order and stops only when quiet, answers each
 //! message once, and a sender waits for the answer, withdraws a message still unclaimed when the
-//! lease frees, and reads a claimed one without an answer as lost.
+//! lease frees, and reads a claimed one without an answer as lost, also when another owner took the
+//! lease first.
 //!
 //! Decisions:
 //! - A sender tries the lease before it queues, and with the lease serves its request itself, so
@@ -64,6 +65,9 @@ pub const Event = union(enum) {
     held: struct { unclaimed: u32 },
     /// A waiting sender checks for its answer: `answered` when the owner wrote it.
     poll: struct { answered: bool },
+    /// The owner that claimed a waiting sender's message stopped without an answer, and another
+    /// process took the lease.
+    stranded,
     /// The owner lists the unclaimed messages, in any order.
     listed: []const Seq,
     /// The owner runs its own request (`own`) or a claimed message's. `known`: the journal holds
@@ -91,6 +95,8 @@ pub const Plan = union(enum) {
     inbox_full,
     /// Try the lease again: the owner may have stopped.
     try_lease,
+    /// Read this process's claimed message as lost, and queue it again.
+    again,
     /// Read the answer and end.
     done,
     /// Claim this message.
@@ -143,6 +149,13 @@ pub fn step(state: *State, event: Event) Plan {
             }
             // X5: a waiting sender keeps trying the lease, so a stopped owner cannot strand it.
             return .try_lease;
+        },
+        .stranded => {
+            if (state.role != .waiting) return .none;
+            // X5: the claimer can answer no more, and the new owner may hold the lease for as long
+            // as it runs, so the sender waits for neither.
+            state.role = .idle;
+            return .again;
         },
         .listed => |seqs| {
             if (state.role != .owning or seqs.len == 0) return .none;

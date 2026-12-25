@@ -4,7 +4,9 @@
 //! Each process runs what `zeptos send` and `zeptos exec -r` run (`awaitLease` and the release loop in
 //! `src/cli/main.zig`): it tries the lease, and as owner it runs its own request and serves
 //! the inbox until it may release. Without the lease it queues its message, then polls for the
-//! answer and tries the lease between polls, and serves itself after a withdrawal or a loss.
+//! answer and tries the lease between polls, and serves itself after a withdrawal or a loss. A
+//! sender whose claimer is gone while another owner runs queues its message again. In a quarter
+//! of the seeds one process keeps the lease until every other process ended.
 //! Every process runs on the real inbox code over real files, as tasks of the sim's `std.Io`
 //! (`src/sim/io.zig`), so every file call is a point where another process may run first, and
 //! `flock` waits are virtual. A seeded crash kills a process at any file call, which closes its
@@ -20,7 +22,8 @@
 //! - **In order (X3).** An owner admits the messages it claims in the order they were queued.
 //! - **Recovery (J16).** After faults stop, a fresh owner completes each acknowledged request.
 //! - **Every message ends (X5).** Every process that was not killed ends within 120 s of
-//!   virtual time, with the answer `queued`, after serving its message itself, or `inbox-full`.
+//!   virtual time, with the answer `queued`, or `existing` for a message queued again, after
+//!   serving its message itself, or `inbox-full`.
 //!   A message is read as lost only in a run with a crash or a file fault, and answered
 //!   `unreadable` only with a file fault.
 //! - **Bounded (X7).** The inbox never holds more than the limit's unclaimed messages.
@@ -66,8 +69,12 @@ const Proc = struct {
     /// What the process allocates, which a crash leaves behind and the run frees.
     heap: std.heap.ArenaAllocator,
     inbox: ?Inbox = null,
-    /// The seq of the message this process queued, or 0.
-    seq: u64 = 0,
+    /// The seqs under which this process queued its message, in order. Each crash or fault adds
+    /// at most a few, and a run that adds more fails.
+    seqs: [16]u64 = undefined,
+    sent: u8 = 0,
+    /// Once the owner, this process keeps the lease until every other process ended.
+    stays: bool = false,
     outcome: Outcome = .none,
     answer: [32]u8 = undefined,
     answer_len: u8 = 0,
@@ -81,6 +88,11 @@ const Proc = struct {
         try Queue.Writer.flush(&p.writer, e);
         p.committed = @intCast(e.requests.items.len);
         sleepMs(io, 1);
+    }
+
+    /// The seq of the message this process queued last, or 0.
+    fn seq(p: *const Proc) u64 {
+        return if (p.sent == 0) 0 else p.seqs[p.sent - 1];
     }
 
     fn admitted(p: *const Proc, id: []const u8) bool {
@@ -140,6 +152,8 @@ fn run(w: *World, p: *Proc) void {
     std.debug.assert(p.outcome == .none);
     std.debug.assert(p.inbox == null);
     sleepMs(io, p.start_ms);
+    // The process that stays comes right after a crash, so it can take the lease before a sender.
+    if (p.stays) while (w.crashes == 0 and !alone(w, p)) sleepMs(io, 1);
     w.note("p{d} starts", .{p.id});
     p.inbox = Inbox.open(
         p.heap.allocator(),
@@ -152,19 +166,10 @@ fn run(w: *World, p: *Proc) void {
     const plan = ib.tryLease() catch return giveUp(w, p, "try the lease");
     w.checkOwner();
     if (plan == .own) return own(w, p, .owned);
-    switch (ib.queue(p.command) catch return giveUp(w, p, "queue")) {
-        .enqueue => {},
-        else => {
-            w.note("p{d} finds the inbox full", .{p.id});
-            p.outcome = .full;
-            return finish(w, p);
-        },
-    }
-    p.seq = ib.mine;
-    // A queued message's seq counts from 1.
-    std.debug.assert(p.seq > 0);
-    w.note("p{d} queues {d}", .{ p.id, p.seq });
+    var queued = false;
     while (true) {
+        if (!queued) queue(w, p) orelse return;
+        queued = true;
         if (ib.poll() catch return giveUp(w, p, "poll")) |answer| {
             const n = @min(answer.len, p.answer.len);
             @memcpy(p.answer[0..n], answer[0..n]);
@@ -180,10 +185,54 @@ fn run(w: *World, p: *Proc) void {
         switch (again) {
             .withdraw => return own(w, p, .withdrew),
             .lost => return own(w, p, .lost),
-            else => {},
+            else => if (ib.stranded()) {
+                w.note("p{d} finds {d} lost under another owner", .{ p.id, p.seq() });
+                if (w.crashes == 0 and !w.faults) return w.fail(
+                    "X5: p{d} read its message as lost in a run without a crash",
+                    .{p.id},
+                );
+                queued = false;
+            },
         }
         sleepMs(io, 10);
     }
+}
+
+/// Queues the process's message. Null once the process ended instead.
+fn queue(w: *World, p: *Proc) ?void {
+    const ib = &p.inbox.?;
+    const plan = ib.queue(p.command) catch {
+        giveUp(w, p, "queue");
+        return null;
+    };
+    if (plan != .enqueue) {
+        w.note("p{d} finds the inbox full", .{p.id});
+        p.outcome = .full;
+        finish(w, p);
+        return null;
+    }
+    if (p.sent == p.seqs.len) {
+        w.fail("X5: p{d} queued its message {d} times", .{ p.id, p.sent });
+        return null;
+    }
+    p.seqs[p.sent] = ib.mine;
+    p.sent += 1;
+    // A queued message's seq counts from 1.
+    std.debug.assert(p.seq() > 0);
+    w.note("p{d} queues {d}", .{ p.id, p.seq() });
+}
+
+/// The process that a crash takes: the owner in a run with a process that stays, else `drawn`.
+fn victim(w: *World, drawn: *Proc) *Proc {
+    for (w.procs) |stayer| if (stayer.stays and !stayer.done)
+        for (w.procs) |*p| if (p.inbox != null and p.inbox.?.held and !p.stays) return p;
+    return drawn;
+}
+
+/// Whether every process but `p` ended.
+fn alone(w: *const World, p: *const Proc) bool {
+    for (w.procs) |*q| if (q != p and !q.done and !q.killed) return false;
+    return true;
 }
 
 /// The owner's part: its own request, then the inbox, until the lease may go (X4).
@@ -212,6 +261,11 @@ fn own(w: *World, p: *Proc, outcome: Outcome) void {
         serve(w, p) orelse return;
         w.checkOwner();
         sleepMs(io, 1 + w.rng.random().uintLessThan(u32, 20));
+    }
+    while (p.stays and !alone(w, p)) {
+        serve(w, p) orelse return;
+        w.checkOwner();
+        sleepMs(io, 100);
     }
     // As `zeptos exec` does, a release that fails ends the process, whose exit frees the lease.
     while (!(ib.release() catch true)) {
@@ -302,6 +356,8 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         };
     }
     const procs = procs_buf[0..count];
+    if (fault_rng.random().uintLessThan(u8, 4) == 0)
+        procs[fault_rng.random().uintLessThan(u32, count)].stays = true;
     defer for (procs) |*p| {
         p.brain.queue.deinit();
         p.engine.close();
@@ -345,7 +401,7 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
             break;
         }
         if (w.crashes < max_crashes and random.uintLessThan(u32, 12) == 0) {
-            const p = &procs[random.uintLessThan(u64, procs.len)];
+            const p = victim(&w, &procs[random.uintLessThan(u64, procs.len)]);
             if (!p.done and !p.killed) {
                 sim.killProcess(p.id);
                 p.killed = true;
@@ -417,7 +473,7 @@ fn heal(w: *World, io: Io) !void {
         error.FileNotFound => 1,
         else => return err,
     };
-    for (w.procs) |p| if (seq <= p.seq)
+    for (w.procs) |p| if (seq <= p.seq())
         return w.fail("X5: next would reuse seq {d}", .{seq});
 
     var b: Brain = .{ .queue = .{ .gpa = w.gpa } };
@@ -448,7 +504,8 @@ fn heal(w: *World, io: Io) !void {
         }
     } else return w.fail("J16: recovery did not drain", .{});
     for (w.procs, b.ends[0..w.procs.len]) |p, ends| {
-        const ack = std.mem.eql(u8, p.answer[0..p.answer_len], "queued");
+        const word = p.answer[0..p.answer_len];
+        const ack = std.mem.eql(u8, word, "queued") or std.mem.eql(u8, word, "existing");
         if (ends > 1 or ((ack or e.knows(p.request)) and ends != 1))
             return w.fail("J16: {s} completed {d} times after recovery", .{ p.request, ends });
     }
@@ -488,7 +545,7 @@ fn leftovers(w: *World) void {
             !std.mem.eql(u8, kind, ".answer")) continue;
         // A sender killed before it noted its seq has none here.
         const sender = for (w.procs) |p| {
-            if (p.seq == seq) break p;
+            if (p.seq() == seq) break p;
         } else continue;
         if (sender.killed) continue;
         return w.fail("{s} is left in the inbox after every process ended", .{entry.name});
@@ -512,14 +569,17 @@ fn check(w: *World) void {
             .none => return w.fail("X5: p{d} ended without an outcome", .{p.id}),
             .answered => {
                 // Only a process that queued a message reads an answer.
-                std.debug.assert(p.seq > 0);
+                std.debug.assert(p.sent > 0);
                 const answer = p.answer[0..p.answer_len];
-                // A message the owner could not read is answered so, and ran nowhere.
+                // A message the owner could not read is answered so, and ran nowhere, unless an
+                // earlier copy of it ran and its answer could not be written.
                 if (w.faults and std.mem.eql(u8, answer, "unreadable")) {
-                    if (holders != 0) return w.fail("p{d}'s unreadable message ran", .{p.id});
+                    if (holders != 0 and p.sent == 1) return w.fail("p{d}'s unreadable message ran", .{p.id});
                     continue;
                 }
-                if (!std.mem.eql(u8, answer, "queued")) return w.fail(
+                // X6: an owner that crashed had admitted the message queued again.
+                const again = p.sent > 1 and std.mem.eql(u8, answer, "existing");
+                if (!again and !std.mem.eql(u8, answer, "queued")) return w.fail(
                     "p{d} read the answer {s}, not queued",
                     .{ p.id, answer },
                 );
@@ -528,8 +588,10 @@ fn check(w: *World) void {
                     .{ p.id, holders },
                 );
             },
-            // A withdrawal wins before any other owner claims the message (X2).
-            .owned, .withdrew => if (!p.admitted(p.request)) return w.fail(
+            // A withdrawal wins before any other owner claims the message (X2). An owner that
+            // crashed may have admitted a message queued again (X6).
+            .owned, .withdrew => if (!p.admitted(p.request) and
+                (p.sent < 2 or holders != 1)) return w.fail(
                 "X2: p{d} owned but did not admit {s}",
                 .{ p.id, p.request },
             ),
@@ -545,7 +607,7 @@ fn check(w: *World) void {
                     .{ p.id, holders },
                 );
             },
-            .full => if (holders != 0) return w.fail("p{d}'s refused message ran", .{p.id}),
+            .full => if (holders != 0 and p.sent == 0) return w.fail("p{d}'s refused message ran", .{p.id}),
             .gave_up => {},
         }
     }
@@ -556,12 +618,15 @@ fn check(w: *World) void {
             const sender = for (w.procs) |q| {
                 if (std.mem.eql(u8, q.request, request.id)) break q;
             } else continue;
-            if (sender.id == owner.id or sender.seq == 0) continue;
-            if (sender.seq < last) return w.fail(
+            if (sender.id == owner.id or sender.sent == 0) continue;
+            // The rows do not say under which of its seqs the owner claimed a message queued
+            // again, so the earliest that fits counts.
+            last = for (sender.seqs[0..sender.sent]) |seq| {
+                if (seq > last) break seq;
+            } else return w.fail(
                 "X3: p{d} claimed {d} after {d}",
-                .{ owner.id, sender.seq, last },
+                .{ owner.id, sender.seq(), last },
             );
-            last = sender.seq;
         }
     }
 }

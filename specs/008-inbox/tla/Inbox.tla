@@ -7,7 +7,8 @@
 (* takes the lease while its message is still unclaimed withdraws it and  *)
 (* serves it itself, and one whose message was claimed by a holder that   *)
 (* crashed reads it as lost and serves it again under the same request    *)
-(* id, which the journal admits once (specs/004-queue Q3).                     *)
+(* id, which the journal admits once (specs/004-queue Q3). When another    *)
+(* process took the lease first, the sender queues its message again.      *)
 (*                                                                         *)
 (* Process p has one request, p. It either takes the lease and serves the *)
 (* request itself, or queues message p while another process holds the    *)
@@ -29,7 +30,7 @@ CONSTANTS P, Cap, MaxCrash, MaxExpire, Bug
 
 Bugs == {"none", "ignore_lease", "withdraw_claimed", "newest_first", "release_busy",
          "release_queued", "admit_again", "no_cap", "never_acquire", "act_after_expiry",
-         "unfenced_persist"}
+         "unfenced_persist", "wait_out_owner"}
 
 ASSUME /\ P \in 2..4 /\ Cap \in 1..P /\ MaxCrash \in 0..2 /\ MaxExpire \in 0..2
        /\ Bug \in Bugs
@@ -44,7 +45,7 @@ VARIABLES
     lease,     \* the holder, 0 when free
     pc,        \* [Procs -> Pcs]
     msg,       \* [Procs -> MsgStates] process p's message, for request p
-    seq,       \* [Procs -> 0..2P] when each message was queued, 0 before
+    seq,       \* [Procs -> Nat] when each message was queued, 0 before
     clock,     \* the next queued message's number
     by,        \* [Procs -> 0..P] the holder that claimed each message, 0 before
     journal,   \* the requests the session's journal holds
@@ -105,6 +106,16 @@ Acquire(p) ==
               /\ UNCHANGED <<journal, admitted, takes, version>>
     /\ UNCHANGED <<seq, clock, by, badRelease, crashes, expired, pending, known, seen, badAct>>
 
+\* A waiting sender finds another holder than the one that claimed its message. That one stopped and
+\* answers no more, so the sender reads its message as lost and starts again: it queues the message
+\* or, once the lease is free, serves it. Planted wait_out_owner waits for the free lease alone.
+Strand(p) ==
+    /\ pc[p] = "waiting" /\ msg[p] \in {"claimed", "handled"} /\ lease \notin {0, by[p]}
+    /\ Bug # "wait_out_owner"
+    /\ msg' = [msg EXCEPT ![p] = "lost"] /\ pc' = [pc EXCEPT ![p] = "idle"]
+    /\ UNCHANGED <<lease, seq, clock, by, journal, admitted, takes, badRelease, crashes>>
+    /\ UNCHANGED Quiet
+
 \* A process that read its message as lost serves its request again as the owner.
 ServeLost(p) ==
     /\ Holds(p) /\ msg[p] = "lost" /\ pending[p] = 0
@@ -113,15 +124,17 @@ ServeLost(p) ==
                    seen, badAct>>
 
 \* An idle process finds the lease held and queues its message, unless Cap messages wait
-\* unclaimed, which refuses it with inbox-full. Planted no_cap ignores the cap.
+\* unclaimed, which refuses it with inbox-full. A message queued again is a new message, which
+\* nobody took. Planted no_cap ignores the cap.
 Send(p) ==
     /\ pc[p] = "idle" /\ lease # 0 /\ lease # p
     /\ IF Cardinality(Queued) < Cap \/ Bug = "no_cap"
        THEN /\ msg' = [msg EXCEPT ![p] = "queued"] /\ seq' = [seq EXCEPT ![p] = clock]
             /\ clock' = clock + 1 /\ pc' = [pc EXCEPT ![p] = "waiting"]
+            /\ by' = [by EXCEPT ![p] = 0] /\ takes' = [takes EXCEPT ![p] = 0]
        ELSE /\ msg' = [msg EXCEPT ![p] = "refused"] /\ pc' = [pc EXCEPT ![p] = "done"]
-            /\ UNCHANGED <<seq, clock>>
-    /\ UNCHANGED <<lease, by, journal, admitted, takes, badRelease, crashes>> /\ UNCHANGED Quiet
+            /\ UNCHANGED <<seq, clock, by, takes>>
+    /\ UNCHANGED <<lease, journal, admitted, badRelease, crashes>> /\ UNCHANGED Quiet
 
 \* The holder claims the oldest queued message (App.ts:389-395). Planted newest_first claims the
 \* newest. Planted act_after_expiry lets a holder whose lease ended claim before it notices.
@@ -156,7 +169,7 @@ Persist(p) ==
     /\ pc[p] = "owning" /\ pending[p] # 0
     /\ LET m == pending[p] IN
        IF seen[p] = version \/ Bug = "unfenced_persist"
-       THEN /\ msg' = IF msg[m] = "claimed" THEN [msg EXCEPT ![m] = "handled"] ELSE msg
+       THEN /\ msg' = IF msg[m] = "claimed" /\ by[m] = p THEN [msg EXCEPT ![m] = "handled"] ELSE msg
             /\ journal' = journal \cup {m}
             /\ admitted' = IF known[p] /\ Bug # "admit_again"
                            THEN admitted ELSE [admitted EXCEPT ![m] = admitted[m] + 1]
@@ -228,21 +241,23 @@ Idle == /\ (\A p \in Procs : pc[p] \in {"done", "crashed"}) \/ Bug = "never_acqu
 
 Next == \/ \E p \in Procs : \/ Acquire(p) \/ ServeLost(p) \/ Send(p) \/ Claim(p)
                             \/ Receive(p) \/ Release(p) \/ Crash(p) \/ Persist(p)
-                            \/ Expire(p) \/ Notice(p)
+                            \/ Expire(p) \/ Notice(p) \/ Strand(p)
                             \/ \E m \in Procs : Handle(p, m) \/ Answer(p, m)
         \/ Idle
 
-\* Every process keeps taking a free lease, claiming, handling, answering, reading answers, and
-\* releasing.
+\* Every process keeps taking a free lease, claiming, handling, answering, and reading answers and
+\* losses. No owner has to release: a session may run for as long as its process does.
 Fairness == \A p \in Procs : /\ WF_vars(Acquire(p)) /\ WF_vars(ServeLost(p)) /\ WF_vars(Claim(p))
-                             /\ WF_vars(Receive(p)) /\ WF_vars(Release(p))
+                             /\ WF_vars(Receive(p)) /\ WF_vars(Strand(p))
                              /\ WF_vars(Persist(p)) /\ WF_vars(Notice(p))
                              /\ \A m \in Procs : WF_vars(Handle(p, m)) /\ WF_vars(Answer(p, m))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
+\* A stop strands at most every message, and each one is then queued again.
+Queues == P * (1 + MaxCrash + MaxExpire)
 TypeOK == /\ lease \in 0..P /\ pc \in [Procs -> Pcs] /\ msg \in [Procs -> MsgStates]
-          /\ seq \in [Procs -> 0..P] /\ clock \in 1..(P + 1) /\ by \in [Procs -> 0..P]
+          /\ seq \in [Procs -> 0..Queues] /\ clock \in 1..(Queues + 1) /\ by \in [Procs -> 0..P]
           /\ journal \subseteq Procs /\ admitted \in [Procs -> Nat] /\ takes \in [Procs -> Nat]
           /\ badRelease \in BOOLEAN /\ crashes \in 0..MaxCrash /\ expired \subseteq Procs
           /\ pending \in [Procs -> 0..P] /\ known \in [Procs -> BOOLEAN]
@@ -285,6 +300,8 @@ InboxBounded == Cardinality(Queued) <= Cap
 \* Witnesses: each must be violated, which shows the design config reaches the path.
 \* A sender reads its message as lost and serves it again.
 WitnessLost == ~\E m \in Procs : msg[m] = "lost"
+\* A sender reads its message as lost while another process holds the lease.
+WitnessStranded == ~\E m \in Procs : msg[m] = "lost" /\ pc[m] = "idle"
 \* A sender withdraws its queued message and serves it itself.
 WitnessWithdraw == ~\E m \in Procs : msg[m] = "served" /\ seq[m] # 0 /\ by[m] = 0
 \* A send is refused because the inbox is full.

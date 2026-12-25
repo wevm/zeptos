@@ -27,6 +27,7 @@ inductive Event where
   | lease (acquired : Bool) (mine : Mine)
   | held (unclaimed : Nat)
   | poll (answered : Bool)
+  | stranded
   | listed (seqs : List Nat)
   | handle (own known : Bool)
   | answered
@@ -34,7 +35,7 @@ inductive Event where
   | stopped
 
 inductive Plan where
-  | none | own | withdraw | lost | enqueue | inbox_full | try_lease | done
+  | none | own | withdraw | lost | enqueue | inbox_full | try_lease | again | done
   | claim (seq : Nat)
   | admit | existing | release | stop
   deriving DecidableEq
@@ -59,6 +60,7 @@ def step (s : State) : Event → State × Plan
     if s.role ≠ .waiting then (s, .none)
     else if answered then ({ s with role := .done }, .done)
     else (s, .try_lease)
+  | .stranded => if s.role ≠ .waiting then (s, .none) else ({ s with role := .idle }, .again)
   | .listed seqs =>
     match seqs with
     | [] => (s, .none)
@@ -157,6 +159,14 @@ theorem sender_moves (s : State) (h : s.role = .waiting) (mine : Mine) :
     (step s (.poll false)).2 = .try_lease ∧
       (step s (.lease true mine)).2 = (if mine = .claimed then .lost else .withdraw) := by
   cases mine <;> simp [step, h]
+
+/-- X5: a sender whose claimer stopped under another owner starts again, and the inbox takes its
+message or refuses it. It waits for no lease. -/
+theorem stranded_sends_again (s : State) (h : s.role = .waiting) (unclaimed : Nat) :
+    (step s .stranded).2 = .again ∧
+      (step (step s .stranded).1 (.held unclaimed)).2 =
+        (if s.limit ≤ unclaimed then .inbox_full else .enqueue) := by
+  by_cases full : s.limit ≤ unclaimed <;> simp [step, h, full]
 
 /-- X6: a request that the journal holds is never admitted again. -/
 theorem known_never_admitted (s : State) (own : Bool) :
@@ -284,6 +294,7 @@ def parseEvent (t : String) : Option Event :=
   | ["answered"] => some .answered
   | ["quiet", n] => n.toNat?.map .quiet
   | ["stopped"] => some .stopped
+  | ["stranded"] => some .stranded
   | _ => none
 
 def bit (b : Bool) : String := if b then "1" else "0"
@@ -294,7 +305,7 @@ def Role.name : Role → String
 def Plan.name : Plan → String
   | .none => "none" | .own => "own" | .withdraw => "withdraw" | .lost => "lost"
   | .enqueue => "enqueue" | .inbox_full => "inbox_full" | .try_lease => "try_lease"
-  | .done => "done" | .claim n => s!"claim{n}" | .admit => "admit" | .existing => "existing"
+  | .again => "again" | .done => "done" | .claim n => s!"claim{n}" | .admit => "admit" | .existing => "existing"
   | .release => "release" | .stop => "stop"
 
 def answer (line : String) : String := Id.run do

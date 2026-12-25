@@ -27,6 +27,7 @@ const all = [_]inbox.Event{
     .{ .handle = .{ .own = false, .known = false } },
     .{ .handle = .{ .own = false, .known = true } },
     .answered,
+    .stranded,
     .{ .quiet = .{ .unclaimed = 0 } },
     .{ .quiet = .{ .unclaimed = 1 } },
     .stopped,
@@ -53,6 +54,7 @@ fn writeEvent(w: *std.Io.Writer, event: inbox.Event) !void {
         .answered => try w.writeAll(" answered"),
         .quiet => |q| try w.print(" quiet:{d}", .{q.unclaimed}),
         .stopped => try w.writeAll(" stopped"),
+        .stranded => try w.writeAll(" stranded"),
     }
 }
 
@@ -87,7 +89,8 @@ fn likely(random: std.Random, state: *const inbox.State, seqs: *[8]inbox.Seq) in
             .{ .held = .{ .unclaimed = random.uintAtMost(u32, state.limit) } }
         else
             .{ .lease = .{ .acquired = random.boolean() } },
-        .waiting => return switch (random.uintLessThan(u32, 4)) {
+        .waiting => return switch (random.uintLessThan(u32, 5)) {
+            4 => .stranded,
             0 => .{ .poll = .{ .answered = true } },
             1 => .{ .poll = .{ .answered = false } },
             else => .{ .lease = .{

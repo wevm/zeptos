@@ -37,7 +37,8 @@ stateDiagram-v2
     queued --> claimed: owner claims
     queued --> withdrawn: lease is free, sender withdraws
     claimed --> answered: owner answers
-    claimed --> lost: lease is free, no answer
+    claimed --> lost: claimer gone, no answer
+    lost --> queued: another owner holds the lease
 ```
 
 The claim and the withdrawal compete, and the first one decides. A sender can therefore take back a
@@ -46,6 +47,10 @@ message that nobody claimed, and it can never take back one that an owner may ha
 **Lost** means that the owner claimed the message and stopped before it answered. The command may or
 may not have reached the journal. The sender sends it again under the same request id. If the
 journal holds that id, the new owner answers `existing` and admits nothing.
+
+The sender does not have to wait for the lease. A second process may take it first and keep it for
+as long as it runs. Its takeover ends every claim of the old owner without an answer, so the sender
+queues its message again at once.
 
 A successful answer follows the journal append. After `queued`, a crash of
 the owner cannot remove the request.
@@ -72,7 +77,9 @@ lease, withdraws its message and serves it itself.
   next                the next sequence number
   7.tmp               a message before its rename
   7.msg               queued
-  7.claimed           the owner renamed it, so no sender can withdraw it
+  7.claimed           the owner renamed it, so no sender can withdraw it.
+                      A sender that finds neither 7.msg, 7.claimed nor 7.answer
+                      queues its message again
   7.answer            one word, such as queued or not-running
   7.withdrawn         the sender renamed it, so no owner can claim it
 ```
@@ -83,7 +90,7 @@ when its process ends, so this lease needs no term and no renewal.
 - **Local storage only.** NFS and SMB can grant one lock to two clients or lose it in silence, so the sessions directory must be on a local file system.
 - **Message size.** A message holds at most 16 MiB. A larger one fails with `TooLarge`.
 - **Latency.** The owner lists the inbox at most every 100 ms, also while it waits for a tool or for the model.
-- **Bad messages.** A claim that the owner cannot read is answered `unreadable`. A failed rename or answer frees its slot, so one bad file never keeps the lease held.
+- **Bad messages.** A claim that the owner cannot read is answered `unreadable`. A failed rename or answer frees its slot, so one bad file never keeps the lease held. A claim without an answer is deleted, so its sender does not wait.
 - **Cleanup.** A new owner deletes old claims, withdrawn messages, temporary files older than 60 s and unread answers older than 600 s.
 
 `zeptos send ID PROMPT [--steer]` tries the lease first. With it, the command runs the prompt
@@ -121,6 +128,12 @@ answer that did not land goes again at the next poll. The owner releases the lea
 
 An SDK sender never takes the lease. It returns `unowned`, `withdrawn` or `lost`, and its caller
 opens the session.
+
+**A lease row of another process ends the claims before it.** Each later append of the old owner
+names a length that has passed, so its answer can no longer land. The sender that reads the row
+appends its message again, under a new `seq` and the same request id. A message without a request
+id would run twice, so its sender returns `lost`. A sender that queued twice returns `lost` in place
+of `unowned` or `withdrawn`, since the first owner may have run the request.
 
 ### Lease timing
 
@@ -250,12 +263,13 @@ promises progress, and its second half is an invariant on `lost`.
 - **X2. Each message has at most one answer: one owner claims it or its sender withdraws it, never both.** Inv `TakenOnce`. Mutation `spec:withdraw_claimed`, `code:withdraw_claimed`. Test `sim:inbox`.
 - **X3. Owners claim messages in the order senders queued them.** Inv `ClaimsInOrder`. Mutation `spec:newest_first`, `code:newest_first`. Test `sim:inbox`.
 - **X4. An owner releases the lease only with no claimed message unanswered and no queued message unclaimed.** Inv `QuietRelease`. Mutation `spec:release_busy`, `code:release_busy`. Test `lab:inbox`.
-- **X5. Every message ends: answered by an owner, served by its own sender after a withdrawal, or `lost` because the owner that claimed it crashed or lost its lease before answering.** Property `EveryMessageEnds` under weak fairness of taking a free lease, claiming, and answering, and Inv `LostOnlyByStop`. Mutation `spec:never_acquire`, `code:never_acquire`. Test `lab:inbox`.
+- **X5. Every message ends: answered by an owner, served by its own sender after a withdrawal, or `lost` because the owner that claimed it crashed or lost its lease before answering. No message waits for an owner to release the lease.** Property `EveryMessageEnds` under weak fairness of taking a free lease, claiming, and answering, and Inv `LostOnlyByStop`. Mutation `spec:wait_out_owner`, `spec:never_acquire`, `code:wait_out_owner`, `code:never_acquire`. Test `sim:inbox`, `lab:inbox`. Status: pending jxom approval.
 - **X6. The engine admits a `send` resent after `lost` under the same request id only once, even when the old holder's append lands after the takeover.** The journal holds the request's id, so a resend finds it ([`specs/004-queue`](../004-queue/README.md) Q3), and the store's compare-and-set refuses an append made on a journal that changed since its holder read it. Inv `AdmittedOnce`. Mutation `spec:admit_again`, `code:admit_again`. Test `scenario:inbox-existing`.
 - **X7. The inbox holds at most `limits.inbox` unclaimed messages, and a send past it fails with `inbox-full`.** Inv `InboxBounded`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:inbox`.
 
-X5 assumes weak fairness: a free lease is taken, and a live owner claims, handles, stores, answers,
-releases and notices a lost lease. It assumes nothing about crashes.
+X5 assumes weak fairness: a free lease is taken, and a live owner claims, handles, stores, answers
+and notices a lost lease. It assumes nothing about crashes, and it does not assume that an owner
+ever releases the lease.
 
 ## Alternatives
 
@@ -289,26 +303,28 @@ any skew or stall that frees the lease early.
 
 | Config | Processes | Unclaimed cap | Crashes | Expiries | Distinct states |
 | --- | --- | --- | --- | --- | --- |
-| `inbox` | 4 | 2 | 1 | 0 | 90,680 |
-| `inbox-tight` | 3 | 1 | 1 | 1 | 16,574 |
-| `inbox-crashy` | 3 | 2 | 2 | 1 | 28,904 |
-| `inbox-big` | 4 | 3 | 1 | 0 | 85,040 |
-| `inbox-expiry` | 4 | 2 | 1 | 1 | 1,309,304 |
+| `inbox-tight` | 3 | 1 | 1 | 1 | 42,002 |
+| `inbox-crashy` | 3 | 2 | 2 | 1 | 76,631 |
+| `inbox-big` | 4 | 3 | 1 | 0 | 389,012 |
+| `inbox` | 4 | 2 | 1 | 0 | 401,084 |
+| `inbox-expiry` | 4 | 2 | 0 | 1 | 1,504,192 |
 
-All five rows check all seven laws. `inbox-expiry` runs only with `-Dfull`. Ten planted faults in
-the model each violate their law. Four witnesses show that the model reaches a loss, a withdrawal, a
-full inbox and a takeover whose old owner appends late.
+`inbox-tight` and `inbox-crashy` check all seven laws. The rows with four processes leave out the
+progress of X5, which takes minutes there and held for `inbox` on 2026-12-25. `inbox-expiry` runs only
+with `-Dfull`. Eleven planted faults in
+the model each violate their law. Five witnesses show that the model reaches a loss, a loss under
+another owner, a withdrawal, a full inbox and a takeover whose old owner appends late.
 
 [Files.tla](tla/Files.tla) models the native host at the grain of its file calls. A listing, each
 rename, each answer and the unlock are steps of their own, with a possible crash between any two.
 
 | Config | Processes | Crashes | Distinct states |
 | --- | --- | --- | --- |
-| `files` | 3 | 1 | 5,114 |
-| `files-crashy` | 3 | 2 | 7,745 |
-| `files-big` | 4 | 1 | 143,082 |
+| `files` | 3 | 1 | 10,733 |
+| `files-crashy` | 3 | 2 | 14,747 |
+| `files-big` | 4 | 1 | 487,570 |
 
-`files-big` checks the invariants alone. Three planted faults and two
+`files-big` checks the invariants alone. Five planted faults and three
 witnesses hold the model to its purpose. The race between the listing and the unlock breaks no law:
 the sender that the owner missed takes the free lease, withdraws its message and serves itself.
 
@@ -319,15 +335,15 @@ it runs, so X3 on files assumes that it does not skip an older name for a newer 
 Two proofs in Lean hold without a bound on processes, messages or time:
 
 - [Inbox.lean](lean/Inbox.lean) proves one process's side of X1 to X7, and the [margin](#lease-timing). The owner's last work ends before the lease is free whenever $s + g \le T/4$, also after drift, and one more millisecond of skew breaks it.
-- [Inbox_log.lean](lean/Inbox_log.lean) proves X1, X2, X3 and X7 for every log that the append rule admits, whatever each writer's clock says. It also proves that a reader may start at the last lease row.
+- [Inbox_log.lean](lean/Inbox_log.lean) proves X1, X2, X3 and X7 for every log that the append rule admits, whatever each writer's clock says. It also proves that a reader may start at the last lease row. For X5 it proves that no process may answer a message that its sender reads as `lost` under another owner, so the sender misses nothing.
 
 Each proof speaks about a Lean copy of the code. The differential labs for the
 [core](../../tests/labs/inbox_model_lab.zig) and the [rows](../../tests/labs/inbox_log_model_lab.zig)
-give the same inputs to both and require equal results. Nineteen planted faults in the copies each
+give the same inputs to both and require equal results. Twenty-two planted faults in the copies each
 break a proof, and the planted faults in the code each fail a lab.
 
-The [lab](../../tests/labs/inbox_lab.zig) walks the core along every edge of the first three graphs
-and along 1,000 random walks. Eight planted faults in the core fail it. Five of them also fail a
+The [lab](../../tests/labs/inbox_lab.zig) walks the core along every edge of the graphs of `inbox-tight` and `inbox-crashy`
+and along 1,000 random walks. Nine planted faults in the core fail it. Six of them also fail a
 simulation or scenario. The hosts decide the other three a second time, so no host reaches those
 faults.
 
@@ -336,8 +352,8 @@ Two simulations run the shipped host code under a seeded scheduler, and a third 
 
 | Simulation | Code under test | Faults | Seeds | Planted faults |
 | --- | --- | --- | --- | --- |
-| [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes | 2,000 | 11 |
-| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$, store calls that fail and rows that land without a reply, owners that serve on after either, clocks past the margin, wrong process probes | 1,000 | 10 |
+| [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes, owners that never release | 2,000 | 14 |
+| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$, store calls that fail and rows that land without a reply, owners that serve on after either, clocks past the margin, wrong process probes | 1,000 | 13 |
 | [`files`](../../src/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, and power losses that keep any pages of a write and any unsynced name | 2,000 | 15 |
 
 In one seed of eight, the clocks of `inbox_log` differ by more than the margin. The laws about rows

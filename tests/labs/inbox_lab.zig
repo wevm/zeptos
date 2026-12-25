@@ -81,7 +81,7 @@ const Lab = struct {
             if (lab.lease == p + 1) lab.lease = 0;
             return true;
         }
-        if (lab.msg[m] == .claimed) lab.msg[m] = .handled;
+        if (lab.msg[m] == .claimed and lab.by[m] == p + 1) lab.msg[m] = .handled;
         if ((plan == .existing) != lab.known[p]) return false;
         return lab.admit(m, plan);
     }
@@ -123,12 +123,18 @@ const Lab = struct {
                 inbox.step(core, .{ .handle = .{ .own = true, .known = lab.journal[p] } }),
             );
         }
+        if (prefixed(label, "Strand(")) {
+            lab.msg[p] = .lost;
+            return inbox.step(core, .stranded) == .again;
+        }
         if (prefixed(label, "Send(")) {
             switch (inbox.step(core, .{ .held = .{ .unclaimed = lab.queued() } })) {
                 .enqueue => {
                     lab.msg[p] = .queued;
                     lab.seq[p] = lab.clock;
                     lab.clock += 1;
+                    lab.by[p] = 0;
+                    lab.takes[p] = 0;
                 },
                 .inbox_full => lab.msg[p] = .refused,
                 else => return false,

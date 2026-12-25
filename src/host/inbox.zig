@@ -21,7 +21,8 @@
 //! - Files that no reader needs go: a process that takes the lease deletes every withdrawn
 //!   message and every claim an earlier owner left, which covers its own withdrawn or lost
 //!   message, temporary files older than a minute, and answers no sender read within ten
-//!   minutes. A sender deletes the answer it read. A message is at most `max_message_bytes`, which `queue` checks, and an
+//!   minutes. A sender that finds neither its message, its claim, nor an answer reads the message
+//!   as lost, and queues it again (X5). A sender deletes the answer it read. A message is at most `max_message_bytes`, which `queue` checks, and an
 //!   owner that cannot read a claimed message or write its answer gives its slot back, so one bad
 //!   message never keeps the lease held (X4).
 //! - The lease is a `flock`, which fences only on a local file system. NFS and SMB may grant two
@@ -225,6 +226,20 @@ pub const Inbox = struct {
         return text;
     }
 
+    /// For a waiting sender whose last `poll` found no answer: whether its message is lost while
+    /// another owner holds the lease (X5), so the caller queues it again. An owner writes the
+    /// answer before it deletes the claim, so the answer is read last.
+    pub fn stranded(self: *Inbox) bool {
+        for ([_][]const u8{ "msg", "claimed", "answer" }) |kind| {
+            var buffer: [32]u8 = undefined;
+            self.dir.access(self.io, name(&buffer, self.mine, kind), .{}) catch |err| {
+                if (err == error.FileNotFound) continue;
+            };
+            return false;
+        }
+        return Core.step(&self.state, .stranded) == .again;
+    }
+
     /// For the owner: runs every queued message through `e`, oldest first, and answers each.
     /// With `throttle`, at most once per `list_interval_ms`. Returns how many it served.
     pub fn serve(self: *Inbox, e: *engine.Engine, throttle: bool) Error!u32 {
@@ -252,7 +267,7 @@ pub const Inbox = struct {
                     .limited(max_message_bytes),
                 ) catch |err| switch (err) {
                     error.OutOfMemory => {
-                        self.giveUp();
+                        self.drop(seq);
                         return error.OutOfMemory;
                     },
                     // The message cannot be read, which its sender learns.
@@ -263,17 +278,17 @@ pub const Inbox = struct {
                 };
                 defer self.gpa.free(command);
                 const text = answerFor(e, &self.state, self.agents, command) catch |err| {
-                    self.giveUp();
+                    self.drop(seq);
                     return err;
                 };
                 if (e.journal_on) {
                     const commit = self.commit.?;
                     commit.flush(commit.ctx, e) catch |err| {
-                        self.giveUp();
+                        self.drop(seq);
                         return if (err == error.OutOfMemory) error.OutOfMemory else error.Unavailable;
                     };
                     if (e.stopped) {
-                        self.giveUp();
+                        self.drop(seq);
                         return error.Unavailable;
                     }
                 }
@@ -329,12 +344,16 @@ pub const Inbox = struct {
         _ = Core.step(&self.state, .answered);
     }
 
-    /// Writes the answer to claimed message `seq` and drops the claim. An answer that cannot be
-    /// written leaves the claim, so its sender reads the message as lost once the lease frees
-    /// (X5), and gives the slot back either way (X4).
+    /// Writes the answer to claimed message `seq` and drops the claim, also when the answer cannot
+    /// be written, so its sender reads the message as lost (X5).
     fn answer(self: *Inbox, seq: Core.Seq, text: []const u8) void {
-        defer _ = Core.step(&self.state, .answered);
-        self.publish(seq, "answer", text) catch return;
+        self.publish(seq, "answer", text) catch {};
+        self.drop(seq);
+    }
+
+    /// Deletes claimed message `seq` and gives its slot back, so the owner can still release (X4).
+    fn drop(self: *Inbox, seq: Core.Seq) void {
+        defer self.giveUp();
         var buffer: [32]u8 = undefined;
         self.dir.deleteFile(self.io, name(&buffer, seq, "claimed")) catch {};
     }

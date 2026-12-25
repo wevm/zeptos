@@ -22,7 +22,9 @@ import type * as Session from './Session.js'
  * the lease and nothing was queued, `withdrawn` that the lease ended before an owner claimed the
  * message, and `lost` that an owner claimed it and stopped before it answered. After each of
  * those three, the caller creates the session with `inbox` and sends there, with the same
- * `requestId` after `lost`, which an owner that admitted it answers `existing`.
+ * `requestId` after `lost`, which an owner that admitted it answers `existing`. When another process
+ * takes the lease from a claimer that stopped, the send goes to that process by itself, except a
+ * message to an agent without a `requestId`, which ends `lost`.
  */
 export type Answer = Inbox.Answer
 
