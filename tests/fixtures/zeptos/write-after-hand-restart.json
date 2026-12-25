@@ -1,0 +1,136 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc1\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_01Cat\", \"name\": \"Bash\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"command\\\": \\\"cat a.txt\\\", \\\"description\\\": \\\"Show it\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "unless": "toolu_01Cat"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc2\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Done.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 3}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_01Cat",
+  "unless": "Wait for it."
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc3\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_02Wait\", \"name\": \"Bash\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"command\\\": \\\"while kill -0 $(cat ../cloud/starts) 2>/dev/null; do sleep 0.05; done; echo ended\\\", \\\"description\\\": \\\"Wait\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "unless": "toolu_02Wait",
+  "when": "Wait for it."
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc4\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Done.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 3}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_02Wait",
+  "unless": "Overwrite it."
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc5\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_02Write\", \"name\": \"Write\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"file_path\\\": \\\"a.txt\\\", \\\"content\\\": \\\"agent\\\\n\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "Overwrite it.",
+  "unless": "toolu_02Write"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc6\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_03Read\", \"name\": \"Read\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"file_path\\\": \\\"a.txt\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_02Write",
+  "unless": "toolu_03Read"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc7\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_04Write\", \"name\": \"Write\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"file_path\\\": \\\"a.txt\\\", \\\"content\\\": \\\"agent\\\\n\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_03Read",
+  "unless": "toolu_04Write"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc8\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Done.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 3}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_04Write"
+ }
+]

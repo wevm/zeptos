@@ -15,9 +15,9 @@
 //! - `zh_allocate(len) -> ptr` and `zh_free(ptr, len)`: memory for arguments.
 //! - `zh_call(id, resumable, harness, model, session, call_id, turn, host_context, name, input) ->
 //! result`:
-//!   the `request` frame of a `Call`, each string a pointer and a length. `resumable` is 1 for a
-//!   hand whose catalog says `resumable`, which sets the request's flag. `turn` counts the
-//! session's
+//!   the `request` frame of a `Call`, each string a pointer and a length. `resumable` has
+//!   bit 0 set for a hand whose catalog says `resumable`, and bit 1 for a `Write` of a session
+//!   without a past, each of which sets its flag in the request. `turn` counts the session's
 //!   turns from 1 and names the `turn_id`. `harness`, `codex` or `claude`, picks the output token
 //!   budget (`core.remote.outputTokenBudget`). The frame is the result's text.
 //! - `zh_cell(id, resumable, harness, model, session, call_id, turn, host_context, name, input,
@@ -107,8 +107,9 @@ fn text(kind: u32, err: bool, bytes: []const u8) ?*Result {
 }
 
 /// Writes `operation` inside a `request` frame with id `id`.
-fn request(id: u64, resumable: bool, operation: remote.Operation, size: u32) ?*Result {
+fn request(id: u64, bits: u32, operation: remote.Operation, size: u32) ?*Result {
     assert(size > 0);
+    if (bits > 3) return null;
     const op_buf = gpa.alloc(u8, size) catch return null;
     defer gpa.free(op_buf);
     var op: json.Out = .init(op_buf);
@@ -116,7 +117,8 @@ fn request(id: u64, resumable: bool, operation: remote.Operation, size: u32) ?*R
     const frame_buf = gpa.alloc(u8, op.written().len + 512) catch return null;
     var out: json.Out = .init(frame_buf);
     var with = flags;
-    with.resumable = resumable;
+    with.resumable = bits & 1 != 0;
+    with.fresh = bits & 2 != 0;
     core.hands.writeRequest(&out, id, op.written(), with) catch unreachable;
     assert(out.written().len > op.written().len);
     const frame = gpa.realloc(frame_buf, out.written().len) catch frame_buf[0..out.written().len];
@@ -167,7 +169,7 @@ export fn zh_call(
     const size = input.len + 6 * (model.len + session.len + call_id.len + host_context.len +
         name.len + turn_id.len) + 1024;
     assert(size > input.len);
-    return request(id, resumable != 0, .{
+    return request(id, resumable, .{
         .call = .{
             .name = name,
             .input = input,
@@ -237,7 +239,7 @@ export fn zh_cell(
     const operation: remote.Operation = if (std.mem.eql(u8, name, "wait")) .{
         .wait = cell,
     } else .{ .execute = cell };
-    return request(id, resumable != 0, operation, remote.operationSize(operation));
+    return request(id, resumable, operation, remote.operationSize(operation));
 }
 
 export fn zh_callback_result(
@@ -298,7 +300,7 @@ export fn zh_cancel_turn(
     const session = bytesOf(session_ptr, session_len) orelse return null;
     return request(
         id,
-        resumable != 0,
+        resumable,
         .{ .cancel_turn = .{ .session_id = session } },
         std.math.cast(u32, 6 * session.len + 64) orelse return null,
     );

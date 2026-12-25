@@ -863,8 +863,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_02Write",
-        "content": "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>",
-        "is_error": true
+        "content": "The file a.txt has been updated successfully. (file state is current in your context — no need to Read it back)"
        }
       ]
      }
@@ -1153,8 +1152,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_02Write",
-        "content": "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>",
-        "is_error": true
+        "content": "The file a.txt has been updated successfully. (file state is current in your context — no need to Read it back)"
        }
       ]
      },
@@ -1177,7 +1175,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_03Read",
-        "content": "1\tone\n2\t"
+        "content": "1\tagent\n2\t"
        }
       ]
      }
@@ -1466,8 +1464,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_02Write",
-        "content": "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>",
-        "is_error": true
+        "content": "The file a.txt has been updated successfully. (file state is current in your context — no need to Read it back)"
        }
       ]
      },
@@ -1490,7 +1487,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_03Read",
-        "content": "1\tone\n2\t"
+        "content": "1\tagent\n2\t"
        }
       ]
      },
@@ -1767,7 +1764,7 @@
    {
     "record": "0200000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_02Write\",\"content\":\"<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>\",\"is_error\":true}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_02Write\",\"content\":\"The file a.txt has been updated successfully. (file state is current in your context — no need to Read it back)\"}]}"
     ]
    },
    {
@@ -1789,7 +1786,7 @@
    {
     "record": "0400000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_03Read\",\"content\":\"1\\tone\\n2\\t\"}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_03Read\",\"content\":\"1\\tagent\\n2\\t\"}]}"
     ]
    },
    {
@@ -1956,8 +1953,8 @@
     "payload": {
      "call_id": "toolu_02Write",
      "tool": "Write",
-     "status": "failed",
-     "result": "<tool_use_error>File has not been read yet. Read it first before writing to it.</tool_use_error>"
+     "status": "completed",
+     "result": "The file a.txt has been updated successfully. (file state is current in your context — no need to Read it back)"
     }
    },
    {
@@ -1983,7 +1980,7 @@
      "call_id": "toolu_03Read",
      "tool": "Read",
      "status": "completed",
-     "result": "1\tone\n2\t"
+     "result": "1\tagent\n2\t"
     }
    },
    {

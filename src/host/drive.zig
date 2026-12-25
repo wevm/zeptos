@@ -565,6 +565,8 @@ pub const HandContext = struct {
     host_context: []const u8 = "",
     /// The harness whose texts and yields the hand's cells take, `codex` or `claude`.
     harness: []const u8 = "codex",
+    /// The session has no past, so its model read no file before this process.
+    fresh: bool = false,
 };
 
 /// Runs tool operation `header` on the hand: an `exec` or `wait` call the engine marks with
@@ -926,6 +928,7 @@ fn handCall(
     var message: []const u8 = "";
     var asked = asks;
     asked.message = &message;
+    asked.fresh = context.fresh and std.mem.eql(u8, call.name, "Write");
     const output = h.call(arena, .{
         .call = .{
             .name = call.name,

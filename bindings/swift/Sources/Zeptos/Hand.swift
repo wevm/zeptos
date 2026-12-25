@@ -221,6 +221,8 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   private var reaching: Future<Void>?
   private var wire: HandWire?
   private var catalog: HandCodec.Catalog?
+  // The runtime of the hand first reached. Another one forgot what the session read.
+  private var firstRuntime: String?
   private var attaching: Future<Result<HandCodec.Catalog, Error>>?
   private var closing = false
   private var selected = false
@@ -280,6 +282,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
         try Task.checkCancellation()
         guard !closing else { throw Hand.AttachError(reason: "dropped") }
         catalog = greeting
+        firstRuntime = firstRuntime ?? greeting.runtime
         listen(current)
         pending.resolve(.success(greeting))
       } catch {
@@ -509,9 +512,11 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     while true {
       if let call, closing || call.signal.aborted { return (true, notStarted) }
       guard let current = await connected(), let catalog else { return (true, notDispatched) }
+      let same = firstRuntime.map { JSON.same($0, catalog.runtime) } ?? false
       guard let frame = try? HandCodec.request(
-        call, id: request.id, resumable: catalog.resumable, session: session, turn: turn,
-        host: host)
+        call, id: request.id, resumable: catalog.resumable,
+        fresh: call.map { $0.name == "Write" && !$0.resumed && same } ?? false,
+        session: session, turn: turn, host: host)
       else { return (true, lost()) }
       if let call {
         guard (try? await call.dispatch?()) == true, !closing, !call.signal.aborted else {

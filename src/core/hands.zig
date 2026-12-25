@@ -231,6 +231,9 @@ pub const Flags = struct {
     answers: bool = false,
     asks: bool = false,
     shared_images: bool = false,
+    /// The session has no past before this hand's process, so the hand knows every file that its
+    /// model read. Without it a `Write` over a file the hand never read asks for a Read.
+    fresh: bool = false,
 };
 
 /// Writes a `request` frame around an operation the engine encoded, as serde writes
@@ -260,6 +263,7 @@ pub fn writeRequest(
         "answers",
         "asks",
         "shared_images",
+        "fresh",
     }) |name| {
         if (@field(flags, name)) try out.raw(",\"" ++ name ++ "\":true");
     }
