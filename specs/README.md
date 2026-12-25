@@ -27,6 +27,7 @@ choices and reports the evidence.
 - [014 · Providers](014-providers/README.md) sends each vendor its own key and its own reasoning, and nobody else's.
 - [017 · Commands on another hand](017-offload/README.md) runs a command on another clone of the repository and brings its changes back.
 - [018 · Streams](018-streams/README.md) reads replies and hand frames the same way however the network splits them.
+- [019 · MCP servers](019-mcp/README.md) opens a server in its era and keeps each call's answer its own.
 - [020 · Session server](020-server/README.md) finishes the sessions that no device finishes, and carries the devices' streams.
 
 ---

@@ -78,7 +78,29 @@ const Channel = struct {
     seq: u32 = 0,
     /// When the bytes written last reach the reader, in virtual nanoseconds.
     ready_at: i96 = 0,
+    /// The most bytes it holds. A write into a full pipe waits for its reader.
+    capacity: u32 = std.math.maxInt(u32),
+    /// Writers wait on this word, which each read and close bumps.
+    room: u32 = 0,
 };
+
+/// A program that a process the sim starts runs, with the ends of its stdin and stdout pipes.
+pub const Program = struct {
+    ctx: *anyopaque,
+    run: *const fn (
+        ctx: *anyopaque,
+        io: Io,
+        argv: []const []const u8,
+        stdin: Io.File,
+        stdout: Io.File,
+    ) void,
+    /// The most bytes each pipe holds, 64 KiB on Linux.
+    pipe_bytes: u32 = 64 << 10,
+};
+
+/// The first id of a spawned process, past every id a kernel gives (Linux's `pid_max` is at most
+/// 2^22), so a direct `std.posix.kill` on one finds no process.
+const first_child = 1 << 30;
 
 /// A sim handle: a pipe end, a socket, or a listener.
 const Endpoint = union(enum) {
@@ -150,6 +172,12 @@ pub const Sim = struct {
     /// Out of 256, how often a process's file read fails with `InputOutput`, and its file write
     /// or rename with `NoSpaceLeft`. 0 for none.
     file_faults: u8 = 0,
+    /// The most bytes a socket opened from now on holds each way, as a kernel's send buffer does.
+    socket_bytes: u32 = std.math.maxInt(u32),
+    /// What `std.process.spawn` starts, or null when the world starts no process.
+    program: ?Program = null,
+    /// The task of each spawned process, by its id less `first_child`.
+    children: std.ArrayList(Io.Future(void)) = .empty,
     /// How often each task count was found deadlocked, which `run` reports.
     deadlock: ?u32 = null,
     vtable: Io.VTable = undefined,
@@ -182,6 +210,7 @@ pub const Sim = struct {
             "netLookup",           "netBindIp",            "netListenUnix",         "netConnectUnix", "netSocketCreatePair",
             "dirOpenDir",          "dirCreateDirPathOpen", "dirCreateFile",         "dirOpenFile",    "dirClose",
             "fileWritePositional", "fileSetLength",        "fileReadPositional",    "dirRename",      "fileTryLock",
+            "childWait",           "childKill",
         }) |name| @field(vtable, name) = @field(Impl, name);
         sim.vtable = vtable;
     }
@@ -222,6 +251,7 @@ pub const Sim = struct {
             sim.gpa.destroy(c);
         }
         sim.channels.deinit(sim.gpa);
+        sim.children.deinit(sim.gpa);
         sim.clock_offsets.deinit(sim.gpa);
         sim.pauses.deinit(sim.gpa);
     }
@@ -344,6 +374,13 @@ pub const Sim = struct {
                 &.{.{ .handle = handle, .flags = .{ .nonblocking = false } }},
             );
         }
+    }
+
+    /// How many spawned processes still run.
+    pub fn running(sim: *const Sim) u32 {
+        var count: u32 = 0;
+        for (sim.children.items) |child| count += @intFromBool(!finished(child));
+        return count;
     }
 
     /// Whether the task behind `future` has returned, so an await does not wait.
@@ -954,7 +991,10 @@ const Impl = struct {
                         o.header,
                         o.data,
                         o.splat,
-                    ) catch error.BrokenPipe,
+                    ) catch |err| switch (err) {
+                        error.Broken => error.BrokenPipe,
+                        error.Canceled => return error.Canceled,
+                    },
                 };
             } else {
                 if (sim.fault()) return .{ .file_write_streaming = error.NoSpaceLeft };
@@ -979,7 +1019,10 @@ const Impl = struct {
                         o.header,
                         o.data,
                         o.splat,
-                    ) catch error.ConnectionResetByPeer,
+                    ) catch |err| switch (err) {
+                        error.Broken => error.ConnectionResetByPeer,
+                        error.Canceled => return error.Canceled,
+                    },
                 };
             },
             else => {},
@@ -1096,6 +1139,14 @@ const Impl = struct {
         }
         std.debug.assert(n <= take);
         c.bytes.replaceRangeAssumeCapacity(0, n, &.{});
+        c.room +%= 1;
+        sim.wakeAddress(&c.room, std.math.maxInt(u32));
+        return n;
+    }
+
+    fn dataBytes(data: []const []const u8, splat: u64) u64 {
+        var n: u64 = 0;
+        for (data, 0..) |d, i| n += d.len * if (i == data.len - 1) splat else 1;
         return n;
     }
 
@@ -1105,8 +1156,25 @@ const Impl = struct {
         header: []const u8,
         data: []const []const u8,
         splat: u64,
-    ) error{Broken}!u64 {
+    ) error{ Broken, Canceled }!u64 {
+        // A write with a bound can block, so it ends on a cancel before its first byte.
+        if (c.capacity < std.math.maxInt(u32) and sim.takeCancel()) return error.Canceled;
+        while (c.bytes.items.len >= c.capacity) {
+            if (c.gone or c.closed) return error.Broken;
+            if (sim.takeCancel()) return error.Canceled;
+            sim.block(&c.room, null);
+            if (sim.takeCancel()) return error.Canceled;
+        }
         if (c.gone or c.closed) return error.Broken;
+        const left = c.capacity - c.bytes.items.len;
+        if (header.len + dataBytes(data, splat) > left) {
+            // A pipe takes what fits, and the writer comes back with the rest.
+            const first = if (header.len > 0) header else for (data) |d| {
+                if (d.len > 0) break d;
+            } else unreachable;
+            const n = @min(left, first.len);
+            return writeChannel(sim, c, first[0..n], &.{""}, 1);
+        }
         var n: u64 = 0;
         c.bytes.appendSlice(sim.gpa, header) catch @panic("sim: out of memory");
         n += header.len;
@@ -1127,7 +1195,11 @@ const Impl = struct {
     fn closeEndpoint(sim: *Sim, handle: i32) void {
         const e = sim.lookup(handle).?;
         switch (e.*) {
-            .read => |c| c.gone = true,
+            .read => |c| {
+                c.gone = true;
+                c.room +%= 1;
+                sim.wakeAddress(&c.room, std.math.maxInt(u32));
+            },
             .write => |c| {
                 c.closed = true;
                 c.seq +%= 1;
@@ -1138,6 +1210,9 @@ const Impl = struct {
                 s.out.closed = true;
                 s.out.seq +%= 1;
                 sim.wakeAddress(&s.out.seq, std.math.maxInt(u32));
+                // The peer may block on a full buffer that no one reads now.
+                s.in.room +%= 1;
+                sim.wakeAddress(&s.in.room, std.math.maxInt(u32));
             },
             .listener => |*l| l.pending.deinit(sim.gpa),
             .closed => {},
@@ -1334,6 +1409,8 @@ const Impl = struct {
         for (sim.endpoints.items, 0..) |*e, i| if (e.* == .listener and e.listener.port == port) {
             const up = sim.channel() catch return error.SystemResources;
             const down = sim.channel() catch return error.SystemResources;
+            up.capacity = sim.socket_bytes;
+            down.capacity = sim.socket_bytes;
             const client = sim.endpoint(
                 .{ .socket = .{ .in = down, .out = up } },
             ) catch return error.SystemResources;
@@ -1403,11 +1480,97 @@ const Impl = struct {
     fn batchCancel(_: ?*anyopaque, _: *Io.Batch) void {
         unsupported("batchCancel");
     }
+    /// Starts `program` as a process of its own, with a pipe for its stdin and its stdout.
     fn processSpawn(
-        _: ?*anyopaque,
-        _: std.process.SpawnOptions,
+        userdata: ?*anyopaque,
+        options: std.process.SpawnOptions,
     ) std.process.SpawnError!std.process.Child {
-        unsupported("processSpawn");
+        const sim = Sim.of(userdata);
+        const program = sim.program orelse unsupported("processSpawn");
+        std.debug.assert(options.stdin == .pipe and options.stdout == .pipe);
+        try sim.children.ensureUnusedCapacity(sim.gpa, 1);
+        const process: u32 = @intCast(first_child + sim.children.items.len);
+        var channels: [2]*Channel = undefined;
+        for (&channels) |*c| {
+            c.* = try sim.channel();
+            c.*.capacity = program.pipe_bytes;
+        }
+        const stdin = try sim.endpoint(.{ .write = channels[0] });
+        const stdout = try sim.endpoint(.{ .read = channels[1] });
+        sim.spawning = process;
+        defer sim.spawning = 0;
+        const child_in = try sim.endpoint(.{ .read = channels[0] });
+        const child_out = try sim.endpoint(.{ .write = channels[1] });
+        const main = sim.io().concurrent(
+            childMain,
+            .{ sim, program, options.argv, pipeEnd(child_in), pipeEnd(child_out) },
+        ) catch return error.SystemResources;
+        sim.children.appendAssumeCapacity(main);
+        return .{
+            .id = @intCast(process),
+            .thread_handle = {},
+            .stdin = pipeEnd(stdin),
+            .stdout = pipeEnd(stdout),
+            .stderr = null,
+            .request_resource_usage_statistics = false,
+        };
+    }
+
+    fn pipeEnd(handle: std.posix.fd_t) Io.File {
+        return .{ .handle = handle, .flags = .{ .nonblocking = false } };
+    }
+
+    /// Runs the program, then closes its pipes as the end of a process does.
+    fn childMain(
+        sim: *Sim,
+        program: Program,
+        argv: []const []const u8,
+        stdin: Io.File,
+        stdout: Io.File,
+    ) void {
+        program.run(program.ctx, sim.io(), argv, stdin, stdout);
+        for ([_]Io.File{ stdin, stdout }) |f| {
+            if (sim.lookup(f.handle) != null) closeEndpoint(sim, f.handle);
+        }
+    }
+
+    /// The task of `child`, which must be running or unreaped.
+    fn childTask(sim: *Sim, child: *const std.process.Child) Io.Future(void) {
+        const id: u32 = @intCast(child.id.?);
+        std.debug.assert(id >= first_child);
+        return sim.children.items[id - first_child];
+    }
+
+    /// Closes the parent's pipe ends and forgets the process, as `Threaded` does when a wait or a
+    /// kill returns, canceled or not.
+    fn reap(sim: *Sim, child: *std.process.Child) void {
+        for ([_]*?Io.File{ &child.stdin, &child.stdout }) |end| {
+            if (end.*) |f| closeEndpoint(sim, f.handle);
+            end.* = null;
+        }
+        child.id = null;
+    }
+
+    fn childWait(
+        userdata: ?*anyopaque,
+        child: *std.process.Child,
+    ) std.process.Child.WaitError!std.process.Child.Term {
+        const sim = Sim.of(userdata);
+        defer reap(sim, child);
+        const main = childTask(sim, child);
+        while (!Sim.finished(main)) {
+            if (sim.takeCancel()) return error.Canceled;
+            // Nothing wakes a waiter when a process ends, so it looks again each millisecond.
+            sim.block(null, sim.clock + std.time.ns_per_ms);
+            if (sim.takeCancel()) return error.Canceled;
+        }
+        return .{ .exited = 0 };
+    }
+
+    fn childKill(userdata: ?*anyopaque, child: *std.process.Child) void {
+        const sim = Sim.of(userdata);
+        if (!Sim.finished(childTask(sim, child))) sim.killProcess(@intCast(child.id.?));
+        reap(sim, child);
     }
     /// Only IP literals and `localhost` resolve, so no lookup leaves the sim.
     fn netLookup(
