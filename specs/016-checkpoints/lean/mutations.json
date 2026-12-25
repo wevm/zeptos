@@ -1,0 +1,96 @@
+{
+  "about": "Planted bugs in the Lean model of the journal file. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/016-checkpoints/lean/Checkpoints.lean",
+  "code": [
+    {
+      "id": "no_record_check",
+      "breaks": "K2",
+      "find": "    if (crc p).toNat ≠ read32 (b.drop 4) then none\n",
+      "replace": "    if (crc p).toNat = read32 (b.drop 4) then none\n"
+    },
+    {
+      "id": "short_length",
+      "breaks": "K1",
+      "find": "  if b.length < 12 ∨ b.length - 12 < read32 b then none",
+      "replace": "  if b.length < 12 ∨ b.length - 12 ≤ read32 b then none"
+    },
+    {
+      "id": "cut_payload_reads",
+      "breaks": "K2",
+      "find": "  if b.length < 12 ∨ b.length - 12 < read32 b then none\n  else if (crc (b.take 8)",
+      "replace": "  if b.length < 12 then none\n  else if (crc (b.take 8)"
+    },
+    {
+      "id": "drops_last_record",
+      "breaks": "K2",
+      "find": "(((p.drop 4).take (read32 p)) :: ·)",
+      "replace": "(fun more => if more.isEmpty then [] else ((p.drop 4).take (read32 p)) :: more)"
+    },
+    {
+      "id": "newest_first",
+      "breaks": "K1",
+      "find": "      (records :: more, last)",
+      "replace": "      (more ++ [records], last)"
+    },
+    {
+      "id": "length_misses_head",
+      "breaks": "K1",
+      "find": "(split p.length p).map (·, b.drop (12 + read32 b))",
+      "replace": "(split p.length p).map (·, b.drop (8 + read32 b))"
+    },
+    {
+      "id": "search_payload",
+      "breaks": "K3",
+      "find": "= read32 (b.drop 8) then 12 + read32 b else 1",
+      "replace": "= read32 (b.drop 8) then 12 else 1"
+    },
+    {
+      "id": "torn_as_corrupt",
+      "breaks": "K3",
+      "find": "  if !salvage && damaged crc appends.isEmpty rest then none",
+      "replace": "  if !salvage && !rest.isEmpty then none"
+    },
+    {
+      "id": "salvage_refuses",
+      "breaks": "K5",
+      "find": "  if !salvage && damaged crc appends.isEmpty rest then none",
+      "replace": "  if damaged crc appends.isEmpty rest then none"
+    },
+    {
+      "id": "damage_as_torn",
+      "breaks": "K4",
+      "find": "  first && wasCheckpoint b ||\n    (List.range b.length).any fun i => decide (after crc b ≤ i) && (readFrame crc (b.drop i)).isSome",
+      "replace": "  first && wasCheckpoint b"
+    },
+    {
+      "id": "search_starts_late",
+      "breaks": "K4",
+      "find": "decide (after crc b ≤ i)",
+      "replace": "decide (after crc b < i)"
+    },
+    {
+      "id": "checkpoint_as_torn",
+      "breaks": "K4",
+      "find": "  first && wasCheckpoint b ||\n",
+      "replace": "  false ||\n"
+    },
+    {
+      "id": "keep_torn_tail",
+      "breaks": "K3",
+      "find": "some (appends.flatten, b.length - rest.length)",
+      "replace": "some (appends.flatten, b.length)"
+    },
+    {
+      "id": "checkpoint_each_turn",
+      "breaks": "checkpoint cost",
+      "find": "  else if c.since < max t.state floor then c",
+      "replace": "  else if t.records = 0 then c"
+    },
+    {
+      "id": "since_kept",
+      "breaks": "checkpoint cost",
+      "find": "  else { c with checkpoints := c.checkpoints + t.state, since := 0 }",
+      "replace": "  else { c with checkpoints := c.checkpoints + t.state }"
+    }
+  ]
+}

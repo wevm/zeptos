@@ -221,6 +221,13 @@ const lean_proofs = [_]Proof{
         .core_bugs = "lean/core.mutations.json",
     },
     .{
+        .name = "checkpoints",
+        .packet = "checkpoints",
+        .dir = "specs/016-checkpoints",
+        .core = "src/host/journal.zig",
+        .core_bugs = "dst/store.mutations.json",
+    },
+    .{
         .name = "sse",
         .packet = "streams",
         .dir = "specs/018-streams",
@@ -249,6 +256,7 @@ const proved = [_]struct { name: []const u8, dir: []const u8, proofs: []const []
 /// its lab, its code mutations and its tests moves the packet to `packets`.
 /// `tables` holds the planted bugs of a host that follows the model, which its simulation catches.
 const models = [_]struct { name: []const u8, dir: []const u8, tables: []const []const u8 = &.{} }{
+    .{ .name = "checkpoints", .dir = "specs/016-checkpoints", .tables = &.{"specs/016-checkpoints/dst/store"} },
     // Its steps are a shell script that no lab can walk. The offload sim runs it.
     .{ .name = "offload", .dir = "specs/017-offload" },
     .{ .name = "server", .dir = "specs/020-server" },
@@ -748,7 +756,7 @@ pub fn build(b: *std.Build) void {
         }, .tables = &.{} },
         // Each seed runs real git and bash processes over real clones, about 0.8 s.
         .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "core", .module = sim_core }}, .tables = &.{"specs/017-offload/dst/offload"} },
-        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
+        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/016-checkpoints/dst/store"} },
         // The store of `zeptos serve`, on the same model of a drive.
         .{ .name = "files", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{ .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/cli/files.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }} }) }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{"specs/008-inbox/dst/files"} },
     };

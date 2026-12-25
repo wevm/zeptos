@@ -251,7 +251,7 @@ jobs:
           - { name: 'Models · tree hands', args: 'spec lab -Dpackets=tree,hands' }
           - { name: 'Models · follow', args: 'spec lab -Dpackets=follow' }
           - { name: 'Models · inbox login delegate', args: 'spec lab -Dpackets=inbox,login,delegate' }
-          - { name: 'Models · providers offload server mcp', args: 'spec lab -Dpackets=providers,offload,server,mcp' }
+          - { name: 'Models · providers offload server mcp checkpoints', args: 'spec lab -Dpackets=providers,offload,server,mcp,checkpoints' }
           - { name: 'Models · queue tools turn', args: 'spec lab -Dpackets=queue,tools,turn' }
           - { name: 'Models · hooks', args: 'spec lab -Dpackets=hooks' }
           - { name: 'Mutations · journal 1', args: 'mutate -Dpackets=journal -Dmutate-shard=0/6' }
@@ -296,7 +296,7 @@ jobs:
           - { name: 'Mutations · sim mcp 1', args: 'mutate -Dpackets=sim-mcp -Dmutate-shard=0/3' }
           - { name: 'Mutations · sim mcp 2', args: 'mutate -Dpackets=sim-mcp -Dmutate-shard=1/3' }
           - { name: 'Mutations · sim mcp 3', args: 'mutate -Dpackets=sim-mcp -Dmutate-shard=2/3' }
-          - { name: 'Proofs · turn queue', args: 'proofs -Dpackets=turn,queue', lean: true }
+          - { name: 'Proofs · turn queue checkpoints', args: 'proofs -Dpackets=turn,queue,checkpoints', lean: true }
           - { name: 'Proofs · tools', args: 'proofs -Dpackets=tools', lean: true }
           - { name: 'Proofs · retry', args: 'proofs -Dpackets=retry', lean: true }
           - { name: 'Proofs · compaction', args: 'proofs -Dpackets=compaction', lean: true }
