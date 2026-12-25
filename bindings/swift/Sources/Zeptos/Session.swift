@@ -522,7 +522,7 @@ import Foundation
     // Runs one call of a plugin tool or the workspace for session `sessionId`.
     func run(
       _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String,
-      _ workspace: Plugin.Workspace?, hand: String = ""
+      _ workspace: Plugin.Workspace?, hand: String = "", resumed: Bool = false
     ) async -> (
       error: Bool, text: String
     ) {
@@ -546,7 +546,7 @@ import Foundation
               dispatch: dispatch,
               harness: harness == "codex" || harness == "generic" ? harness : "claude",
               input: call.raw, model: session.model, name: call.name, receipt: call.receipt,
-              sessionId: sessionId,
+              resumed: resumed, sessionId: sessionId,
               signal: signal,
               // A cell on a hand calls the plugin tools back through the brain.
               tools: call.cell && !configured.tools.isEmpty
@@ -556,7 +556,8 @@ import Foundation
                     await run(
                       Engine.Call(
                         cell: false, id: callId, input: (try? JSON.parse(input)) ?? .null,
-                        name: name, raw: input), signal, sessionId, workspace)
+                        name: name, raw: input), signal, sessionId, workspace,
+                      resumed: resumed)
                   }) : nil))
         } catch {
           return (true, describe(error))
@@ -772,7 +773,9 @@ import Foundation
           if let tree = session.agents, AgentTree.names.contains(call.name) {
             return await tree.call(node, call, hand: root ? current.hand : "")
           }
-          return await run(call, signal, sessionId, current.workspace, hand: current.hand)
+          return await run(
+            call, signal, sessionId, current.workspace, hand: current.hand,
+            resumed: journaled > 0)
         },
         cells: try {
           guard codeMode else { return nil }

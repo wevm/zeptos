@@ -1046,6 +1046,7 @@ fn exec(
     const facts = try host_mod.environment.gather(init.arena.allocator(), init.io, env);
     var workspace: host_mod.workspace.Workspace = .init(gpa, init.io, facts.workdir);
     defer workspace.deinit();
+    workspace.tools.resumed = options.@"resume" != null;
     // The workspace builds its sanitized child environment from ours.
     workspace.environ = init.environ_map;
     // The drive loop pushes background notices, holds the turn for them, and the turn end reaps.
@@ -1681,6 +1682,8 @@ fn serveHand(init: std.process.Init, out: *std.Io.Writer, args: []const []const 
     defer workspace.deinit();
     workspace.environ = init.environ_map;
     workspace.session = name;
+    // A brain does not say what its sessions read before this hand started.
+    workspace.tools.resumed = true;
     // A background Bash task's notice reaches the brain with its next call or a `Notices`.
     workspace.background = true;
     var id_bytes: [16]u8 = undefined;

@@ -15,9 +15,10 @@
 //!   memory. `zw_free(ptr, len)` returns them.
 //! - `zw_open(root_ptr, root_len) -> workspace`: a workspace whose relative paths resolve against
 //!   the absolute directory `root`. The module copies `root`. `zw_close(workspace)` ends it.
-//! - `zw_run(workspace, name_ptr, name_len, input_ptr, input_len) -> result`: one Read, Write, or
-//!   Edit call. `input` is the tool_use input JSON as the model sent it. Unknown names give an
-//!   error result.
+//! - `zw_run(workspace, name_ptr, name_len, input_ptr, input_len, resumed) -> result`: one Read,
+//!   Write, or Edit call. `input` is the tool_use input JSON as the model sent it. `resumed` is 1
+//!   when the session may have read files before the workspace opened, else 0. Unknown names give
+//!   an error result.
 //! - `zw_bash_prepare(workspace, input_ptr, input_len, call_id_ptr, call_id_len, temp_ptr,
 //!   temp_len, session_ptr, session_len, random, background) -> result`: checks a Bash call.
 //!   `call_id` is its tool_use id, `temp` the host's temporary directory, `session` the session
@@ -295,10 +296,12 @@ export fn zw_run(
     name_len: u32,
     input_ptr: ?[*]const u8,
     input_len: u32,
+    resumed: u32,
 ) ?*Result {
     const h = handle orelse return null;
     const name = bytesOf(name_ptr, name_len) orelse return null;
     const input = bytesOf(input_ptr, input_len) orelse return null;
+    h.tools.resumed = resumed != 0;
     const reply = h.tools.run(files, name, input) catch return null;
     return resultOf(reply.text, reply.is_error, null);
 }

@@ -181,6 +181,11 @@ export type Workspace = {
     input: string
     model: string
     name: string
+    /**
+     * The session has a past from before it opened, so the model may have read files that the
+     * workspace knows nothing about. @default false
+     */
+    resumed?: boolean | undefined
     sessionId: string
     signal: AbortSignal
     tools?:

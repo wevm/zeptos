@@ -390,7 +390,9 @@ import Foundation
     zw_read_room(handle, budget ?? Self.noBudget)
     return try Self.reply(
       Self.withBytes(Array(call.name.utf8)) { namePtr, nameLen in
-        Self.withBytes(Array(call.input.utf8)) { zw_run(handle, namePtr, nameLen, $0, $1) }
+        Self.withBytes(Array(call.input.utf8)) {
+          zw_run(handle, namePtr, nameLen, $0, $1, call.resumed ? 1 : 0)
+        }
       })
   }
 

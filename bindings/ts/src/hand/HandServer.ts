@@ -416,6 +416,7 @@ async function session(options: {
         input: call.input,
         model: call.model,
         name: call.name,
+        resumed: true,
         sessionId: name,
         signal,
       })
@@ -465,6 +466,8 @@ async function session(options: {
           input: call.input,
           model: call.model,
           name: call.name,
+          // A brain does not say what its sessions read before this hand started.
+          resumed: true,
           sessionId: name,
           signal,
         })

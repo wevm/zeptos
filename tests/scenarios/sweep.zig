@@ -42,8 +42,7 @@
 //!   lost, which equals any outcome. No record holds the text of some failures, so a failed turn may
 //!   then report a call without a reply.
 //! - A process keeps in memory what each file held when the model read it, so after a restart a Write
-//!   no longer refuses a file that another program changed since its Read. That gap is known
-//!   (`specs/006-journal`), and the refusal equals any result, with what the host says after it.
+//!   over a file asks for a Read first. That answer equals any result, as an interrupted one does.
 //! - Token counts are not compared, since a turn counts the calls of its own process. Neither is
 //!   Codex's `turn_id`, which counts the turns of a process, nor the id of a cell, since a process
 //!   counts on from the ids that the history names.
@@ -311,12 +310,10 @@ fn sameResult(a: Value, b: Value) bool {
 
 /// Text that a crash puts in place of a result, whose own text is then unknown.
 const interrupted = [_][]const u8{
+    "File has not been read yet",
     "so its outcome is unknown",
     "was lost when the host restarted",
 };
-
-/// What a Write says of a file that changed since the model read it.
-const stale = "File has been modified since read";
 
 fn isInterrupted(value: Value) bool {
     if (value != .string) return false;
@@ -380,10 +377,10 @@ fn isHostText(o: std.json.ObjectMap) bool {
 }
 
 /// The first two values where `b` differs from `a`, or null. Once `b` holds an interrupted result,
-/// or `a` a refused Write, only what the model said is compared, since the host's texts follow from
-/// what each call did. The walk keeps its own stack.
+/// only what the model said is compared, since the host's texts follow from what each call did. The
+/// walk keeps its own stack.
 fn parts(a: Value, b: Value) ?[2]Value {
-    const loose = holdsInterrupted(b) or holds(a, isStale);
+    const loose = holdsInterrupted(b);
     var stack: [8192][2]Value = undefined;
     stack[0] = .{ a, b };
     var len: u32 = 1;
@@ -435,14 +432,6 @@ fn nextOf(items: []const Value, at: usize, loose: bool) usize {
 }
 
 fn holdsInterrupted(value: Value) bool {
-    return holds(value, isInterrupted);
-}
-
-fn isStale(value: Value) bool {
-    return value == .string and std.mem.indexOf(u8, value.string, stale) != null;
-}
-
-fn holds(value: Value, comptime matches: fn (Value) bool) bool {
     var stack: [8192]Value = undefined;
     stack[0] = value;
     var len: u32 = 1;
@@ -451,7 +440,7 @@ fn holds(value: Value, comptime matches: fn (Value) bool) bool {
         const next: []const Value = switch (stack[len]) {
             .array => |items| items.items,
             .object => |o| o.values(),
-            .string => if (matches(stack[len])) return true else continue,
+            .string => if (isInterrupted(stack[len])) return true else continue,
             else => continue,
         };
         std.debug.assert(len + next.len <= stack.len);

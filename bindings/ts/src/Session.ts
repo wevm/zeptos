@@ -513,6 +513,8 @@ export async function create<
   function route(sessionId: string) {
     const target = {
       hand: undefined as string | undefined,
+      /** The session's journal held records when it opened. */
+      resumed: false,
       sessionId,
       workspace: configured.workspace,
       async selectHand(selector: string, signal: AbortSignal) {
@@ -531,6 +533,7 @@ export async function create<
     return target
   }
   const root = route(id)
+  root.resumed = journal.length > 0
   for (const plugin of configured.plugins)
     if (plugin.actions) Object.assign(session, { [plugin.id]: plugin.actions({ session }) })
   const module = await compiling
@@ -624,6 +627,7 @@ export async function create<
           input: call.raw,
           model: state.model,
           name: call.name,
+          resumed: target.resumed,
           sessionId,
           signal: call.signal,
           // A cell on a hand calls the plugin tools back through the brain, which runs them here.
@@ -966,6 +970,7 @@ export async function create<
         const outcomes: Request[] = []
         // A restored child's journal goes on after the rows it resumes from.
         let childJournaled = journals.get(child.id)?.length ?? 0
+        childRoute.resumed = childJournaled > 0
         journals.delete(child.id)
         return module.open({
           call: (call) =>
