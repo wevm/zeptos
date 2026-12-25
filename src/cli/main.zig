@@ -1259,7 +1259,6 @@ fn exec(
         ),
         .max_tokens = options.max_tokens,
         .retry_seed = retry_seed,
-        .context_window_tokens = if (routed) |r| r.context_window else null,
         .effort = options.effort,
         .system = options.system,
         .permission_mode = options.permission_mode,
@@ -1312,6 +1311,14 @@ fn exec(
             output_schema,
         },
     );
+    // Each agent takes the window of its own model.
+    if (routed) |*r| {
+        const window = Routed.window(r, options.model.?);
+        if (window > 0) try e.command(try init.arena.allocator().print(
+            "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}",
+            .{window},
+        ));
+    }
     e.command(settings) catch |err| {
         if (err != error.InvalidCommand or output_schema.len == 0) return err;
         std.debug.print("zeptos: {s} is not a JSON Schema zeptos can apply\n", .{options.output_schema.?});
@@ -1365,6 +1372,7 @@ fn exec(
         .environ = init.environ_map,
         .counted_task_ids = build_options.counted_task_ids,
         .settings = shared.written(),
+        .window = if (routed) |*r| .{ .ctx = r, .of = Routed.window } else null,
         .max_depth = options.max_depth,
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,
@@ -1464,8 +1472,14 @@ fn exec(
 const Routed = struct {
     harness: []const u8,
     provider: host_mod.net.Provider,
-    /// The model's window in tokens, or null when the catalog does not know it.
-    context_window: ?u32,
+    definition: *const core.catalog.Definition,
+
+    /// The window of `model` in tokens, or 0 when the catalog does not know it.
+    fn window(ctx: *const anyopaque, model: []const u8) u32 {
+        const self: *const Routed = @ptrCast(@alignCast(ctx));
+        const known = self.definition.model(model) orelse return 0;
+        return known.context_window;
+    }
 };
 
 /// The harness and the provider that `--provider` picks from the catalog, or null after printing
@@ -1532,7 +1546,7 @@ fn routeProvider(
             .api_key = key,
             .bearer = route.bearer(),
         },
-        .context_window = if (route.context_window > 0) route.context_window else null,
+        .definition = definition,
     };
 }
 

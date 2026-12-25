@@ -6483,6 +6483,33 @@
     ]
   },
   {
+    "name": "defined-child-window",
+    "note": "An agent takes the window of its own model: 90,000 tokens compact `acme-claude-small`, and its parent `acme-claude-long` holds 1,000,000.",
+    "fixture": "zeptos/agents-child-window.json",
+    "mode": "script",
+    "concurrent": true,
+    "provider": "acme",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "acme-claude-long",
+      "maxDepth": 2
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "defined-window",
     "note": "The provider lists the model's window, so the session compacts as `generic-compact` does without naming one.",
     "fixture": "zeptos/generic-compact.json",

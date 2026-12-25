@@ -57,6 +57,16 @@ const acme = zeptos.Provider.define(.{
     .models = &.{
         .{ .id = "acme-chat", .context_window = 200_000 },
         .{ .id = "acme-claude", .protocol = .@"anthropic-messages" },
+        .{
+            .id = "acme-claude-long",
+            .context_window = 1_000_000,
+            .protocol = .@"anthropic-messages",
+        },
+        .{
+            .id = "acme-claude-small",
+            .context_window = 100_000,
+            .protocol = .@"anthropic-messages",
+        },
         .{ .id = "acme-gpt", .protocol = .@"openai-responses" },
         .{ .id = "acme-long", .context_window = 1_000_000 },
     },

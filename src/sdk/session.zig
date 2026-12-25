@@ -73,6 +73,8 @@ pub const Session = struct {
     harness: Harness = .claude,
     /// The caller set the context window, so a model switch keeps it.
     window_set: bool = false,
+    /// The provider and harness the session opened on, which its agents keep.
+    opened: Opened,
     workspace: ?host.workspace.Workspace,
     /// Request ids, results, and the environment facts. Grows by one entry per request.
     data: std.heap.ArenaAllocator,
@@ -554,6 +556,18 @@ pub const Session = struct {
         return attached;
     }
 
+    /// What an agent's window is read from.
+    const Opened = struct {
+        provider: *const Provider,
+        harness: Harness,
+
+        fn window(ctx: *const anyopaque, model: []const u8) u32 {
+            const self: *const Opened = @ptrCast(@alignCast(ctx));
+            const target = Target.of(self.provider, model, self.harness) catch return 0;
+            return target.context_window;
+        }
+    };
+
     /// Where a session sends a model's requests, and the harness that writes them.
     const Target = struct {
         net: host.net.Provider,
@@ -613,8 +627,6 @@ pub const Session = struct {
             c.window_tokens != null
         else
             false;
-        if (!window_set and runs.context_window > 0)
-            options.compaction = .{ .window_tokens = runs.context_window };
         if (client.hands.count() > 0 and (options.deadline_ms != null or
             (client.hands.count() > 1 and options.hand == null))) return error.HandUnavailable;
         const workspace = if (options.hand) |id|
@@ -693,6 +705,7 @@ pub const Session = struct {
             .provider_at = @intCast(at),
             .harness = runs.harness,
             .window_set = window_set,
+            .opened = .{ .provider = &providers[at], .harness = runs.harness },
             .engine = undefined,
             .net = net: {
                 var net: host.net.Net = .init(
@@ -786,7 +799,11 @@ pub const Session = struct {
             .{ .ctx = self, .op = onOp, .emit = onEmit },
         );
         errdefer self.engine.close();
-        const shared = try self.openSettings(options, facts);
+        const shared = try self.openSettings(
+            options,
+            facts,
+            if (window_set) 0 else runs.context_window,
+        );
         if (client.options.store) |whole| {
             // A store over HTTP names the session in each call, also for its agents' scopes.
             const store = if (whole.session) |scope|
@@ -858,6 +875,7 @@ pub const Session = struct {
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
             .settings = shared,
+            .window = if (window_set) null else .{ .ctx = &self.opened, .of = Opened.window },
             .max_depth = options.max_depth,
             .max_nodes = options.max_agents + 1,
             .max_drives = options.max_drives,
@@ -2319,6 +2337,7 @@ pub const Session = struct {
         self: *Session,
         options: Options,
         facts: host.environment.Environment,
+        window: u32,
     ) engine.Error![]const u8 {
         // A model without a workspace learns the sandbox's tools from their declaration.
         const workspace = self.workspace != null or self.hand != null or self.default_hand != null;
@@ -2334,7 +2353,7 @@ pub const Session = struct {
         const prefix = try self.data.allocator().dupe(u8, shared.written());
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
-        writeOwn(&bytes.writer, self, prefix) catch return error.OutOfMemory;
+        writeOwn(&bytes.writer, self, prefix, window) catch return error.OutOfMemory;
         try self.engine.command(bytes.written());
         return prefix;
     }
@@ -2344,8 +2363,11 @@ pub const Session = struct {
         w: *std.Io.Writer,
         self: *const Session,
         prefix: []const u8,
+        window: u32,
     ) std.Io.Writer.Error!void {
         try w.writeAll(prefix);
+        // Each agent takes the window of its own model.
+        if (window > 0) try w.print(",\"context_window_tokens\":{d}", .{window});
         if (self.default_hand) |name| {
             try w.writeAll(",\"default_hand\":");
             try std.json.Stringify.value(name, .{}, w);
