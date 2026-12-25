@@ -8,6 +8,7 @@ Hand-written on 2026-12-05 from the Messages event shapes of `hello.json` and `t
 
 - `structured-output.json`: a text reply, then a `StructuredOutput` call whose `population` is a string, then a valid call with `{"city": "Paris", "population": 2100000}`.
 - `structured-output-enforce.json`: a text reply, then another text reply.
+- `structured-output-errors.json`: five `StructuredOutput` calls that break each keyword of the scenario's schema, then a valid one. Written on 2026-12-25. ajv 8.20.0 gave the errors to expect.
 
 ## Schemas in `schemas/`
 

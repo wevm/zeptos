@@ -51,10 +51,11 @@ const keywords = [_][]const u8{
 
 const Group = enum { number, string, array, object };
 
-/// Each type group's keywords, in ajv's rule order.
+/// Each type group's keywords, in ajv's rule order. `format` checks nothing, but ajv counts it
+/// among a number's and a string's rules, which decides where a type error comes.
 const group_keywords = [_][]const []const u8{
-    &.{ "maximum", "minimum", "exclusiveMaximum", "exclusiveMinimum" },
-    &.{ "maxLength", "minLength" },
+    &.{ "maximum", "minimum", "exclusiveMaximum", "exclusiveMinimum", "format" },
+    &.{ "maxLength", "minLength", "format" },
     &.{ "maxItems", "minItems", "items" },
     &.{ "maxProperties", "minProperties", "required", "additionalProperties", "properties" },
 };
@@ -573,6 +574,7 @@ const Checker = struct {
         const at = k.at;
         const v = get(at.schema.*, k.name).?;
         const eql = std.mem.eql;
+        if (eql(u8, k.name, "format")) return;
         if (eql(u8, k.name, "type")) return c.typeError(at);
         if (eql(u8, k.name, "$ref")) return c.frames.append(
             c.arena,
@@ -640,14 +642,14 @@ const Checker = struct {
     }
 
     /// Counts whether the branch before held, then plans the next one, or ends the combination.
-    /// `oneOf` stops at its second holding branch and `anyOf` runs every branch, as ajv does.
+    /// `oneOf` stops at its second holding branch and `anyOf` at its first, as ajv does.
     /// `anyOf` keeps no branch error when one branch holds, and `oneOf` none when exactly one
     /// holds, as ajv resets its errors then.
     fn branch(c: *Checker, index: u32) Error!void {
         const k = &c.combos.items[index];
         if (k.next > 0) k.passed += @intFromBool(c.count == k.last);
         k.last = c.count;
-        const stop = k.one and k.passed >= 2;
+        const stop = k.passed >= @as(u32, if (k.one) 2 else 1);
         if (!stop and k.next < k.list.len) {
             const sub = &k.list[k.next];
             k.next += 1;
