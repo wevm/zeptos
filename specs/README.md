@@ -1,0 +1,29 @@
+# Specs
+
+Start with the [Kernel overview](000-overview/README.md). Each chapter defines observable behavior,
+the laws that constrain it and the checks that hold those laws. Its research paper explains the
+choices and reports the evidence.
+
+## The engine
+
+- [000 · Kernel overview](000-overview/README.md) separates decisions from effects and names the rules every chapter shares.
+- [001 · Turns](001-turn/README.md) alternates model calls with tool rounds until a reply asks for nothing.
+- [002 · Tool calls](002-tools/README.md) orders, permits, overlaps and interrupts the calls of one reply.
+- [003 · Retries](003-retry/README.md) bounds the attempts, the waits and the deadlines of one model call.
+- [004 · Prompt queue](004-queue/README.md) orders the requests of a session and steers the running one.
+- [005 · Compaction](005-compaction/README.md) replaces old history with a summary before the context window fills.
+- [006 · Journal](006-journal/README.md) records intents before effects so a restart repeats none of them.
+- [007 · Code Mode cells](007-cells/README.md) lets a script outlive the tool call that started it.
+
+## Around the engine
+
+- [008 · Session inbox](008-inbox/README.md) keeps one owner per session and delivers commands from every other process.
+- [009 · Shared sessions](009-follow/README.md) shows input at once on each device while one remote log holds the truth.
+- [010 · Agent tree](010-tree/README.md) derives authority, completion and budget from fixed kinship.
+- [011 · Remote hands](011-hands/README.md) runs a tool call on another machine at most once across lost connections.
+- [012 · Delegated commands](012-delegate/README.md) sends a sandbox command to a hand and lands its file changes whole.
+- [013 · Shared login](013-login/README.md) lets processes rotate one refresh token without spending it twice.
+
+---
+
+[Spec template](template.md)

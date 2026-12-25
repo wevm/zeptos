@@ -15,6 +15,10 @@
 //!    `bindings/ts/examples` or `examples`, which `pnpm test` and `zig build examples` run, and
 //!    creates a client, so each example in the README runs as shown.
 //! 7. `src/hand/tools.json` is the bytes whose sha256 `src/hand/README.md` records.
+//! 8. Each numbered chapter under `specs` follows the section order in `specs/template.md`, and
+//!    `specs/README.md` links it.
+//! 9. CI runs every packet and simulation of `build.zig`: Verify its models and planted bugs, Main
+//!    its mutants and full seeds, and Nightly its simulation's new seeds.
 //!
 //! zempo's `src/tidy.zig` at its pinned revision does the same job.
 const std = @import("std");
@@ -52,18 +56,36 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     var docs: std.ArrayList([]const u8) = .empty;
-    for ([_][]const u8{ "AGENTS.md", "README.md", "spec" }) |root| try collect(
+    for ([_][]const u8{ "AGENTS.md", "README.md", "specs" }) |root| try collect(
         arena,
         io,
         root,
         &docs,
     );
+    const cwd = std.Io.Dir.cwd();
+    const template = try cwd.readFileAlloc(io, "specs/template.md", arena, .limited(1 << 20));
+    const index = try cwd.readFileAlloc(io, "specs/README.md", arena, .limited(1 << 20));
     for (docs.items) |path| {
         if (!std.mem.endsWith(u8, path, ".md")) continue;
         files += 1;
-        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
+        const text = try cwd.readFileAlloc(io, path, arena, .limited(16 << 20));
         problems += checkProse(path, text);
+        if (!isChapter(path)) continue;
+        problems += checkSections(path, text, template);
+        const link = try arena.print("]({s})", .{path["specs/".len..]});
+        if (std.mem.indexOf(u8, index, link) == null) problems += report(
+            path,
+            1,
+            "specs/README.md links each chapter",
+            "no link",
+        );
     }
+    problems += checkWorkflows(.{
+        .build = try cwd.readFileAlloc(io, "build.zig", arena, .limited(1 << 20)),
+        .verify = try cwd.readFileAlloc(io, workflows ++ "verify.yml", arena, .limited(1 << 20)),
+        .main = try cwd.readFileAlloc(io, workflows ++ "main.yml", arena, .limited(1 << 20)),
+        .nightly = try cwd.readFileAlloc(io, workflows ++ "nightly.yml", arena, .limited(1 << 20)),
+    });
     var programs: std.ArrayList([]const u8) = .empty;
     for ([_][]const u8{ "bindings/ts/examples", "examples" }) |root| try collect(
         arena,
@@ -283,6 +305,16 @@ fn checkProse(path: []const u8, text: []const u8) usize {
         }
         if (fenced) continue;
         const prose = withoutCode(line);
+        // Markdown drops the backslash of `\,` and `\;`, so GitHub showed a bare comma or semicolon
+        // in the formula. `\thinspace` and `\medspace` reach its math renderer whole.
+        for ([_][]const u8{ "\\,", "\\;" }) |space| {
+            if (std.mem.indexOf(u8, prose, space) != null) problems += report(
+                path,
+                number,
+                "\\thinspace or \\medspace in math",
+                space,
+            );
+        }
         if (std.mem.indexOf(u8, prose, "\u{2014}") != null) problems += report(
             path,
             number,
@@ -297,6 +329,91 @@ fn checkProse(path: []const u8, text: []const u8) usize {
         );
     }
     return problems;
+}
+
+/// Whether `path` is a numbered chapter, `specs/<number>-<name>/README.md`.
+fn isChapter(path: []const u8) bool {
+    if (!std.mem.startsWith(u8, path, "specs/")) return false;
+    var parts = std.mem.splitScalar(u8, path["specs/".len..], '/');
+    const dir = parts.first();
+    const file = parts.next() orelse return false;
+    return parts.next() == null and dir.len > 0 and std.ascii.isDigit(dir[0]) and
+        std.mem.eql(u8, file, "README.md");
+}
+
+/// The next `## ` heading outside a fenced block, with its line number in `number`.
+fn nextSection(lines: *std.mem.SplitIterator(u8, .scalar), number: *usize) ?[]const u8 {
+    var fenced = false;
+    while (lines.next()) |line| {
+        number.* += 1;
+        if (std.mem.startsWith(u8, line, "```")) fenced = !fenced;
+        if (!fenced and std.mem.startsWith(u8, line, "## ")) return line;
+    }
+    return null;
+}
+
+/// Requires the `## ` headings of the chapter `text` to be those of `template`, in its order.
+fn checkSections(path: []const u8, text: []const u8, template: []const u8) usize {
+    var expected = std.mem.splitScalar(u8, template, '\n');
+    var found = std.mem.splitScalar(u8, text, '\n');
+    var ignored: usize = 0;
+    var number: usize = 0;
+    while (nextSection(&expected, &ignored)) |want| {
+        const got = nextSection(&found, &number) orelse "the end of the chapter";
+        if (!std.mem.eql(u8, want, got)) return report(path, number, want, got);
+    }
+    const extra = nextSection(&found, &number) orelse return 0;
+    return report(path, number, "the chapter ends after the template's sections", extra);
+}
+
+const workflows = ".github/workflows/";
+
+const Workflows = struct {
+    build: []const u8,
+    verify: []const u8,
+    main: []const u8,
+    nightly: []const u8,
+};
+
+/// Requires a job for each packet and simulation that `build.zig` registers. A packet's entry holds
+/// `.dir`, and a simulation's holds `.seeds`, on the line that names it or the next. `delegate` had
+/// both and ran in no workflow until a reader of the matrix noticed.
+fn checkWorkflows(files: Workflows) usize {
+    var problems: usize = 0;
+    var names: usize = 0;
+    var rest = files.build;
+    const key = ".name = \"";
+    while (std.mem.indexOf(u8, rest, key)) |at| {
+        rest = rest[at + key.len ..];
+        const name = rest[0 .. std.mem.indexOfScalar(u8, rest, '"') orelse break];
+        const after = std.mem.trimStart(u8, rest[name.len + 1 ..], ", \n");
+        if (std.mem.startsWith(u8, after, ".dir = \"specs/")) {
+            names += 1;
+            problems += requireJob("verify.yml", files.verify, "spec lab -Dpackets=", name);
+            problems += requireJob("verify.yml", files.verify, "mutate -Dpackets=", name);
+            problems += requireJob("main.yml", files.main, "packet: ", name);
+        }
+        if (std.mem.startsWith(u8, after, ".seeds = ")) {
+            names += 1;
+            problems += requireJob("main.yml", files.main, "sims: '", name);
+            problems += requireJob("nightly.yml", files.nightly, "args: ", name);
+        }
+    }
+    if (names == 0) problems += report("build.zig", 1, "packets and simulations", "none found");
+    return problems;
+}
+
+/// Requires `name` among the comma-separated names that follow some `prefix` in `text`.
+fn requireJob(file: []const u8, text: []const u8, prefix: []const u8, name: []const u8) usize {
+    var rest = text;
+    while (std.mem.indexOf(u8, rest, prefix)) |at| {
+        rest = rest[at + prefix.len ..];
+        const list = rest[0 .. std.mem.indexOfAny(u8, rest, " '}\n") orelse rest.len];
+        var items = std.mem.splitScalar(u8, list, ',');
+        while (items.next()) |item| if (std.mem.eql(u8, item, name)) return 0;
+    }
+    std.debug.print("{s}{s}: no job names `{s}` after `{s}`\n", .{ workflows, file, name, prefix });
+    return 1;
 }
 
 const Source = struct { path: []const u8, text: []const u8 };

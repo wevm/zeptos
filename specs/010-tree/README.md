@@ -1,47 +1,267 @@
-# tree
+# 010. Agent tree
 
-A session's agent tree: every agent is a node with a fixed parent, and kinship decides who may message, manage, and hear from whom. `src/core/tree.zig` is the pure `step` over the node table, and `Tree.tla` its model. Messages travel through each node's inbox (`specs/008-inbox`). The word for a node's children is children, never subagents.
+**The agent tree records which agent started which.
+It derives authority, completion, close order and budget from that one fixed relation.**
 
-Status: approved by jxom on {{date:2026-11-19}}, with the three decisions below as written, and the amended E4 with the policy decisions on the same day.
+## Motivation
 
-jxom removed E7 (Wake) on {{date:2026-11-22}} with the decision that no agent waits on another (Decisions on waiting). A machine checks each law, and a change to a law reopens its spec, code, and mutations.
+An agent can start other agents, and each one runs as a session of its own. The model writes the
+calls that message, interrupt and close them. A wrong call can stop an agent whose work someone
+still needs, including the caller's own ancestor.
 
-## The behavior this core follows
+The sessions also finish, fail and crash in any order. A parent must learn each result once,
+although the process may die between the child's end and the parent's next model call.
 
-- **Ids come from one counter and a parent must exist.** A spawn refuses an unknown parent and takes the next id. A restore refuses id 0, a duplicate id, and an unknown parent. It keeps the counter at the largest id seen, so a restore never reuses one.
-- **Only ancestors manage by default.** The default policy lets a node manage only its descendants. A list entry has `can_manage` for a non-closing node the caller may manage, and `can_message` for a started node that is not closing or closed.
-- **Close goes leaves first.** A close lists a subtree children before parents and stops nodes in that order.
-- **A completion reaches the parent once per revision.** The host claims each `(node, revision)` route before it delivers the completion to the parent, confirms it after, and routes it again after a failure.
-- **A cap bounds concurrency.** A spawn past the limit, 16 resident nodes at one depth by default, fails with `sub-agent concurrency limit of N has been reached; try delegation again later`.
-- **Completions go to the parent.** A completion that reaches a running parent turn joins it as a steer, and one that reaches an idle parent starts a turn.
+Agents that wait for each other add a third hazard. A blocked agent reads neither the user nor its
+other children, and two agents that wait on each other never end.
 
-## The model
+## Design
 
-Nodes `1..N`, where node 1 is the root, which the core numbers 0 and which runs for the whole behavior.
+### Nodes
 
-A running node spawns a child with a grant from `Grants`, as the host does for any started node (D-10), and the host starts the child. Running nodes send messages, read the oldest, finish once, spend, and close subtrees.
+A **node** is one agent. Node 0 is the **root**, the session that the host opened. Every other node
+has a parent that never changes. IDs come from one counter, so no ID returns after a close or a
+restart. The [core](../../src/core/tree.zig) holds the table of nodes.
 
-The host stops a closed subtree lowest first, among nodes whose children all reached closed.
+```mermaid
+stateDiagram-v2
+    [*] --> pending: spawn
+    pending --> running: host starts the session
+    running --> finished: turn ends
+    finished --> running: mail
+    pending --> closing: close
+    running --> closing: close
+    finished --> closing: close
+    closing --> closed: stopped, every child closed
+    closed --> [*]
+```
 
-The host carries a finished child's route in two steps. It delivers into the parent's journal under the key (node, revision), then confirms in the tree. A crash between them loses the confirmation.
+`finished` stands for three statuses: `completed`, `interrupted` and `failed`. Each finish raises the
+node's **revision** by one. A node is **open** until it is `closing`, and **started** once it is open
+and past `pending`.
 
-A node is `absent`, `pending`, `running`, `completed`, `closing`, or `closed`. The model leaves out `interrupted` and `failed`, which the core treats as `completed`.
+A node spawns only its own children, only during its turn. A node at depth $D$, the host's
+`max_depth`, spawns none. $D$ is 0 by default, so a session has no agent tools unless its host asks.
 
-All features at once reached 2,205,362 states on three nodes when the model still had waits. So TLC checks the design on five configs:
+### Kinship
 
-| Config | Nodes | Depth | Unread | Budget | Grants | Spends | Messages | Crashes | States |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `tree` | 4 | 2 | 1 | 3 | 1 | 1 | 0 | 0 | 29,175 |
-| `tree-crashy` | 3 | 2 | 1 | 2 | 1 | 1 | 1 | 1 | 34,156 |
-| `tree-messages` | 3 | 2 | 2 | 2 | 1 | 0 | 2 | 0 | 19,709 |
-| `tree-budget` | 3 | 2 | 1 | 3 | 1 or 2 | 2 | 0 | 0 | 5,848 |
-| `tree-kin` | 4 | 2 | 1 | 3 | 1 | 1 | 0 | 0 | 54,023 |
+Write $a \preceq b$ when $a$ is $b$ or an ancestor of $b$. Let $d(a)$ be the depth of $a$, with
+$d(0) = 0$. Any two nodes share the root, so they have a deepest common ancestor $m$, the greatest
+depth with $m \preceq a$ and $m \preceq b$. **Kinship** is the pair of distances through $m$:
 
-`Kin` is the policy's `max_up` for closing: 0 in the first four configs, the default rule, and 2 in `tree-kin`, where siblings, uncles, and cousins close each other.
+$$
+\mathit{relation}(a, b) = (\mathit{up}, \mathit{down})
+  = \bigl(d(a) - d(m), d(b) - d(m)\bigr) .
+$$
 
-Three witnesses show the configs are not vacuous. A stop drops an unread message (`WitnessDropped`). The host carries a route again after a crash to a parent whose journal holds its key (`WitnessResent`). On `tree-kin` a node closes a node that is not its descendant (`WitnessSideClose`).
+```text
+              0                 relation(4, x), as (up, down)
+            /   \
+           1     2              x = 1   (1, 0)   parent
+          / \     \             x = 0   (2, 0)   grandparent
+         3   4     5            x = 6   (0, 1)   child
+             |                  x = 3   (1, 1)   sibling
+             6                  x = 2   (2, 1)   uncle
+                                x = 5   (2, 2)   cousin
+```
 
-## Laws
+The core computes the pair from `parent` alone, in at most $2D$ steps up the tree. It stores no
+other relation that could disagree with the parents.
+
+### Policy
+
+A node **manages** another when it delegates to it, interrupts it, closes it or sets its budget. The
+host's **policy** holds one rule per action, and each rule is two numbers, $U$ (`max_up`) and $W$
+(`max_down`). Let $(\mathit{up}, \mathit{down}) = \mathit{relation}(c, t)$. Caller $c$ may act on
+target $t$ exactly when
+
+$$
+\mathit{up} \le U
+\quad\text{and}\quad
+1 \le \mathit{down} \le W .
+$$
+
+The defaults are $U = 0$ and $W = 255$: only strict ancestors manage. The host itself is exempt. The
+amended E4 states this policy. The SDKs take it as the session option `policy`, and the command line
+always uses the default.
+
+The lower bound on $\mathit{down}$ belongs to the core, and no host can remove it. It protects the
+caller and all its ancestors:
+
+1. $\mathit{down} = 0$ means $d(t) = d(m)$. Since $m \preceq t$, that holds exactly when $m = t$,
+   and so exactly when $t \preceq c$.
+2. An allowed close therefore has $t \not\preceq c$.
+3. A close of $t$ stops the set $\lbrace x : t \preceq x \rbrace$ and nothing else.
+4. Suppose that set held some $a \preceq c$, the caller or an ancestor. Then
+   $t \preceq a \preceq c$, which contradicts step 2.
+
+A wide policy can still let siblings or cousins close each other. The proof covers the caller's own
+line, on which it depends to finish its turn and report.
+
+### Messages
+
+Any running agent may message any started node except itself, whatever their kinship. Only a
+`delegate` message replaces a task, and it needs the `delegate` rule. No agent can delegate to the
+root.
+
+Each node holds at most `limits.unread` messages that it has not read, 64 by default. The send past
+that returns a refusal to its sender. A **deferred** message starts a turn of its own once the node
+is idle. An **urgent** one steers into the running turn.
+
+A read moves a finished node back to `running`. The next finish then makes a new revision.
+
+### Completions
+
+A **completion** reports a child's finish to its parent. The host carries it as a **route** with two
+steps: deliver it into the parent's mail, then confirm it in the tree. The parent's
+[journal](../006-journal/README.md) keeps the key $(\mathit{node}, \mathit{revision})$ as part of
+the request ID.
+
+```mermaid
+sequenceDiagram
+    participant C as Child 4
+    participant T as Tree
+    participant P as Parent 1
+    C->>T: finish, revision 3
+    T->>T: save the row
+    T->>P: mail, completion of 4
+    Note over P: idle: starts a turn<br/>running: steers into it
+    P->>P: journal request agent-completion-4.3
+    Note over T,P: crash and restart
+    T->>P: revision 3 in the journal?
+    P-->>T: yes, so no second delivery
+```
+
+Completions that wait together share one prompt, such as `agent-completion-4.3+5.1`. A child that
+finished twice before the parent read either appears once, at its latest revision.
+
+A turn can fail or be cancelled before it reads a completion steered into it. The tree puts that
+completion back in the mail, and the next attempt adds `~N` to the request ID.
+
+### No agent waits
+
+The agent tools are `spawn_agent`, `send_agent_message`, `list_agents`, `interrupt_agent`,
+`close_agent` and `submit_result`. None of them waits for a result. A parent ends its turn or goes
+on with other work, free to read a steer from the user, and the completion comes to it.
+
+`interrupt_agent` is the one call that blocks. It returns once the target's turn has stopped, which the
+host can force. If the caller itself closes meanwhile, the call ends at once.
+
+### Close
+
+A close marks the target and every open node below it `closing` in one step. From then on none of
+them admits a message or a child. The host then stops, repeatedly, the lowest `closing` ID whose
+children are all closed.
+
+```text
+close(1), where 1 has children 3 and 4, and 4 has child 6
+
+step        0         1          3          4          6
+mark     running   closing    closing    closing    closing
+stop 3      .         .       closed        .          .
+stop 6      .         .          .          .       closed
+stop 4      .         .          .       closed        .
+stop 1      .      closed        .          .          .
+```
+
+No agent outlives its parent, since a node with an open child is never the next to stop. Each pass
+closes one node, so the table's size bounds the passes. A stopped node drops its unread mail.
+
+### Budgets
+
+For node $v$, let $g_v$ be its **grant**, $s_v$ what it **spent** and $h_v$ what it **holds** for
+its open children $O(v)$. The core keeps this invariant for every node, by law E6:
+
+$$
+h_v = \sum_{c \in O(v)} g_c
+\qquad\text{and}\qquad
+s_v + h_v \le g_v .
+$$
+
+| Event | Condition | Effect |
+| --- | --- | --- |
+| $v$ spawns $c$ with grant $g$ | $g \le g_v - s_v - h_v$ | $g_c = g$, and $h_v$ rises by $g$ |
+| $v$ spends $u$ | $u \le g_v - s_v - h_v$ | $s_v$ rises by $u$ |
+| $v$'s child $c$ gets the new grant $g$ | $g \ge s_c + h_c$ and $s_v + h_v - g_c + g \le g_v$ | $h_v$ rises by $g - g_c$, then $g_c = g$ |
+| $v$'s child $c$ closes | every child of $c$ is closed | $h_v$ falls by $g_c$, and $s_v$ rises by $s_c$ |
+
+The first three conditions restate the bound after the change. At a close $h_c = 0$, so
+$s_c \le g_c$ and the sum $s_v + h_v$ cannot grow. The unspent $g_c - s_c$ returns to the parent.
+
+The local rule bounds the whole tree. Let $S(v)$ be all that $v$ and its descendants, open and
+closed, have spent. Since $s_v$ contains what closed children spent, induction from the leaves up
+yields
+
+$$
+S(v) = s_v + \sum_{c \in O(v)} S(c) \le s_v + \sum_{c \in O(v)} g_c = s_v + h_v \le g_v .
+$$
+
+**No host meters spending today**, so none uses this part of the core. The hosts refuse `budget_usd`
+before the child exists and grant every child 0.
+
+### Capacity
+
+| Limit | Default | At the limit |
+| --- | --- | --- |
+| `max_depth` | 0 | `too_deep`, and no agent tools at 0 |
+| Unread messages per node | 64 | `unread_full` |
+| Resident nodes per depth | 16 | `capacity`, worded `too many agents run at this depth; wait for one to finish` |
+| `max_agents`, from 1 to 100,000 | 255 | `full` |
+| `max_drives`, children that run at once | 64 | The child waits in arrival order |
+| Open engines, native host | 64 | An idle child closes its engine and resumes from its records |
+
+A **resident** node is open and not parked. The host **parks** an idle child that it created itself,
+and the child then frees its place. A spawn and a prompt to a parked child compete for the same
+places.
+
+No host exposes the limit per depth. A child that a background spawn created keeps its place under
+`max_agents` even after a close.
+
+On the native host a **drive** is a thread, and a child blocked in `interrupt_agent` does not count.
+In TypeScript a drive is a slot on the event loop.
+
+### Restart
+
+The tree saves a row for each change of a node before the change reaches another node. A session on
+files keeps them in `<root>.tree` beside each child's `<session>.journal`. A session on a store uses
+the scopes `tree/<id>` and `journal/<session>`.
+
+A restart rebuilds the table from the latest row of each node. It treats a node that was `closing`
+as closed. For every other finished revision it looks for the key in the parent's journal and
+delivers only what is missing.
+
+An unread message lives in memory. A crash loses it, and also a completion that a running turn had
+accepted and not read.
+
+### Children the host creates
+
+The host can create children itself, through `child.create`, and talk to them directly. This extends
+D-9 outside the model. **It is pending jxom approval.**
+
+- **Receipt.** `create_id` names a creation, and the tree saves it before the child's first drive. A repeat with the same ID and prompt returns the same child, and a repeat with another prompt or other options conflicts.
+- **Ownership.** The root owns the child through `owner/<child>`, and `log/<child>` keeps its committed events, also after a close.
+- **Recipients.** A prompt can name 1 to 16 recipients for its result: the host, the parent or other agents.
+- **Withdrawal.** A withdrawal removes the named prompt from the child's mail. After delivery, the child's engine decides a cancel by request ID.
+- **Close.** No agent can close such a child or an ancestor of it. The same holds for a child that an agent spawned in the foreground.
+
+### Decisions
+
+Code cites these choices by ID.
+
+- **D-2.** The root is node 0 and takes messages from every agent. A message steers into its running turn or starts one, under the request ID `agent-message-N`. `list_agents` lists it as agent 0.
+- **D-3.** Every parent receives its children's completions, not only the root.
+- **D-4.** Every event carries its node's ID.
+- **D-5.** A spawn reserves the child's budget. The parent cannot spend it meanwhile.
+- **D-6.** A `list_agents` entry holds `depth` and `relation` beside `parent_agent_id`, `can_message` and `can_manage`. `can_manage` is true when the policy allows any action.
+- **D-7.** The option `relative_addressing`, off by default, lets `send_agent_message` address `"parent"` and `list_agents` filter by `up` and `down`. Without it, agents use IDs only. The SDKs offer named lists, such as siblings, through `Tree.relatives`.
+- **D-8.** No agent waits on another. The engine offers no `wait_agent`.
+- **D-9.** A host prompt to a child starts a **conversation**, under the request ID `host-message-N`. It finishes no revision, so the parent hears nothing. A host steer into a turn that the parent assigned joins that turn, and its result goes to the parent.
+- **D-10.** An agent may spawn during a conversation. The host then spawns for it, so a started parent suffices, under the same depth, budget and ID rules. The child's completions return to the agent's conversations as `host-message-agent-completion-N.R` and wait out an assigned turn.
+
+## Laws and invariants
+
+`E` names the laws of the agent tree. E1, E2, E5 and E6 are state invariants. E4 constrains each
+transition that manages or messages a node. E3 joins an invariant, at most one delivery, with progress.
 
 - **E1. Structure, across restores: a node's parent and depth never change, and depth is the parent's plus one and at most `max_depth`. No cycle exists, and no id repeats.** Inv `Structure`. Mutation `spec:ignore_depth`, `code:ignore_depth`. Test `sim:tree`.
 - **E2. Delivery: a target admits a message at most once, in its sender's order, and reads it, refuses it, or drops it on close. A refusal or drop notifies the sender, and a node holds at most `limits.unread` unread messages, refusing a send past it.** Inv `Delivery`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:tree`.
@@ -50,74 +270,104 @@ Three witnesses show the configs are not vacuous. A stop drops an unread message
 - **E5. Close: closing a node closes its descendants first. A closed node holds no unread message and receives no child.** Inv `CloseOrder`. Mutation `spec:parent_first`, `code:parent_first`. Test `sim:tree`.
 - **E6. Budget: a node's own spending plus the grants it holds for its open children never exceeds its own grant. A closed child's unspent grant returns to its parent.** Inv `Budgeted`. Mutation `spec:overspend`, `code:overspend`. Test `lab:tree`.
 
-The other planted bugs in `check.tsv` and `mutations.json` are `reuse_id` (E1), `newest_first` (E2), `no_recover` and `recover_always` (E3), `message_closing` (E4), and `keep_unread` and `host_spawn_closed` (E5).
+`CompletionArrives` assumes that the host keeps delivering, confirming, recovering and stopping. It
+excuses a parent that closes. E3 counts admissions into the parent's journal. A revision that a later
+one replaced in the mail arrives as the later one.
 
-The tree sim (`src/sim/tree.zig`) catches `ignore_depth`, `no_cap`, `admit_again`, `message_closing`, `parent_first`, and `host_spawn_closed`, and the `agents-list` scenario catches `any_caller`. No host reaches three: `newest_first`, since each host lists one pending message per read, `recover_always`, since a restore rebuilds no routed count, and `overspend`, since no host meters spending. The lab catches all three.
+## Alternatives
 
-E6 holds for no host today. `src/tree/tree.zig` refuses `budget_usd` and grants every child 0, so no host steps `spend` or `budget`, and the law stands for the core alone until a host meters spending.
+**Let a parent wait for its child.** An earlier version offered `wait_agent`. The waiting parent
+read nothing until the child ended, including steers from the user. Under a policy that reaches
+siblings, the core also had to refuse cycles of waits. Completions as mail removed both.
 
-## What the engine and the hosts do with it
+**Accept a host function as the policy.** A callback could express any rule, including one that lets
+a node close its own ancestor. No model can check an unknown function. Two bounds per action have
+few values, and one proof covers them all.
 
-The SDK extends D-9 outside the model. Status: pending jxom approval.
+**Let agents message only relatives.** Two agents that edit one file must then relay through an
+ancestor. A message grants no control, so kinship need not limit it.
 
-The root owns each child through `owner/<child>`. Its `log/<child>` counts committed events, including the first event at sequence zero. A live delta advances no cursor. Close stops writes but retains the log. Neither the cursor nor a request id grants access to a node.
+**Stop parents first.** A stopped parent starts no more children. Its children then run without a
+reader for their results until the walk reaches them. Marking the whole subtree first prevents new
+children without that gap.
 
-Withdrawal removes only the named host prompt from the child's mail. After delivery the child's engine decides cancellation by request id. Neither operation closes the subtree. The SDK tests exercise this boundary. E2 and E3 still govern steers and parent delivery.
+**Check a budget against a running total.** Parallel children can each pass the check and overspend
+together. A reservation refuses at the spawn, at the cost of units that a child holds and never
+uses.
 
-The host commits `create_id` under the parent before the first drive. A retry with another role or task conflicts. A model cannot close that node or its ancestors. An explicit host close stops the subtree and preserves the receipt.
+## Verification
 
-An idle host task releases its place without changing its status or parent. New tasks and direct messages compete for resident places. Recovery reads the tree directory and checks parent journals for completions. Idle leaves defer replay until use. The lab models no eviction.
+[Tree.tla](tla/Tree.tla) models up to 4 nodes and a crash that loses every route in flight. All
+features at once exceed what a lab can walk, so each config turns on a part.
 
-- **Kinship.** `State.relation(a, b)` returns the steps up to the common ancestor and down to `b`, and `State.isAncestor` the strict ancestor relation, both from `parent` alone. A test checks them against explicit ancestor chains on every pair of every tree of up to seven nodes (874 trees).
-- **Named lists.** The named lists, such as `siblings` and `cousins`, land with the SDK.
-- **Policy.** `State.policy` holds a `Rule` per management action (`delegate`, `interrupt`, `close`, `budget`), and the default rule allows messages between any two started nodes, management by strict ancestors, completions to the parent. The Zig SDK sets it with `Session.Options.policy`.
-- **Tools.** In the engine wiring, the model's tools are `spawn_agent`, `send_agent_message`, `list_agents`, `interrupt_agent`, `close_agent`, and `submit_result`, offered only when `max_depth` is above 0. The engine offers no `wait_agent` tool (Decisions on waiting).
-- **SDKs.** `child.create` assigns a task. `child.list` pages nodes by ID and optional depth. The full tree includes the root.
+| Config | Nodes | Unread cap | Budget | Grants | Spends | Messages | Crashes | Distinct states |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `tree` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 29,175 |
+| `tree-crashy` | 3 | 1 | 2 | 1 | 1 | 1 | 1 | 34,156 |
+| `tree-messages` | 3 | 2 | 2 | 1 | 0 | 2 | 0 | 19,709 |
+| `tree-budget` | 3 | 1 | 3 | 1 or 2 | 2 | 0 | 0 | 5,848 |
+| `tree-kin` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 54,023 |
 
-## Design choices
+Every config has depth 2. The first four use the default policy. `tree-kin` lets a node close others
+up to two steps up, so siblings, uncles and cousins close each other. It runs only under `-Dfull`.
 
-These are the spec's choices D-2 to D-10:
+Twelve planted faults in the model each violate their law. Three witnesses reach a dropped message,
+a route repeated after a crash and a close outside the caller's descendants.
 
-- **D-2.** The root is node 0 and takes messages from any agent (jxom, {{date:2026-11-22}}). jxom asked that any agent may message any other, for example a parent, grandparent, uncle, or cousin. The core admits any pair but a node and itself (E2, E4), so no law changes.
-- **D-2 at the root.** The tree serves a message to the root as a completion: steered into its running turn or starting one. `list_agents` lists the root as agent 0.
-- **D-3.** Every parent learns when a child completes, not only the root.
-- **D-4.** Every event carries its node id.
-- **D-5.** The core reserves each budget at creation.
-- **D-6.** A list entry adds `depth` and `relation` to `parent_agent_id`, `can_message`, and `can_manage`.
-- **D-7.** With `relative_addressing`, which is off by default, `send_agent_message` takes `"parent"` for the caller's parent and `list_agents` takes a `relation` filter of `up` and `down`. With the option off agents address each other by id only.
-- **D-8.** No agent waits on another: the engine offers no `wait_agent`. A child's completion always goes to its parent, steered into a running turn or starting one of an idle parent.
-- **D-9.** The host talks to a child alone (jxom, {{date:2026-11-22}}). A turn the host's prompt starts on a child is a conversation outside the core. It finishes no revision, so E3 routes nothing. `limits.unread` bounds its queued prompts as E2 bounds a node's unread messages.
-- **D-9 steers.** A host steer into a turn the parent assigned is a host message the core admits and reads (E2). That turn's revision reaches the parent (E3).
-- **D-10.** An agent spawns in a conversation with the host (jxom, {{date:2026-11-23}}). The core counts no conversation as a turn. So the host spawns the child for the agent, under any started parent (`HostSpawn` in the model). The same depth (E1), budget (E6), and id rules apply.
-- **D-10 completions.** The child is the agent's own, and its completions go into the agent's conversations. A completion steers into a running one, or starts one of an idle agent, and waits out an assigned turn. E3 holds as before, since each revision still reaches its parent once.
-- **D-10 closed nodes.** A closed node receives no child from the host either (E5, planted `host_spawn_closed`).
+The [lab](../../tests/labs/tree_lab.zig) walks the core along every edge of the five graphs. After
+each walk it also tries each close, message, spawn and spend. The core must accept exactly what the
+model enables.
 
-## Decisions (jxom, {{date:2026-11-19}})
+Ten planted bugs in the core fail the lab, and seven of them also fail a check through a host. No
+host reaches the other three. Hosts pass one message per read (`newest_first`), rebuild no confirmed
+routes (`recover_always`) and never meter (`overspend`).
 
-- **`max_depth` defaults to 0**, so the tree tools appear only when a host asks for them, and the bound is what E1 needs to be model-checked.
-- **`limits.unread` defaults to 64**, and a refused message notifies the sender.
-- **Concurrency has a limit per depth** (`children.max_concurrent`), 16 by default. A spawn counts resident nodes at the child's depth in one scan of at most 100,000 children. A model-created child keeps its place under `maxAgents` even after close.
+The [simulation](../../src/sim/tree.zig) runs the real [mail and tool code](../../src/tree/tree.zig)
+on trees of up to 12 nodes, with turns, closes, host prompts and crashes in seeded order. A full run
+takes 2,000 seeds and the gate 300. It also catches [seven planted bugs](dst/tree.mutations.json) in
+that code.
 
-## Decisions on the policy (jxom, {{date:2026-11-19}})
+Unit tests compare `relation` with explicit ancestor lists on all 874 trees of up to seven nodes.
 
-A policy is data: for each management action (`delegate`, `wait`, `interrupt`, `close`, `budget`) a rule `{ max_up, max_down }`. The policy allows a caller at `relation(caller, target) = (up, down)` when `up <= max_up`, `down <= max_down`, and `down >= 1`.
+The model and the hosts differ in these places:
 
-The bound `down >= 1` holds for every policy, so no node manages itself or one of its ancestors. That keeps a close from stopping its own caller. The default is `{ max_up = 0, max_down = 255 }` for every action. A host that lets siblings wait on each other sets `wait = { max_up = 1 }`, which also admits a sibling's descendants.
+- **Dropped messages.** E2 promises the sender a notice. The hosts report a refusal, but they drop unread mail at a close without a notice.
+- **Order.** E2 promises the sender's order. An urgent message overtakes the deferred ones, as its purpose requires.
+- **Revisions.** The model gives each child one finish. The simulation covers repeated finishes.
+- **Absent from the model.** It has no interrupt, delegate, budget change, capacity per depth, parking or named recipient. No check reaches 16 resident nodes at one depth.
+- **Conversations.** An agent in a conversation cannot call `close_agent`, since the core counts it as not running.
 
-Once a wait may target a node that is not a descendant, two nodes can wait on each other, and neither turn can end. The core refuses a wait whose target already waits on the caller, directly or through a chain of waits.
+```sh
+# Model-check the chapter, walk its lab and plant its bugs. -Dfull adds tree-kin.
+zig build spec lab trace mutate -Dpackets=tree -Dtla2tools="$TLA2TOOLS_JAR"
 
-- **The rule shape is two bounds per action**, not an arbitrary function. So the model checks every policy of the shape by its bounds. A host cannot write a rule that lets a node close its own ancestor.
-- **The core refuses a wait cycle** with a new refusal, `cycle`, worded `agent N already waits on you, directly or through other agents`.
-- **jxom removed the `wait` rule and the `cycle` refusal on {{date:2026-11-22}}** with `wait_agent` (Decisions on waiting).
-- **Only the host sets the override**: `Session.Options.policy` in the Zig SDK, and the same option in TypeScript (`policy` on `Session.create`). `zeptos` keeps the default and has no flag.
+# Run each planted bug against the scenario or simulation its law names.
+zig build mutants -Dpackets=tree
 
-## Decisions on waiting (jxom, {{date:2026-11-22}})
+# Run the simulation, then plant its bugs.
+zig build sim -Dsim=tree
+zig build mutate -Dpackets=sim-tree
+```
 
-"Agents in the tree should never wait for each other and instead they ping each other."
+## References
 
-A parent blocked in `wait_agent` read nothing else until a child ended or the wait timed out. So a host's steer to a waiting root reached its model only then (kitchen-sink session `ca40f033`: two steers landed 48 s late).
+- [Core](../../src/core/tree.zig): `Node`, `Policy`, `State`, `relation`, `allows`, `step`
+- [Mail, tools and restore](../../src/tree/tree.zig): `Table`, `Hooks`, `serve`, `closeSubtree`
+- [Native host](../../src/host/tree.zig) and [SDK snapshot](../../src/sdk/tree.zig)
+- [Journal](../006-journal/README.md), [prompt queue](../004-queue/README.md), [session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md)
+- [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [simulation bugs](dst/tree.mutations.json)
 
-- **No agent has `wait_agent`.** The core has no `wait` event, the `wait` rule leaves `Policy`, and the `cycle` refusal goes. E4 no longer lists waiting, and E7 leaves with its invariant, mutations, and witnesses. `Kin` now bounds closing only, and `WitnessSideClose` replaces `WitnessSideWait`.
-- **A completion is a callback.** It goes to the parent as mail. The mail steers into a running turn, which reads it at its next model call, or starts a turn of an idle parent.
-- **Unread steers return to the mail.** A steer the turn did not read when it failed or ended cancelled goes back to the mail with a new request id. The model checks delivery (E3) without timing, so the model stays unchanged.
-- **Agents reach each other with `send_agent_message`, `interrupt_agent`, and `close_agent`,** as before.
+jxom approved the laws, the policy and the amended E4 on 2026-11-19, D-2, D-8 and D-9 on 2026-11-22,
+and D-10 on 2026-11-23. A change to a law reopens its model, its code and its planted bugs.
+
+### Prior art
+
+- [Erlang/OTP supervisors](https://www.erlang.org/doc/system/sup_princ.html) terminate children in reverse start order before the supervisor itself ends, the discipline that E5 applies to a subtree.
+- [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) distributes a resource top-down, so a child can use only what its parent has. E6 applies the same constraint to grants.
+- [Helland, Life beyond Distributed Transactions](https://queue.acm.org/doi/10.1145/3012426.3025012) makes the recipient remember the messages it processed. The key in the parent's journal is that memory.
+
+### Research
+
+[A close can never reach its own caller](research/README.md)
+
+[Specs](../README.md)

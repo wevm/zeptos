@@ -14,7 +14,7 @@ zig build check                   # compile everything, run nothing
 zig build test                    # the SDK integration tests, the unit tests not yet moved, and tool and bench tests
 zig build scenarios -Dscenario=hello   # one shared scenario on the Zig SDK, the fastest loop
 zig build tidy                    # layering, banned and deprecated APIs, zig fmt, prose rules
-zig build spec  -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables in spec/*/check.tsv, one step per row
+zig build spec  -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables in specs/*/tla/check.tsv, one step per row
 zig build lab   -Dtla2tools=$JAR  # walk each pure core along its model's state graph
 zig build mutate -Dtla2tools=$JAR # plant each recorded bug, one step per bug, and require a check to catch it
 zig build spec lab mutate -Dpackets=turn,sim-tree -Dtla2tools=$JAR   # the packets and simulations a change touches
@@ -141,7 +141,7 @@ Pick every row the change touches. The checks in a row are the minimum, not the 
 
 **Derive expected values from outside the code under test.** Expected bytes come from a capture of Claude Code or Codex CLI, an upstream golden in `tests/oracle`, a recorded fixture, `std.json` as an independent reader, or a hand computation written in the test. Never run our code to produce the expectation it is then checked against. The goldens in `tests/golden` are the one exception: they record zeptos's own requests to catch regressions, and each change to one is reviewed as part of the change that causes it.
 
-**Plant the bug before trusting the check.** For a law, the planted bug lives in `spec/<module>/mutations.json` and `zig build mutate` keeps it caught. For other checks, apply the bug by hand, watch the check fail, revert, and record the bug in the commit body.
+**Plant the bug before trusting the check.** For a law, the planted bug lives in `specs/<chapter>/tla/mutations.json` and `zig build mutate` keeps it caught. For a simulation, it lives in the chapter's `dst/`, or in `src/sim` when several chapters share the table. For other checks, apply the bug by hand, watch the check fail, revert, and record the bug in the commit body.
 
 **A bug fix lands with one regression test that fails without the fix.** Prefer extending an existing exhaustive or replay case over a new one-off test.
 
@@ -203,7 +203,7 @@ src/cli/         zeptos
 src/sim/         seeded simulations of the real code, and the deterministic std.Io they run on
 tools/           zeptos-mock, tidy, tlc, graph, mutate, trace, the CI bootstrap (Zig)
 bench/           size and speed measurements and their budgets
-spec/            one proof packet per stateful core
+specs/           numbered chapters with their models, planted bugs, and research
 tests/           replay, oracle goldens, labs, recorded fixtures
 bindings/ts/     the TypeScript package over the wasm engine
 evals/           outcome graders, cases, and recorded live results
@@ -218,17 +218,23 @@ examples/        Zig programs on the SDK, graded by evals
 
 ## Proof packets
 
-Every stateful core in `src/core` has a packet under `spec/<module>/`. `specs/001-turn` and `specs/002-tools` are the models to copy.
+Every stateful core in `src/core` has a chapter, `specs/<number>-<packet>/`. `specs/001-turn` is the model to copy. [`specs/README.md`](specs/README.md) is the index.
 
-1. **`DESIGN.md` with numbered laws.** One law per line in the form `- **L1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `scenario:name`.`, which `tools/trace.zig` parses. The test is an integration test: `scenario:NAME`, `replay:TEXT`, or `sim:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws. A law that is not yet approved is marked `Status: pending jxom approval`.
-2. **A TLA+ spec** (`<Module>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it, and a lab config with a row dumps its graph in the same TLC run.
+- **Number chapters from `000`, the overview, and never reuse a number.** Link each chapter from the index, which `zig build tidy` checks. Keep the index a list, without plans.
+- **Keep each packet with its chapter.** Law IDs and `-Dpackets` names do not depend on chapter numbers, so `journal` selects `specs/006-journal/`.
+- **Keep the chapter in `README.md`,** the model, its configs, and the core's planted bugs in `tla/`, the planted bugs of its simulations in `dst/`, and its paper in `research/`. Link shared runners under `tests/labs` and `src/sim`.
+
+Each packet holds:
+
+1. **`README.md` with numbered laws.** One law per line in the form `- **L1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `scenario:name`.`, which `tools/trace.zig` parses. The test is an integration test: `scenario:NAME`, `replay:TEXT`, or `sim:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws. A law that is not yet approved is marked `Status: pending jxom approval`.
+2. **A TLA+ spec** (`tla/<Packet>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it, and a lab config with a row dumps its graph in the same TLC run. A witness config asserts that a hard state is unreachable and must fail, so a vacuous spec fails.
 3. **Spec mutations.** For each law, a `<module>-mutation-<name>.cfg` that TLC must reject by that law's invariant.
 4. **The pure Zig `step`** in `src/core/<module>.zig`, with each rule commented by the law it serves.
 5. **A lab** (`tests/labs/<module>_lab.zig`) that walks the real module along every edge of the TLC state graph and compares states.
-6. **Code mutations.** For each law, a find and replace in `spec/<module>/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it, such as `["scenarios", "-Dscenario=codex-cells"]`. A mutation that no host can reach holds the reason in `unreachable`, and the lab must catch it. `zig build mutants` plants each one in a copy of the tree (`tools/mutate.zig --tree`), which CI runs per packet on main and daily.
+6. **Code mutations.** For each law, a find and replace in `tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it, such as `["scenarios", "-Dscenario=codex-cells"]`. A mutation that no host can reach holds the reason in `unreachable`, and the lab must catch it. `zig build mutants` plants each one in a copy of the tree (`tools/mutate.zig --tree`), which CI runs per packet on main and daily.
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
 
-Register a new packet in the `packets` table in `build.zig`, with `.integration = true` once its mutations name their checks. A rejected law reopens its spec, its code, and its mutations together. When a change alters behavior a spec models, update the spec in the same change and rerun `spec`, `lab`, and `mutate`.
+Register a new packet with its `dir` in the `packets` table in `build.zig`, with `.integration = true` once its mutations name their checks. A rejected law reopens its spec, its code, and its mutations together. When a change alters behavior a spec models, update the spec in the same change and rerun `spec`, `lab`, and `mutate`.
 
 Use these evidence words and no others: proved, model-checked (bounds), compile-time checked, exhaustively tested (domain), conformance-tested, simulated, fuzzed, differential (N). Give the bound or domain every time.
 
@@ -320,7 +326,7 @@ Citation keys:
 
 - **GitHub Actions.** Separate YAML sections, jobs and steps with blank lines. Capitalize workflow, action and job display names. Give every step a one- to three-word label, such as `Clone repository` or `Check types`.
 - **Pin zembed by commit and hash in `build.zig.zon`.** Use the same revision for the Zig SDK, the npm `zembed` dependency, and Swift. Keep VM tests and proofs in zembed and host scenarios in zeptos.
-- **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. `build.zig` reads each packet's tables in `spec` while it configures, so a package without `spec` aborted every consumer's build. Verify's `Package · Zig` job fetches an archive of the tree into a fresh project and runs `examples/basic.zig` from it.
+- **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. `build.zig` reads each chapter's tables in `specs` while it configures, so a package without them aborted every consumer's build. Verify's `Package · Zig` job fetches an archive of the tree into a fresh project and runs `examples/basic.zig` from it.
 - **Tooling is Zig.** Write tools as `tools/*.zig` run by the build, not system tools (TS L476-L493, build system docs, Generating Files). A shell script is allowed only as a bootstrap before a Zig binary exists or as a thin wrapper with no logic.
 - **Expose `standardTargetOptions` and `standardOptimizeOption`, and pass config through `b.addOptions()`** ([build system docs](https://ziglang.org/learn/build-system/)). A library does not dictate the consumer's optimization mode.
 - **Give each concern a named step.** TB has `check`, `test:unit`, `fuzz`, `vopr`, `ci`, and `test:fmt` (TB `build.zig#L152-L185`). ZLS has `check`. zempo has `tidy`. Ours are listed under **Commands**.
@@ -574,7 +580,7 @@ These rules govern Markdown, code comments, TSDoc and Zig doc comments, error me
 
 ### Voice
 
-- No semicolons and no em dashes in prose. `zig build tidy` checks `AGENTS.md`, `README.md`, and `spec/`. Inline code and code blocks are exempt.
+- No semicolons and no em dashes in prose. `zig build tidy` checks `AGENTS.md`, `README.md`, and `specs/`. Inline code and code blocks are exempt.
 - Plain technical words. Do not use emoji.
 - Write about the code, not the reader. No second person outside interface copy, such as `zeptos` output.
 - Describe behavior in technical terms, not by the experience it produces. Prefer precise verbs (returns, sends, rejects, emits, throws) over conversational ones (hands, gets, gives, tells, knows).
@@ -597,7 +603,15 @@ Apply its writing rules, not its dictionary.
 
 ### Documents
 
-- Headings use sentence case. Headings in `spec/` state takeaways. Headings in `AGENTS.md` are short labels. A step heading is an imperative. No questions or gerunds.
+- Headings use sentence case. Headings in `AGENTS.md` are short labels. A step heading is an imperative. No questions or gerunds.
+- **Specs.** Follow [`specs/template.md`](specs/template.md), whose section order `zig build tidy` checks. Write a specification that a technical reader who is new to the project can learn from. Define each term before its use. State behavior independently of test cases, and keep scenarios and sample programs out of Motivation. State what an application needs as a contract, without the application's name.
+- **Spec math and diagrams.** Write formulas in GitHub's Markdown math, `$...$` and `$$...$$`, and derive a bound from its terms. Write `\thinspace` and `\medspace`, since GitHub's Markdown strips the backslash of `\,` and `\;`. Use ASCII for layouts and timelines, and Mermaid for state machines and flows. Draw no other graphics.
+- **Spec verification.** Give each config its bounds and its distinct states. Then state what the model leaves out and which gaps no check covers.
+- **Prior art.** Cite standards clauses, original papers, and code of established systems under `### Prior art`. Open each source first, and state in one sentence which design choice it informs.
+- **Research.** Link the chapter's `research/README.md` under `### Research` in its references, by the paper's title. The title names a precise problem or result. Open the paper with the design problem, the alternatives, and why one fits. Explain its tradeoffs and what would change the recommendation. Keep guarantees in the chapter.
+- **Research diagrams.** Open each paper and supporting study with a concrete ASCII diagram after the problem statement. In a paper, trace one example through the design before `## Evidence`. In a study, show the experiment and its control. Label the decision, what changes, and the observable result. Distinguish proposals and rejected paths from current behavior.
+- **Diagram review.** Use a `text` fence, spaces, and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values, and outcomes against the code.
+- **Evidence.** Put experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Include the workload, control, result, limits, and reproduction steps.
 - `README.md` has this shape: Features, Quickprompt, Install, Usage, a Walkthrough with one feature label per heading, and Development. It lists only what ships today, has no callouts, and never mentions plans, milestones, or what is not served. Install shows `npm i zeptos`, `pnpm i zeptos`, and `bun i zeptos`. Each example shows its usage in context, from the imports through `Client.create` to the call, and runs against `zeptos-mock`. Commands name `zeptos`, not a path into `zig-out`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words. At most three paragraphs per section.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.

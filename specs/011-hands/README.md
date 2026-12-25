@@ -1,41 +1,203 @@
-# The hands core
+# 011. Remote hands
 
-A session's hands: the processes that answer the hand group of host operations (`file.read`, `file.write`, `file.remove`, `shell.run`, `tool`, `cell.run`, `cell.wait`) for the brain, which keeps the session's log. `src/core/hands.zig` is the pure `step` of the brain's ledger of hand requests, and `Hands.tla` its model. The wire is the hand protocol over WebSocket (`core/websocket.zig`) or newline-delimited JSON over stdio (D-7).
+**A hand is a process that runs a session's tool calls, often on another machine.
+The brain keeps a ledger of the requests it sent, so a lost connection never makes a call run twice.**
 
-Status: approved by jxom on {{date:2026-11-19}}, with every decision below as written. A machine check covers each law, and a change to a law reopens its spec, code, and mutations.
+## Motivation
 
-## The behavior this core follows
+A tool call that crosses a network can fail between its effect and its answer. The hand may have run
+the command, may still run it or may never have received it. A wrong guess repeats a change to the
+machine or reports work that never happened.
 
-- **The brain records a request before it sends it, and its reply before it acks it.** The ledger keys rows by session and call id, in the brain's memory. A sent request has a row with no reply, and its reply fills that row. A hand runtime's pending rows are those with no reply.
-- **The session journal outlives the ledger.** The engine stores an intent before dispatch (`specs/006-journal`, J3). For a nested call, the brain waits for the result append before it acks the hand or answers Zembed. For a direct call the ledger still acks on receipt. An intent alone resumes interrupted (J4).
-- **The brain runs Code Mode.** A hand receives individual workspace calls even when its catalog advertises cells. The hand still accepts `Execute` and `Wait` from older brains. The model checks the ledger boundary. The host tests also check the journal boundary.
-- **The ledger answers a call whose outcome the brain lacks with one of four answers.** They are the stored reply, `NOT_RECORDED` when no row exists (`no request was recorded for this call, so it was never dispatched`), and `HAND_RESTARTED` when the hand came back as a new runtime. The fourth is `NOT_ANSWERED` once the reconnect grace or the operation deadline passes (`the hand did not answer the recorded request; its outcome is unknown`).
-- **A hand keeps each reply until the brain acks it, and answers `resume` from what it keeps.** The hand keys a kept reply by the session its request names and the request id. It sends a retained reply again and lets a running request finish. An id the hand never saw receives `NOT_RECEIVED`, `the hand never received this operation before its connection dropped; it was not dispatched`.
-- **The hand bounds what it keeps, and the model does not.** The model keeps every reply until its ack. The hand keeps at most 256 replies and 16 MiB in total, and drops the oldest past either. It answers a dropped request, repeated or resumed, with `not_kept`: an unknown outcome and no second run. TLC checks no hand that forgets, so H2 and H3 rest on that answer, which `src/hand/server.zig` states.
-- **No id the hand may have run answers `NOT_RECEIVED`.** The hand remembers 4,096 dropped requests, and raises a high-water mark past the id of any request it ran and no longer remembers, such as one sent without `resumable`. A `resume` names ids only, so it answers `not_kept` for an id at or below the mark, and for an id that two sessions hold.
-- **A repeated frame still names a session.** A live hand retains expired resumable keys in 4,096 ranges of session hashes and ids. Each attachment starts at a random id. At capacity, the hand closes the smallest gap, which can reject a fresh id but never permits a duplicate.
-- **The brain refuses a catalog without `runtime_id`.** Without one a restarted hand reads as the same runtime, and its `NOT_RECEIVED` would commit a call that ran as `not dispatched`.
-- **The engine never holds a credential.** The host adds keys to each `fetch` (`AGENTS.md`, Layers), so no frame the brain writes can carry one unless a host puts it there.
+Both sides can also restart, and the hand cannot keep replies forever. The protocol must separate
+"never received" from "no longer remembered" and bound what the hand stores.
 
-## The model
+The machine that runs commands is also the least trusted part of a session. The keys that pay for
+model calls must stay away from it.
 
-`Hands.tla` checks the ledger against a hand that dies, restarts, and drops frames. Calls `1..C` of one session go to one hand. The hand may restart as a new runtime and lose what it held, and the connection may drop frames.
+## Design
 
-The host attaches the hand before the first call and starts each brain with an empty ledger. So the model has no provisioning and no brain restart.
+### Brain, hand and request
 
-Each call's state is `fresh`, `recorded`, `sent`, `replied`, or `committed` with a value, `not dispatched`, or `unknown`. A marker in the brain's credential checks that no frame carries it.
+The **brain** is the host that runs the engine and holds the session's log. A **hand** holds a
+workspace and runs calls on it. A **request** carries one tool call to the hand under a numeric ID,
+and a **reply** carries its result back.
 
-The model's `step`, `row`, and `outcome` variables are the brain's ledger, which never loses a row, since the model has no brain restart. A brain that dies is the journal's case: `specs/006-journal` checks that its cut-off call ends interrupted and never runs again (J4).
+The **ledger** is the brain's table of requests in memory. The [core](../../src/core/hands.zig)
+decides each move from it. The hand has its own rules for what to run and what to
+[remember](../../src/hand/server.zig).
 
-## Configs
+```text
+        brain                                             hand
++----------------------+                         +----------------------+
+| provider keys        |   catalog, runtime ID   | workspace            |
+| journal              | <---------------------- | runtime ID           |
+| ledger, in memory    |   request, ack, resume  | running calls        |
+|   id -> phase        | ----------------------> | kept replies by      |
+|   id -> connection   |   reply                 |   session and id     |
+|   id -> runtime      | <---------------------- |                      |
++----------------------+                         +----------------------+
+```
 
-`hands.cfg` checks H1 to H8 with one session of two calls and two environment events (75,639 distinct states, about 5 s). `hands-routed.cfg` checks H9 with two sessions of one call each.
+The hand opens each connection with a **catalog** of its tools, its directory and its **runtime ID**.
+A hand draws that ID at random when its process starts. A changed ID therefore means that the hand
+restarted and lost what it held.
 
-With one environment event, two sessions of two calls each did not finish in 3 minutes, which the CI budget cannot hold. So `hands-routed.cfg` checks H9 with one call per session. This departs from the decision below and waits on jxom's answer.
+The brain refuses a catalog without a runtime ID. A restarted hand would otherwise pass for the old
+one, and its `NOT_RECEIVED` would report a call that ran as one that did not.
 
-One call per session suffices for H9: a reply stored under the other session's row is one store away in either size. The three witness configs show that the design config reaches a reply resent on `resume`, a call committed `not dispatched`, and a call committed `unknown`.
+### The ledger
 
-## Laws
+The ledger stays in memory. The [journal](../006-journal/README.md) is the durable record and stores
+the call's intent before the request goes out (J3). After a brain dies, the restarted turn reports the
+call as interrupted and never sends it again (J4).
+
+```mermaid
+stateDiagram-v2
+    [*] --> admitted: call reaches the host
+    admitted --> recorded: request row written
+    recorded --> sent: request frame
+    sent --> sent: reconnected, same runtime, resume frame
+    sent --> stored: reply row written
+    stored --> acked: ack frame
+    sent --> unknown: new runtime, or no answer in time
+    acked --> done: value, or not dispatched
+    unknown --> done: unknown
+```
+
+A request goes out once, on the connection that its row names. After a drop, the brain sends
+`resume` with the ID on the next connection, and never the request again.
+
+An **ack** permits the hand to free a reply. For a call inside a [cell](../007-cells/README.md), the
+brain acks after the journal stores the result. For a direct call it acks once it reads the reply.
+
+A brain that dies between that ack and the journal append reports the call as interrupted.
+
+### Outcomes
+
+| What the brain learns | Outcome | Text the model reads |
+| --- | --- | --- |
+| `NOT_RECEIVED`, from the same runtime | Not dispatched | `The hand's connection dropped before the hand received this call, so it did not run.` |
+| A new runtime ID (HAND_RESTARTED), or no answer in time (NOT_ANSWERED) | Unknown | `The hand's connection failed while it held this call, so its outcome is unknown and it was not retried.` |
+| Any other reply | Value | The tool's output, or the hand's error |
+
+The ledger counts every reply except `NOT_RECEIVED` as a value. That includes a refusal and
+`not_kept` below, whose text states whether the call ran. After a frame that it cannot read, the
+brain marks every open request unknown, since the frame may have answered any of them.
+
+### Lost connections
+
+A dropped WebSocket is dialed again every 500 ms while less than $g = 30$ s has passed. Each dial has
+a deadline of $h = 40$ s for the upgrade and the catalog. The last dial starts before $g$, so a
+request without a hand becomes unknown after
+
+$$
+T < g + h = 70\ \text{s} .
+$$
+
+The native brain leaves the name lookup and the TCP connect outside $h$, and the system bounds them.
+The Swift brain cuts the last handshake short, so its $T$ is about $g$.
+
+A hand serves one brain at a time. It lets the calls of a dropped connection finish before it sends
+the next catalog. A call that runs more than $h$ past the drop therefore reads as unknown, although
+the hand finishes it. With the Swift brain that limit is $g$.
+
+The hand sends a ping every 20 s and drops a brain that stayed silent for a whole period. The brain
+has no such timer. If the network fails without an error, a brain waits until the system reports
+the loss or the user cancels.
+
+### What the hand remembers
+
+The hand keys each reply by the session its request names and by the request ID. A request asks for
+this with the flag `resumable`, which the brain sets when the catalog offers it.
+
+```text
+ resumable IDs that ran and were never acked, oldest to newest
+
+   ranges of old IDs        dropped IDs           kept replies
+   at most 4,096            at most 4,096         at most 256, 16 MiB
+ +------------------------+---------------------+---------------------+
+ | [first..last] [..] [..]| id  id  id  id  id  | id: reply  id: reply|
+ +------------------------+---------------------+---------------------+
+   not_kept                 not_kept              the same reply again
+
+ any other ID:  a request runs, and a resume answers NOT_RECEIVED
+```
+
+Past 256 replies or 16 MiB, the hand **drops** the oldest reply and keeps only its ID. The newest
+reply always stays. A dropped ID answers `not_kept`, an error that calls the outcome unknown and
+states that the operation did not run again.
+
+At most $256 + 4{,}096 = 4{,}352$ IDs keep an entry of their own. Older ones join ranges of adjacent
+IDs. When the ranges fill, the hand closes the smallest gap between two of them. That can refuse a
+fresh ID in the gap, and never runs an old one again.
+
+| State of the ID | Repeated request | Resume |
+| --- | --- | --- |
+| Reply kept | The reply | The reply |
+| Call still runs | The reply, at its end | The reply, at its end |
+| Reply dropped | `not_kept` | `not_kept` |
+| Ran without `resumable` | Runs again | An error, outcome unknown |
+| Never received | Runs | `NOT_RECEIVED` |
+
+A `resume` names IDs without a session. The hand answers `not_kept` when two sessions hold a reply
+under that ID, and for any unknown ID at or below a **high-water mark**. The mark is the highest ID
+that left the dropped list.
+
+An ack also names IDs only, and frees them in every session. An acked ID leaves no trace, so a brain
+must never name an ID after its ack.
+
+### Request IDs
+
+Replies outlive a connection, so two brains that count from 1 would read each other's replies. Each
+attachment draws its first ID at random from 1 to $2^{52}$ and counts up. JavaScript reads integers
+exactly up to $2^{53}$.
+
+Two attachments that send $m$ and $n$ requests overlap with probability at most
+
+$$
+\frac{m + n - 1}{2^{52}} ,
+$$
+
+which is below $4.5 \times 10^{-10}$ for a million requests each.
+
+### Concurrency and frames
+
+Calls to one hand go out side by side, at most 64 on a connection of the native brain. A session and
+a hand each run at most 16 at once. The hand runs the Claude tools and `sh.command` one at a time.
+`CancelTurn` waits for the requests before it.
+
+The brain runs [cells](../007-cells/README.md) itself and sends each nested call as its own request,
+even to a hand that offers cells. A hand still accepts `Execute` and `Wait` from older brains.
+
+A message holds at most 1 MiB in each direction, and a longer one ends the connection. The brain's
+requests still announce 64 MiB as `max_frame_bytes`, so the hand does not refuse a longer reply.
+
+### Transports
+
+A brain dials a WebSocket at `ws://` or `wss://`, or starts a command and exchanges one JSON frame
+per line over its stdin and stdout. The code calls the stdio form D-7. Its hand ends with the pipes,
+so a drop leaves the open requests unknown.
+
+In TypeScript and Swift a host may also pass a WebSocket that it opened. A host that declares the
+hand's directory leaves the hand **parked** until the first request, and again some idle time after a
+turn. A hand that reports another directory runs nothing.
+
+### Credential separation
+
+The engine never holds a credential. The host adds the provider's key to each model call, and no
+frame has a field for one. The hand's own token travels in the WebSocket upgrade, as `authorization`
+or behind a proxy as `x-zeptos-hand-token`.
+
+`zeptos hand` listens without TLS only on a loopback address. Commands start without the variables
+whose names have a part such as `KEY`, `TOKEN` or `SECRET`. They still hold every other right of the
+hand's process.
+
+## Laws and invariants
+
+`H` names the laws of remote **hands**. H1 to H5 and H9 are state invariants, and H6 promises
+progress. H7 and H8 covered a stale brain and a lazy start. jxom dropped them on 2026-11-25, since
+no host used their code.
 
 - **H1. No frame to a hand carries a credential.** Inv `NoCredential`. Mutation `spec:leak_key`, `code:leak_key`. Test `replay:the frames to the hand hold`.
 - **H2. A call runs at most once on its hand, across reconnects and hand restarts.** Inv `Once`. Mutation `spec:resend_unknown`, `code:resend_unknown`. Test `zig:src/host/hand_server.zig#a brain whose connection drops mid-call dials again and resumes it, so the call runs once`.
@@ -45,18 +207,109 @@ One call per session suffices for H9: a reply stored under the other session's r
 - **H6. Every call ends with a stored reply, a stored unknown outcome, or a cancel.** Property `Settles` under weak fairness of the brain and the hand. Mutation `spec:forget_pending`, `code:forget_pending`. Test `sim:hands`.
 - **H9. A call goes to the hand its route names, and the brain stores a reply only for the session and call it answers.** Inv `Routed`. Mutation `spec:mangle_runtime`, `code:mangle_runtime`. Test `sim:hands`.
 
-Status of H4 and H5 as restated on {{date:2026-12-06}}: approved by jxom on {{date:2026-12-07}}. They claim the ledger's order, which the lab checks, and no durability of their own. The durable half is J3 and J4 in `specs/006-journal`, whose integration checks cover it.
+H4 and H5 claim an order in memory and no durability. J3 and J4 supply the durable half.
 
-## Decisions (jxom, {{date:2026-11-19}})
+H6 assumes that the brain takes each step it can, that a reconnect eventually succeeds and that the
+hand finishes each call. It also assumes a finite number of drops, restarts and deadlines. In the
+code, a limit on reconnects replaces the second assumption. Nothing bounds the third.
 
-- **The ledger was to be rows in the session's journal, not a table.** No host wrote those rows. Since {{date:2026-12-06}}, H4 and H5 name the ledger in memory (Decisions on the ledger, below).
-- **A stale brain and a lazy start had their own laws, H7 and H8.** On {{date:2026-11-25}} jxom dropped both with the core's `fenced`, `restore`, and `provision`, which no host sent or acted on. `src/host/hand.zig` attaches the hand before the first call and starts each brain with an empty ledger.
-- **The model checks one hand.** TLC checks H9 with two sessions on one hand and two calls each. More than one hand per session adds routing by name, which the host owns. Interop tests cover it, not TLC.
+## Alternatives
 
-## Decisions on the ledger (jxom, {{date:2026-12-07}})
+**Journal the ledger's rows.** A restarted brain could then read the reply that the hand kept, in
+place of `interrupted`. It costs two more synced appends per call and request IDs that survive the
+brain. J4 already forbids the second run, so jxom kept the ledger in memory on 2026-12-07.
 
-The audit of `229e17a` found that H4 and H5 named journal rows no host writes. Two fixes kept J4: journal the rows, or restate the laws to the ledger in memory.
+**Send the request again under its ID.** A hand that kept its memory would answer from it. A restarted
+hand has no memory and would run the call a second time. `resume` carries no operation, so it can
+never start one.
 
-- **The ledger stays in memory.** J4 already holds without the rows. The intent record precedes the call (J3), and a call with no outcome resumes interrupted (J4), so a brain that dies never runs a call twice.
-- **Journal rows lost.** They would let a restarted brain resume a call and read the reply the hand kept, a value instead of `interrupted`. That needs a brain that restores its ledger and reuses its request ids, which jxom dropped with `restore` on {{date:2026-11-25}}, and two more synced appends per hand call.
-- **What the restated laws lose.** A direct call still reads as interrupted if the brain dies after its ack but before the result append. H3 holds: the ledger commits nothing for that call, and the journal reports it interrupted.
+**Keep every reply until its ack.** The model does this. A brain that never returns leaves its replies
+behind for the life of the hand, and nothing limits their number.
+
+**Answer `NOT_RECEIVED` for a forgotten ID.** The hand would need no memory past its replies. The
+brain would then report that a finished command did not run, and the model would repeat it.
+
+## Verification
+
+[Hands.tla](tla/Hands.tla) models the brain's ledger, one hand and the frames between them. The
+connection may drop with every frame in flight, the hand may restart and a request may pass its
+deadline. Each of those spends one environment event.
+
+| Config | Bounds | Result |
+| --- | --- | --- |
+| `hands` | 1 session, 2 calls, 2 environment events | 33,994 states, no violation |
+| `hands-routed` | 2 sessions, 1 call each, 2 environment events | 33,994 states, no violation |
+
+Seven planted faults in the model each violate their law. Three witnesses show that the design
+reaches a reply recovered by `resume`, a call that was not dispatched and an unknown outcome.
+
+jxom's decision asked for two calls per session in `hands-routed`. That size did not finish in
+3 minutes, and the smaller bound waits on jxom's answer.
+
+The [lab](../../tests/labs/hands_lab.zig) walks the core along every edge of both graphs and 1,000
+random walks of each. It compares each plan, phase, connection and runtime.
+
+Seven planted faults in the core cover the seven laws. Five fail a replay, a host test or the
+simulation. No host reaches the other two, `skip_record` and `ack_before_store`, since the host writes
+a row and reads it in one step. The lab catches those.
+
+The [simulation](../../src/sim/hands.zig) runs the real native brain and hand through a proxy that
+delays data and cuts the link at any byte. It restarts hands, crashes brains, adds a second brain and
+parks hands. Each call edits its own file, so a second run and a crossed reply both show.
+
+A pull request runs 200 seeds, and the main branch runs 2,000. Five planted faults, three in the
+hand and two in the brain's connection, must fail it.
+
+The model leaves out:
+
+- **Forgotten replies.** The model's hand keeps every reply until its ack. The recorded probes in `hand-kept-bound` and a host test check the bounds.
+- **A restarted brain.** The model has one brain and no random IDs. The simulation covers both.
+- **A cancel.** H6 names it, and the simulation covers it.
+- **The step in H4.** `Folded` reads the request row. The order between the step and the request is J3's.
+
+Known gaps in the code:
+
+- The TypeScript and Swift brains follow the same rules in [Hand.ts](../../bindings/ts/src/internal/Hand.ts) and [Hand.swift](../../bindings/swift/Sources/Zeptos/Hand.swift) without the core. Only host tests and shared scenarios check them.
+- A reply over 1 MiB ends the connection, and the hand sends the same reply after each `resume`. No counter ends that loop, and no test covers it.
+- No check fails when the native brain ignores which connection a frame was planned for.
+
+```sh
+# Model-check the chapter, walk its lab and plant its bugs.
+zig build spec lab trace mutate -Dpackets=hands,sim-hands -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Run each planted bug against the integration check its law names.
+zig build mutants -Dpackets=hands
+
+# Run the simulation over its seeds, then replay one seed with its trace.
+zig build sim -Dsim=hands
+zig build sim -Dsim=hands -Dseed=7
+```
+
+## References
+
+- [Ledger](../../src/core/hands.zig): `State`, `Event`, `Plan`, `step`, `act`, `writeRequest`, `writeAck`, `writeResume`
+- [Frames](../../src/core/remote.zig) and [WebSocket framing](../../src/core/websocket.zig)
+- [Native brain](../../src/host/hand.zig): `Hand.dial`, `Hand.spawn`, `Hand.lazy`, `Hand.request`
+- [Hand's decisions](../../src/hand/server.zig): `Server.receive`, `retain`, `resumed`, `repeated`, and the [native server](../../src/host/hand_server.zig) that runs them
+- [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [delegated commands](../012-delegate/README.md)
+- [Model verdicts](tla/check.tsv), [planted bugs in the core](tla/mutations.json), [in the hand](dst/hands.mutations.json) and [in the connection](dst/hands_brain.mutations.json)
+
+jxom approved the laws on 2026-11-19, and the restated H4 and H5 on 2026-12-07.
+A change to a law reopens its model, its code and its planted bugs.
+
+### Prior art
+
+- [Birrell and Nelson, Implementing Remote Procedure Calls](https://web.eecs.umich.edu/~mosharaf/Readings/RPC.pdf) breaks a binding when the exporter restarts, as the runtime ID does. A failed call there ran once or not at all, which is the unknown outcome.
+- [RFC 8881 §2.10.6.1][rfc8881] shows that a cache keyed by opaque IDs must hold every reply to be exact. A bounded hand therefore needs `not_kept`.
+- [Lee et al., RIFL](https://web.stanford.edu/~ouster/cgi-bin/papers/rifl.pdf) deletes a completion record once the client acknowledges its result, as an ack frees a kept reply.
+- [TigerBeetle's client sessions](https://docs.tigerbeetle.com/reference/sessions/) take a new random ID after each restart, and requests of an evicted session never execute. Random first IDs and refused old IDs make the same choice.
+- [RFC 6455 §5.5.2][rfc6455] defines the ping that the hand uses to find a silent brain.
+
+[rfc6455]: https://www.rfc-editor.org/rfc/rfc6455.html#section-5.5.2
+[rfc8881]: https://www.rfc-editor.org/rfc/rfc8881.html#section-2.10.6.1
+
+### Research
+
+[A bounded reply cache needs a third answer to a resumed call](research/README.md)
+
+[Specs](../README.md)

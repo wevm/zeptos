@@ -1,73 +1,354 @@
-# inbox
+# 008. Session inbox
 
-A session's inbox. Any process may send a session a message, such as a `send`, `steer`, `cancel`, or `replace`. Only the process that owns the session acts on it.
+**The inbox lets any process send a command to a session that another process runs.
+A lease names the one process that acts on those commands.**
 
-`zeptos send <session>` from a second process is the first writer, and the agent tree's delivery (M6) uses the same path. `src/core/inbox.zig` is the pure `step` of the owner and the sender, and `Inbox.tla` its model.
+## Motivation
 
-Status: approved by jxom on {{date:2026-11-19}}, with every recommendation below as written. A machine checks each law, and a change to a law reopens its spec, code, and mutations. The lease expiry, the takeover, and the fenced append below change X1, X5, and X6, approved by jxom on {{date:2026-12-07}}.
+A saved session is a [journal](../006-journal/README.md) that any process with access can open. Two
+processes that open it at once would both call the model and both run its tools. The journal can
+refuse the second record, but it cannot undo the second shell command.
 
-## The design
+Exclusion alone is not enough. A steer or a cancel often comes from another process than the one
+that runs the session. That process needs a way to deliver the command, and an answer that stays
+correct when either side crashes.
 
-- **One owner per root, through a lease.** One process at a time owns a root session through a lease. The owner renews a lease that needs renewal every third of its term, and a failed renewal stops the owner.
-- **Other processes forward through an inbox.** A non-owner queues a request it receives as a message with a fresh id, and the sender waits for its answer.
-- **The owner claims in order and answers each message once.** The owner claims unclaimed messages and answers them in `seq` order. The owner writes the answer beside the message, and the sender reads it.
-- **A successful queue answer follows the journal append.** A blocked tool does not delay the append. If the owner dies after publication, the sender can remove the claim along with the answer. A lost answer alone cannot rule out a committed command.
-- **A sender serves itself when the lease frees first.** A sender whose message is still unclaimed when it takes the lease withdraws the message and runs it as the new owner. A message claimed by an owner that stopped without answering reads as lost.
-- **An owner stops only when quiet.** It releases the lease only when no message is active and no request is pending. It checks again before it stops, so no request slips in.
+## Design
 
-## The model
+### Owner, sender and lease
 
-Processes `1..P` each have one request, numbered as the process. A process takes the free lease and serves its request, or queues its message while another process holds the lease.
+A **lease** is the right to run one session. The process that holds it is the **owner**. Every other
+process that wants something from the session is a **sender**.
 
-A message is `absent`, `queued`, `claimed`, `handled` (admitted, not yet answered), `answered`, `served` by its own sender, `lost`, or `refused`. Any owning or waiting process may crash. A lease ends by release, by crash, or with `MaxExpire` above 0 by its deadline while its holder still runs (`Expire`).
+A sender writes a **message** into the inbox: one engine command, such as `send`, `steer`, `cancel`,
+`replace` or `move`. The owner **claims** the message, runs the command and writes one **answer**.
+Each message has a sequence number `seq`, and the owner claims the lowest first.
 
-A holder whose lease ended stops once it reads so (`Notice`), and another process may take the lease meanwhile (`Acquire`), which is the takeover. A holder runs a claimed message in two steps: it reads the journal and decides (`Handle`), and its append lands later (`Persist`). The append lands only on the journal version the holder read, as the store's compare-and-set allows, and a refused append stops the holder.
+The [core](../../src/core/inbox.zig) decides for one process: take the role of owner, queue, claim,
+withdraw, answer or release. The host carries the decision out on files or on a store. Two hosts
+exist, because a lock on one machine and a lease between machines fail in different ways.
 
-`inbox.cfg` checks four processes, two unclaimed messages, and one crash. The lab also walks `inbox-tight.cfg` (three processes, one message, one crash, one expiry) and `inbox-crashy.cfg` (three processes, two messages, two crashes, one expiry). `inbox-expiry.cfg` adds one expiry to the design config, a `deep` row of 1,309,304 states.
+### The life of a message
 
-Four witnesses show the configs are not vacuous: a message read as lost (`WitnessLost`), a withdrawal (`WitnessWithdraw`), a refusal (`WitnessFull`), and a takeover whose old holder's late append is refused (`WitnessTakeover`). The planted `release_queued` also violates `QuietRelease`. Without the compare-and-set (`unfenced_persist`), `AdmittedOnce` fails, and a holder that acts after its lease ended (`act_after_expiry`) fails `OneOwner`.
+```mermaid
+stateDiagram-v2
+    [*] --> queued: sender appends
+    [*] --> refused: inbox full
+    queued --> claimed: owner claims
+    queued --> withdrawn: lease is free, sender withdraws
+    claimed --> answered: owner answers
+    claimed --> lost: lease is free, no answer
+```
 
-## Laws
+The claim and the withdrawal compete, and the first one decides. A sender can therefore take back a
+message that nobody claimed, and it can never take back one that an owner may have run.
+
+**Lost** means that the owner claimed the message and stopped before it answered. The command may or
+may not have reached the journal. The sender sends it again under the same request id. If the
+journal holds that id, the new owner answers `existing` and admits nothing.
+
+A successful answer follows the journal append. After `queued`, a crash of
+the owner cannot remove the request.
+
+At most `limits.inbox` messages wait unclaimed, 64 by default. The next one fails with `inbox-full`.
+
+### Quiet release
+
+An owner releases the lease only when it has answered every claim and no message waits. A sender can
+still add a message between that check and the release.
+
+In a store, the release names the length of the log that the owner read. The new message makes it
+fail, and the owner serves on. On files the release lands, and the waiting sender takes the free
+lease, withdraws its message and serves it itself.
+
+### The native host: files and a lock
+
+`zeptos` keeps the inbox beside the journal, in `~/.zeptos/sessions`:
+
+```text
+<id>.owner            exclusive flock, held while a process owns the session
+<id>.inbox/
+  lock                short flock around taking a number
+  next                the next sequence number
+  7.tmp               a message before its rename
+  7.msg               queued
+  7.claimed           the owner renamed it, so no sender can withdraw it
+  7.answer            one word, such as queued or not-running
+  7.withdrawn         the sender renamed it, so no owner can claim it
+```
+
+A rename is atomic, so a message is claimed or withdrawn, never both. The kernel frees a `flock`
+when its process ends, so this lease needs no term and no renewal.
+
+- **Local storage only.** NFS and SMB can grant one lock to two clients or lose it in silence, so the sessions directory must be on a local file system.
+- **Message size.** A message holds at most 16 MiB. A larger one fails with `TooLarge`.
+- **Latency.** The owner lists the inbox at most every 100 ms, also while it waits for a tool or for the model.
+- **Bad messages.** A claim that the owner cannot read is answered `unreadable`. A failed rename or answer frees its slot, so one bad file never keeps the lease held.
+- **Cleanup.** A new owner deletes old claims, withdrawn messages, temporary files older than 60 s and unread answers older than 600 s.
+
+`zeptos send ID PROMPT [--steer]` tries the lease first. With it, the command runs the prompt
+itself. Without it, the command queues the message, prints the answer and exits with 0 for `queued`,
+`steered`, `existing` or `sent`. `zeptos exec -r ID` refuses a session that another process owns.
+
+### The SDK host: rows in a store
+
+The SDKs share sessions through a [`Store`](../../src/sdk/store.zig), such as a database that many
+machines reach. Its `append` is a **compare-and-set**: it names the length that the writer expects,
+and the store refuses any other. Appends to one scope therefore have one order.
+
+The inbox is the scope `inbox/<id>`, a log of five kinds of row:
+
+```text
+position  row                                                   effect
+0         {"lease":A,"until":30000,"host":H,"pid":9,"open":[]}  A owns
+1         {"msg":{"type":"send","request_id":"r1",..}}          seq 2 waits
+2         {"claim":2}                                           A claims it
+3         {"answer":2,"text":"queued"}                          answered
+4         {"lease":A,"until":40000,..,"open":[]}                A renews
+5         {"lease":A,"until":0,..,"open":[]}                    A releases
+```
+
+A message's `seq` is its position plus one. Rows `{"claim":N}` and `{"withdraw":N}` compete through
+the order of the log. `open` lists the messages that wait, so a reader starts at the last lease row
+and never reads the whole log.
+
+A session takes the lease before it resumes its journal whenever its client has a store. It fails
+with `LeaseHeld` when another process holds it. `inbox: false` opts out.
+
+An SDK sender never takes the lease. It returns `unowned`, `withdrawn` or `lost`, and its caller
+opens the session.
+
+### Lease timing
+
+A lease in a store ends by time, because no kernel reports the owner's crash. Let $T$ be the term:
+`leaseMs` in TypeScript, `lease_ms` in Zig, 30,000 ms by default and at least 3 ms. The owner writes
+a **deadline**, which other processes compare with their own wall clocks.
+
+The owner itself measures the **age** of its last renewal on a monotonic clock that counts suspended
+time. The age starts before the append, so a slow store makes the lease look older, never younger.
+
+```text
+age of the last renewal that landed, T = 30 s
+0         10 s                    22.5 s            30 s
+|---------|-----------------------|-----------------|------------>
+ no work   renew, retry while      owner stops       deadline: others
+ needed    the store is down       (margin 7.5 s)    may take the lease
+```
+
+The owner renews from age $\lfloor T/3 \rfloor$ and stops at age $T - \lfloor T/4 \rfloor$. Three
+numbers follow from the default:
+
+- An owner rides out a store outage of $\tfrac{3}{4}T - \tfrac{1}{3}T = \tfrac{5}{12}T$, which is 12.5 s, counted from the first renewal that fails.
+- After a crash the lease ends between $\tfrac{2}{3}T$ and $T$ later, so 20 to 30 s, as other clocks read it.
+- One day of ownership writes $86{,}400 / 10 = 8{,}640$ lease rows, which stay in the store.
+
+**Safety margin.** Let $t_0$ be the true time of the last renewal. Let the owner's wall clock run
+$\delta_o$ ahead of true time and the challenger's $\delta_c$ ahead. The owner writes the deadline
+$t_0 + \delta_o + T$. The challenger reads the lease as free from the true time
+
+$$
+t_{\text{free}} = t_0 + T - s, \qquad s = \delta_c - \delta_o .
+$$
+
+The owner admits no work after age $T - \lfloor T/4 \rfloor$. Let $g$ bound the time from a passed
+check to the end of the work it admitted. No overlap occurs when the owner's last work ends before
+$t_{\text{free}}$:
+
+$$
+T - \lfloor T/4 \rfloor + g \medspace\le\medspace T - s
+\quad\Longleftrightarrow\quad
+s + g \medspace\le\medspace \lfloor T/4 \rfloor .
+$$
+
+The tolerated skew is a quarter of the term **less $g$**, so 7.5 s less $g$ by default. During a
+tool call the owner checks every 100 ms, so $g$ is about 100 ms plus the time to stop the call. A
+challenger that runs behind takes over later.
+
+**Sources of skew.** The owner reads its wall clock once, when it takes the lease. Later deadlines
+add monotonic time, so no later step of that clock moves them.
+
+Drift still adds to $s$: 50 parts per million over one day are 4.32 s.
+
+**A healthy owner tolerates more.** An owner that lands each renewal by age $T/3 + h$ loses its lease
+only to $s > \tfrac{2}{3}T - h$, about 20 s. Between 7.5 s and 20 s, only an owner that also stalls
+or loses its store can overlap.
+
+### What survives a larger skew
+
+The clock decides when another process may append its lease row. It decides nothing about what the
+store accepts afterwards. Past the margin, the guarantees split:
+
+| Guarantee | Skew past the margin |
+| --- | --- |
+| One latest lease row, and no claim or answer from an owner after another process's lease row (X1) | Holds: the append names a length that has passed |
+| One answer per message, claims in order, quiet release, the cap (X2, X3, X4, X7) | Hold: the order of the rows decides |
+| One admission per request id (X6) | Holds: the journal refuses an append at an old length |
+| Every message ends (X5) | Holds, up to $\lvert s \rvert$ later when the reader's clock runs behind |
+| One process runs tool and model calls at a time | **Lost.** Two owners may run calls at once |
+| `lost` and `withdrawn` mean that the owner stopped | **Lost.** A sender with a fast clock may report either while its owner still runs |
+
+A healthy old owner learns of the takeover at its next renewal, at most about $T/3$ later, or at the
+first append that the store refuses. The side effects of a tool call may happen twice in that
+window.
+
+### The fence
+
+Compare-and-set refuses the old owner only once the new one has appended to the same scope. A store
+with `append_fenced` closes that gap. In the transaction of the append, it checks that the last
+lease row names the writer and has a nonzero `until`. It reads no clock.
+
+The owner also checks the lease before and after each journal append, and on loss it closes the
+session.
+
+### Takeover on one machine
+
+A lease row names the host and the process id. A process on the same machine that finds the holder's
+process gone takes the lease at once. A sender still waits for the deadline.
+
+On Linux the host is the boot id with the pid namespace, which separates containers. Elsewhere, and
+always in Swift, it is the host name. Two such machines that share a host name can probe the wrong
+process and take a live lease.
+
+### Differences between hosts
+
+| | Native files | Zig SDK | TypeScript and Swift |
+| --- | --- | --- | --- |
+| Lease | `flock`, ends with the process | Term, renewed inside `next` and `wait` | Term, renewed on a timer |
+| Age of the lease | None | `Clock.boot` | The larger of monotonic and wall time elapsed |
+| Free lease | The sender serves its own message | The sender returns to its caller | The sender returns to its caller |
+| Inbox read by the owner | Every 100 ms | Every 100 ms | Every 100 ms, or 5 s when the store reports rows |
+
+A Zig owner left idle past the term lets its lease lapse. Its next call takes the lease back if no
+other process took it, and otherwise closes the session. A waiting sender polls after 1 ms, then
+doubles the wait up to 100 ms.
+
+### Agent mail
+
+An `agent` command sends a message to one agent of the session's [tree](../010-tree/README.md). With
+a `request_id`, the SDK owner records the prompt and the steer flag under `child/<child>` before
+delivery. A repeat with different input returns `conflict`. Mail without an id is not tracked.
+
+The answer confirms admission only. After a crash the SDK reports an uncertain outcome until the
+engine confirms the request, and never dispatches from an admission alone. This extension of X6 is
+outside the model, and its status is pending jxom approval.
+
+## Laws and invariants
+
+`X` names the laws of **exclusion** between processes. X1 to X4, X6 and X7 are invariants. X5
+promises progress, and its second half is an invariant on `lost`.
 
 - **X1. At most one process holds the lease, and only the holder claims or answers. A holder whose lease ended acts on nothing more once it reads so.** Inv `OneOwner`. Mutation `spec:ignore_lease`, `code:ignore_lease`. Test `sim:inbox`.
 - **X2. Each message has at most one answer: one owner claims it or its sender withdraws it, never both.** Inv `TakenOnce`. Mutation `spec:withdraw_claimed`, `code:withdraw_claimed`. Test `sim:inbox`.
 - **X3. Owners claim messages in the order senders queued them.** Inv `ClaimsInOrder`. Mutation `spec:newest_first`, `code:newest_first`. Test `sim:inbox`.
 - **X4. An owner releases the lease only with no claimed message unanswered and no queued message unclaimed.** Inv `QuietRelease`. Mutation `spec:release_busy`, `code:release_busy`. Test `lab:inbox`.
 - **X5. Every message ends: answered by an owner, served by its own sender after a withdrawal, or `lost` because the owner that claimed it crashed or lost its lease before answering.** Property `EveryMessageEnds` under weak fairness of taking a free lease, claiming, and answering, and Inv `LostOnlyByStop`. Mutation `spec:never_acquire`, `code:never_acquire`. Test `lab:inbox`.
-- **X6. The engine admits a `send` resent after `lost` under the same request id only once, even when the old holder's append lands after the takeover.** The journal holds the request's id, so a resend finds it (`specs/004-queue` Q3), and the store's compare-and-set refuses an append made on a journal that changed since its holder read it. Inv `AdmittedOnce`. Mutation `spec:admit_again`, `code:admit_again`. Test `scenario:inbox-existing`.
+- **X6. The engine admits a `send` resent after `lost` under the same request id only once, even when the old holder's append lands after the takeover.** The journal holds the request's id, so a resend finds it ([`specs/004-queue`](../004-queue/README.md) Q3), and the store's compare-and-set refuses an append made on a journal that changed since its holder read it. Inv `AdmittedOnce`. Mutation `spec:admit_again`, `code:admit_again`. Test `scenario:inbox-existing`.
 - **X7. The inbox holds at most `limits.inbox` unclaimed messages, and a send past it fails with `inbox-full`.** Inv `InboxBounded`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:inbox`.
 
-## What the host and the engine do with it
+X5 assumes weak fairness: a free lease is taken, and a live owner claims, handles, stores, answers,
+releases and notices a lost lease. It assumes nothing about crashes.
 
-The SDK extends X6 to addressed agent mail outside the model. Status: pending jxom approval.
+## Alternatives
 
-An `agent` command with `request_id` takes the same path as `child.submit`. The owner records the prompt and steer flag under `child/<child>` before delivery. A retry with different input conflicts. Without an id, agent mail keeps the untracked `child.send` behavior.
+**Let each process open the session and rely on the journal.** Compare-and-set already refuses the
+second record. The model call and the tool call behind that record have run by then. The lease
+avoids the work, and the journal guards the history when the lease fails.
 
-The inbox answer confirms admission only. A crash can separate admission, a journal write and a result in the event log. On recovery the SDK reports an uncertain outcome until the engine confirms a surviving request. It never dispatches from an admission alone.
+**Use the renewed lease on files too.** A `flock` ends with its process, so a crash frees the
+session at once and no clock takes part. A term would add a wait of up to 30 s after each crash.
 
-- **Native host.** The lease is an exclusive `flock` on `<home>/sessions/<id>.owner`, so a crashed owner releases it. A `flock` fences nothing on NFS or SMB, where a client can lose it silently, so the session home must be on local storage.
-- **Native limits and cleanup.** A message holds at most 16 MiB, and `queue` refuses a larger one with `TooLarge`. A claim the owner cannot read answers `unreadable` and frees its slot, and a failed rename or answer frees it too, so one bad message never pins the lease. A new owner deletes `.claimed` and `.withdrawn` files, temporary files older than 60 s, and answers older than 600 s. The owner lists the directory once per batch, not once per message.
-- **Native messages.** The sender writes each message to a temporary name and renames it into `<home>/sessions/<id>.inbox/`. Its name is a sequence number the sender takes under a short lock. Claim, withdraw, and answer are renames, which are atomic.
-- **Native polling.** At most every 100 ms, the owner lists the directory before each operation of its drive loop. It lists again when the loop runs out of operations, and every 100 ms while it waits for a tool call.
-- **Native latency.** A message waits at most one network operation, such as one read of a streamed reply.
-- **zeptos.** `zeptos exec -r ID` and `zeptos send ID PROMPT [--steer]` both try the lease first. Without it, `zeptos send` queues its message and prints the answer, such as `queued` or `not-running`. With it, `zeptos send` runs the prompt as `zeptos exec -r` does.
-- **Engine.** No change: the owner turns each message into a command. The engine's statuses become answers (`queue-full`, `conflict`, `not-queued`, `not-running`).
-- **TypeScript and the Zig SDK.** Each session's inbox is one compare-and-swap log at the store scope `inbox/<id>`. `src/inbox/log.zig` reads it in both SDKs (`zeptos-inbox.wasm` in TypeScript).
-- **SDK lease.** A lease row `{"lease":OWNER,"until":MS,"host":H,"pid":N,"open":[...]}` holds the lease until `MS`, and the owner appends a new one every third of `leaseMs` (default 30,000 ms). An `until` of 0 releases it (X4). A session takes the lease before it resumes its journal whenever its client has a durable store, or fails with `LeaseHeld`. `inbox: false` opts out.
-- **SDK lease end.** A later lease row from another process ends the hold, and so does the owner's own clock once 3/4 of the term passed without a renewal, which leaves a quarter of the term as the margin for clock skew between hosts. The owner times its term on the monotonic clock with saturating arithmetic, so a wall clock step moves no deadline. It checks the lease before and after each journal append, and on loss it closes the session before its next operation. A process on the same machine (`host`, the Linux boot id and pid namespace) whose holder pid is dead takes the lease at once.
-- **SDK residual window.** A paused owner (SIGSTOP, a suspended laptop, or a hidden browser tab, whose timers Chrome throttles to about one per minute) may hold a tool call past its lease. The next append fails the compare-and-set, so the late result never enters the journal, but the call's side effects may happen twice.
-- **SDK log size.** The latest lease row lists the messages that wait, so a reader starts at it and never reads older rows. The owner drops settled messages from memory every 64. The rows stay in the store: one lease row per 10 s, about 8,640 per day of ownership.
-- **SDK messages.** A message is a `{"msg":COMMAND}` row, numbered by its position. `{"claim":N}` and `{"withdraw":N}` rows race through the log's compare-and-swap, and the first row for `N` wins (X2). An `{"answer":N,"text":WORD}` row answers it.
-- **SDK sender.** `Inbox.send` appends a message and waits for its answer. A sender never takes the lease. With the lease free it answers `unowned`, `withdrawn`, or `lost`, and its caller opens the session itself.
+**Let the challenger time the lease from its own first observation.** This removes $s$ from the
+inequality, since each side uses one clock. Every process that starts fresh then waits a full term,
+also for a lease that ended long ago. The [research paper](research/README.md) compares the two.
 
-## Differences from the oracles
+**Let SDK senders serve their own message.** A sender holds only a client. A session needs tools,
+providers and plugins that only the caller can supply, so the sender reports the free lease instead.
 
-- **Files and `flock` in the native host, a renewed lease in the SDKs.** A local lock ends with its process, so it needs no renewal or expiry. The SDK inbox is a store log, so the owner renews its lease, and the lease expires.
-- **An SDK sender does not serve its own message.** It answers `unowned`, `withdrawn`, or `lost`, since a sender holds only a `Client`, and opening a session needs the caller's options.
-- **A cap on unclaimed messages.** Every engine buffer has a bound (AGENTS.md, Memory).
+### Decisions
 
-## Decisions (jxom, {{date:2026-11-19}})
+jxom decided these on 2026-11-19 for the native host:
 
-- **A sender that finds no owner serves its message itself.** So `zeptos send` works whether another `zeptos` runs the session or none does.
-- **`limits.inbox` defaults to 64**, the same as the tree's `limits.unread`.
-- **`zeptos send` prints the answer and exits,** and does not stream the request's events. Streaming another process's events needs the event log that M6 adds.
+- A sender that finds no owner serves its message itself, so `zeptos send` works with or without a process that runs the session.
+- `limits.inbox` defaults to 64, the same as the tree's `limits.unread`.
+- `zeptos send` prints the answer and exits. It does not stream the request's events.
+
+## Verification
+
+[Inbox.tla](tla/Inbox.tla) models processes that each have one request. Any process may crash. The
+model reads no clock: a lease may end at any step while its owner runs. One such expiry stands for
+any skew or stall that frees the lease early.
+
+| Config | Processes | Unclaimed cap | Crashes | Expiries | Distinct states |
+| --- | --- | --- | --- | --- | --- |
+| `inbox` | 4 | 2 | 1 | 0 | 90,680 |
+| `inbox-tight` | 3 | 1 | 1 | 1 | 16,574 |
+| `inbox-crashy` | 3 | 2 | 2 | 1 | 28,904 |
+| `inbox-big` | 4 | 3 | 1 | 0 | 85,040 |
+| `inbox-expiry` | 4 | 2 | 1 | 1 | @@inbox-expiry@@ |
+
+All five rows check all seven laws. `inbox-expiry` runs only with `-Dfull`. Ten planted faults in
+the model each violate their law. Four witnesses show that the model reaches a loss, a withdrawal, a
+full inbox and a takeover whose old owner appends late.
+
+The [lab](../../tests/labs/inbox_lab.zig) walks the core along every edge of the first three graphs
+and along 1,000 random walks. Eight planted faults in the core fail it. Five of them also fail a
+simulation or scenario. The hosts decide the other three a second time, so no host reaches those
+faults.
+
+Two simulations run the shipped host code under a seeded scheduler:
+
+| Simulation | Code under test | Faults | Seeds | Planted faults |
+| --- | --- | --- | --- | --- |
+| [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes | 2,000 | 11 |
+| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$ | 1,000 | 7 |
+
+The initial clocks in `inbox_log` differ by at most $T/4$, so it does not test a larger lead.
+The [follow simulation](../009-follow/README.md#verification) steps clocks past the margin.
+
+The model leaves out:
+
+- **Time.** The margin above is arithmetic on the code's constants. No tool checks it.
+- **`lost` by a fast clock.** The model marks a message `lost` only after the lease ended for everyone. An SDK sender decides by its own clock.
+- **The release race on files.** The model checks for waiting messages and releases in one step. The native host lists first and unlocks second.
+- **Paused owners in a call.** The simulation never stalls an owner during a tool call. SIGSTOP, a suspended laptop or a hidden browser tab can carry a call past the lease and repeat its side effects.
+- **Agent mail and the process probe.** Neither is in the model.
+- **The TypeScript and Swift loops.** They run the same rows and core, but no simulation drives their timers.
+
+```sh
+# Model-check the chapter, walk its lab and plant its bugs. -Dfull adds inbox-expiry.
+zig build spec lab trace mutate -Dpackets=inbox -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Run each planted bug against the scenario or simulation its law names.
+zig build mutants -Dpackets=inbox
+
+# Run both simulations, then plant their bugs.
+zig build sim -Dsim=inbox,inbox_log
+zig build mutate -Dpackets=sim-inbox,sim-inbox_log -Dtla2tools="$TLA2TOOLS_JAR"
+```
+
+## References
+
+- [Core](../../src/core/inbox.zig): `State`, `Event`, `Plan`, `step`
+- [Native host](../../src/host/inbox.zig): `Inbox`, `tryLease`, `queue`, `poll`, `serve`, `release`
+- [Rows](../../src/inbox/log.zig): `Log`, `holder`, `mayLease`, `probe`, `leaseRow`
+- [Zig SDK](../../src/sdk/inbox.zig): `send`, `Owner`, `acquire`, `hold`, `quit`, and in TypeScript [`Inbox`](../../bindings/ts/src/Inbox.ts)
+- [Prompt queue](../004-queue/README.md), [journal](../006-journal/README.md), [shared sessions](../009-follow/README.md) and [agent tree](../010-tree/README.md)
+- [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [files](dst/inbox.mutations.json), the [log](dst/inbox_log.mutations.json) and the [owner](dst/inbox_log_owner.mutations.json)
+
+jxom approved X1 to X7 on 2026-11-19. The expiry, the takeover and the fenced append changed X1, X5
+and X6, and jxom approved them on 2026-12-07. A change to a law reopens its model, its code and its
+planted bugs.
+
+### Prior art
+
+- [Gray and Cheriton, Leases](https://www.cs.cmu.edu/~15712/papers/gray89.pdf) defines a lease with a term and an allowance for clock uncertainty. It informs the owner's early stop.
+- [Burrows, The Chubby lock service](https://static.usenix.org/events/osdi06/tech/full_papers/burrows/burrows_html) passes a sequencer with each request so a server can reject an old holder. The fenced append is that check.
+- [Kleppmann, How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html) shows a paused holder that writes after its lock expired. It informs the rule that the store, not the clock, protects the journal.
+- [Kubernetes leader election](https://pkg.go.dev/k8s.io/client-go/tools/leaderelection) times a lease from local observation and states that it tolerates skew but not differences in clock rate. It is the alternative above.
+- [flock(2)](https://man7.org/linux/man-pages/man2/flock.2.html) ties a lock to an open file description and documents its behavior on NFS and SMB. It informs the limit to local storage.
+
+### Research
+
+[Single admission when two clocks disagree about a lease](research/README.md)
+
+[Specs](../README.md)

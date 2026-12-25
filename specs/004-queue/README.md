@@ -1,36 +1,140 @@
-# queue
+# 004. Prompt queue
 
-A session's prompt queue. A prompt sent while a request runs waits and runs after the requests before it. A steer instead moves it into the running turn, which reads it at its next step. The host may also move a waiting prompt ahead of another or to the back.
+**The queue decides which request of a session runs next.
+It also decides which new prompts the running turn reads before it ends.**
 
-`src/core/queue.zig` is the pure `step`, and `Queue.tla` is its model. `src/engine.zig` calls it for every send, steer, cancel, start, model call, hold, and end.
+## Motivation
 
-Status: approved by jxom on {{date:2026-11-18}}. A machine checks each law, and a change to a law reopens its spec, code, and mutations.
+A session has one history, so only one request may add to it at a time. Prompts still arrive while a
+turn runs: from the user, from a second device, or from a child agent that finished. Each must wait,
+join the running turn or fail with a reason.
 
-## The behavior this core follows
+Two of these paths can lose input. A prompt can arrive while the turn decides that it is over. A
+sender that lost its connection can send the same prompt twice. The queue must settle both without a
+clock and within fixed memory.
 
-- **One request runs at a time, first in the queue first.** A session holds a busy flag, resumes an interrupted turn first, and otherwise starts the first pending request. Pending requests come back in send order unless the host moved one.
-- **Move of a queued request.** The host puts a queued request right before another queued one, or at the back. The others keep their order around it. A move to where the request already is changes nothing, so the same move twice is one move, and a move of a request or before a request that is not queued returns `not-queued` and changes nothing.
-- **A request id names one request.** Sending a known id returns the request when its prompt digest matches and a conflict when it does not, and neither writes a row.
-- **Cancel of a queued request.** It ends `cancelled` without running.
-- **Steer.** A steer moves a queued request's prompt to the running turn. The turn accepts it while it takes steers, and the request then ends `cancelled` with `steered: true`. A turn that no longer takes steers refuses it, and the request stays queued and returns `not-running`.
-- **A repeated steer id.** A steer with an id the turn already holds is a no-op for the same prompt and an error for another.
-- **The turn reads steers at step boundaries.** Before each model call, the turn moves every pending steer, in order, into the next request. A hold ends early when any steer waits.
-- **The turn closes acceptance and checks in one step.** After its last hold, the turn checks its pending steers. With none, it stops accepting and ends. With some, it reads them and sends another call. The turn reads a steer before the check, and one after it stays queued.
-- **Unread steers end with their turn.** Suppose a turn accepts a steer after its last step boundary, then fails or ends cancelled. That steer never reaches the model, and its request already ended `cancelled` with `steered`.
+## Design
 
-## What Claude Code does
+### Requests
 
-- **Claude Code.** No vendored Claude Code bytes show how it queues or steers prompts, so this packet makes no claim about it.
+A **request** is one prompt with an ID that the sender chooses. The engine numbers requests in the
+order they arrive, and the [core](../../src/core/queue.zig) sees only those numbers. A request that
+cannot start waits in the **queue**.
 
-## The model
+A **steer** is a prompt that joins the running turn. The turn adds it to its next model call as a
+user message. The steered request never runs by itself, so it ends `cancelled` with `steered` set.
 
-Requests `1..N` are each `absent`, `queued`, `running`, or ended as `completed`, `failed`, or `cancelled`. The host sends, moves, steers, or cancels any request in any order and cancels the running one. A move is `MoveUp`, which swaps a queued request with the one ahead of it and swaps their ranks, the ghost order `StartsInOrder` reads. A move by more places is several of these, and a move toward the back is this move of the request behind, so the model checks every order the code reaches.
+```text
+                    front                       back
+ queue (limit 16)   [ r4 ][ r5 ][ r6 ] <------------ send
+                       |            \
+                 start |             \ steer
+                       v              v
+ turn slot          [ r3 ]        unread steers [ r7 ]
+                       |                              |
+                       +------ next model call <------+
+                               reads all, in order
+```
 
-A running turn makes up to `MaxSteps` model calls. A reply with tool calls leads to the next call, which reads pending steers. A reply without them holds the turn (`specs/001-turn` L6), and any call may fail.
+The state holds two arrays of 64 numbers, a few counters and the phase of the turn slot. It takes
+524 bytes per session and never allocates.
 
-`queue.cfg` checks three requests, a queue of two, and two calls per turn. The lab also walks `queue-tight.cfg`, with a queue of one and one call per turn. It also walks `queue-wide.cfg`, with four requests, a queue of three, and three calls per turn.
+### The turn slot
 
-## Laws
+The slot is `idle`, `accepting` or `closing`. An accepting turn takes steers. A closing turn has
+decided how it ends and takes none.
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> accepting: start, the queue has a request
+    accepting --> accepting: next call or hold, reads the steers
+    accepting --> closing: hold, no steer is unread
+    accepting --> idle: failed or cancelled
+    closing --> idle: the turn ended
+```
+
+A turn has two **step boundaries** where it reads steers. One follows a tool round, before the next
+model call. The other is the [hold](../001-turn/README.md#the-hold), after a reply without tool
+calls.
+
+At a hold the core looks for unread steers and closes the slot in one step. A steer that arrives
+before that step joins the next call. A steer that arrives after it finds a closing turn and stays in
+the queue. No third case exists.
+
+A closing turn can still send calls that enforce structured output or follow a Stop hook. A steer
+sent during them waits for its own turn.
+
+A hold can wait for a background command. A steer ends that wait at once, so its delay does not
+depend on the command.
+
+### Commands
+
+| Command | Effect | Refusal |
+| --- | --- | --- |
+| `send` | A new request joins the back, or starts if nothing runs | `queue-full` |
+| `send` with `steer` | An accepting turn takes the prompt directly, otherwise as `send` | `queue-full` |
+| `steer` | A queued request joins the running turn | `not-queued`, `not-running` |
+| `move` | A queued request goes right before a named one, or to the back | `not-queued` |
+| `replace` | A queued request takes a new text, once per edit ID | `not-queued`, `conflict` |
+| `cancel` | A queued request ends without a run, and a running one stops its turn | `not-queued` |
+
+A refused command changes nothing. A refused steer leaves its request in the queue, so the prompt
+still runs. The refusals cross the [ABI](../../src/abi.golden) as the statuses $-7$ to $-10$.
+
+A move names its neighbor. The same move sent twice puts the request in the same place, so a sender
+that lost an answer can repeat it.
+
+An edit changes the text and leaves the order alone. The engine keeps each edit ID with a digest, so
+the same edit twice is one edit. Those receipts do not survive a restart.
+
+### Known IDs
+
+The engine keeps the ID of each request with a 64-bit FNV-1a digest of its text and files. A resend
+with the same digest returns the request it already has. A resend with another prompt returns
+`conflict`. So does one for another [hand](../011-hands/README.md), or a steer into a turn on
+another hand.
+
+A steer that joined a turn has left the queue. The engine answers its resend from its own record, and
+the sender again receives `steered`.
+
+At a turn's end the engine counts the ended requests that precede every one in use. Once 2,048
+exist, it forgets all but the newest 1,024 of them. An older ID then counts as new. This **request
+window** is pending jxom approval.
+
+### Bounds
+
+`limits.queue` sets the most requests that wait, from 1 to 64, and 16 by default. A turn takes at
+most 64 steers, read or not. A steer that it takes needs no slot in the queue, so a full queue does
+not refuse it.
+
+Let $M$ be the cap on model calls in a [turn](../001-turn/README.md#the-call-cap). If no request
+moves ahead, the request at place $k$ starts after at most $k$ turn ends: the running turn and the
+$k - 1$ before it. It waits for $w$ model calls, where
+
+$$
+w \le k\thinspace M \le 64\thinspace M .
+$$
+
+With both defaults the last of 16 requests waits for at most 8,000 calls. The steer cap bounds the
+holds too. Each hold that a steer extends reads at least one, so steers extend at most 64.
+
+### Failure and restart
+
+A turn can fail, or its user can cancel it, between a steer's arrival and the next step boundary.
+That steer never reaches the model. Its request already ended as `steered`, so the engine drops the
+prompt and starts the next request.
+
+The queue survives a restart through the [journal](../006-journal/README.md). The engine stores a
+record at each send, and a host accepts the send only once the record is durable. A move or an edit
+stores the waiting requests again in their new order. That order is pending jxom approval.
+
+A restarted turn puts its unread steers back and counts from them. It can therefore take more than 64
+steers across several processes, and at most 64 in each.
+
+## Laws and invariants
+
+`Q` names the laws of the **queue**. Q8 promises progress, and the rest are state invariants.
 
 - **Q1. At most one request runs.** Inv `OneRunning`. Mutation `spec:start_while_running`, `code:start_while_running`. Test `lab:queue`.
 - **Q2. Requests start in the host's order: the order they were sent, unless the host moved one.** Inv `StartsInOrder`. Mutation `spec:newest_first`, `code:newest_first`. Test `scenario:queue-full`.
@@ -42,28 +146,110 @@ A running turn makes up to `MaxSteps` model calls. A reply with tool calls leads
 - **Q8. Every request sent ends.** Property `EveryRequestEnds` under weak fairness of starting queued work and of the running turn's holds. Mutation `spec:stuck_after_finish`, `code:stuck_after_finish`. Test `scenario:two-turns`.
 - **Q9. A turn takes at most 64 steers, read or not, and a steer past that stays queued to run on its own.** Inv `SteersBounded`. Mutation `spec:no_steer_cap`, `code:no_steer_cap`. Test `scenario:queue-steer-cap`.
 
-Four witnesses show the design config is not vacuous. The turn reads a steered prompt (`WitnessSteerRead`), and the queue fills (`WitnessQueueFull`). A steer waits queued once its turn took its steers (`WitnessSteerCap`), and a send with steer enters the turn past a full queue (`WitnessSteerPastFullQueue`, with four requests).
+Q3 and Q6 hold for the IDs that the request window keeps, which include the newest 1,024 requests
+that ended.
 
-## What the engine and the host do with it
+Q8 assumes weak fairness of two actions: a queued request starts while the slot stays idle, and a
+running turn reaches a hold. The [turn chapter](../001-turn/README.md) checks the second in its own
+model. Q8 also assumes finitely many requests. A sender that forever moves new requests ahead can
+starve one.
 
-- **`send` during a run queues.** The engine numbers the request, records its id and prompt digest, and emits `queued`. A resend of a known id with the same prompt queues nothing. With another prompt, the engine refuses it with `conflict`. Both hosts return the request as `queued`.
-- **New commands.** `steer`, `send` with `steer`, and `cancel` with a `request_id` are engine commands. Their refusals cross the ABI as the statuses `queue_full`, `not_queued`, `not_running`, and `conflict`, so `src/abi.golden`, the wasm host, and the native host changed together, and `Limits` gained `queue`.
-- **Each read steer is one user text message.** It follows the round's results and notices, as zeptos's recorded requests in `tests/golden/claude-tui-steer` show, and emits `run.steered`.
-- **The queue survives a restart through the journal.** A queued request's record goes to the journal at send, and the engine reads the queue back at open (`specs/006-journal` J16). The `journal` packet owns that, so this model has no crash.
-- **The engine keeps a window of ended requests.** It keeps each request's id and prompt digest, and a prompt only while its request waits or runs. At a turn's end, once 2,048 requests lie before every request that waits or runs, it forgets all but the newest 1,024 of them (`request_window` in `src/engine.zig`). So Q3 and Q6 hold for a resend of any of the newest 1,024 ended requests, and an older id counts as new. The model has no window: at its bound of four requests every id stays known. Status: pending jxom approval.
+## Alternatives
 
-## Design choices
+**Check for steers, then close the turn.** Two steps are easier to place in an engine. A steer that
+lands between them is accepted and never read.
 
-- **A count cap.** zeptos caps the queue at `limits.queue` and refuses past it with `queue-full`, since every engine buffer has a bound (AGENTS.md, Memory).
-- **A steer cap per turn (Q9).** Each steer read at a hold sends another call, so a host that keeps steering, such as child completions routed into a parent, held a turn open while queued requests waited. Q8 held only because the model sends each id once. The cap is the core's array size, so it needs no new limit or status. A resumed turn counts its steers from zero.
-- **A move names the request it goes before.** A move by a count of places would move twice when an inbox message is sent again after `lost`. A move before a named request, or to the back, lands in the same place however often it is sent. The journal keeps the order: a move stores every queued request's record again in the new order, and a restart reads the queue in the order of each request's last record (`specs/006-journal` J16). Status: pending jxom approval.
-- **No edits in the model.** `Session.replace` replaces a queued request's text. The engine applies it to the request's text and keeps its edit receipts. The queue's state does not change, so the model leaves edits out.
+**Drop the oldest request when the queue is full.** The newest prompt then always enters. The sender
+of the dropped one already has its acceptance. A refusal reaches a sender who can act on it.
 
-## Decisions (jxom, {{date:2026-11-18}})
+**Leave the steers of a turn unbounded.** A parent agent receives a steer for each child that
+finishes. A steady stream of them can hold one turn open while queued requests wait. The cap adds no setting
+and no status.
 
-- **Unread steers.** If a turn accepts a steer and then fails or ends cancelled, the engine drops the steer (Q5).
-- **The cap.** `limits.queue` defaults to 16, and a full queue refuses a new request with queue-full (Q7). Dropping the oldest would lose user input without telling anyone.
+**Move a request by a number of places.** The command is shorter. Sent twice after a lost answer, it
+moves the request twice.
 
-## Decisions (jxom, {{date:2026-12-07}})
+**Return an unread steer to the queue when its turn fails.** The prompt would run without the work it
+refers to. Its request also already reported an end, and it cannot report a second one.
 
-- **The steer cap and the slotless steer.** jxom approved Q9 and the change to Q7 as written.
+### Decisions
+
+- **The cap refuses.** `limits.queue` is 16 by default, and a full queue refuses a new request.
+- **Unread steers end with their turn.** A failed or cancelled turn drops them, as Q5 states.
+- **A steer continues a hold as a notice does.** The turn sends its next call with the steer in it.
+
+## Verification
+
+[Queue.tla](tla/Queue.tla) models requests that a host sends, moves, steers and cancels in any order.
+A turn makes a bounded number of calls with tools, and any call may fail. A move in the model swaps
+two neighbors, and a longer move is several swaps.
+
+| Config | Requests | Queue | Calls with tools | Steers per turn | Distinct states |
+| --- | --- | --- | --- | --- | --- |
+| `queue` | 3 | 2 | 2 | 1 | 1,834 |
+| `queue-tight` | 3 | 1 | 1 | 1 | 1,471 |
+| `queue-big` | 4 | 4 | 3 | 1 | 58,761 |
+| `queue-wide`, deep | 4 | 3 | 3 | 2 | 68,145 |
+| `queue-deep`, deep | 5 | 5 | 2 | 1 | 1,705,476 |
+
+TLC finds no violation in any row. Nine planted faults in the model each violate their law. Four
+witnesses show that the model reaches a read steer, a full queue, a turn at its steer cap and a steer
+past a full queue.
+
+The [lab](../../tests/labs/queue_lab.zig) walks the core along every edge of the `queue` and
+`queue-tight` graphs, and of `queue-wide` in the full run. At each state it also sends the events that
+the model does not allow there. Each must return a refusal that changes nothing.
+
+Ten planted faults in the core fail the lab. Nine of them also fail the scenario or simulation that
+their law names. No host reaches the tenth, a start while a turn runs, since the engine asks only
+when it is idle.
+
+The [engine simulation](../../src/sim/engine.zig) sends random commands to the real engine and
+crashes it between them. It runs 300 seeds on each change and 1,000 in the full run. The scenarios
+`queue-restart` and `queue-blocked-restart` cover the queue across a restart on every binding.
+
+The model leaves these parts out:
+
+- **The closing phase.** The model ends a turn in the step that closes it, so it does not contain the calls after that step.
+- **Prompt text.** Digests, conflicts and edits belong to the engine, and scenarios check them.
+- **The request window.** Every ID of the model stays known.
+- **A crash.** The [journal chapter](../006-journal/README.md) owns the stored order.
+
+No check compares recorded engine traces with this model.
+
+```sh
+# Model-check the chapter, walk its lab and plant its bugs.
+zig build spec lab trace mutate -Dpackets=queue -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Add the deep rows and the deep lab walk.
+zig build spec lab -Dfull -Dpackets=queue -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Run each planted bug against the scenario or simulation its law names.
+zig build mutants -Dpackets=queue
+
+# Run the engine simulation over its gate seeds.
+zig build sim -Dsim=engine
+```
+
+## References
+
+- [Core](../../src/core/queue.zig): `State`, `Event`, `Plan`, `step`, `max_limit`, `default_limit`
+- [Engine](../../src/engine.zig): `Request`, `retire`, `request_window`
+- [Turns](../001-turn/README.md), [journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
+- [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
+
+jxom approved the laws on 2026-11-18, and Q9 with the slotless steer of Q7 on 2026-12-07. A change to
+a law reopens its model, its code and its planted bugs.
+
+### Prior art
+
+- [POSIX, pthread_cond_wait](https://pubs.opengroup.org/onlinepubs/9799919799/functions/pthread_cond_wait.html) releases a mutex and blocks as one atomic step, so no wakeup falls between them. Q5 closes a turn by the same rule.
+- [Claude Code, interactive mode](https://code.claude.com/docs/en/interactive-mode) passes a waiting message to the model after the running tool calls, within the same turn. A steer reads at that boundary.
+- [IETF draft, Idempotency-Key](https://www.ietf.org/archive/id/draft-ietf-httpapi-idempotency-key-header-07.txt) forbids one key for two payloads and suggests a fingerprint to detect it. Known IDs carry a digest for that reason.
+- [TigerBeetle, Tiger Style](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/docs/TIGER_STYLE.md) puts a fixed upper bound on every loop and queue. Q7 and Q9 follow it.
+
+### Research
+
+[The last steer a turn can accept](research/README.md)
+
+[Specs](../README.md)
