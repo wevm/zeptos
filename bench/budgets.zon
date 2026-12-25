@@ -885,7 +885,9 @@
     // The row is the measured size and a margin (2026-12-25, large events).
     // The login's list of temporary files, as zeptos_bytes above: 16,128,336 bytes, plus 1 KiB.
     // 16,134,480 bytes on CI with #150, plus 16 KiB, as zeptos_bytes above.
-    .zeptos_openai_bytes = 16_150_864,
+    // Checksums in the store of `zeptos serve`: 16,152,016 bytes, plus 16 KiB (2026-12-26, serve
+    // checksums).
+    .zeptos_openai_bytes = 16_168_400,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

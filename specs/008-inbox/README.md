@@ -354,7 +354,7 @@ Two simulations run the shipped host code under a seeded scheduler, and a third 
 | --- | --- | --- | --- | --- |
 | [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes, owners that never release | 2,000 | 14 |
 | [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$, store calls that fail and rows that land without a reply, owners that serve on after either, clocks past the margin, wrong process probes | 1,000 | 13 |
-| [`files`](../../src/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, and power losses that keep any pages of a write and any unsynced name | 2,000 | 15 |
+| [`files`](../../src/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, flipped bits, files from before the checksums, and power losses that keep any pages of a write and any unsynced name | 2,000 | 26 |
 
 In one seed of eight, the clocks of `inbox_log` differ by more than the margin. The laws about rows
 hold there, and the run checks no overlap of calls. In another eighth, a process believes that a

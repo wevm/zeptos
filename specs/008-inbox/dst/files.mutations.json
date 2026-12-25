@@ -4,45 +4,45 @@
   "code": [
     {
       "id": "zero_as_text",
-      "breaks": "A power loss that kept an append's end and lost a page before it leaves the scope unreadable",
-      "find": "                    cut = cut or c == 0;\n",
-      "replace": "                    cut = cut or c == 1;\n"
+      "breaks": "A power loss that kept the end of an append from before the checksums and lost a page before it leaves the scope unreadable",
+      "find": "            if (std.mem.indexOfScalar(u8, body, 0) != null) return false;\n",
+      "replace": ""
     },
     {
       "id": "zero_ends_append",
-      "breaks": "A page lost at the end of a line splits one append in two, and its last rows count",
-      "find": "if (last == ',' or last == 0) continue;",
-      "replace": "if (last == ',') continue;"
+      "breaks": "A page lost at the end of a line from before the checksums splits one append in two, and its last rows count",
+      "find": "            const more = comma or std.mem.endsWith(u8, text, \"\\x00\");\n",
+      "replace": "            const more = comma;\n"
     },
     {
       "id": "rows_count_alone",
       "breaks": "The rows of an append that a crash cut between two lines count",
-      "find": "if (last == ',' or last == 0) continue;",
-      "replace": "if (last == 0) continue;"
+      "find": "            if (line.more) return null;\n",
+      "replace": ""
     },
     {
       "id": "tail_stays",
       "breaks": "The bytes of a cut append stay past the end, and the next append joins them",
-      "find": "        try file.setLength(f.io, last.end);\n",
+      "find": "        if (!found.sealed) try file.setLength(f.io, found.end);\n",
       "replace": ""
     },
     {
       "id": "found_rows_unsynced",
       "breaks": "A read returns rows that a power loss then takes back",
-      "find": "        try file.sync(f.io);\n        try f.syncNames();\n    }\n",
-      "replace": "        try f.syncNames();\n    }\n"
+      "find": "        try file.sync(f.io);\n        try f.syncNames();\n        if (!found.sealed)",
+      "replace": "        try f.syncNames();\n        if (!found.sealed)"
     },
     {
       "id": "found_name_unsynced",
       "breaks": "A server killed between the syncs of a first append leaves the file's name off the drive for good",
-      "find": "        try file.sync(f.io);\n        try f.syncNames();\n    }\n",
-      "replace": "        try file.sync(f.io);\n    }\n"
+      "find": "        try file.sync(f.io);\n        try f.syncNames();\n        if (!found.sealed)",
+      "replace": "        try file.sync(f.io);\n        if (!found.sealed)"
     },
     {
       "id": "found_rows_not_rewritten",
       "breaks": "A sync after a failed one skips the pages the first left clean",
-      "find": "        while (at < last.end) {",
-      "replace": "        while (at > last.end) {"
+      "find": "        while (at < found.end) {",
+      "replace": "        while (at > found.end) {"
     },
     {
       "id": "append_unsynced",
@@ -83,14 +83,80 @@
     {
       "id": "lease_not_found",
       "breaks": "A restarted server refuses the owner that still holds the lease",
-      "find": "loaded.lease = row;",
-      "replace": "loaded.lease = loaded.lease orelse row;"
+      "find": "scope.lease = row;",
+      "replace": "scope.lease = scope.lease orelse row;"
     },
     {
       "id": "second_server",
       "breaks": "Two servers write one directory",
       "find": "            .lock = .exclusive,",
       "replace": "            .lock = .shared,"
+    },
+    {
+      "id": "sum_unchecked",
+      "breaks": "A flipped bit in a row returns another row",
+      "find": "            if (!std.mem.eql(u8, body[marked.len..], &sumOf(marked, comma, at))) return bad;\n",
+      "replace": "            if (at == std.math.maxInt(u64)) return bad;\n"
+    },
+    {
+      "id": "later_starts_append",
+      "breaks": "A cut append whose first rows are lost counts for its last ones",
+      "find": "                .later => start != r.append,\n",
+      "replace": "                .later => true,\n"
+    },
+    {
+      "id": "damage_as_cut",
+      "breaks": "Damage before a later append is dropped with every append after it",
+      "find": "            if (line.kind == .first and (r.bad != null or start != r.append))",
+      "replace": "            if (line.kind == .first and start != r.append)"
+    },
+    {
+      "id": "split_line",
+      "breaks": "A flipped bit that ends a line inside a row passes for a row without a checksum",
+      "find": "                '\"' => return i + 1 == body.len,\n                '\\\\' => i += 1,\n",
+      "replace": "                '\"' => if (i + 1 == body.len) return true,\n"
+    },
+    {
+      "id": "seal_ignored",
+      "breaks": "Damage in the last append drops it",
+      "find": "        if (found.sealed and found.end != stop)\n            found.damage = reader.bad orelse loaded.starts.getLast();\n",
+      "replace": ""
+    },
+    {
+      "id": "seal_early",
+      "breaks": "A cut append whose seal reached the drive makes the scope unreadable",
+      "find": "        try file.sync(f.io);\n        if (line.at == 0) try f.syncNames();\n        f.seal(file, line.at + line.bytes.len);\n",
+      "replace": "        f.seal(file, line.at + line.bytes.len);\n        try file.sync(f.io);\n        if (line.at == 0) try f.syncNames();\n"
+    },
+    {
+      "id": "open_unsealed",
+      "breaks": "A scope read again after a restart holds its last append without a seal",
+      "find": "        if (!found.sealed) f.seal(file, found.end);\n",
+      "replace": ""
+    },
+    {
+      "id": "read_unchecked",
+      "breaks": "A running server returns a row that went bad after its first use",
+      "find": "            const line: Line = .from(whole, start);\n",
+      "replace": "            const bare = std.mem.trimEnd(u8, whole, \",\");\n            const line: Line = if (bare[bare.len - 1] == '\"') .from(whole, start) else .{ .kind = .first, .more = false, .json = bare[0 .. bare.len - sum_len] };\n"
+    },
+    {
+      "id": "damage_repeats",
+      "breaks": "Each call to a damaged scope reads the whole file and reports it again",
+      "find": "                scope.damaged = true;\n",
+      "replace": ""
+    },
+    {
+      "id": "joined_lines",
+      "breaks": "A flipped newline between the last two appends drops both",
+      "find": "                if (joinsAppends(text, start)) return r.bad;\n",
+      "replace": ""
+    },
+    {
+      "id": "seal_newline",
+      "breaks": "A cut append whose text an old seal ends reads as a row",
+      "find": "        out[9] = '=';\n",
+      "replace": "        out[9] = '\\n';\n"
     }
   ]
 }
