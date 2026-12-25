@@ -1458,7 +1458,7 @@ pub fn build(b: *std.Build) void {
         fuzz_step.dependOn(&b.addRunArtifact(t).step);
     }
     const details = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"openai_chat.test.details fuzz:"} });
-    if (selected(fuzz_only, "openai_chat")) fuzz_step.dependOn(&b.addRunArtifact(details).step);
+    if (selected(fuzz_only, "openai_chat_details")) fuzz_step.dependOn(&b.addRunArtifact(details).step);
     // The structured output checker reads the model's tool input, so it is fuzzed too.
     const schema_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"schema.test.fuzz:"} });
     if (selected(fuzz_only, "schema")) fuzz_step.dependOn(&b.addRunArtifact(schema_fuzz).step);

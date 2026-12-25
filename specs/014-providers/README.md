@@ -146,7 +146,7 @@ zig build mutants -Dpackets=providers
 
 # Replay the recorded replies, and search for a detail that merges wrong.
 zig build recordings
-zig build fuzz -Dfuzz-only=openai_chat --fuzz=300K
+zig build fuzz -Dfuzz-only=openai_chat,openai_chat_details --fuzz=300K
 ```
 
 ## References
