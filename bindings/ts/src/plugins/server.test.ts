@@ -349,9 +349,7 @@ describe('server', () => {
     const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
     await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
     const inbox = () => store.read('inbox/viem/s1', 0, 100)
-    await expect
-      .poll(async () => (await inbox()).at(-1), { timeout: 10_000 })
-      .toContain('"answer"')
+    await expect.poll(async () => (await inbox()).at(-1), { timeout: 10_000 }).toContain('"answer"')
 
     await brain.dispose()
     // The session it ran wrote its lease again as it stopped.
