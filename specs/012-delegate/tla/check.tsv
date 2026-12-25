@@ -7,6 +7,7 @@ Delegate	delegate-mutation-ack-unsaved	SavedFirst
 Delegate	delegate-mutation-partial	Whole
 Delegate	delegate-mutation-rebase	NewerKept
 Delegate	delegate-mutation-stall-thaw	Settles
+Delegate	delegate-mutation-show-seed	BaseKept
 Delegate	delegate-witness-conflict	WitnessConflict
 Delegate	delegate-witness-relanded	WitnessRelanded
 Delegate	delegate-witness-unknown-ran	WitnessUnknownRan

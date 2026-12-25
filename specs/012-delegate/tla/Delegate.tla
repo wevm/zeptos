@@ -21,6 +21,9 @@
 (* checkpoint already holds its landing. The hand outlives the brain, so  *)
 (* a call sent before a crash still runs.                                  *)
 (*                                                                         *)
+(* The cell deleted a file of the mount before the call. The command       *)
+(* starts without it, so its changes must name the deletion (Land).        *)
+(*                                                                         *)
 (* `Touch` says whether the command also writes `keep`. Each planted      *)
 (* defect is selected by one Bug constant, named after the law's mutation *)
 (* in specs/012-delegate/README.md.                                             *)
@@ -29,7 +32,7 @@ EXTENDS Naturals
 
 CONSTANTS Touch, MaxCrash, Bug
 
-Bugs == {"none", "resend", "ack_unsaved", "partial", "rebase", "stall_thaw"}
+Bugs == {"none", "resend", "ack_unsaved", "partial", "rebase", "stall_thaw", "show_seed"}
 
 ASSUME /\ Touch \in BOOLEAN /\ MaxCrash \in 0..3 /\ Bug \in Bugs
 
@@ -37,7 +40,7 @@ Phases == {"idle", "based", "sent", "ran", "saved", "landed", "unknown", "stuck"
 Outcomes == {"none", "ok", "conflict", "unknown"}
 Records == {"none", "intent", "result", "interrupted"}
 Keeps == {"base", "newer", "hand"}
-Files == [keep : Keeps, edited : BOOLEAN, hand : BOOLEAN, settled : BOOLEAN,
+Files == [keep : Keeps, seed : BOOLEAN, edited : BOOLEAN, hand : BOOLEAN, settled : BOOLEAN,
           outcome : Outcomes]
 
 VARIABLES
@@ -46,13 +49,14 @@ VARIABLES
     stored,     \* the journal's records of the call
     runs,       \* how often the hand ran the command
     inflight,   \* the hand holds the request and has not run it
-    files,      \* the sandbox: `keep`, whether the cell edited it, the hand's file, the call
+    files,      \* the sandbox: `keep`, whether the cell edited it, whether a file of the mount
+                \* that the cell deleted shows, the hand's file, the call
     snap,       \* the files of the latest stored checkpoint
     crashes
 
 vars == <<phase, outcome, stored, runs, inflight, files, snap, crashes>>
 
-Initial == [keep |-> "base", edited |-> FALSE, hand |-> FALSE, settled |-> FALSE,
+Initial == [keep |-> "base", seed |-> FALSE, edited |-> FALSE, hand |-> FALSE, settled |-> FALSE,
             outcome |-> "none"]
 
 TypeOK ==
@@ -132,6 +136,7 @@ Land ==
                                          !.outcome = "conflict"]
           ELSE /\ outcome' = "ok"
                /\ files' = [files EXCEPT !.hand = TRUE, !.settled = TRUE, !.outcome = "ok",
+                                         !.seed = Bug = "show_seed",
                                          !.keep = IF Touch \/ Bug = "rebase" THEN "hand"
                                                   ELSE files.keep]
     /\ UNCHANGED <<stored, runs, inflight, snap, crashes>>
@@ -189,6 +194,10 @@ Whole == files.hand <=> outcome = "ok"
 
 \* G4: the cell's edit after the base survives every landing.
 NewerKept == files.edited => files.keep = "newer"
+
+\* G6: a file of the mount that the cell deleted before the call stays deleted, although the
+\* command, which never saw it, left nothing at its path.
+BaseKept == ~files.seed
 
 \* G5: every call ends: the cell reads an outcome.
 Settles == <>(phase \in {"landed", "unknown"})

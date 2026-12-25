@@ -10,7 +10,7 @@
 //!   made. A newer change of its mode in the sandbox would then conflict with a command that left
 //!   it alone.
 //!
-//! `specs/012-delegate/README.md` states what a cell reads after such a command.
+//! Law: `specs/012-delegate/README.md` (G6).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
