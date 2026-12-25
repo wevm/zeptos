@@ -6208,6 +6208,25 @@ fn expectSameLog(a: zeptos.Store, a_scope: []const u8, b: zeptos.Store, b_scope:
     try expectRows(rows, b, b_scope);
 }
 
+test "a shared session refuses a store that cannot check a lease as it appends" {
+    var device_store: zeptos.store.Memory = .init(testing.allocator);
+    defer device_store.deinit();
+    var remote_store: zeptos.store.Memory = .init(testing.allocator);
+    defer remote_store.deinit();
+    for (0..2) |unfenced| {
+        var stores = [_]zeptos.Store{ device_store.store(), remote_store.store() };
+        stores[unfenced].append_fenced = null;
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{},
+            .defaults = &.{},
+            .store = stores[0],
+            .remote = stores[1],
+        });
+        defer client.deinit();
+        try testing.expectError(error.InvalidStore, client.share(.{ .id = "s1" }));
+    }
+}
+
 test "a shared session shows a prompt at once and follows the turn that the server runs" {
     keepCancels();
     var mock: Mock = try .start("anthropic/hello.json", null);

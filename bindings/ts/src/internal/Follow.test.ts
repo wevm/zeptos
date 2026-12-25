@@ -348,6 +348,30 @@ describe('create', () => {
     expect((await at.store.read('log/viem/s1', 0, 256)).join()).not.toContain('"r1"')
   })
 
+  test('refuses a store that cannot check a lease as it appends', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    const access = { headers: { authorization: 'mac' }, url: at.http.url }
+    const stores = { remote: Store.remote(access), store: Store.memory() }
+    const reasons: unknown[] = []
+    for (const option of ['remote', 'store'] as const) {
+      const { append, read } = stores[option]
+      const client = Client.create({
+        defaults: [],
+        providers: [],
+        ...stores,
+        [option]: Store.from({ append, read }),
+      })
+      opened.push(() => client.dispose())
+      reasons.push(await client.session.create({ id: 's1' }).catch((error: Error) => error.message))
+    }
+    expect(reasons).toMatchInlineSnapshot(`
+      [
+        "The option \`remote\` needs \`appendFenced\` to share a session.",
+        "The option \`store\` needs \`appendFenced\` to share a session.",
+      ]
+    `)
+  })
+
   test('ends an input that the server refuses, and runs the next one', async () => {
     const at = await cloud({ fixture: 'anthropic/hello.json' })
     const store = Store.memory()
