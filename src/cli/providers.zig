@@ -24,8 +24,14 @@ const file_bytes = 1 << 20;
 pub const Routed = struct {
     harness: []const u8,
     provider: host.net.Provider,
-    /// The model's window in tokens, or null when the catalog does not know it.
-    context_window: ?u32,
+    definition: *const Definition,
+
+    /// The window of `model` in tokens, or 0 when the catalog does not know it.
+    pub fn window(ctx: *const anyopaque, model: []const u8) u32 {
+        const self: *const Routed = @ptrCast(@alignCast(ctx));
+        const known = self.definition.model(model) orelse return 0;
+        return known.context_window;
+    }
 };
 
 pub const Options = struct {
@@ -116,7 +122,7 @@ pub fn route(
             .api_key = key,
             .bearer = found.bearer(),
         },
-        .context_window = if (found.context_window > 0) found.context_window else null,
+        .definition = definition,
     };
 }
 

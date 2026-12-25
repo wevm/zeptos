@@ -1271,7 +1271,6 @@ fn exec(
         ),
         .max_tokens = options.max_tokens,
         .retry_seed = retry_seed,
-        .context_window_tokens = if (routed) |r| r.context_window else null,
         .effort = options.effort,
         .system = options.system,
         .permission_mode = options.permission_mode,
@@ -1324,6 +1323,14 @@ fn exec(
             output_schema,
         },
     );
+    // Each agent takes the window of its own model.
+    if (routed) |*r| {
+        const window = providers.Routed.window(r, options.model.?);
+        if (window > 0) try e.command(try init.arena.allocator().print(
+            "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}",
+            .{window},
+        ));
+    }
     e.command(settings) catch |err| {
         if (err != error.InvalidCommand or output_schema.len == 0) return err;
         std.debug.print("zeptos: {s} is not a JSON Schema zeptos can apply\n", .{options.output_schema.?});
@@ -1377,6 +1384,7 @@ fn exec(
         .environ = init.environ_map,
         .counted_task_ids = build_options.counted_task_ids,
         .settings = shared.written(),
+        .window = if (routed) |*r| .{ .ctx = r, .of = providers.Routed.window } else null,
         .max_depth = options.max_depth,
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,

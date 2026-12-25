@@ -164,9 +164,19 @@
     {
       "id": "finish_open",
       "breaks": "J14",
-      "find": "    return mayBegin(state, false) and open(state.nests) == 0;",
+      "find": "    return mayBegin(state, false) and open(state.nests) == 0 and replayed(state);",
       "replace": "    return state.phase == .running and state.stage == .steps and state.cut == 0 and open(state.nests) == 0;",
       "unreachable": "the engine closes a turn only after every call of its last reply has an outcome: a tool batch is always followed by a model call, and a cancel abandons each open call before closeJournal, so mayFinish's settled check never decides. All 59 scenarios pass with it planted"
+    },
+    {
+      "id": "finish_unreplayed",
+      "breaks": "J14",
+      "find": "return r.step < state.step;",
+      "replace": "return true;",
+      "check": [
+        "test",
+        "-Dsdk-filter=a turn that ends while a restart replays"
+      ]
     },
     {
       "id": "next_turn_early",

@@ -780,7 +780,7 @@ export async function create<
     // The time zone the codex harness tells the model, as the native host reads it. Only codex
     // reads it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so other harnesses skip it.
     ...(harness === 'codex' ? { timezone: Environment.timezone() } : {}),
-    context_window_tokens: compaction?.windowTokens ?? target?.contextWindow,
+    context_window_tokens: compaction?.windowTokens,
     ...(maxDepth > 0 ? { max_depth: maxDepth } : {}),
     ...(options.relativeAddressing ? { relative_addressing: true } : {}),
     resource_id: options.resourceId,
@@ -1073,6 +1073,7 @@ export async function create<
           if (child && !logFailed) finishUnconfirmed(child)
         })
       },
+      windowOf: state.windowOf,
     })
   }
 
@@ -1226,8 +1227,11 @@ export async function create<
 
   // Only the root session answers with the structured output. An agent answers with
   // `submit_result`.
+  const window = state.windowOf?.(state.model) ?? 0
   const status = state.engine.command({
     ...opening,
+    // Each agent takes the window of its own model.
+    ...(window > 0 ? { context_window_tokens: window } : {}),
     default_hand: defaultHand,
     session_id: id,
     journal: true,

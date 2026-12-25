@@ -43,6 +43,8 @@ enum Scenario {
       models: [
         "acme-chat": .init(contextWindow: 200_000),
         "acme-claude": .init(wireProtocol: .anthropicMessages),
+        "acme-claude-long": .init(contextWindow: 1_000_000, wireProtocol: .anthropicMessages),
+        "acme-claude-small": .init(contextWindow: 100_000, wireProtocol: .anthropicMessages),
         "acme-gpt": .init(wireProtocol: .openaiResponses),
         "acme-long": .init(contextWindow: 1_000_000),
       ]))

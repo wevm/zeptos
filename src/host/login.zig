@@ -756,10 +756,13 @@ fn send(
         },
         .redirect_behavior = .unhandled,
     });
+    var response = head: {
+        errdefer dialer.abandon(&request);
+        request.transfer_encoding = .{ .content_length = body.len };
+        try request.sendBodyComplete(body);
+        break :head try request.receiveHead(&.{});
+    };
     defer request.deinit();
-    request.transfer_encoding = .{ .content_length = body.len };
-    try request.sendBodyComplete(body);
-    var response = try request.receiveHead(&.{});
     const status: u32 = @backingInt(response.head.status);
     var transfer: [1024]u8 = undefined;
     const reader = response.reader(&transfer);

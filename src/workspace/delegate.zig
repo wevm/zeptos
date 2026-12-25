@@ -22,10 +22,13 @@
 //!   `{temp}/zeptos/{session}/sh-{random}` once `finish` returns, so the workspace's own files
 //!   never change. Stdin waits in that directory's `stdin` file.
 //! - A base holds the sandbox's edits only, so the scratch tree starts without the files the mount
-//!   was made with, and a base that deletes or moves one of them fails the command.
+//!   was made with. A directory of theirs that the base edits below stands empty but for those
+//!   edits, as does the target of a move of one.
+//! - `record.zig` turns the tree into changes against the mount, which the base alone names.
 //! - The script sets the base's modes and links before it runs the command, since the host
-//!   filesystem interface writes plain files. A file the command leaves keeps the base's mode,
-//!   or 0o644 when it is new: a mode the command changes is not reported.
+//!   filesystem interface writes plain files. The command sees each directory of the base with
+//!   the host's default mode. A file the command leaves keeps the base's mode, or 0o644 when it is
+//!   new: a mode the command changes is not reported.
 //! - `PWD`, `OLDPWD`, `SHLVL`, `PATH` and `HOME` from the sandbox's shell are dropped, since they
 //!   name the sandbox's paths, and the host's own take their place.
 //! - At most `max_entries` paths and `max_tree_bytes` of file bytes come back. A tree past
@@ -34,6 +37,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const fs = @import("fs.zig");
+const record = @import("record.zig");
+const Changes = record.Changes;
 
 /// The most paths the scratch tree may hold when the command ends.
 pub const max_entries: u32 = 4096;
@@ -71,23 +76,6 @@ pub const Result = struct { text: []u8, is_error: bool };
 pub const Prepared = union(enum) {
     reply: Result,
     command: Command,
-};
-
-/// One file of a base or of changes.
-const File = struct { path: []const u8, data: []const u8, mode: u32 = 0o644 };
-const Link = struct { path: []const u8, target: []const u8 };
-const Mode = struct { path: []const u8, mode: u32 };
-const Move = struct { from: []const u8, to: []const u8 };
-
-/// Changes as they travel, with each file's bytes in base64.
-const Changes = struct {
-    files: []const File = &.{},
-    directories: []const []const u8 = &.{},
-    deleted: []const []const u8 = &.{},
-    links: []const Link = &.{},
-    modes: []const Mode = &.{},
-    moved: []const Move = &.{},
-    version: ?[]const u8 = null,
 };
 
 /// The call's input, as the brain sends it.
@@ -156,8 +144,6 @@ pub fn prepare(
         base_text,
         options,
     ) catch return failed(gpa, "sh.command: the base is not a record of changes");
-    if (base.deleted.len > 0 or base.moved.len > 0)
-        return failed(gpa, "sh.command: the base deletes or moves backend paths");
     const session = if (facts.session.len > 0) facts.session else "local";
     const hex = std.fmt.bytesToHex(facts.random, .lower);
     const work = try arena.print("{s}/zeptos/{s}/sh-{s}", .{
@@ -205,7 +191,8 @@ fn below(mount: []const u8, path: []const u8) ?[]const u8 {
     return rest;
 }
 
-/// Writes the base's directories and files under `tree`. Returns a failure text, or null.
+/// Writes the base's directories and files under `tree`, and an empty directory where the base
+/// moved one of the mount's. Returns a failure text, or null.
 fn materialize(
     arena: Allocator,
     files: fs.Fs,
@@ -217,33 +204,51 @@ fn materialize(
         .ok => {},
         else => |outcome| return fs.problem(outcome),
     }
+    const outside = "sh.command: the base names a path outside the mount";
     for (base.directories) |dir| {
-        if (!safe(dir)) return "sh.command: the base names a path outside the mount";
-        const path = try std.mem.concat(arena, u8, &.{ tree, dir });
-        switch (try files.makePath(arena, path)) {
-            .ok => {},
-            else => |outcome| return fs.problem(outcome),
-        }
+        if (!safe(dir)) return outside;
+        if (try makeDirectory(arena, files, tree, dir)) |text| return text;
+    }
+    for (base.moved) |move| {
+        if (!safe(move.to)) return outside;
+        if (try makeDirectory(arena, files, tree, move.to)) |text| return text;
+    }
+    for (base.links) |link| {
+        if (!safe(link.path)) return outside;
+        const parent = link.path[0..std.mem.lastIndexOfScalar(u8, link.path, '/').?];
+        if (try makeDirectory(arena, files, tree, parent)) |text| return text;
     }
     const decoder = std.base64.standard.Decoder;
     for (base.files) |file| {
-        if (!safe(file.path)) return "sh.command: the base names a path outside the mount";
+        if (!safe(file.path)) return outside;
         const size = decoder.calcSizeForSlice(file.data) catch
             return "sh.command: a base file is not base64";
         const bytes = try arena.alloc(u8, size);
         decoder.decode(bytes, file.data) catch return "sh.command: a base file is not base64";
         const path = try std.mem.concat(arena, u8, &.{ tree, file.path });
-        const parent = path[0..std.mem.lastIndexOfScalar(u8, path, '/').?];
-        switch (try files.makePath(arena, parent)) {
-            .ok => {},
-            else => |outcome| return fs.problem(outcome),
-        }
+        const parent = file.path[0..std.mem.lastIndexOfScalar(u8, file.path, '/').?];
+        if (try makeDirectory(arena, files, tree, parent)) |text| return text;
         switch (try files.writeAtomic(arena, path, bytes)) {
             .ok => {},
             else => |outcome| return fs.problem(outcome),
         }
     }
     return null;
+}
+
+/// Makes `path` below the tree and every directory above it. Returns a failure text, or null.
+fn makeDirectory(
+    arena: Allocator,
+    files: fs.Fs,
+    tree: []const u8,
+    path: []const u8,
+) error{OutOfMemory}!?[]const u8 {
+    assert(tree.len > 0);
+    const full = try std.mem.concat(arena, u8, &.{ tree, path });
+    return switch (try files.makePath(arena, full)) {
+        .ok => null,
+        else => |outcome| fs.problem(outcome),
+    };
 }
 
 /// Whether `path` is absolute and names no `..` component, so it stays below the tree.
@@ -345,9 +350,9 @@ fn quote(w: *Out, text: []const u8) error{OutOfMemory}!void {
 
 /// What the walk of the tree found.
 const Walk = struct {
-    files: std.ArrayList(File) = .empty,
+    files: std.ArrayList(record.File) = .empty,
     directories: std.ArrayList([]const u8) = .empty,
-    links: std.ArrayList(Link) = .empty,
+    links: std.ArrayList(record.Link) = .empty,
     entries: u32 = 0,
     bytes: u32 = 0,
 };
@@ -372,17 +377,11 @@ pub fn finish(
     if (try visit(arena, files, &walk, command.tree, "", 0)) |text| {
         return .{ .text = try gpa.dupe(u8, text), .is_error = true };
     }
-    for (walk.files.items) |*file| {
-        for (base.files) |was| if (std.mem.eql(u8, was.path, file.path)) {
-            file.mode = was.mode;
-        };
-    }
-    const changes: Changes = .{
+    const changes = try record.of(arena, base, .{
         .files = walk.files.items,
         .directories = walk.directories.items,
         .links = walk.links.items,
-        .version = base.version,
-    };
+    });
     const text = try gpa.print("{{\"status\":{d},\"stdout\":{f},\"stderr\":\"\"," ++
         "\"base\":{s},\"changes\":{f}}}", .{
         code,
