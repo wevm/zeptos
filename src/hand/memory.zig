@@ -3,7 +3,8 @@
 //! no bound makes a request that ran read as one the hand never received. Pure but for the
 //! allocator: no I/O and no clock.
 //!
-//! Laws: `specs/011-hands/README.md` (H2, H3 and H5 on the hand's side).
+//! Proof: `specs/011-hands/lean/Memory.lean`, for any bounds and any order of requests, replies and
+//! acks. Laws: `specs/011-hands/README.md` (H2, H3 and H5 on the hand's side).
 const std = @import("std");
 const assert = std.debug.assert;
 

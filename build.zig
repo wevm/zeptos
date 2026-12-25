@@ -156,6 +156,22 @@ const Proof = struct {
 const lean_proofs = [_]Proof{
     .{ .name = "turn", .packet = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
     .{ .name = "tree", .packet = "tree", .dir = "specs/010-tree", .core = "src/core/tree.zig" },
+    .{
+        .name = "hands",
+        .packet = "hands",
+        .dir = "specs/011-hands",
+        .core = "src/core/hands.zig",
+        // The table in `tla` also plants a bug in the frames, which the proof does not model.
+        .core_bugs = "lean/hands.core.json",
+    },
+    .{
+        .name = "memory",
+        .packet = "hands",
+        .dir = "specs/011-hands",
+        .core = "src/hand/memory.zig",
+        .bugs = "lean/memory.mutations.json",
+        .core_bugs = "lean/memory.core.json",
+    },
 };
 
 /// Packets without a lab, since their model came before their core or a script carries it out. `spec`

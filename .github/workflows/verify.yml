@@ -290,6 +290,10 @@ jobs:
           - { name: 'Proofs · tree 1', args: 'proofs -Dpackets=tree -Dmutate-shard=0/3', lean: true }
           - { name: 'Proofs · tree 2', args: 'proofs -Dpackets=tree -Dmutate-shard=1/3', lean: true }
           - { name: 'Proofs · tree 3', args: 'proofs -Dpackets=tree -Dmutate-shard=2/3', lean: true }
+          - { name: 'Proofs · hands 1', args: 'proofs -Dpackets=hands -Dmutate-shard=0/4', lean: true }
+          - { name: 'Proofs · hands 2', args: 'proofs -Dpackets=hands -Dmutate-shard=1/4', lean: true }
+          - { name: 'Proofs · hands 3', args: 'proofs -Dpackets=hands -Dmutate-shard=2/4', lean: true }
+          - { name: 'Proofs · hands 4', args: 'proofs -Dpackets=hands -Dmutate-shard=3/4', lean: true }
           # The scenarios through a traced engine, each core's records checked against its spec.
           - { name: Traces, args: traces }
     timeout-minutes: 20

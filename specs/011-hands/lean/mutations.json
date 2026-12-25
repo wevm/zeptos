@@ -1,0 +1,66 @@
+{
+  "about": "Planted bugs in the Lean model of the hands ledger. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/011-hands/lean/Hands.lean",
+  "code": [
+    {
+      "id": "send_after_drop",
+      "breaks": "H2",
+      "find": "    else if c.conn = s.conn then (s.set x { c with phase := .sent }, .send x)",
+      "replace": "    else if c.runtime = s.runtime then (s.set x { c with phase := .sent }, .send x)"
+    },
+    {
+      "id": "resend_sent",
+      "breaks": "H2",
+      "find": "    else (s.set x { c with conn := s.conn }, .resume_call x)",
+      "replace": "    else (s.set x { c with conn := s.conn }, .send x)"
+    },
+    {
+      "id": "resume_restarted",
+      "breaks": "H3",
+      "find": "  | .sent =>\n    if s.up = false then (s, .none)\n    else if c.conn = s.conn then (s, .none)\n    else if c.runtime ≠ s.runtime then\n      (s.set x { c with phase := .unknown, conn := s.conn }, .none)\n",
+      "replace": "  | .sent =>\n    if s.up = false then (s, .none)\n    else if c.conn = s.conn then (s, .none)\n"
+    },
+    {
+      "id": "lost_as_value",
+      "breaks": "H3",
+      "find": "        | some .not_received => .not_dispatched\n",
+      "replace": "        | some .not_received => .value\n"
+    },
+    {
+      "id": "send_unrecorded",
+      "breaks": "H4",
+      "find": "    else (s.set x { c with phase := .recording, conn := s.conn, runtime := s.runtime },\n      .record x s.runtime)",
+      "replace": "    else (s.set x { c with phase := .sent, conn := s.conn, runtime := s.runtime },\n      .send x)"
+    },
+    {
+      "id": "ack_unstored",
+      "breaks": "H5",
+      "find": "  | .stored =>\n    if s.up = false then (s, .none) else (s.set x { c with phase := .acked }, .ack x)",
+      "replace": "  | .stored | .replied =>\n    if s.up = false then (s, .none) else (s.set x { c with phase := .acked }, .ack x)"
+    },
+    {
+      "id": "forget_pending",
+      "breaks": "H6",
+      "find": "  | .sent =>\n    if s.up = false then (s, .none)\n    else if c.conn = s.conn then (s, .none)",
+      "replace": "  | .sent =>\n    if s.up = false then (s, .none)\n    else if c.conn ≤ s.conn then (s, .none)"
+    },
+    {
+      "id": "commit_twice",
+      "breaks": "H6",
+      "find": "  | .unknown => (s.set x { c with phase := .done }, .commit x .unknown)",
+      "replace": "  | .unknown => (s, .commit x .unknown)"
+    },
+    {
+      "id": "next_call",
+      "breaks": "H9",
+      "find": "      let x := id - 1\n",
+      "replace": "      let x := id\n"
+    },
+    {
+      "id": "early_deadline",
+      "breaks": "H3",
+      "find": "    if c.phase = .sent then (s.set x { c with phase := .unknown }, .none) else (s, .none)",
+      "replace": "    if c.phase = .recorded then (s.set x { c with phase := .unknown }, .none) else (s, .none)"
+    }
+  ]
+}

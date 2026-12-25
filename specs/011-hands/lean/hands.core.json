@@ -1,0 +1,84 @@
+{
+  "about": "Planted bugs in src/core/hands.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/core/hands.zig",
+  "code": [
+    {
+      "id": "resend_unknown",
+      "breaks": "H2",
+      "find": "                c.phase = .unknown;\n                return .none;\n            }",
+      "replace": "                c.runtime = state.runtime;\n                c.phase = .sent;\n                return .{ .send = x };\n            }"
+    },
+    {
+      "id": "send_on_any_connection",
+      "breaks": "H2",
+      "find": "            if (c.conn == state.conn) {\n                if (c.phase == .sent) return .none;",
+      "replace": "            if (c.runtime == state.runtime) {\n                if (c.phase == .sent) return .none;"
+    },
+    {
+      "id": "lost_as_value",
+      "breaks": "H3",
+      "find": "                .not_received => .not_dispatched,",
+      "replace": "                .not_received => .value,"
+    },
+    {
+      "id": "deadline_unsent",
+      "breaks": "H3",
+      "find": "            if (c.phase != .sent) return .none;\n            c.phase = .unknown;",
+      "replace": "            if (c.phase == .done) return .none;\n            c.phase = .unknown;"
+    },
+    {
+      "id": "skip_record",
+      "breaks": "H4",
+      "find": "            c.phase = .recording;\n            c.conn",
+      "replace": "            c.phase = .recorded;\n            c.conn"
+    },
+    {
+      "id": "ack_unstored",
+      "breaks": "H5",
+      "find": "            c.phase = .replied;\n",
+      "replace": "            c.phase = .stored;\n"
+    },
+    {
+      "id": "forget_pending",
+      "breaks": "H6",
+      "find": "            return .{ .resume_call = x };",
+      "replace": "            return .none;"
+    },
+    {
+      "id": "forget_connection",
+      "breaks": "H6",
+      "find": "            c.conn = state.conn;\n            // H2, H3",
+      "replace": "            // H2, H3"
+    },
+    {
+      "id": "commit_twice",
+      "breaks": "H6",
+      "find": "            c.phase = .done;\n",
+      "replace": ""
+    },
+    {
+      "id": "reply_after_deadline",
+      "breaks": "H3",
+      "find": "            if (c.phase != .sent or !state.up) return .none;",
+      "replace": "            if ((c.phase != .sent and c.phase != .unknown) or !state.up) return .none;"
+    },
+    {
+      "id": "reply_while_down",
+      "breaks": "H6",
+      "find": "            if (c.phase != .sent or !state.up) return .none;",
+      "replace": "            if (c.phase != .sent) return .none;"
+    },
+    {
+      "id": "next_call",
+      "breaks": "H9",
+      "find": "@intCast(r.id - 1)",
+      "replace": "@intCast(r.id % state.calls.len)"
+    },
+    {
+      "id": "reuse_connection",
+      "breaks": "H2",
+      "find": "            state.conn += 1;\n",
+      "replace": "            state.conn = 1;\n"
+    }
+  ]
+}

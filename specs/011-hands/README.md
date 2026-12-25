@@ -250,6 +250,15 @@ reaches a reply recovered by `resume`, a call that was not dispatched and an unk
 jxom's decision asked for two calls per session in `hands-routed`. That size did not finish in
 3 minutes, and the smaller bound waits on jxom's answer.
 
+Two Lean files prove the laws without those bounds:
+
+- [Hands.lean](lean/Hands.lean) takes any number of calls, drops, restarts and deadlines. `hands_are_honest` joins H2 and H3, `frames_follow_rows` is H4 and H5, `reply_is_routed` is H9, and `one_outcome` gives each call one outcome. For H6, `calls_never_stick` finds a next move for every open call, and only a new connection raises its `rank`.
+- [Memory.lean](lean/Memory.lean) takes any bounds on what the hand remembers and any order of requests, ends, acks and reconnects. `runs_once` is H2, `resume_is_honest` is H3, and `memory_is_bounded` holds each part to its bound.
+
+Two labs compare the Lean copies with [the ledger](../../tests/labs/hands_model_lab.zig) and
+[the memory](../../tests/labs/memory_model_lab.zig) over 1,500 random runs each. Twenty-two planted
+faults in the copies each break a proof, and 27 in the Zig code fail the labs.
+
 The [lab](../../tests/labs/hands_lab.zig) walks the core along every edge of both graphs and 1,000
 random walks of each. It compares each plan, phase, connection and runtime.
 
@@ -266,7 +275,7 @@ hand and two in the brain's connection, must fail it.
 
 The model leaves out:
 
-- **Forgotten replies.** The model's hand keeps every reply until its ack. The recorded probes in `hand-kept-bound` and a host test check the bounds.
+- **Forgotten replies.** The model's hand keeps every reply until its ack. `Memory.lean` proves the bounds, and the recorded probes in `hand-kept-bound` run them.
 - **A restarted brain.** The model has one brain and no random IDs. The simulation covers both.
 - **A cancel.** H6 names it, and the simulation covers it.
 - **The step in H4.** `Folded` reads the request row. The order between the step and the request is J3's.
@@ -279,6 +288,9 @@ Known gaps in the code:
 ```sh
 # Model-check the chapter, walk its lab and plant its bugs.
 zig build spec lab trace mutate -Dpackets=hands,sim-hands -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proofs, compare their models with the Zig code and plant bugs in both.
+zig build proofs -Dpackets=hands -Dlean="$LEAN"
 
 # Run each planted bug against the integration check its law names.
 zig build mutants -Dpackets=hands
@@ -295,7 +307,7 @@ zig build sim -Dsim=hands -Dseed=7
 - [Native brain](../../src/host/hand.zig): `Hand.dial`, `Hand.spawn`, `Hand.lazy`, `Hand.request`
 - [Hand's decisions](../../src/hand/server.zig): `Server.receive`, its [memory](../../src/hand/memory.zig): `keep`, `acked`, `repeated`, `resumed`, and the [native server](../../src/host/hand_server.zig) that runs them
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [delegated commands](../012-delegate/README.md)
-- [Model verdicts](tla/check.tsv), [planted bugs in the core](tla/mutations.json), in the hand's [server](dst/hands.mutations.json) and [memory](dst/hands_memory.mutations.json) and [in the connection](dst/hands_brain.mutations.json)
+- [Model verdicts](tla/check.tsv), [planted bugs in the core](tla/mutations.json), in the hand's [server](dst/hands.mutations.json) and [memory](dst/hands_memory.mutations.json), [in the connection](dst/hands_brain.mutations.json), and in the proofs of [the ledger](lean/mutations.json) and [the memory](lean/memory.mutations.json)
 
 jxom approved the laws on 2026-11-19, and the restated H4 and H5 on 2026-12-07.
 A change to a law reopens its model, its code and its planted bugs.
