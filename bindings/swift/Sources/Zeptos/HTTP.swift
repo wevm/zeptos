@@ -193,7 +193,7 @@ public enum HTTP {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
           if exchange.cancelled {
-            self.close()
+            self.end()
             return continuation.resume(throwing: AbortError())
           }
           if self.closed { return continuation.resume(throwing: Ended()) }
@@ -217,18 +217,19 @@ public enum HTTP {
       queue.async {
         exchange.cancelled = true
         guard self.exchange === exchange else { return }
-        self.closed = true
-        self.connection.cancel()
+        self.end()
         self.fail(AbortError())
       }
     }
 
     /// Ends the connection.
-    func close() {
-      queue.async {
-        self.closed = true
-        self.connection.cancel()
-      }
+    func close() { queue.async { self.end() } }
+
+    /// Ends the connection from its own queue. A request that waits in the queue then finds it
+    /// closed, where a second hop through the queue would let that request go out first.
+    private func end() {
+      closed = true
+      connection.cancel()
     }
 
     private func write() {
@@ -298,11 +299,11 @@ public enum HTTP {
         waits += 1
         let wait = waits
         queue.asyncAfter(deadline: .now() + Pool.idleSeconds) { [weak self] in
-          if let self, case .idle = self.framing, self.waits == wait { self.close() }
+          if let self, case .idle = self.framing, self.waits == wait { self.end() }
         }
       } else {
         framing = .done
-        close()
+        end()
       }
       body?.end()
     }
@@ -370,7 +371,7 @@ public enum HTTP {
           if buffer.isEmpty { return }
           // The server answered no request.
           framing = .done
-          return close()
+          return end()
         }
       }
     }
