@@ -429,7 +429,9 @@
     // (2026-12-25, second crash).
     // The count of crashes and the end of a turn at six: 721,201 bytes, plus 256
     // (2026-12-25, the end of a crash loop).
-    .wasm_bytes = 721_457,
+    // Cached tokens, a blocked steer's reason and a crashed cell: 721,493 bytes, plus 256
+    // (2026-12-25, cached tokens).
+    .wasm_bytes = 721_749,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.

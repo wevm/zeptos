@@ -72,8 +72,9 @@ $$
 $$
 
 A reply sets the estimate $e$ of the next request to its own usage: input, cache reads, cache writes
-and output. The engine then adds $\varepsilon$ of each segment that joins after it. The guess covers
-only the text since the last reply, and the next reply replaces it.
+and output, each token once. Messages counts cached tokens beside the input, and the Responses API and
+Chat Completions count them in it. The engine then adds $\varepsilon$ of each segment that joins after
+it. The guess covers only the text since the last reply, and the next reply replaces it.
 
 ### The threshold
 
