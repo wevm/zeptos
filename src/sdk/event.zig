@@ -40,6 +40,13 @@ pub const Payload = union(enum) {
         /// The metadata sent with the prompt, an object the model never reads, or null.
         meta: ?std.json.Value = null,
     },
+    /// A `UserPromptSubmit` hook blocked the prompt of request `steer`, which was steered into the
+    /// request. No model reads it, and the request goes on without it.
+    input_blocked: struct {
+        steer: []const u8,
+        /// The hook's reason, or empty.
+        reason: []const u8,
+    },
     run_started: struct { model: []const u8 },
     assistant_delta: Text,
     assistant_message: Text,
@@ -183,6 +190,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
             session_id: []const u8 = "",
             kind: []const u8 = "",
             request_id: ?[]const u8 = null,
+            reason: []const u8 = "",
             steered: bool = false,
             steer_index: u32 = 0,
             instruction_bytes: u64 = 0,
@@ -205,6 +213,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
     const head = try read(struct { type: []const u8 }, arena, bytes);
     const Type = enum {
         @"input.accepted",
+        @"input.blocked",
         @"run.started",
         @"assistant.delta",
         @"assistant.message",
@@ -314,6 +323,10 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
                 .meta = p.meta,
             },
         },
+        .@"input.blocked" => .{ .input_blocked = .{
+            .steer = p.request_id orelse return error.InvalidEvent,
+            .reason = p.reason,
+        } },
         .@"run.started" => .{ .run_started = .{ .model = p.model } },
         .@"assistant.delta" => .{
             .assistant_delta = .{ .model_call_index = p.model_call_index, .text = p.text },

@@ -4,7 +4,7 @@ Read one request’s events with `session.events(request)`. The iterator starts 
 
 ## Follow a turn
 
-- **Input:** `input.accepted` records the prompt. `run.started` marks the start of work. `run.steered` records a steer that joined the turn.
+- **Input:** `input.accepted` records the prompt. `run.started` marks the start of work. `run.steered` records a steer that joined the turn, and `input.blocked` one that a hook blocked.
 - **Output:** `assistant.delta` carries text as it arrives. `assistant.message` holds the message. `tool.call` and `tool.result` pair a tool request with its outcome.
 - **Recovery:** `model.attempt.retrying` announces a retry. `run.yielded` marks a safe pause. [Resume](/docs/sessions/resume) continues the turn.
 - **Compaction:** `model.compaction.started` precedes `model.compaction.completed` or `model.compaction.failed`.

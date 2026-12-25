@@ -63,6 +63,16 @@
       ]
     },
     {
+      "id": "steer_block_silent",
+      "breaks": "K2",
+      "find": "            self.emit(.{ .input_blocked = .{\n                .steer = self.requests.items[known].id,\n                .reason = outcome.reason,\n            } });\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-steer-block"
+      ]
+    },
+    {
       "id": "steer_context_lost",
       "breaks": "K2",
       "find": "            if (request.context.len > 0) try claude.writeSteerContext(&out, request.context);\n",

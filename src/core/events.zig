@@ -13,6 +13,7 @@ pub const protocol_version = 1;
 
 pub const Kind = enum {
     input_accepted,
+    input_blocked,
     run_started,
     assistant_delta,
     assistant_message,
@@ -32,6 +33,7 @@ pub const Kind = enum {
     pub fn wireName(kind: Kind) []const u8 {
         return switch (kind) {
             .input_accepted => "input.accepted",
+            .input_blocked => "input.blocked",
             .run_started => "run.started",
             .assistant_delta => "assistant.delta",
             .assistant_message => "assistant.message",
@@ -76,6 +78,9 @@ pub const Payload = union(Kind) {
         /// The host's metadata, a JSON object the engine checked, or empty.
         meta: []const u8 = "",
     },
+    /// A UserPromptSubmit hook blocked the prompt of request `steer`, which no model reads.
+    /// `reason` is the hook's, or empty.
+    input_blocked: struct { steer: []const u8, reason: []const u8 },
     run_started: struct { model: []const u8 },
     assistant_delta: AssistantText,
     assistant_message: AssistantText,
@@ -191,6 +196,13 @@ pub fn write(out: *json.Out, request_id: []const u8, seq: u64, payload: Payload)
                 try out.raw(",\"meta\":");
                 try out.raw(p.meta);
             }
+        },
+        .input_blocked => |p| {
+            std.debug.assert(p.steer.len > 0);
+            try out.key("request_id");
+            try out.string(p.steer);
+            try out.raw(",\"reason\":");
+            try out.string(p.reason);
         },
         .run_started => |p| {
             try out.key("model");

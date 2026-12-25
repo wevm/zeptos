@@ -111,6 +111,10 @@ run that sent a prompt during a Bash call shows. A block drops the prompt, and t
 without it. A steer that ended a hold and is blocked leaves the turn to hold again. What the hooks add
 follows the prompt in a system message.
 
+The steered request ended when the turn took it, before any hook answered. The block therefore shows
+in the turn's own events: `input.blocked` names the request and holds the hook's reason. A crash
+before the next model call asks the hook again, so the log can hold that event twice.
+
 A steer that comes while a hook answers is asked about in the same wait. The next intent counts every
 steer stored before it as read, so one left out would be lost in a crash. A process that resumed the
 turn asks its SessionStart hooks first.
@@ -146,7 +150,7 @@ stored, the source is still `startup`.
 step, and the others are state invariants.
 
 - **K1. SessionStart hooks answer at most once in a process, before its first new prompt goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`.
-- **K2. UserPromptSubmit hooks answer for each prompt before a model reads it, also for one sent during a turn, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `spec:blocked_steer_sent`, `spec:steer_unasked`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`, `code:steer_hook_skipped`, `code:steer_context_lost`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`, `scenario:hook-steer`, `scenario:hook-steer-block`.
+- **K2. UserPromptSubmit hooks answer for each prompt before a model reads it, also for one sent during a turn, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `spec:blocked_steer_sent`, `spec:steer_unasked`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`, `code:steer_hook_skipped`, `code:steer_block_silent`, `code:steer_context_lost`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`, `scenario:hook-steer`, `scenario:hook-steer-block`.
 - **K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that the mode does not ask for.** Inv `HookDecides`. Mutation `spec:allow_skips_permit`, `code:ask_runs_in_bypass`, `code:nested_ask_runs`, `code:nested_permit_ignored`. Test `scenario:hook-pre-ask-bypass`, `scenario:hook-cell-ask-bypass`, `scenario:hook-cell-ask`.
 - **K4. No hook and no permit is asked again about a call whose verdict the log holds.** Inv `AskedOnce`. Mutation `spec:verdict_asked_again`, `code:verdict_asked_again`, `code:resume_forgets_denial`, `code:post_asked_again`, `code:verdict_of_earlier_reply`, `code:context_not_stored`. Test `scenario:hook-restart-4`, `scenario:hook-post-restart`, `scenario:hook-context-restart`, `zig:src/sdk/test.zig#a resumed turn asks about a call that has the id and the input of an earlier one`.
 - **K5. PostToolUse hooks run only on a call that succeeded.** Inv `PostAfterOk`. Mutation `spec:post_after_error`, `code:post_after_error`. Test `scenario:hook-post-failed-tool`.

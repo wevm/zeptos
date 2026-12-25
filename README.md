@@ -750,7 +750,7 @@ It needs Claude Code 2.1.302 or later, and Node in TypeScript. In Zig, `provider
 
 ### Events
 
-`session.events(request)` yields one request's events from the store, then each new one, and ends after `run.completed` or `run.failed`. The types are `input.accepted`, `run.started`, `assistant.delta`, `assistant.message`, `model.attempt.retrying`, `tool.call`, `tool.result`, `run.completed`, and `run.failed`. The store keeps each in the wire format, and `Event.fromWire` converts one.
+`session.events(request)` yields one request's events from the store, then each new one, and ends after `run.completed` or `run.failed`. The types are `input.accepted`, `input.blocked`, `run.started`, `assistant.delta`, `assistant.message`, `model.attempt.retrying`, `tool.call`, `tool.result`, `run.completed`, and `run.failed`. The store keeps each in the wire format, and `Event.fromWire` converts one.
 
 A listener that throws stops neither the session nor the other listeners: the session emits `error` with the throw and the event's name.
 
@@ -1193,7 +1193,7 @@ Each call receives a `signal`, which aborts when the host cancels the request. E
 
 ### Hooks
 
-`hooks` takes Claude Code's hook callbacks for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SessionStart`, on the claude harness. Each returns Claude Code's hook output, and the strictest decision of the matching hooks wins. A `UserPromptSubmit` hook also answers for a prompt sent with `steer`, and one it blocks reaches no model:
+`hooks` takes Claude Code's hook callbacks for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SessionStart`, on the claude harness. Each returns Claude Code's hook output, and the strictest decision of the matching hooks wins. A `UserPromptSubmit` hook also answers for a prompt sent with `steer`. A prompt it blocks there reaches no model, and an `input.blocked` event names the request and the reason:
 
 ```ts
 // A PreToolUse hook that adds context, and a PostToolUse hook that replaces the result
