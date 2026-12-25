@@ -6464,6 +6464,8 @@ pub const Engine = struct {
         // A session that resumes without Code Mode routes no cell answers, and a hand's cells
         // store no snapshots.
         if (!self.code_mode or self.hand_cells) return;
+        // J12: a cancelled turn runs nothing more, so its cells stay lost.
+        if (self.jstate.cancelling) return;
         for (self.jlog, self.jpayloads, 0..) |r, payload, i| {
             if (r.kind != .nested or r.type != .intent) continue;
             // The turn's stored snapshots, outputs, and replays count toward its budget, so a
@@ -7099,6 +7101,14 @@ pub const Engine = struct {
         // journal intact for a host with that hand and refuse later turns on this engine.
         if (self.phase == .selecting and self.jlog.len != 0)
             self.broken = "the interrupted turn needs its original hand";
+        // A host can also end a resumed turn while it replays: it cancels during a permit, or
+        // allows fewer model calls. A finished record would then name a step before the last
+        // stored one. The log keeps the turn open instead, and a restart goes on with it, or ends
+        // it cancelled when the cancelling record is stored (J12).
+        if (self.journal_on and self.broken == null and self.jstate.phase == .running and
+            !journal.replayed(&self.jstate))
+            self.broken = "the interrupted turn ended before its stored steps replayed. Open the " ++
+                "session again to go on";
         if (comptime serves(.codex) or serves(.claude)) self.endCells();
         self.endCompaction(payload);
         const journaled = self.journal_on and self.broken == null;
