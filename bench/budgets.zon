@@ -316,7 +316,9 @@
     // their record lands: +2,993 bytes (2026-12-23, shared sessions).
     // Events for each call a cell makes, their writer and the cut calls' results: +3,995 bytes
     // (2026-12-24, nested events).
-    .wasm_bytes = 674_159,
+    // The `zeptos_*` exports in place of `zc_*`, and the generic harness's texts naming zeptos:
+    // +37 bytes (2026-12-25, zc renamed to zeptos).
+    .wasm_bytes = 674_196,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -758,7 +760,8 @@
     // The sandbox's `exec` entry adds 1,211 bytes, as zeptos_bytes above.
     // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
     // Nested events add 4,018 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 414_673,
+    // The `zeptos_*` exports add 10 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 414_683,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -985,7 +988,8 @@
     // The sandbox's `exec` entry adds 1,231 bytes, as zeptos_bytes above.
     // `meta` and eager model calls add 3,048 bytes, as wasm_bytes above.
     // The nested events setting adds 143 bytes. The events are compiled out.
-    .wasm_chat_bytes = 216_201,
+    // The `zeptos_*` exports and the generic texts naming zeptos add 61 bytes, as wasm_bytes above.
+    .wasm_chat_bytes = 216_262,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032
