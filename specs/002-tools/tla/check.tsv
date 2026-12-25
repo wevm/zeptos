@@ -8,6 +8,7 @@ Tools	tools-mutation-start-next-batch-early	BatchesInOrder
 Tools	tools-mutation-unsafe-in-batch	UnsafeRunsAlone
 Tools	tools-mutation-run-without-permit	PermitBeforeRun
 Tools	tools-mutation-run-twice	AtMostOnce
+Tools	tools-mutation-deny-after-run	PermitBeforeRun
 Tools	tools-mutation-start-after-cancel	NothingStartsAfterCancel
 Tools	tools-mutation-finish-early	FinishedIffAllDone
 Tools	tools-mutation-lost-permit-answer	EventuallyFinished

@@ -1,0 +1,78 @@
+{
+  "about": "Planted bugs in the Lean model of a reply's tool calls. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/002-tools/lean/Tools.lean",
+  "code": [
+    {
+      "id": "batch_before_done",
+      "breaks": "T1",
+      "find": "  if ((s.calls.take s.hi).drop s.lo).all (·.phase = .done) then nextBatch s else (s, {})",
+      "replace": "  if ((s.calls.take s.hi).drop (s.hi - 1)).all (·.phase = .done) then nextBatch s else (s, {})"
+    },
+    {
+      "id": "pair_when_alone",
+      "breaks": "T2",
+      "find": "s.hi + max 1 (safeRun (s.calls.drop s.hi))",
+      "replace": "min s.calls.length (s.hi + max 2 (safeRun (s.calls.drop s.hi)))"
+    },
+    {
+      "id": "safe_batch_starts_unsafe",
+      "breaks": "T2",
+      "find": "s.hi + max 1 (safeRun (s.calls.drop s.hi))",
+      "replace": "min s.calls.length (s.hi + 1 + safeRun (s.calls.drop (s.hi + 1)))"
+    },
+    {
+      "id": "admit_without_permit",
+      "breaks": "T3",
+      "find": "  { c with phase := if c.gated then .permitting else .running }",
+      "replace": "  { c with phase := .running }"
+    },
+    {
+      "id": "run_denied",
+      "breaks": "T3",
+      "find": "        else if allowed then\n",
+      "replace": "        else if allowed || c.gated then\n"
+    },
+    {
+      "id": "permit_twice",
+      "breaks": "T4",
+      "find": "        if c.phase ≠ .permitting then (s, {})\n        else if allowed then",
+      "replace": "        if c.phase ≠ .permitting ∧ c.phase ≠ .running then (s, {})\n        else if allowed then"
+    },
+    {
+      "id": "report_twice",
+      "breaks": "T4",
+      "find": "        if c.phase ≠ .running then (s, {})\n",
+      "replace": "        if c.phase ≠ .running ∧ c.outcome ≠ .failed then (s, {})\n"
+    },
+    {
+      "id": "cancel_skips_waiting",
+      "breaks": "T5",
+      "find": "  if c.phase = .done then c else { c with phase := .done, outcome := .interrupted }",
+      "replace": "  if c.phase = .done ∨ c.phase = .waiting then c else { c with phase := .done, outcome := .interrupted }"
+    },
+    {
+      "id": "cancel_rewrites_done",
+      "breaks": "T5",
+      "find": "  if c.phase = .done then c else { c with phase := .done, outcome := .interrupted }",
+      "replace": "  { c with phase := .done, outcome := .interrupted }"
+    },
+    {
+      "id": "finish_again",
+      "breaks": "T6",
+      "find": "def step (s : State) (e : Event) : State × Plan :=\n  if s.finished then (s, {})\n",
+      "replace": "def step (s : State) (e : Event) : State × Plan :=\n  if s.finished ∧ e ≠ .cancel then (s, {})\n"
+    },
+    {
+      "id": "lose_last_batch",
+      "breaks": "T7",
+      "find": "  if s.hi = s.calls.length then ({ s with finished := true }, { finished := true })\n",
+      "replace": "  if s.hi = s.calls.length then (s, {})\n"
+    },
+    {
+      "id": "bound_without_permits",
+      "breaks": "T7",
+      "find": "    accepted s es ≤ 1 + 2 * s.calls.length := by",
+      "replace": "    accepted s es ≤ 1 + s.calls.length := by"
+    }
+  ]
+}

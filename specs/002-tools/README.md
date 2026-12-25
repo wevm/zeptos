@@ -218,14 +218,25 @@ a constraint that could hide a violation of T7.
 | `tools-big` | 4 calls | 49,551 states, no violation |
 | `tools-deep` | 5 calls | 516,555 states, no violation |
 
-Seven planted faults in the model each violate their law. The [lab](../../tests/labs/tools_lab.zig)
+The world may answer a permit again after its call ran, was denied or ended, and the core ignores it.
+Eight planted faults in the model each violate their law. The [lab](../../tests/labs/tools_lab.zig)
 walks the core along every edge of the `tools` graph, then along 1,000 random walks. It rebuilds the
 counts of permits and runs from the plans, so a plan that starts a call twice fails even when the
 phases agree.
 
-Eight planted faults in the core fail the lab, and seven also fail the scenario that the law names. No
-host reaches the eighth, a call that runs again after a second report. The engine drops that report
-before it reaches the core.
+Nine planted faults in the core fail the lab, and seven also fail the scenario that the law names. No
+host reaches the other two, a call that runs again after a second report and a call that takes a
+second permit answer. The engine drops both answers before they reach the core.
+
+[Tools.lean](lean/Tools.lean) proves T1 to T7 for every number of calls and every order of answers,
+late and repeated ones included. T7 becomes a count: a reply with $n$ calls accepts at most $2n + 1$
+events that change it, and an unfinished reply always waits for one. A host that keeps answering
+therefore finishes every reply.
+
+The proof speaks about a Lean copy of `step`. The
+[differential lab](../../tests/labs/tools_model_lab.zig) gives every sequence of 4 events for a
+reply of one call and of 3 for two calls, and 4,000 seeded runs with up to 64 calls, to the copy and
+to the core. It requires equal plans and states over 171,808 cases. Twelve planted faults in the copy each break a proof.
 
 The [engine simulation](../../src/sim/engine.zig) reports one tool call in 20 twice and leaves one
 call, permit or hold in 25 without an answer. It fails if a cancel does not release that operation.
@@ -235,9 +246,8 @@ The [differential cases](../../tests/differential/cases.json) `deadline-tool`, `
 The model leaves out:
 
 - The slots, the deadlines and the journal's order. The host and [chapter 006](../006-journal/README.md) own them.
-- A second answer to a permit. The core ignores it, and neither the model nor the lab sends one.
 - The result's text and the 8 MiB limit. The [scenarios](../../tests/scenarios/scenarios.json) compare the text on every binding.
-- More than five calls in one reply.
+- More than five calls in one reply, which the proof covers.
 
 No fixture leaves an MCP call open on the native host, so no test covers its deadline there.
 
@@ -247,6 +257,9 @@ zig build spec lab trace mutate -Dpackets=tools -Dtla2tools="$TLA2TOOLS_JAR"
 
 # Add the row with five calls.
 zig build spec -Dfull -Dpackets=tools -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=tools -Dlean="$LEAN"
 
 # Run each planted bug against the scenario its law names.
 zig build mutants -Dpackets=tools
@@ -260,7 +273,7 @@ zig build sim -Dsim=engine
 - [Core](../../src/core/tools.zig): `Call`, `Reply`, `Event`, `Plan`, `step`
 - [Engine](../../src/engine.zig): `runTools`, `carryOut`, `pump`, `toolsFinished`
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md), [Code Mode cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)
-- [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 
 jxom approved T1 to T7 on 2026-11-18, dropped a per-call flag from T2 on 2026-11-25, and asked for
 one again on 2026-12-25, for tools that only read. A change to a law reopens its model, its code

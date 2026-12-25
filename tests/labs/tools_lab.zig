@@ -96,6 +96,7 @@ fn args(label: []const u8, name: []const u8) ?[]const u8 {
 /// The event the module sees for one model action, or null for a world-only action. `Late(i)`
 /// is a second run report for a call that is already done, which the module must ignore. Its
 /// `ok` is the opposite of the outcome the call has, so a module that overwrites it shows.
+/// `LatePermit(i)` is a second permit answer, the opposite of the first.
 fn eventFor(label: []const u8, from: graph.Node) ?tools.Event {
     if (std.mem.eql(u8, label, "Start")) return .start;
     if (std.mem.eql(u8, label, "Cancel")) return .cancel;
@@ -117,6 +118,11 @@ fn eventFor(label: []const u8, from: graph.Node) ?tools.Event {
             ',',
         ) orelse std.debug.panic("bad label {s}", .{label});
         return .{ .ran = .{ .index = callIndex(a[0..comma]), .ok = isTrue(a[comma + 1 ..]) } };
+    }
+    if (args(label, "LatePermit")) |a| {
+        const index = callIndex(a);
+        const denied = std.mem.eql(u8, graph.element(from.get("outcome"), index), "denied");
+        return .{ .permitted = .{ .index = index, .allowed = denied } };
     }
     if (args(label, "Late")) |a| {
         const index = callIndex(a);

@@ -12,9 +12,10 @@
 (* interrupts every call without a result.                                 *)
 (*                                                                         *)
 (* The world: the engine starts the reply once, the host answers each     *)
-(* permit, each running call reports once, a call may report again late,  *)
-(* and the user may cancel at any time. parallel, gated and safe are       *)
-(* chosen in Init and never change, so one run covers every reply shape.  *)
+(* permit and may answer it again, each running call reports once and may *)
+(* report again late, and the user may cancel at any time. parallel,      *)
+(* gated and safe are chosen in Init and never change, so one run covers   *)
+(* every reply shape.                                                      *)
 (* Bug selects one planted defect, and check.tsv names the law that must  *)
 (* catch it.                                                               *)
 (***************************************************************************)
@@ -23,7 +24,8 @@ EXTENDS Naturals
 CONSTANTS N, Bug
 
 Bugs == {"none", "start_next_batch_early", "unsafe_in_batch", "run_without_permit",
-         "run_twice", "start_after_cancel", "finish_early", "lost_permit_answer"}
+         "run_twice", "start_after_cancel", "finish_early", "lost_permit_answer",
+         "deny_after_run"}
 
 ASSUME /\ N \in 1..8 /\ Bug \in Bugs
 
@@ -213,6 +215,17 @@ Late(i) ==
             /\ Settle([phase EXCEPT ![i] = "running"], [outcome EXCEPT ![i] = "none"])
        ELSE UNCHANGED vars
 
+\* The host answers call i's permit again, the other way. The first answer stands: a call that was
+\* allowed runs or is done, and a call that was denied is done. Planted deny_after_run takes the
+\* second answer, so a call that ran ends as denied.
+LatePermit(i) ==
+    /\ gated[i]
+    /\ phase[i] \in {"running", "done"}
+    /\ IF Bug = "deny_after_run" /\ phase[i] = "running"
+       THEN /\ Fixed /\ UNCHANGED <<started, cancelled, granted>>
+            /\ Settle([phase EXCEPT ![i] = "done"], [outcome EXCEPT ![i] = "denied"])
+       ELSE UNCHANGED vars
+
 \* A finished reply stays finished. Without this TLC may report the end of a behavior as a
 \* deadlock.
 Done == /\ finished /\ UNCHANGED vars
@@ -222,6 +235,7 @@ Next == \/ Start
         \/ \E i \in Calls, ok \in BOOLEAN : Ran(i, ok)
         \/ Cancel
         \/ \E i \in Calls : Late(i)
+        \/ \E i \in Calls : LatePermit(i)
         \/ Done
 
 \* The world keeps answering: the reply starts, and every permit and run is answered.
