@@ -240,7 +240,9 @@
     // Checking a Responses call's arguments adds 896 bytes (2026-12-25, malformed arguments).
     // A bound on each store call while a command runs, for the task that ends a silent call at the
     // lease's margin: +5,376 bytes on an orb (2026-12-25, silent store).
-    .zeptos_bytes = 16_353_536,
+    // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
+    // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
+    .zeptos_bytes = 16_356_480,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -364,7 +366,9 @@
     // Sizes after a merge differ by a few bytes from their sum: +64 bytes (2026-12-25).
     // Checking a Responses call's arguments adds 405 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
-    .wasm_bytes = 693_528,
+    // A resumed turn takes the verdicts of hooks and permits from its log: +1,473 bytes
+    // (2026-12-25, stored verdicts).
+    .wasm_bytes = 695_001,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -758,7 +762,9 @@
     // Checking a Responses call's arguments adds 640 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
     // The bound on a store call adds 5,376 bytes, as zeptos_bytes above.
-    .zeptos_openai_bytes = 15_850_192,
+    // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
+    // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
+    .zeptos_openai_bytes = 15_853_136,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -849,7 +855,8 @@
     // +64 bytes, as wasm_bytes above.
     // Checking a Responses call's arguments adds 151 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
-    .wasm_anthropic_bytes = 421_871,
+    // Stored verdicts add 1,461 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 423_332,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -932,7 +939,8 @@
     // +64 bytes, as wasm_bytes above.
     // Checking a Responses call's arguments adds 513 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
-    .wasm_openai_bytes = 498_406,
+    // Stored verdicts add 1,492 bytes, as wasm_bytes above.
+    .wasm_openai_bytes = 499_898,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1043,7 +1051,9 @@
     // +1,280 bytes, as zeptos_bytes above.
     // Checking a Responses call's arguments adds 128 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
-    .zeptos_chat_bytes = 2_253_008,
+    // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
+    // through a cancel: +4,224 bytes on an orb with the five changes (2026-12-25, resumed turns).
+    .zeptos_chat_bytes = 2_257_232,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -1126,7 +1136,8 @@
     // +64 bytes, as wasm_bytes above.
     // Checking a Responses call's arguments adds 85 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
-    .wasm_chat_bytes = 231_941,
+    // Stored verdicts add 1,542 bytes, as wasm_bytes above.
+    .wasm_chat_bytes = 233_483,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

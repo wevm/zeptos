@@ -209,3 +209,4 @@ The `generic-` scripts derive from the chunk shapes fx's `Reducer` reads (`src/g
 - `compact-switch.json`: `tests/fixtures/anthropic/compact.json`'s two replies, then its first reply with the model `claude-sonnet-5-5`. Built the same way.
 - `tool-unrun.json` and `generic-tool-unrun.json`: a complete `weather` call in a reply that ends with `max_tokens` or `length`, then `Done.`.
 - `agents-child-window.json`: `agents-spawn.json` with an agent on `acme-claude-small` whose first reply reports 90,000 input tokens, then a summary for the request that asks for one. Built with `.amp/in/orb-backup/child_window_fixture.py`.
+- `hook-restart.json`: one Messages reply with the Bash calls `echo one` and `echo two`, then `Done.` four times.
