@@ -12,18 +12,12 @@
 //! Completions (Apache-2.0), and compared with it on `tests/fixtures/openai-chat`:
 //!
 //! - `[DONE]` before a finish reason is incomplete, and after one it ends the reply (`:646-650`).
-//!   Input that ends before `[DONE]` is incomplete (`consume_stream`, `:1013`).
 //! - A payload nested past 64 levels is refused before parsing (`:651`, `json_depth.zig:14-37`).
 //!   Text that is not JSON is `MalformedChunk`, valid JSON of the wrong shape `InvalidChunk`
 //!   (`:652-659`).
 //! - A non-null `error` fails the reply (`:661`) with the `failed` output, with `error.type` as
 //!   `raw` and `error.message`.
-//! - `id` and `model` are non-empty, at most 256 and 1,024 bytes, and the same on every chunk
-//!   (`:662-663`, `:791-798`).
-//! - `choices` holds at most one choice, with `index` 0 and a `delta` (`:664-675`). An empty
-//!   `choices` is allowed only after the finish reason and must carry usage (`:668-672`).
-//! - After the finish reason, a chunk repeats the same reason, carries usage, and its delta holds
-//!   only `role` "assistant" and empty `content` (`:676-689`).
+//! - `choices` holds at most one choice, with `index` 0 (`:664-675`).
 //! - `role` is "assistant", and `function_call` and `audio` are refused (`:690-692`).
 //! - Reasoning comes from `reasoning`, then `reasoning_content`, before `content` (`:713-728`,
 //!   `:1016-1023`). `reasoning_details` must be an array of objects (`:730-747`).
@@ -32,29 +26,33 @@
 //!   chunk, `type` "function", a stable id unique across calls, names concatenated up to 128
 //!   bytes, and arguments concatenated per index (`:800-827`). A call while `tool_choice` is
 //!   `none` is refused (`:803`).
-//! - Usage: counts are plain integers below 2^63, a later report never lowers one, a final count
-//!   never changes, `total_tokens` agrees with the sum, and `prompt_tokens_details.cached_tokens`
-//!   counts only when it is an integer no larger than `prompt_tokens` (`:829-872`, `:979-986`).
-//! - Finish reasons are `stop`, `tool_calls`, `length`, and `content_filter` (`:702-706`). At
-//!   `[DONE]`, `content_filter` and a refusal end the reply, and any other finish but `length`
-//!   must agree with whether calls were made. Every call needs an id, a name of
+//! - At `[DONE]`, `content_filter` and a refusal end the reply. Every call needs an id, a name of
 //!   `[A-Za-z0-9_.-]`, and arguments within the nesting limit (`:879-904`).
 //!
-//! Differences from the ported code, each forced by the outputs or by holding no history:
+//! Differences from the ported code. Servers other than OpenAI's send what it refuses, as the
+//! replies in `tests/fixtures/providers` show, and `zig build recordings` reads all of them:
 //!
+//! - `id` and `model` are not compared between chunks.
+//! - An empty `choices` is allowed before the finish. A choice without `index` is choice 0, and
+//!   one without `delta` adds nothing.
+//! - After the finish reason, a chunk may add usage and repeat the reason, and nothing else.
+//! - `stop` with tool calls finishes as `tool_calls`. `tool_calls` without one is refused.
+//! - A call fragment without `index` belongs to the call of its id, a new id opens a call, and
+//!   one without either continues the last call. An empty id or type counts as absent.
+//! - `content` may be a list of parts, whose `thinking` parts are reasoning.
+//! - Usage never fails the reply. The largest count stands, and `total_tokens` is not read.
+//! - Equal `reasoning` and `reasoning_content` in one chunk are one text.
+//! - Reasoning, `reasoning_details`, `extra_content`, and `thought_signature` are kept as the
+//!   reply's echo (`writeEcho`), which goes back only to the provider and model that wrote it.
 //! - `content_filter` returns `finished` with reason `content_filter` and `raw` "content_filter",
 //!   and a refusal returns it with `raw` "refusal", as Anthropic's refusal stop reason does.
 //!   Neither emits the calls.
-//! - Text and reasoning are not kept, so no content or reasoning byte limit, replay state from
-//!   reasoning fields, event count limit, or wire byte limit applies here. The caller's buffers
-//!   and SSE framer bound the reply.
-//! - `reasoning_details` is checked and dropped, and the refusal text is not emitted. No output
-//!   carries them.
+//! - No content or reasoning byte limit, event count limit, or wire byte limit applies here. The
+//!   caller's buffers and SSE framer bound the reply.
 //! - `generation_id`, the model, and `reasoning_tokens` are not reported, and a count the server
 //!   never sent is 0. `input_tokens` includes the cached tokens, unlike Anthropic's.
-//! - A repeated key or unknown field inside a value the reducer does not read is not checked, a
-//!   null known field counts as absent after the finish reason, and an `error` that is not an
-//!   object with string fields is `InvalidChunk`.
+//! - A repeated key or unknown field inside a value the reducer does not read is not checked, and
+//!   an `error` that is not an object with string fields is `InvalidChunk`.
 const std = @import("std");
 const json = @import("../json.zig");
 const messages = @import("anthropic_messages.zig");
@@ -99,18 +97,39 @@ pub const Buffers = struct {
     scratch: []u8,
     /// `calls.len` is the most tool calls a reply may make, and bounds `tool_calls[].index`.
     calls: []Call,
-    /// Every call's id, name, and argument fragments for the whole reply.
+    /// Every call's id, name, and argument fragments for the whole reply, and its echo.
     log: []u8,
 };
 
 const max_identity_bytes = 256;
-const max_model_bytes = 1024;
 const max_name_bytes = 128;
 const max_depth = 64;
 const record_header = 7;
+/// The record index of a value that belongs to the message, not to one of its calls.
+const message_slot = std.math.maxInt(u16);
 
 const Finish = enum { stop, tool_calls, length, content_filter };
-const RecordKind = enum(u8) { id = 1, name = 2, arguments = 3 };
+const RecordKind = enum(u8) {
+    id = 1,
+    name = 2,
+    arguments = 3,
+    /// JSON of `extra_content` and of `thought_signature`, for one call or for the message.
+    extra_content = 4,
+    thought_signature = 5,
+    /// The merged `reasoning_details` objects as JSON text, in pieces.
+    details = 6,
+    /// A `type` or `id` of the open reasoning detail, kept to compare the next fragment with.
+    detail_key = 7,
+};
+
+/// The field a reply's reasoning text came in, which is the field it goes back in.
+pub const ReasoningField = enum(u8) {
+    none = '0',
+    reasoning = '1',
+    reasoning_content = '2',
+    /// `thinking` parts of a `content` array.
+    content = '3',
+};
 
 pub const Reducer = struct {
     buffers: Buffers,
@@ -122,11 +141,12 @@ pub const Reducer = struct {
     call_count: u32 = 0,
     log_len: u32 = 0,
     usage: UsageState = .{},
-    id: Identity(max_identity_bytes) = .{},
-    model: Identity(max_model_bytes) = .{},
+    /// The field of the first reasoning text.
+    reasoning: ReasoningField = .none,
+    detail: Detail = .{},
 
     pub fn init(buffers: Buffers, tool_choice: ToolChoice) Reducer {
-        std.debug.assert(buffers.calls.len <= std.math.maxInt(u16) + 1);
+        std.debug.assert(buffers.calls.len <= message_slot);
         std.debug.assert(buffers.log.len <= std.math.maxInt(u32));
         @memset(buffers.calls, .{});
         return .{ .buffers = buffers, .tool_choice = tool_choice };
@@ -167,88 +187,250 @@ pub const Reducer = struct {
             };
             return outputs;
         }
-        try self.id.accept(value(chunk.id));
-        try self.model.accept(value(chunk.model));
         const choices = chunk.choices orelse return error.InvalidChunk;
         if (choices.len > 1) return error.InvalidChunk;
-        if (choices.len == 0) {
-            if (self.phase != .finished) return error.InvalidChunk;
-            try self.usage.accept(
-                chunk.usage orelse return error.InvalidChunk,
-                try cachedTokens(gpa, data),
-                true,
-            );
-            return &.{};
-        }
+        self.usage.accept(gpa, chunk.usage);
+        if (choices.len == 0) return &.{};
         const choice = choices[0];
-        if ((choice.index orelse return error.InvalidChunk).value != 0) return error.InvalidChunk;
-        const delta = choice.delta orelse return error.InvalidChunk;
+        if (uint(choice.index) orelse 0 != 0) return error.InvalidChunk;
+        const delta: Delta = choice.delta orelse .{};
+        const finish: ?Finish = if (filled(choice.finish_reason)) |reason|
+            finishOf(reason) orelse return error.InvalidFinishReason
+        else
+            null;
         if (self.phase == .finished) {
-            const reason = value(choice.finish_reason) orelse return error.InconsistentFinishReason;
-            if (!std.mem.eql(
-                u8,
-                reason,
-                @tagName(self.finish),
-            )) return error.InconsistentFinishReason;
-            if (delta.role) |role| if (!std.mem.eql(
-                u8,
-                role.value,
-                "assistant",
-            )) return error.InconsistentFinishReason;
-            if (delta.content) |content| if (content.value.len != 0) return error.InconsistentFinishReason;
-            if (delta.refusal != null or delta.reasoning != null or
-                delta.reasoning_content != null or
-                delta.reasoning_details != null or delta.tool_calls != null or
-                delta.function_call != null or
-                delta.audio != null) return error.InconsistentFinishReason;
-            try self.usage.accept(
-                chunk.usage orelse return error.InconsistentFinishReason,
-                try cachedTokens(gpa, data),
-                true,
-            );
+            if (finish) |f| if (f != self.finish) return error.InconsistentFinishReason;
+            if (!delta.empty()) return error.InconsistentFinishReason;
             return &.{};
         }
-        if (delta.role) |role| if (!std.mem.eql(
+        if (filled(delta.role)) |role| if (!std.mem.eql(
             u8,
-            role.value,
+            role,
             "assistant",
         )) return error.InvalidChunk;
         if (delta.function_call != null or delta.audio != null) return error.InvalidChunk;
-        // At most one output each for `reasoning`, `reasoning_content`, and `content`, in that
-        // order.
-        var outputs = try alloc(gpa, 3);
-        var count: u32 = 0;
-        for ([_]?json.String{
-            delta.reasoning,
-            delta.reasoning_content,
-        }) |field| if (value(field)) |text| if (text.len != 0) {
-            outputs[count] = .{ .thinking = .{ .index = 0, .text = text } };
-            count += 1;
-        };
-        if (value(delta.content)) |text| if (text.len != 0) {
-            outputs[count] = .{ .text = .{ .index = 0, .text = text } };
-            count += 1;
-        };
-        if (value(delta.refusal)) |text| self.refusal = self.refusal or text.len != 0;
+        const outputs = try self.acceptText(gpa, delta);
+        if (filled(delta.refusal) != null) self.refusal = true;
+        if (delta.reasoning_details) |details| for (details) |detail| try self.acceptDetail(detail);
+        try self.acceptExtras(message_slot, delta.extra_content, delta.thought_signature);
         if (delta.tool_calls) |fragments| try self.acceptTools(fragments);
-        const finish = value(choice.finish_reason);
-        if (chunk.usage) |usage| try self.usage.accept(
-            usage,
-            try cachedTokens(gpa, data),
-            finish != null,
-        );
-        if (finish) |reason| {
-            self.finish = std.meta.stringToEnum(
-                Finish,
-                reason,
-            ) orelse return error.InvalidFinishReason;
+        if (finish) |f| {
+            self.finish = f;
             self.phase = .finished;
         }
-        std.debug.assert(count <= outputs.len);
-        return outputs[0..count];
+        return outputs;
     }
 
-    /// Call at end of input. A stream that ended before `[DONE]` is incomplete.
+    /// The outputs of one delta: its reasoning, then the text or the parts of its `content`.
+    fn acceptText(self: *Reducer, gpa: std.mem.Allocator, delta: Delta) Error![]const Output {
+        var outputs: std.ArrayList(Output) = .empty;
+        const reasoning = filled(delta.reasoning);
+        if (reasoning) |t| try self.addThinking(gpa, &outputs, .reasoning, t);
+        // Some servers send the same text in both fields.
+        if (filled(delta.reasoning_content)) |t| if (reasoning == null or
+            !std.mem.eql(u8, reasoning.?, t))
+        {
+            try self.addThinking(gpa, &outputs, .reasoning_content, t);
+        };
+        const content = delta.content orelse return outputs.items;
+        switch (content) {
+            .string => |t| try addText(gpa, &outputs, t),
+            .other => |parts| for (parts) |part| {
+                if (!present(part.thinking)) {
+                    try addText(gpa, &outputs, value(part.text) orelse "");
+                    continue;
+                }
+                const thinking = json.parse(Content, gpa, part.thinking.bytes) catch |err|
+                    return if (err == error.OutOfMemory) error.ScratchTooSmall else error.InvalidChunk;
+                switch (thinking) {
+                    .string => |t| try self.addThinking(gpa, &outputs, .content, t),
+                    .other => |pieces| for (pieces) |piece| {
+                        const t = filled(piece.text) orelse continue;
+                        try self.addThinking(gpa, &outputs, .content, t);
+                    },
+                }
+            },
+        }
+        return outputs.items;
+    }
+
+    fn addThinking(
+        self: *Reducer,
+        gpa: std.mem.Allocator,
+        outputs: *std.ArrayList(Output),
+        field: ReasoningField,
+        text: []const u8,
+    ) Error!void {
+        std.debug.assert(field != .none);
+        if (self.reasoning == .none) self.reasoning = field;
+        outputs.append(gpa, .{ .thinking = .{ .index = 0, .text = text } }) catch
+            return error.ScratchTooSmall;
+    }
+
+    /// Keeps the `extra_content` and `thought_signature` of a call or of the message as their
+    /// JSON. The last one sent stands.
+    fn acceptExtras(self: *Reducer, slot: u16, extra: json.Raw, signature: json.Raw) Error!void {
+        if (present(extra)) _ = try self.record(.extra_content, slot, extra.bytes);
+        if (present(signature)) _ = try self.record(.thought_signature, slot, signature.bytes);
+    }
+
+    /// Adds one fragment of `reasoning_details` to the array the reply goes back with. A
+    /// fragment continues the open detail when `continues` says so, and else opens the next.
+    fn acceptDetail(self: *Reducer, wire: Part) Error!void {
+        if (!self.continues(wire)) {
+            try self.closeDetailText();
+            if (self.detail.opened) try self.detailRaw("},");
+            const kind = filled(wire.type) orelse "";
+            self.detail = .{ .opened = true, .index = uint(wire.index) };
+            self.detail.kind = try self.detailKey(kind);
+            try self.detailRaw("{\"type\":\"");
+            try self.detailEscaped(kind);
+            try self.detailRaw("\"");
+            if (uint(wire.index)) |index| {
+                var digits: [20]u8 = undefined;
+                var out: json.Out = .init(&digits);
+                out.int(index) catch unreachable;
+                try self.detailRaw(",\"index\":");
+                try self.detailRaw(out.written());
+            }
+        }
+        const detail = &self.detail;
+        std.debug.assert(detail.opened);
+        if (filled(wire.id)) |id| if (detail.id.len == 0) {
+            detail.id = try self.detailKey(id);
+            try self.detailMember("id", id);
+        };
+        if (filled(wire.format)) |format| if (!detail.has.contains(.format)) {
+            detail.has.insert(.format);
+            try self.detailMember("format", format);
+        };
+        try self.detailText(.text, wire.text);
+        try self.detailText(.summary, wire.summary);
+        if (filled(wire.data)) |data| {
+            detail.has.insert(.data);
+            try self.detailMember("data", data);
+        }
+        if (filled(wire.signature)) |signature| {
+            detail.has.insert(.signature);
+            try self.detailMember("signature", signature);
+        }
+    }
+
+    /// Whether `wire` adds to the open detail: the same `type` and `index`, no other `id`, and
+    /// no field the open detail has closed.
+    fn continues(self: *const Reducer, wire: Part) bool {
+        const detail = &self.detail;
+        if (!detail.opened or detail.index != uint(wire.index)) return false;
+        if (!std.mem.eql(u8, detail.kind.of(self.buffers.log), filled(wire.type) orelse "")) return false;
+        if (filled(wire.id)) |id| if (detail.id.len > 0 and
+            !std.mem.eql(u8, detail.id.of(self.buffers.log), id)) return false;
+        for ([_]DetailField{ .text, .summary, .data, .signature }, [_]?json.String{
+            wire.text, wire.summary, wire.data, wire.signature,
+        }) |field, sent| {
+            if (filled(sent) == null or detail.streaming == field) continue;
+            if (detail.has.contains(field)) return false;
+        }
+        return true;
+    }
+
+    /// Appends to the detail's `text` or `summary`, which stream in pieces.
+    fn detailText(self: *Reducer, field: DetailField, sent: ?json.String) Error!void {
+        std.debug.assert(field == .text or field == .summary);
+        const piece = filled(sent) orelse return;
+        if (self.detail.streaming != field) {
+            try self.closeDetailText();
+            std.debug.assert(!self.detail.has.contains(field));
+            try self.detailRaw(if (field == .text) ",\"text\":\"" else ",\"summary\":\"");
+            self.detail.streaming = field;
+            self.detail.has.insert(field);
+        }
+        try self.detailEscaped(piece);
+    }
+
+    fn closeDetailText(self: *Reducer) Error!void {
+        if (self.detail.streaming != null) try self.detailRaw("\"");
+        self.detail.streaming = null;
+    }
+
+    fn detailMember(self: *Reducer, comptime name: []const u8, bytes: []const u8) Error!void {
+        try self.closeDetailText();
+        try self.detailRaw(",\"" ++ name ++ "\":\"");
+        try self.detailEscaped(bytes);
+        try self.detailRaw("\"");
+    }
+
+    fn detailRaw(self: *Reducer, bytes: []const u8) Error!void {
+        _ = try self.record(.details, message_slot, bytes);
+    }
+
+    fn detailKey(self: *Reducer, bytes: []const u8) Error!Span {
+        const start = try self.record(.detail_key, message_slot, bytes);
+        return .{ .start = start, .len = self.log_len - start };
+    }
+
+    /// Records `bytes` as the inside of a JSON string.
+    fn detailEscaped(self: *Reducer, bytes: []const u8) Error!void {
+        const start = try self.record(.details, message_slot, "");
+        var out: json.Out = .init(self.buffers.log[start..]);
+        out.escaped(bytes) catch return error.ArgumentsTooLarge;
+        std.mem.writeInt(u32, self.buffers.log[start - 4 ..][0..4], out.len, .little);
+        self.log_len = start + out.len;
+        std.debug.assert(self.log_len <= self.buffers.log.len);
+    }
+
+    /// Whether the reply came with anything its provider wants back beside text and calls.
+    pub fn hasEcho(self: *const Reducer) bool {
+        std.debug.assert(self.phase == .done);
+        if (self.reasoning != .none or self.detail.opened) return true;
+        var records: Records = .{ .log = self.buffers.log[0..self.log_len] };
+        while (records.nextRecord()) |r| {
+            if (r.kind == .extra_content or r.kind == .thought_signature) return true;
+        }
+        return false;
+    }
+
+    /// Writes the reply's echo in the form `Echo` reads: `echo_mark`, the tag of the writer,
+    /// the reasoning field, and the members of the message and of each call, each group ended
+    /// by `echo_end`. The reasoning text itself stays with the reply. `reasoning_details`
+    /// hold that text too, so a reply with details names no field for it.
+    pub fn writeEcho(self: *const Reducer, out: *json.Out, tag: Tag) json.Error!void {
+        std.debug.assert(self.hasEcho());
+        const before = out.len;
+        const field: ReasoningField = if (self.detail.opened and self.reasoning != .content)
+            .none
+        else
+            self.reasoning;
+        try out.byte(echo_mark);
+        try out.raw(&tag);
+        try out.byte(@backingInt(field));
+        if (self.detail.opened) {
+            try out.raw(",\"reasoning_details\":[");
+            var records = self.logOf(.details, message_slot);
+            while (records.next()) |bytes| try out.raw(bytes);
+            if (self.detail.streaming != null) try out.byte('"');
+            try out.raw("}]");
+        }
+        try self.writeExtras(out, message_slot);
+        for (0..self.call_count) |slot| try self.writeExtras(out, @intCast(slot));
+        std.debug.assert(out.len - before > 1 + tag.len);
+    }
+
+    fn writeExtras(self: *const Reducer, out: *json.Out, slot: u16) json.Error!void {
+        std.debug.assert(slot == message_slot or slot < self.call_count);
+        inline for (.{ RecordKind.extra_content, RecordKind.thought_signature }) |kind| {
+            var last: ?[]const u8 = null;
+            var records = self.logOf(kind, slot);
+            while (records.next()) |bytes| last = bytes;
+            if (last) |bytes| {
+                try out.raw(",\"" ++ @tagName(kind) ++ "\":");
+                try out.raw(bytes);
+            }
+        }
+        try out.byte(echo_end);
+    }
+
+    /// Call at end of input. A stream that ended before `[DONE]` is incomplete. A host whose
+    /// server closes the stream after the finish reason passes `[DONE]` itself.
     pub fn end(self: *const Reducer) Error!void {
         switch (self.phase) {
             .done, .failed => {},
@@ -262,24 +444,22 @@ pub const Reducer = struct {
         if (fragments.len > calls.len) return error.TooManyTools;
         if (fragments.len != 0 and self.tool_choice == .none) return error.UnexpectedToolCall;
         for (fragments, 0..) |fragment, n| {
-            const index = (fragment.index orelse return error.InvalidChunk).value;
+            const index = uint(fragment.index) orelse self.slotOf(filled(fragment.id));
             if (index >= calls.len) return error.TooManyTools;
             for (fragments[0..n]) |prior| {
-                if ((prior.index orelse
-                    return error.InvalidChunk).value == index) return error.ConflictingIdentity;
+                if (uint(prior.index) == index) return error.ConflictingIdentity;
             }
             const slot: u16 = @intCast(index);
             // A call below the highest index that never arrives has no id, which `complete`
             // refuses.
             self.call_count = @max(self.call_count, @as(u32, slot) + 1);
-            if (fragment.type) |kind| if (!std.mem.eql(
+            if (filled(fragment.type)) |kind| if (!std.mem.eql(
                 u8,
-                kind.value,
+                kind,
                 "function",
             )) return error.InvalidChunk;
             const call = &calls[slot];
-            if (value(fragment.id)) |id| {
-                if (id.len == 0) return error.InvalidChunk;
+            if (filled(fragment.id)) |id| {
                 if (id.len > max_identity_bytes) return error.IdentityTooLarge;
                 if (call.id_len != 0) {
                     if (!std.mem.eql(u8, self.idOf(call.*), id)) return error.ConflictingIdentity;
@@ -295,21 +475,34 @@ pub const Reducer = struct {
                     call.id_len = @intCast(id.len);
                 }
             }
+            try self.acceptExtras(slot, fragment.extra_content, fragment.thought_signature);
             const function = fragment.function orelse continue;
-            if (value(function.name)) |name| if (name.len != 0) {
+            if (filled(function.name)) |name| {
                 if (name.len > max_name_bytes - call.name_len) return error.IdentityTooLarge;
                 _ = try self.record(.name, slot, name);
                 call.name_len += @intCast(name.len);
-            };
-            if (value(function.arguments)) |arguments| if (arguments.len != 0) {
+            }
+            if (filled(function.arguments)) |arguments| {
                 _ = try self.record(.arguments, slot, arguments);
-            };
+            }
         }
+    }
+
+    /// The call a fragment without an `index` belongs to: the one with its id, a new one for a
+    /// new id, and the last one without an id.
+    fn slotOf(self: *const Reducer, id: ?[]const u8) u32 {
+        const known = id orelse return self.call_count -| 1;
+        std.debug.assert(known.len > 0);
+        for (self.buffers.calls[0..self.call_count], 0..) |call, slot| {
+            if (call.id_len != 0 and std.mem.eql(u8, self.idOf(call), known)) return @intCast(slot);
+        }
+        return self.call_count;
     }
 
     /// Appends one fragment to the log and returns where its bytes start.
     fn record(self: *Reducer, kind: RecordKind, index: u16, bytes: []const u8) Error!u32 {
         const log = self.buffers.log;
+        std.debug.assert(self.log_len <= log.len);
         if (bytes.len > log.len - self.log_len or
             record_header > log.len - self.log_len - bytes.len) return error.ArgumentsTooLarge;
         const at = self.log_len;
@@ -337,9 +530,13 @@ pub const Reducer = struct {
             };
             return outputs;
         }
+        // Many servers finish a reply that made calls with `stop`. The calls are whole either way,
+        // so they run. A reply that names calls and holds none is broken.
+        if (self.finish == .stop and self.call_count != 0) self.finish = .tool_calls;
         // A cut-off reply may stop anywhere, so only a finished one must agree with its calls.
         if (self.finish != .length) {
-            if ((self.finish == .tool_calls) != (self.call_count != 0)) return error.InconsistentFinishReason;
+            if (self.finish == .tool_calls and
+                self.call_count == 0) return error.InconsistentFinishReason;
             if (self.tool_choice == .required and
                 self.call_count == 0) return error.RequiredToolMissing;
         }
@@ -410,28 +607,170 @@ pub const Reducer = struct {
     }
 };
 
-/// The log's fragments of one kind for one call, oldest first.
+/// The log's records, oldest first.
 const Records = struct {
     log: []const u8,
     /// The next record's offset, within the log of `log_len` bytes, a `u32`.
     at: u32 = 0,
-    kind: RecordKind,
-    index: u16,
+    /// What `next` returns: the fragments of one kind for one call.
+    kind: RecordKind = .id,
+    index: u16 = 0,
+
+    const Record = struct { kind: RecordKind, index: u16, bytes: []const u8 };
+
+    fn nextRecord(self: *Records) ?Record {
+        std.debug.assert(self.at <= self.log.len);
+        if (self.at == self.log.len) return null;
+        const header = self.log[self.at..][0..record_header];
+        const len = std.mem.readInt(u32, header[3..7], .little);
+        const bytes = self.log[self.at + record_header ..][0..len];
+        self.at += record_header + len;
+        std.debug.assert(self.at <= self.log.len);
+        return .{
+            .kind = @fromBackingInt(header[0]),
+            .index = std.mem.readInt(u16, header[1..3], .little),
+            .bytes = bytes,
+        };
+    }
 
     fn next(self: *Records) ?[]const u8 {
-        while (self.at < self.log.len) {
-            const header = self.log[self.at..][0..record_header];
-            const len = std.mem.readInt(u32, header[3..7], .little);
-            const bytes = self.log[self.at + record_header ..][0..len];
-            self.at += record_header + len;
-            std.debug.assert(self.at <= self.log.len);
-            if (header[0] == @backingInt(
-                self.kind,
-            ) and std.mem.readInt(u16, header[1..3], .little) == self.index) return bytes;
+        while (self.nextRecord()) |r| {
+            if (r.kind == self.kind and r.index == self.index) return r.bytes;
         }
         return null;
     }
 };
+
+const Span = struct {
+    start: u32 = 0,
+    len: u32 = 0,
+
+    fn of(self: Span, log: []const u8) []const u8 {
+        return log[self.start..][0..self.len];
+    }
+};
+
+const DetailField = enum { format, text, summary, data, signature };
+
+/// The `reasoning_details` object being merged.
+const Detail = struct {
+    /// Whether the reply sent any detail. The last one stays open until `writeEcho`.
+    opened: bool = false,
+    kind: Span = .{},
+    id: Span = .{},
+    index: ?u64 = null,
+    has: std.EnumSet(DetailField) = .empty,
+    /// The field whose string is open.
+    streaming: ?DetailField = null,
+};
+
+/// Names the provider and model that wrote a reply. What a reply echoes, such as a signature,
+/// goes back only to the pair whose tag it carries.
+pub const Tag = [16]u8;
+
+pub fn tagOf(provider: []const u8, model: []const u8) Tag {
+    var hash: std.hash.Fnv1a_64 = .init();
+    // The length keeps `a` with `bc` apart from `ab` with `c`.
+    var len: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len, @intCast(provider.len), .little);
+    hash.update(&len);
+    hash.update(provider);
+    hash.update(model);
+    const tag = std.fmt.hex(hash.final());
+    comptime std.debug.assert(tag.len == @sizeOf(Tag));
+    return tag;
+}
+
+/// Starts an echo, and a history segment that holds one. No JSON holds these control bytes.
+pub const echo_mark = 0x01;
+/// Ends each group of an echo's members.
+const echo_end = 0x02;
+/// Bounds the bytes of a segment that only the tagged provider and model read.
+pub const only_begin = 0x03;
+pub const only_end = 0x04;
+
+/// A reply's echo, as `Reducer.writeEcho` wrote it.
+pub const Echo = struct {
+    tag: Tag,
+    field: ReasoningField,
+    /// Members of the message, each with its leading comma.
+    message: []const u8,
+    /// The groups of the calls, in call order.
+    rest: []const u8,
+
+    /// Splits the echo off the end of a reply's content, or returns null without one.
+    pub fn read(content: []const u8) ?Echo {
+        const mark = std.mem.lastIndexOfScalar(u8, content, echo_mark) orelse return null;
+        var echo: Echo = .{ .tag = undefined, .field = undefined, .message = "", .rest = "" };
+        const bytes = content[mark + 1 ..];
+        if (bytes.len < echo.tag.len + 2) return null;
+        echo.tag = bytes[0..echo.tag.len].*;
+        echo.field = std.enums.fromInt(ReasoningField, bytes[echo.tag.len]) orelse return null;
+        echo.rest = bytes[echo.tag.len + 1 ..];
+        echo.message = echo.next();
+        return echo;
+    }
+
+    /// The members of the next call, empty past the last one.
+    pub fn next(self: *Echo) []const u8 {
+        const end = std.mem.indexOfScalar(u8, self.rest, echo_end) orelse return "";
+        defer self.rest = self.rest[end + 1 ..];
+        std.debug.assert(end < self.rest.len);
+        return self.rest[0..end];
+    }
+
+    /// Writes `bytes` for the tagged provider and model alone.
+    pub fn only(
+        self: *const Echo,
+        gpa: std.mem.Allocator,
+        out: *std.ArrayList(u8),
+        bytes: []const u8,
+    ) error{OutOfMemory}!void {
+        std.debug.assert(bytes.len > 0);
+        std.debug.assert(std.mem.indexOfScalar(u8, bytes, only_end) == null);
+        try out.append(gpa, only_begin);
+        try out.appendSlice(gpa, &self.tag);
+        try out.appendSlice(gpa, bytes);
+        try out.append(gpa, only_end);
+    }
+};
+
+/// Writes one history segment as JSON. The parts an echo added go out when `tag` is the tag of
+/// the provider and model that wrote them, and with a null `tag` never.
+pub fn writeSegment(out: *json.Out, segment: []const u8, tag: ?*const Tag) json.Error!void {
+    if (segment.len == 0 or segment[0] != echo_mark) return out.raw(segment);
+    var rest = segment[1..];
+    while (std.mem.indexOfScalar(u8, rest, only_begin)) |begin| {
+        try out.raw(rest[0..begin]);
+        const run = rest[begin + 1 ..];
+        const end = std.mem.indexOfScalar(u8, run, only_end) orelse run.len;
+        std.debug.assert(end >= @sizeOf(Tag));
+        if (tag) |t| if (std.mem.eql(u8, run[0..t.len], t)) try out.raw(run[t.len..end]);
+        rest = run[@min(end + 1, run.len)..];
+    }
+    try out.raw(rest);
+}
+
+/// The messages of one history segment as a JSON array in `arena`, without what an echo added,
+/// for a reader that is no provider, such as a transcript.
+pub fn segmentList(arena: std.mem.Allocator, segment: []const u8) error{OutOfMemory}![]const u8 {
+    const buffer = try arena.alloc(u8, segment.len + 2);
+    var out: json.Out = .init(buffer);
+    out.byte('[') catch unreachable;
+    writeSegment(&out, segment, null) catch unreachable;
+    out.byte(']') catch unreachable;
+    std.debug.assert(out.len <= buffer.len);
+    return out.written();
+}
+
+/// The finish reasons of the protocol, and the ones Mistral and Z.ai document beside them.
+fn finishOf(reason: []const u8) ?Finish {
+    std.debug.assert(reason.len > 0);
+    if (std.meta.stringToEnum(Finish, reason)) |finish| return finish;
+    if (std.mem.eql(u8, reason, "model_length")) return .length;
+    if (std.mem.eql(u8, reason, "sensitive")) return .content_filter;
+    return null;
+}
 
 fn stopReason(finish: Finish) StopReason {
     return switch (finish) {
@@ -440,6 +779,16 @@ fn stopReason(finish: Finish) StopReason {
         .length => .length,
         .content_filter => .content_filter,
     };
+}
+
+fn addText(
+    gpa: std.mem.Allocator,
+    outputs: *std.ArrayList(Output),
+    text: []const u8,
+) Error!void {
+    if (text.len == 0) return;
+    outputs.append(gpa, .{ .text = .{ .index = 0, .text = text } }) catch
+        return error.ScratchTooSmall;
 }
 
 /// Whether `name` is 1 to `max_name_bytes` bytes of `[A-Za-z0-9_.-]`.
@@ -488,120 +837,75 @@ const Depth = struct {
     }
 };
 
-/// A string the server must repeat unchanged on every chunk, such as the completion id.
-fn Identity(comptime max: u16) type {
-    return struct {
-        bytes: [max]u8 = undefined,
-        len: ?u16 = null,
-
-        fn accept(self: *@This(), text: ?[]const u8) Error!void {
-            const t = text orelse return;
-            if (t.len == 0) return error.InvalidChunk;
-            if (t.len > max) return error.IdentityTooLarge;
-            if (self.len) |len| {
-                if (!std.mem.eql(u8, self.bytes[0..len], t)) return error.ConflictingIdentity;
-                return;
-            }
-            @memcpy(self.bytes[0..t.len], t);
-            self.len = @intCast(t.len);
-        }
-    };
-}
-
-/// The usage rules. Counts carried from progress
-/// reports are lower bounds, and a count reported in a final chunk is fixed.
+/// The largest counts the reply reported. Servers send usage once at the end, or as it grows,
+/// and some repeat it with fewer fields, so the largest stands. Usage is a report beside the
+/// reply: a count that is missing or malformed is left out and never fails the reply.
 const UsageState = struct {
-    input: ?u64 = null,
-    output: ?u64 = null,
-    total: ?u64 = null,
-    cache_read: ?u64 = null,
-    final_input: bool = false,
-    final_output: bool = false,
-    final_total: bool = false,
+    input: u64 = 0,
+    output: u64 = 0,
+    cache_read: u64 = 0,
 
-    fn accept(self: *UsageState, wire: WireUsage, cached: ?u64, final: bool) Error!void {
-        const incoming_input = uint(wire.prompt_tokens);
-        const incoming_output = uint(wire.completion_tokens);
-        const incoming_total = uint(wire.total_tokens);
-        var next = self.*;
-        next.input = incoming_input orelse self.input;
-        next.output = incoming_output orelse self.output;
-        next.total = incoming_total orelse self.total;
-        // A detail is part of its count, not more tokens, so one larger than its count is dropped.
-        if (cached) |c| if (next.input) |whole| if (c <= whole) {
-            next.cache_read = c;
-        };
-        if (final) {
-            next.final_input = self.final_input or incoming_input != null;
-            next.final_output = self.final_output or incoming_output != null;
-            next.final_total = self.final_total or incoming_total != null;
-        }
-        if (next.total) |total| {
-            const sum = std.math.add(
-                u64,
-                next.input orelse 0,
-                next.output orelse 0,
-            ) catch return error.InvalidChunk;
-            const exact = (incoming_input != null and incoming_output != null) or
-                (next.final_input and next.final_output);
-            if (incoming_total != null or next.final_total) {
-                if (total < sum or (exact and total != sum)) return error.InvalidChunk;
-            } else if (exact and sum < total) return error.InvalidChunk;
-        }
-        for (
-            [_]?u64{ self.input, self.output, self.total },
-            [_]?u64{ next.input, next.output, next.total },
-            [_]bool{ self.final_input, self.final_output, self.final_total },
-        ) |previous, current, was_final| {
-            const prior = previous orelse continue;
-            if (current.? < prior or (was_final and
-                current.? != prior)) return error.ConflictingIdentity;
-        }
-        self.* = next;
+    fn accept(self: *UsageState, gpa: std.mem.Allocator, raw: json.Raw) void {
+        if (!present(raw)) return;
+        const wire = json.parse(WireUsage, gpa, raw.bytes) catch return;
+        self.input = @max(self.input, countOf(wire.prompt_tokens) orelse 0);
+        self.output = @max(self.output, countOf(wire.completion_tokens) orelse 0);
+        const details: WireUsage = if (present(wire.prompt_tokens_details))
+            json.parse(WireUsage, gpa, wire.prompt_tokens_details.bytes) catch .{}
+        else
+            .{};
+        // DeepSeek and Moonshot report cached tokens beside the count, not under it.
+        const cached = countOf(details.cached_tokens) orelse
+            countOf(wire.prompt_cache_hit_tokens) orelse countOf(wire.cached_tokens) orelse 0;
+        // Cached tokens are part of the input, so a larger count is left out.
+        if (cached <= self.input) self.cache_read = @max(self.cache_read, cached);
+        std.debug.assert(self.cache_read <= self.input);
     }
 
     fn report(self: UsageState) Usage {
+        std.debug.assert(self.cache_read <= self.input);
         return .{
-            .input_tokens = self.input orelse 0,
-            .output_tokens = self.output orelse 0,
-            .cache_read_tokens = self.cache_read orelse 0,
+            .input_tokens = self.input,
+            .output_tokens = self.output,
+            .cache_read_tokens = self.cache_read,
         };
     }
 };
 
-/// `usage.prompt_tokens_details.cached_tokens`, or null when any part of that path is missing,
-/// null, or not the expected type. A malformed detail is left out and the reply kept, so this
-/// second parse reads only that path and never fails the chunk.
-fn cachedTokens(gpa: std.mem.Allocator, data: []const u8) Error!?u64 {
-    const Details = struct {
-        usage: ?struct {
-            prompt_tokens_details: ?struct { cached_tokens: ?json.Uint(u63) = null } = null,
-        } = null,
-    };
-    const details = json.parse(Details, gpa, data) catch |err| return switch (err) {
-        error.OutOfMemory => error.ScratchTooSmall,
-        else => null,
-    };
-    const usage = details.usage orelse return null;
-    const prompt = usage.prompt_tokens_details orelse return null;
-    return uint(prompt.cached_tokens);
+/// A count of plain digits below 2^63, the range of an `i64`, or null for any other value.
+fn countOf(raw: json.Raw) ?u64 {
+    return std.fmt.parseInt(u63, raw.bytes, 10) catch null;
+}
+
+/// Whether a raw field holds a value: it is not absent, null, or the empty string.
+fn present(raw: json.Raw) bool {
+    return raw.bytes.len > 0 and !std.mem.eql(u8, raw.bytes, "null") and
+        !std.mem.eql(u8, raw.bytes, "\"\"");
 }
 
 fn value(field: ?json.String) ?[]const u8 {
     return if (field) |f| f.value else null;
 }
 
+/// A string field's text, or null when it is absent, null, or empty. Servers send all three.
+fn filled(field: ?json.String) ?[]const u8 {
+    const t = value(field) orelse return null;
+    return if (t.len == 0) null else t;
+}
+
 fn uint(field: ?json.Uint(u63)) ?u64 {
     return if (field) |f| f.value else null;
 }
 
-// Counts and indexes are `Uint(u63)`: plain digits below 2^63, the range of an `i64`, and never
-// std.json's float fallback. Fields the reducer never reads
-// are left out, so the parser skips them.
+// Indexes are `Uint(u63)`: plain digits below 2^63, the range of an `i64`, and never std.json's
+// float fallback. Fields the reducer never reads are left out, so the parser skips them.
+/// The counts of `usage`, and of its `prompt_tokens_details`, which holds `cached_tokens` too.
 const WireUsage = struct {
-    prompt_tokens: ?json.Uint(u63) = null,
-    completion_tokens: ?json.Uint(u63) = null,
-    total_tokens: ?json.Uint(u63) = null,
+    prompt_tokens: json.Raw = .{},
+    completion_tokens: json.Raw = .{},
+    prompt_tokens_details: json.Raw = .{},
+    prompt_cache_hit_tokens: json.Raw = .{},
+    cached_tokens: json.Raw = .{},
 };
 
 /// Any object. Its fields are skipped.
@@ -612,27 +916,63 @@ const ToolFragment = struct {
     id: ?json.String = null,
     type: ?json.String = null,
     function: ?struct { name: ?json.String = null, arguments: ?json.String = null } = null,
+    extra_content: json.Raw = .{},
+    thought_signature: json.Raw = .{},
+};
+
+/// One entry of `reasoning_details`, or one part of a `content` list. One type for both keeps
+/// the parse to one instance in the wasm module.
+const Part = struct {
+    type: ?json.String = null,
+    id: ?json.String = null,
+    format: ?json.String = null,
+    index: ?json.Uint(u63) = null,
+    text: ?json.String = null,
+    summary: ?json.String = null,
+    data: ?json.String = null,
+    signature: ?json.String = null,
+    /// A part's thinking, a `Content` of text parts.
+    thinking: json.Raw = .{},
+};
+
+const Content = json.StringOr([]const Part);
+
+const Delta = struct {
+    role: ?json.String = null,
+    content: ?Content = null,
+    refusal: ?json.String = null,
+    reasoning: ?json.String = null,
+    reasoning_content: ?json.String = null,
+    reasoning_details: ?[]const Part = null,
+    extra_content: json.Raw = .{},
+    thought_signature: json.Raw = .{},
+    tool_calls: ?[]const ToolFragment = null,
+    function_call: ?Opaque = null,
+    audio: ?Opaque = null,
+
+    /// Whether the delta adds nothing to a reply.
+    fn empty(self: Delta) bool {
+        if (self.content) |content| switch (content) {
+            .string => |t| if (t.len > 0) return false,
+            .other => |parts| if (parts.len > 0) return false,
+        };
+        if (self.reasoning_details) |details| if (details.len > 0) return false;
+        if (self.tool_calls) |calls| if (calls.len > 0) return false;
+        for ([_]?json.String{ self.refusal, self.reasoning, self.reasoning_content }) |field| {
+            if (filled(field) != null) return false;
+        }
+        return self.function_call == null and self.audio == null and
+            !present(self.extra_content) and !present(self.thought_signature);
+    }
 };
 
 const Chunk = struct {
-    id: ?json.String = null,
-    model: ?json.String = null,
     choices: ?[]const struct {
         index: ?json.Uint(u63) = null,
-        delta: ?struct {
-            role: ?json.String = null,
-            content: ?json.String = null,
-            refusal: ?json.String = null,
-            reasoning: ?json.String = null,
-            reasoning_content: ?json.String = null,
-            reasoning_details: ?[]const Opaque = null,
-            tool_calls: ?[]const ToolFragment = null,
-            function_call: ?Opaque = null,
-            audio: ?Opaque = null,
-        } = null,
+        delta: ?Delta = null,
         finish_reason: ?json.String = null,
     } = null,
-    usage: ?WireUsage = null,
+    usage: json.Raw = .{},
     @"error": ?struct { type: ?json.String = null, message: ?json.String = null } = null,
 };
 
@@ -888,14 +1228,12 @@ test "arguments split into one-byte deltas join back in order" {
     try testing.expectEqualStrings(arguments, &joined);
 }
 
-test "usage comes from the final chunk, and a usage chunk before the finish is refused" {
+test "usage comes from the final chunk" {
     var f: Fixture = .{};
     var r = f.reducer(.auto);
     _ = try r.accept(deltaChunk("\"content\":\"hi\""));
     const usage_only = "{\"choices\":[],\"usage\":{\"prompt_tokens\":40,\"prompt_tokens_details" ++
         "\":{\"cached_tokens\":32},\"completion_tokens\":6,\"total_tokens\":46}}";
-    var early = f.reducer(.auto);
-    try testing.expectError(error.InvalidChunk, early.accept(usage_only));
     _ = try r.accept(finishChunk("stop"));
     try testing.expectEqual(0, (try r.accept(usage_only)).len);
     const outputs = try r.accept("[DONE]");
@@ -935,48 +1273,31 @@ test "a cached count that is malformed or larger than its whole is left out, and
     }
 }
 
-test "usage that shrinks, changes after a final report, or does not add up is refused" {
-    // Cases after a progress report of 10 + 1 = 11.
-    const cases = [_]struct { []const u8, Error }{
-        .{
-            "{\"prompt_tokens\":9,\"completion_tokens\":2,\"total_tokens\":11}",
-            error.ConflictingIdentity,
-        },
-        .{
-            "{\"prompt_tokens\":10,\"completion_tokens\":0,\"total_tokens\":10}",
-            error.ConflictingIdentity,
-        },
-        .{
-            "{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":11}",
-            error.InvalidChunk,
-        },
-        .{ "{\"prompt_tokens\":10,\"total_tokens\":9}", error.InvalidChunk },
-    };
-    inline for (cases) |case| {
-        var f: Fixture = .{};
-        var r = f.reducer(.auto);
-        _ = try r.accept(
-            "{\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":10,\"complet" ++
-                "ion_tokens\":1,\"total_tokens\":11}}",
-        );
-        try testing.expectError(
-            case[1],
-            r.accept("{\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":" ++ case[0] ++ "}"),
-        );
-    }
+test "the largest usage stands, and malformed usage never fails the reply" {
+    // The likely mistake is that the last report wins, which loses counts to the zeros and
+    // partial repeats that servers send.
     var f: Fixture = .{};
     var r = f.reducer(.auto);
+    for ([_][]const u8{
+        "{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tokens\":99}",
+        "{\"prompt_tokens\":0,\"completion_tokens\":0}",
+        "{\"prompt_tokens\":1.5,\"completion_tokens\":\"7\"}",
+        "[]",
+        "null",
+        "{\"completion_tokens\":6,\"prompt_cache_hit_tokens\":8}",
+    }) |usage| {
+        var buffer: [256]u8 = undefined;
+        var out: json.Out = .init(&buffer);
+        try out.raw("{\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":");
+        try out.raw(usage);
+        try out.byte('}');
+        try testing.expectEqual(0, (try r.accept(out.written())).len);
+    }
     _ = try r.accept(finishChunk("stop"));
-    _ = try r.accept(
-        "{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3,\"total_tokens" ++
-            "\":13}}",
-    );
-    try testing.expectError(
-        error.ConflictingIdentity,
-        r.accept(
-            "{\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":4,\"total_tok" ++
-                "ens\":14}}",
-        ),
+    const outputs = try r.accept("[DONE]");
+    try testing.expectEqualDeep(
+        Usage{ .input_tokens = 10, .output_tokens = 6, .cache_read_tokens = 8 },
+        outputs[0].finished.usage,
     );
 }
 
@@ -1074,13 +1395,14 @@ test "each finish reason maps to its stop reason, and filtered or refused replie
         deltaChunk("\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"w\"}}]"),
     );
     _ = try stop_with_call.accept(finishChunk("stop"));
-    try testing.expectError(error.InconsistentFinishReason, stop_with_call.accept("[DONE]"));
+    const called = try stop_with_call.accept("[DONE]");
+    try testing.expectEqual(StopReason.tool_calls, called[called.len - 1].finished.reason);
     var calls_without = f.reducer(.auto);
     _ = try calls_without.accept(finishChunk("tool_calls"));
     try testing.expectError(error.InconsistentFinishReason, calls_without.accept("[DONE]"));
 }
 
-test "a chunk after the finish may only repeat it with usage" {
+test "a chunk after the finish adds nothing but usage" {
     var f: Fixture = .{};
     var r = f.reducer(.auto);
     _ = try r.accept(deltaChunk("\"content\":\"ok\""));
@@ -1099,8 +1421,6 @@ test "a chunk after the finish may only repeat it with usage" {
             "],\"usage\":{\"prompt_tokens\":1}}",
         "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"pro" ++
             "mpt_tokens\":1}}",
-        "{\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":1}}",
-        "{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}",
         "{\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"late\"},\"finish_reason\":\"stop" ++
             "\"}],\"usage\":{\"prompt_tokens\":1}}",
     };
@@ -1138,7 +1458,7 @@ test "an error object fails the reply with its type and message and closes the s
     try testing.expectError(error.StreamClosed, r.accept("[DONE]"));
 }
 
-test "an index or count is plain digits below 2^63, anything else is a typed error" {
+test "an index is plain digits below 2^63, anything else is a typed error" {
     // The likely mistake is std.json's float fallback, which reads `1e0` as 1.
     var f: Fixture = .{};
     const rejected = [_][]const u8{
@@ -1146,12 +1466,7 @@ test "an index or count is plain digits below 2^63, anything else is a typed err
         "{\"choices\":[{\"index\":0.0,\"delta\":{}}]}",
         "{\"choices\":[{\"index\":\"0\",\"delta\":{}}]}",
         "{\"choices\":[{\"index\":1,\"delta\":{}}]}",
-        "{\"choices\":[{\"delta\":{}}]}",
-        "{\"choices\":[{\"index\":0}]}",
         "{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":-1}]}}]}",
-        "{\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":9223372036854775" ++
-            "808}}",
-        "{\"choices\":[{\"index\":0,\"delta\":{}}],\"usage\":{\"prompt_tokens\":1.5}}",
         "{\"choices\":[{\"index\":0,\"delta\":{}},{\"index\":1,\"delta\":{}}]}",
         "{\"choices\":[{\"index\":0,\"delta\":{\"role\":\"user\"}}]}",
         "{\"choices\":[{\"index\":0,\"delta\":{\"content\":[104,105]}}]}",
@@ -1223,7 +1538,6 @@ test "tool call identities are stable, unique, and well formed" {
             deltaChunk("\"tool_calls\":[{\"index\":1,\"type\":\"web_search\"}]"),
             error.InvalidChunk,
         },
-        .{ deltaChunk("\"tool_calls\":[{\"index\":1,\"id\":\"\"}]"), error.InvalidChunk },
         .{ deltaChunk("\"tool_calls\":[{\"index\":4}]"), error.TooManyTools },
         .{
             deltaChunk(
@@ -1286,7 +1600,7 @@ test "tool call identities are stable, unique, and well formed" {
     }
 }
 
-test "the tool choice is enforced and chunk identities must not change" {
+test "the tool choice is enforced" {
     var f: Fixture = .{};
     var none = f.reducer(.none);
     try testing.expectError(
@@ -1297,21 +1611,6 @@ test "the tool choice is enforced and chunk identities must not change" {
     _ = try required.accept(deltaChunk("\"content\":\"no\""));
     _ = try required.accept(finishChunk("stop"));
     try testing.expectError(error.RequiredToolMissing, required.accept("[DONE]"));
-
-    var r = f.reducer(.auto);
-    _ = try r.accept(
-        "{\"id\":\"chat-1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a" ++
-            "\"}}]}",
-    );
-    _ = try r.accept(
-        "{\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"b\"}}]}",
-    );
-    try testing.expectError(
-        error.ConflictingIdentity,
-        r.accept("{\"model\":\"other\",\"choices\":[]}"),
-    );
-    var empty = f.reducer(.auto);
-    try testing.expectError(error.InvalidChunk, empty.accept("{\"id\":\"\",\"choices\":[]}"));
 }
 
 test "full buffers are typed errors" {

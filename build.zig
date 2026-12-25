@@ -850,6 +850,23 @@ pub fn build(b: *std.Build) void {
         scenarios.dependOn(&scenarios_run.step);
     }
 
+    // Every reply recorded from a real provider through a session of the Zig SDK.
+    const recordings_exe = b.addExecutable(.{
+        .name = "recordings",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/recordings/recordings.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zeptos", .module = sdk }},
+        }),
+    });
+    check.dependOn(&recordings_exe.step);
+    const recordings_run = parallel(b.addRunArtifact(recordings_exe));
+    recordings_run.addArtifactArg(mock);
+    recordings_run.addDirectoryArg(b.path("tests/fixtures/providers"));
+    const recordings = b.step("recordings", "Run every recorded provider reply through the Zig SDK");
+    recordings.dependOn(&recordings_run.step);
+
     // Trace validation (tools/tracecheck.zig): the scenarios through an SDK, and the engine sim's
     // gate seeds, on an engine that records each step of a traced core, then each packet's trace
     // spec over the records, so what the
@@ -1206,7 +1223,7 @@ pub fn build(b: *std.Build) void {
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
     // of their own (AGENTS.md, Commands).
     const verify = b.step("verify", "Compile everything and run the integration checks, in under 5 minutes");
-    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, examples, eval_step }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, recordings, examples, eval_step }) |s| verify.dependOn(s);
 
     // Line coverage of `src` under kcov (tools/coverage.zig): the unit tests, the SDK's tests,
     // replay, and the scenarios, each built with LLVM, and every `zeptos` and `zeptos-counted` they

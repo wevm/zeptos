@@ -752,6 +752,7 @@ export async function create<
     type: 'settings' as const,
     harness: options.harness,
     model: options.model,
+    provider: provider.id,
     ...(provider.plan ? { plan: true } : {}),
     system: options.system,
     max_tokens: options.maxTokens,

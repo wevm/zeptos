@@ -45,7 +45,7 @@ pub fn write(
     const arena = arena_state.allocator();
     var entries: std.ArrayList([]const u8) = .empty;
     for (segments) |segment| {
-        const list = try std.mem.concat(arena, u8, &.{ "[", segment, "]" });
+        const list = try core.protocol.openai_chat.segmentList(arena, segment);
         const read = switch (protocol) {
             .messages => readMessages(arena, &entries, list),
             .responses => readResponses(arena, &entries, list),

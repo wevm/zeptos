@@ -64,6 +64,8 @@ pub const Session = struct {
     net: host.net.Net,
     /// A subscription login authorizes the requests, so the engine shapes them for it.
     plan: bool = false,
+    /// The id of the client's provider the session opened on.
+    provider: []const u8 = "",
     workspace: ?host.workspace.Workspace,
     /// Request ids, results, and the environment facts. Grows by one entry per request.
     data: std.heap.ArenaAllocator,
@@ -626,6 +628,7 @@ pub const Session = struct {
             .deadline_ms = options.deadline_ms,
             .mailbox = options.mailbox,
             .id = undefined,
+            .provider = provider.id,
             .engine = undefined,
             .net = net: {
                 var net: host.net.Net = .init(
@@ -2176,7 +2179,12 @@ pub const Session = struct {
             };
         }
         errdefer if (net) |*n| n.deinit();
-        try self.command(.{ .type = "switch", .model = model, .harness = @tagName(harness) });
+        try self.command(.{
+            .type = "switch",
+            .model = model,
+            .harness = @tagName(harness),
+            .provider = options.provider,
+        });
         // A login shapes each request, so the engine learns whether the new provider has one.
         if (plan != self.plan) try self.command(.{ .type = "settings", .plan = plan });
         if (net) |n| {
@@ -2303,6 +2311,7 @@ pub const Session = struct {
         try put(&json, "type", "settings");
         try put(&json, "harness", @tagName(options.harness));
         try put(&json, "model", options.model);
+        try put(&json, "provider", self.provider);
         if (self.plan) try put(&json, "plan", true);
         try put(&json, "system", options.system);
         try put(&json, "max_tokens", options.max_tokens);

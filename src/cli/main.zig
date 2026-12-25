@@ -1248,6 +1248,7 @@ fn exec(
         .type = "settings",
         .harness = harness,
         .model = options.model,
+        .provider = options.provider orelse provider.base_url,
         .max_tokens = options.max_tokens,
         .retry_seed = retry_seed,
         .effort = options.effort,
