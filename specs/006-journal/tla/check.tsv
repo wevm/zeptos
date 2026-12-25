@@ -57,6 +57,22 @@ Journal	journal-witness-turns-after-crash	WitnessTurnsAfterCrash
 Journal	journal-eager	-
 Journal	journal-mutation-eager-tool	IntentBeforeEffect
 Journal	journal-witness-eager	WitnessEager
+Context	context	-
+Context	context-plain	-
+Context	context-eager	-
+Context	context-deep	-	deep
+Context	context-mutation-rebuild-context	SameConversation
+Context	context-mutation-start-as-resume	StartHooksRead
+Context	context-mutation-steer-again	SteersRead
+Context	context-mutation-steer-before-summary-lost	SteersRead
+Context	context-mutation-steer-before-mark	SameConversation
+Context	context-mutation-nested-unstored	NestedSeenStored
+Context	context-mutation-summary-again	SummaryAskedOnce
+Context	context-mutation-group-out-of-order	InOrder
+Context	context-witness-ends-after-crashes	WitnessEndsAfterCrashes
+Context	context-witness-steer-from-log	WitnessSteerFromLog
+Context	context-witness-eager-differs	WitnessEagerDiffers
+Context	context-witness-group	WitnessGroup
 Ended	ended	-
 Ended	ended-mutation-no-report	EndRecoverable
 Ended	ended-mutation-report-every	EndsInOrder

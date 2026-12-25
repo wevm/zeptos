@@ -69,7 +69,7 @@ jobs:
           - login-wide
           - compaction-deep
           - journal-cells
-          - journal-deep,journal-wide
+          - journal-deep,journal-wide,context-deep
           - journal-cells-lab
           - tree-kin,cells-wide,cells-deep
           - mcp-wide

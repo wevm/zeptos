@@ -297,7 +297,14 @@ since a law can fail along separate paths.
 - **J16. A request whose queued record the store holds runs as a turn, whatever crashes follow.** Property `QueuedRuns`. Mutation `spec:forget_queued`, `code:forget_queued`, and `code:replay_blocked`. Test `scenario:queue-restart`.
 - **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`. Status: pending jxom approval.
 
-| `journal-cells-late` | 1 nested call of the batch's last step, 2 crashes | 29,117 |
+J18 to J22 cover the text around the records. Status: pending jxom approval.
+
+- **J18. Every send of one model call holds the same conversation. Once its intent is stored, a restart reads the call's texts from it, and a hook that would answer otherwise this time changes nothing. A call sent beside its intent is outside this law.** Inv `SameConversation`. Mutation `spec:rebuild_context`, `code:rebuild_context`, and `spec:steer_before_mark`, `code:steer_before_mark`. Test `scenario:journal-fails-hook-context`.
+- **J19. A hook, a hand and the cell act on a nested result only once the store holds it.** Inv `NestedSeenStored`. Mutation `spec:nested_unstored`, `code:nested_unstored`. Test `scenario:journal-fails-cell-two-3`.
+- **J20. A steer whose record the store holds reaches one model call of its turn, whatever crashes follow, also when a summary call comes between.** Inv `SteersRead`. Mutation `spec:steer_again`, `code:steer_again`, and `spec:steer_before_summary_lost`, `code:steer_before_summary_lost`. Test `scenario:journal-fails-steer`.
+- **J21. The engine never asks for a summary that the store holds.** Inv `SummaryAskedOnce`. Mutation `spec:summary_again`, `code:rerun_summary`. Test `scenario:journal-fails-auto-4`.
+- **J22. The first model call reads what the hooks of a new session add, whatever crashes come before it.** Inv `StartHooksRead`. Mutation `spec:start_as_resume`, `code:start_as_resume`. Test `scenario:hook-prompt-crash`.
+
 J8 and J16 assume weak fairness: an action that stays possible eventually happens. The store
 acknowledges records, and a running process begins, acts, observes its cell and finishes. A crashed process
 restarts. The model bounds the number of crashes, so neither law covers a process that crashes forever.
@@ -353,6 +360,7 @@ closing model call.
 | `journal-deep` | 3 crashes, any input after each | 350,016 |
 | `journal-cells` | 2 nested calls, 2 crashes | 1,113,683 |
 | `journal-cells-lab` | 2 nested calls, 1 crash | 283,767 |
+| `journal-cells-late` | 1 nested call of the batch's last step, 2 crashes | 29,117 |
 | `journal-batch-final` | Last batch of 3 tools, 2 crashes | 9,000 |
 | `journal-turns` | 3 requests of 2 steps, 2 crashes | 66,032 |
 | `journal-cancel` | 1 cancel, 2 crashes | 15,779 |
@@ -365,9 +373,26 @@ closing model call.
 
 No config violates a law. `journal-eager` leaves out J11 to J13, and it has one turn and no cell.
 
-The verdict table has 48 rows of `Journal`: 12 of these configs, 23 planted faults and 13 witnesses. A witness is a
-state that TLC must reach, so a config cannot pass because nothing happens in it. `journal-cells-lab` has
-no row and serves only the lab.
+The verdict table has 79 rows: 15 of these configs, 26 planted faults and 15 witnesses, and 23
+rows of the next two models. A witness is a state that TLC must reach, so a config cannot pass because nothing
+happens in it. `journal-cells-lab` has no row and serves only the lab.
+
+### Text around the records
+
+[Context.tla](tla/Context.tla) models what `Journal.tla` leaves out: hook contexts, steers, a summary, a
+nested result that others act on, and appends that hold several records. Each hook answer, summary and
+nested result carries the number of the process that made it. A text that came back from the log thus
+differs from one that a later process made again.
+
+| Config | Bounds | Distinct states |
+| --- | --- | --- |
+| `context` | A summary, 1 steer, 2 crashes | 23,313 |
+| `context-plain` | 2 steers, 2 crashes | 89,328 |
+| `context-eager` | A summary, 1 steer, 2 crashes, eager calls | 51,573 |
+| `context-deep` | A summary, 2 steers, 3 crashes | 718,929 |
+
+Eight planted faults each break the law they name, and four witnesses show the paths that matter. One of
+them shows the price of eager calls: such a call can go out twice, with other hook text the second time.
 
 [Ended.tla](tla/Ended.tla) puts the event log beside the journal. A process may die between the
 finished record and the end event, and an append it sent may land after its death. `ended` checks J17
@@ -381,9 +406,9 @@ The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edg
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 40 planted bugs: 22 in the core and 18 in the engine. The lab, a
-unit test or a host test catches each core bug. Host tests catch 31 of the 40. No host reaches the
-other nine, and the table states why for each.
+The [bug table](tla/mutations.json) holds 50 planted bugs: 26 in the core and 24 in the engine. The lab, a
+unit test or a host test catches each core bug. Host tests catch 39 of the 50. No host reaches the
+other eleven, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen
 the session and compare every later request. Every binding must produce the same transcript.
@@ -414,8 +439,7 @@ core: event sequences with crashes, and whole and damaged logs. The plans and st
 Of J10 the proof covers the core's part: a restart ends each nested call a crash cut off before any step
 begins. It covers no refusal of changed input, no yield law and no progress. Those stay with the model.
 
-The gate runs 200 seeds and the full run 2,000. All 17 [planted bugs](dst/store.mutations.json) fail it,
-such as a missing directory sync.
+### Sandbox
 
 The [sandbox simulation](../../src/sim/sandbox.zig) kills two brains in a row inside one script. Its 64
 seeds cover the 16 pairs of cuts around two nested calls and the 4 choices of usable snapshots.
@@ -428,9 +452,10 @@ seeds cover the 16 pairs of cuts around two nested calls and the 4 choices of us
   `hook-restart-*` scenarios test. No record holds a denial's reason, so after a crash the model can read
   a general text.
 - **Time.** A modeled act is instant, so a crash inside a command appears as a crash right after it.
-- **The nested barrier.** The modeled cell goes on before its nested result is stored, and the engine waits. The sandbox simulation and the cell scenarios check that barrier.
-- **Append groups.** The model stores one record at a time and hosts store groups, which hides three of the nine unreachable bugs.
-- **The drive.** No check covers a drive that confirms a sync and then loses the data.
+- **A cell that runs on.** `Journal.tla` lets the cell go on before its nested result is stored, and
+  `Context.tla` ends a cut cell. The sandbox simulation and the cell scenarios run both together.
+- **Groups in the lab.** The lab stores one record at a time and hosts store groups, which hides three of
+  the eleven unreachable bugs.
 
 ```sh
 # Model-check the chapter, walk its lab and plant its bugs.
@@ -459,7 +484,7 @@ zig build sim -Dsim=sandbox
 - [Native file](../../src/host/journal.zig): `Journal.open`, `Journal.append`, `Store`
 - [Engine](../../src/engine.zig): `openJournal`, `restoreTurns`, `lostCellText`, `crash_text`
 - [Turns](../001-turn/README.md), [tool calls](../002-tools/README.md), [prompt queue](../004-queue/README.md), [compaction](../005-compaction/README.md), [cells](../007-cells/README.md) and [session inbox](../008-inbox/README.md)
-- [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [planted file bugs](dst/store.mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 
 jxom approved J1 to J9 on 2026-11-18, J10 and the nested calls on 2026-11-22, and J11 to J13 on 2026-12-06.
 J14 to J16 and the takeover in J4 followed on 2026-12-07, the thaw on 2026-12-10 and the replay on
