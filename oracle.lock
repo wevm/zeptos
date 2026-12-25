@@ -7,4 +7,4 @@ claude-code https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/cla
 codex      https://registry.npmjs.org/@openai/codex/-/codex-0.178.0-linux-x64.tgz                         rust-v0.178.0 sha512-B/+rnXGqC65TJO29PE38R2W/q+fdUe3l/+EMtStML5l2+0RHWO++8U2nOYMz26CYIeXO4b/m6eQluGbi9Upb+g==
 mcp-everything        @modelcontextprotocol/server-everything 2.4.1     sha512-ADZnzwGZcUoM8GhF0e0LGkYQ1quGdxoN4SR25sXChk485k+NnKFgy8RmLR8uIuqOC7rDS+OFiQsMK3v4lMTdMw==
 mcp-everything-legacy @modelcontextprotocol/server-everything 2026.1.26 sha512-RIEXAQuKZeXZqFzJMqLDlzmMmG5sjq2uhS/VqzF4HIZ3w1V73YcWf+UXkxJueJuHMBO3Z8ceBrQ5wI6o/plZ+Q==
-models     https://github.com/anomalyco/models.dev  b5b93e42b112999ffb24a0add29e29c96491bfca   none
+models     https://github.com/anomalyco/models.dev  d725998cca8cc05d35d4681e02c37ca1e0a224a3   none
