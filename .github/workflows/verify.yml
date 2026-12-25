@@ -282,7 +282,8 @@ jobs:
           - { name: 'Mutations · sim inbox store', args: 'mutate -Dpackets=sim-inbox,sim-store' }
           - { name: 'Mutations · sim tree hands retry', args: 'mutate -Dpackets=sim-tree,sim-hands,sim-retry' }
           - { name: 'Mutations · follow', args: 'mutate -Dpackets=follow,sim-follow' }
-          - { name: 'Mutations · sim inbox_log login', args: 'mutate -Dpackets=sim-inbox_log,sim-login' }
+          - { name: 'Mutations · sim inbox_log login 1', args: 'mutate -Dpackets=sim-inbox_log,sim-login -Dmutate-shard=0/2' }
+          - { name: 'Mutations · sim inbox_log login 2', args: 'mutate -Dpackets=sim-inbox_log,sim-login -Dmutate-shard=1/2' }
           - { name: 'Proofs · turn', args: 'proofs -Dpackets=turn', lean: true }
           # The scenarios through a traced engine, each core's records checked against its spec.
           - { name: Traces, args: traces }

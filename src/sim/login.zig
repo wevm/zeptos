@@ -15,6 +15,13 @@
 //! virtual time. A seeded crash kills a process at any of those calls, including between a redeem
 //! and its save.
 //!
+//! In half the seeds the world also pauses a process for up to a minute, as SIGSTOP or a
+//! suspended laptop does, so a holder may outlive its lock's lease of 25 s. In half the seeds one
+//! process has no `flock`, as Node has none, and runs the rest of `takeLock` alone. It is the one
+//! that can break the lock of a holder that sleeps. A run has one such process at most, since
+//! two of them beside a third waiter can break a fresh lock (`break-two-mixed` in
+//! `specs/013-login/tla/check.tsv`).
+//!
 //! A rotation whose successor no process saved, after a crash, a lost reply, or a failed save,
 //! leaves a spent refresh token in the login file. No client can recover from it
 //! (`specs/013-login/README.md`, What no client can close), so it excuses the checks below.
@@ -26,6 +33,8 @@
 //!   crash, or when that token's successor was lost.
 //! - **Signed out only with a cause (G4).** The login file is gone only in a run with a crash, or
 //!   after the issuer refused a token whose successor was lost.
+//! - **One process at the issuer (G6).** No refresh reaches the issuer while another one of a
+//!   live process is there, unless one of the two was paused since it checked its lock.
 //! - **Every process settles (G5).** Every process that was not killed ends within 10 minutes of
 //!   virtual time. A request fails only after a refused refresh, an issuer fault, a resend whose
 //!   token expired meanwhile, or a lock wait past `lock_wait_ms` behind an issuer fault or a
@@ -60,6 +69,8 @@ var totals: struct {
     failed: u64 = 0,
     crashes: u64 = 0,
     lost: u64 = 0,
+    pauses: u64 = 0,
+    late: u64 = 0,
 } = .{};
 
 const Proc = struct {
@@ -72,6 +83,40 @@ const Proc = struct {
     failure: ?(login.RecoverError || error{Unauthorized}) = null,
     done: bool = false,
     killed: bool = false,
+    refreshing: bool = false,
+    /// When the refresh began.
+    refresh_at: i64 = 0,
+    /// How often this refresh wrote its token into the lock file, and when it opened the file last.
+    stamps: u32 = 0,
+    checked_at: i64 = 0,
+    /// Its last refresh reached the issuer after such a sleep.
+    late: bool = false,
+    token: login.Token = undefined,
+    /// When its last pause began and ends, in virtual ms.
+    paused_from: i64 = -1,
+    paused_until: i64 = -1,
+    /// When its refresh reached the issuer, while the issuer holds it, in virtual ms.
+    posted_at: ?i64 = null,
+    /// The refresh token it redeemed last, and when that refresh began.
+    redeemed: []const u8 = "",
+    redeemed_at: i64 = 0,
+    /// The place of the login it redeemed last in `World.issued`.
+    rotation: u64 = 0,
+    /// The issuer refused this refresh, and when the process then opened its lock file to check
+    /// it before the deletion, in virtual ms.
+    refused: bool = false,
+    deleting_at: ?i64 = null,
+
+    /// Whether the process was paused at some moment since `from`.
+    fn pausedSince(p: *const Proc, from: i64) bool {
+        return p.paused_from >= 0 and p.paused_until > from;
+    }
+
+    /// Whether the process slept since it opened the lock file to check it. A sleep after
+    /// that leaves it with the file that a waiter has moved aside.
+    fn sleptPastCheck(p: *const Proc) bool {
+        return p.pausedSince(p.checked_at);
+    }
 };
 
 /// A token the issuer handed out, by its bytes.
@@ -89,6 +134,8 @@ const World = struct {
     newest_refresh: []const u8,
     arena: std.mem.Allocator,
     ttl_s: u32,
+    /// The most ms the issuer takes to answer.
+    think_ms: u32 = 3000,
     /// Out of 256, how often the issuer answers 500, closes without an answer, or never answers,
     /// before or after it rotates.
     fault: u8,
@@ -98,7 +145,20 @@ const World = struct {
     lost: std.ArrayList([]const u8) = .empty,
     /// The issuer refused a spent refresh token whose successor was lost, which revokes the login.
     refused_lost: bool = false,
+    /// A holder that slept past its lease redeemed the token that another holder was about to
+    /// redeem, which no client can prevent.
+    raced: bool = false,
     crashes: u32 = 0,
+    /// When a process was killed last, in virtual ms.
+    crashed_at: i64 = 0,
+    pauses: u32 = 0,
+    max_pauses: u32 = 0,
+    /// Each holder sleeps until its lock goes stale, while another process waits for it.
+    edge: bool = false,
+    /// Which of its two writes to the lock file the holder of an edge seed sleeps after.
+    edge_stamp: u32 = 1,
+    /// Draws the pauses, so a seed's other choices stay.
+    sleeps: std.Random.DefaultPrng,
     failure: ?[]const u8 = null,
     failure_buf: [512]u8 = undefined,
     trace: bool,
@@ -144,12 +204,53 @@ const World = struct {
 
     /// Whether a crash, or a refusal of a token whose successor was lost, excuses a missing login.
     fn excused(w: *World) bool {
-        return w.crashes != 0 or w.refused_lost;
+        return w.crashes != 0 or w.refused_lost or w.raced;
+    }
+
+    /// Whether the process that redeemed the newest login saved it for certain. The login's refresh
+    /// token is unspent then, so the issuer refuses no owner of the lock, and no process may
+    /// delete it. Only one that slept between its check of the lock and the deletion still can.
+    fn savedNewest(w: *World) bool {
+        if (w.crashes != 0 or w.issued.items.len == 1) return false;
+        for (w.procs) |*p| if (p.deleting_at) |at| if (p.pausedSince(at)) return false;
+        for (w.procs) |*p| {
+            if (p.redeemed.len == 0 or p.rotation != w.issued.items.len - 1) continue;
+            for (w.lost.items) |t| if (std.mem.eql(u8, t, p.redeemed)) return false;
+            return p.done and !p.pausedSince(p.redeemed_at);
+        }
+        return false;
     }
 
     fn isLost(w: *World, refresh: []const u8) bool {
         for (w.lost.items) |t| if (std.mem.eql(u8, t, refresh)) return true;
+        // A process that slept during its refresh may have given up on it, or not saved it yet.
+        for (w.procs) |*p| if (std.mem.eql(u8, p.redeemed, refresh) and
+            p.pausedSince(p.redeemed_at)) return true;
         return false;
+    }
+
+    /// Pauses `p`, unless the seed has no pause left.
+    fn sleep(w: *World, p: *Proc) void {
+        if (w.pauses == w.max_pauses or p.done or p.killed) return;
+        if (p.pausedSince(w.elapsedMs())) return;
+        const ms = if (w.edge)
+            // The holder wakes just as a waiter finds its lock stale.
+            24_900 + w.sleeps.random().uintLessThan(u32, 900)
+        else if (w.sleeps.random().boolean())
+            // The sleep ends while the lock's next owner may still run.
+            24_000 + w.sleeps.random().uintLessThan(u32, 8000)
+        else
+            1 + w.sleeps.random().uintLessThan(u32, 60_000);
+        w.sim.pause(p.id, ms) catch return w.fail("out of memory", .{});
+        p.paused_from = w.elapsedMs();
+        p.paused_until = p.paused_from + ms;
+        w.pauses += 1;
+        totals.pauses += 1;
+        w.note("p{d} sleeps for {d} ms", .{ p.id, ms });
+    }
+
+    fn elapsedMs(w: *World) i64 {
+        return w.nowMs() - w.epochMs();
     }
 
     fn expired(w: *World, access: []const u8) bool {
@@ -180,8 +281,8 @@ fn run(w: *World, p: *Proc) void {
     defer client.deinit();
     var issuer = login.claude;
     issuer.token_url = gpa.print(
-        "http://127.0.0.1:{d}/v1/oauth/token",
-        .{w.port},
+        "http://127.0.0.1:{d}/v1/oauth/token?p={d}",
+        .{ w.port, p.id },
     ) catch return w.fail("out of memory", .{});
     var opened = (login.Login.open(
         gpa,
@@ -225,22 +326,29 @@ fn run(w: *World, p: *Proc) void {
             continue;
         }
         w.note("p{d} gets 401", .{p.id});
+        p.refreshing = true;
+        p.refresh_at = w.elapsedMs();
+        p.stamps = 0;
+        p.late = false;
+        p.refused = false;
+        p.deleting_at = null;
+        defer p.refreshing = false;
         opened.recover(&client) catch |err| {
             totals.failed += 1;
             w.note("p{d} fails: {s}", .{ p.id, @errorName(err) });
             switch (err) {
-                error.SignedOut => if (!w.excused()) w.fail(
-                    "G4: p{d} was signed out with no crash or lost login",
-                    .{p.id},
-                ),
-                error.IssuerUnreachable => if (w.fault == 0) w.fail(
+                error.SignedOut => signedOut(w, p, &opened),
+                error.IssuerUnreachable => if (w.fault == 0 and !p.pausedSince(0)) w.fail(
                     "p{d} found the issuer unreachable with no issuer fault",
                     .{p.id},
                 ),
                 // Without a stalled issuer or a dead holder's lock file, every holder lets go
                 // within a few seconds, well inside `lock_wait_ms`.
-                error.LockTimeout => if (w.fault == 0 and w.crashes == 0) w.fail(
-                    "p{d} timed out on the lock with no issuer fault or crash",
+                // A holder that sleeps keeps the lock for as long.
+                // The lock of a holder that died 30 s before this refresh began is stale already.
+                error.LockTimeout => if (w.fault == 0 and w.pauses == 0 and w.think_ms <= 3000 and
+                    (w.crashes == 0 or w.crashed_at + 30_000 <= p.refresh_at)) w.fail(
+                    "p{d} timed out on the lock with no issuer fault or late crash",
                     .{p.id},
                 ),
                 error.OutOfMemory => w.fail("out of memory", .{}),
@@ -265,6 +373,22 @@ fn run(w: *World, p: *Proc) void {
     w.note("p{d} ends ({d} answered)", .{ p.id, p.answered });
     assert(p.answered <= p.requests);
     p.done = true;
+}
+
+/// A request that found no login to go on with. A holder that slept past its lease may find that
+/// the login saved meanwhile is past its own deadline. The file stays, which the end of the run
+/// checks.
+fn signedOut(w: *World, p: *Proc, opened: *const login.Login) void {
+    if (w.excused()) return;
+    if (!p.late) return w.fail("G4: p{d} was signed out with no crash or lost login", .{p.id});
+    // It adopts a live one, which its owner saved within 3 s of the rotation.
+    const newest = w.issued.items[w.issued.items.len - 1];
+    const rotated = newest.expires_ms - @as(i64, w.ttl_s) * 1000;
+    if (std.mem.eql(u8, newest.access, opened.access)) return;
+    if (w.nowMs() - rotated > 3000 and w.nowMs() + 1000 < newest.expires_ms) w.fail(
+        "G4: p{d} was signed out beside the live login {s}",
+        .{ p.id, newest.access },
+    );
 }
 
 fn tokenKnown(w: *World, access: []const u8) bool {
@@ -320,6 +444,11 @@ fn answer(w: *World, stream: Io.net.Stream) void {
     var writer = stream.writer(io, &out_buffer);
     var server = std.http.Server.init(&reader.interface, &writer.interface);
     var request = server.receiveHead() catch return;
+    const query = std.mem.findScalar(u8, request.head.target, '=') orelse
+        return w.fail("the issuer read a path without a process", .{});
+    const id = std.fmt.parseInt(u32, request.head.target[query + 1 ..], 10) catch
+        return w.fail("the issuer read a path without a process", .{});
+    const p = &w.procs[id - 1];
     var body_buffer: [1024]u8 = undefined;
     const body_reader = request.readerExpectContinue(&body_buffer) catch return;
     var body: [2048]u8 = undefined;
@@ -332,7 +461,15 @@ fn answer(w: *World, stream: Io.net.Stream) void {
         body[0..n],
         .{ .ignore_unknown_fields = true },
     ) catch return w.fail("the issuer read a refresh body it cannot parse", .{});
-    sleepMs(io, w.rng.random().uintLessThan(u64, 3000));
+    arrive(w, p);
+    defer p.posted_at = null;
+    sleepMs(io, w.rng.random().uintLessThan(u64, w.think_ms));
+    // In an edge seed, a refresh that came late is answered right after the lock's next owner
+    // redeemed the same token, so its process reads the refusal while that owner saves the login.
+    if (w.edge and p.late) for (0..1200) |_| {
+        if (!std.mem.eql(u8, parsed.value.refresh_token, w.newest_refresh)) break;
+        sleepMs(io, 5);
+    };
     const roll = w.rng.random().int(u8);
     // Five faults share `fault`: three before the rotation, two after it.
     const share = w.fault / 5;
@@ -350,15 +487,19 @@ fn answer(w: *World, stream: Io.net.Stream) void {
         request.respond("", .{ .status = .internal_server_error, .keep_alive = false }) catch {};
         return;
     }
-    const redeemed = parsed.value.refresh_token;
+    // The parsed text may lie in `body`, which ends with this task.
+    const redeemed = w.arena.dupe(u8, parsed.value.refresh_token) catch
+        return w.fail("out of memory", .{});
     if (!std.mem.eql(u8, redeemed, w.newest_refresh)) {
         // G3: a spent refresh token reaches the issuer only after a crash or a lost reply or
         // save lost its successor.
-        if (w.crashes == 0 and !w.isLost(redeemed)) w.fail(
+        totals.late += @intFromBool(p.late);
+        if (w.crashes == 0 and !w.raced and !p.late and !w.isLost(redeemed)) w.fail(
             "G3: the issuer saw the spent refresh token {s} with no crash and its successor saved",
             .{redeemed},
         );
         totals.refused += 1;
+        p.refused = true;
         if (w.isLost(redeemed)) w.refused_lost = true;
         w.note("issuer refuses spent {s}", .{redeemed});
         request.respond(
@@ -367,6 +508,8 @@ fn answer(w: *World, stream: Io.net.Stream) void {
         ) catch {};
         return;
     }
+    p.redeemed = redeemed;
+    p.redeemed_at = p.refresh_at;
     // G1, G2: the newest access token is redeemed again only once it has expired.
     const newest = w.issued.items[w.issued.items.len - 1];
     if (w.nowMs() < newest.expires_ms and w.crashes == 0) w.fail(
@@ -375,6 +518,7 @@ fn answer(w: *World, stream: Io.net.Stream) void {
     );
     const k = w.issued.items.len;
     assert(k > 0);
+    p.rotation = k;
     const access = w.arena.print("access-{d}", .{k}) catch return w.fail("out of memory", .{});
     w.newest_refresh = w.arena.print("refresh-{d}", .{k}) catch return w.fail("out of memory", .{});
     w.issued.append(
@@ -384,7 +528,10 @@ fn answer(w: *World, stream: Io.net.Stream) void {
     assert(w.issued.items.len == k + 1);
     totals.rotations += 1;
     w.note("issuer rotates to {s}", .{access});
+    // A holder that slept is refused meanwhile, so it reads the login that this reply replaces.
+    if (w.edge) for (w.procs) |*q| if (q.late and q.posted_at != null) sleepMs(io, 800);
     const replied = loseRotation(w, .{
+        .by = p,
         .redeemed = redeemed,
         .access = access,
         .stall = roll >= share * 4,
@@ -400,9 +547,62 @@ fn answer(w: *World, stream: Io.net.Stream) void {
     request.respond(text, .{ .status = .ok, .keep_alive = false }) catch {};
 }
 
+/// Notes when a process opens its lock file to check it, and when it writes its token there, the
+/// only write of 32 bytes.
+fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) void {
+    const w: *World = @ptrCast(@alignCast(ctx));
+    if (process == 0 or process > w.procs.len) return;
+    const p = &w.procs[process - 1];
+    if (kind == .open) {
+        // The holder opens it once more to unlock, after its second write.
+        const lock = std.mem.endsWith(u8, bytes, ".node-lock");
+        if (lock and p.stamps < 2) p.checked_at = w.elapsedMs();
+        if (lock and p.refused and p.deleting_at == null) p.deleting_at = w.elapsedMs();
+        // A refused holder that lost its lock sleeps with the old login open, while the lock's
+        // owner saves the next one.
+        if (!lock and p.refused and p.late and p.deleting_at == null and
+            std.mem.endsWith(u8, bytes, "claude.json"))
+        {
+            w.max_pauses = w.pauses + 1;
+            w.note("p{d} reads the login again after its refusal", .{p.id});
+            w.sleep(p);
+        }
+        return;
+    }
+    if (bytes.len != 32) return;
+    p.token = bytes[0..32].*;
+    p.stamps += 1;
+    // The two moments that matter to a lease: with the lock just taken, and with it checked.
+    const odds: u32 = if (w.edge and p.stamps == w.edge_stamp and process != w.sim.unlocked) 1 else 6;
+    if (w.sleeps.random().uintLessThan(u32, odds) == 0) w.sleep(p);
+}
+
+/// How long a refresh that reached the issuer is there for certain. The client gives up on it
+/// `issuer_wait_ms` after it began to connect, up to 2 s before the request arrives.
+const call_ms = login.issuer_wait_ms - 2000;
+
+/// Records that a refresh of `p` reached the issuer. G6: no other live process has one there.
+fn arrive(w: *World, p: *Proc) void {
+    const now = w.elapsedMs();
+    p.posted_at = now;
+    p.late = p.sleptPastCheck();
+    // The first write takes the lock and the second one checks it.
+    if (p.stamps < 2) w.fail("G6: p{d}'s refresh reached the issuer with its lock unchecked", .{p.id});
+    for (w.procs) |*q| {
+        const since = q.posted_at orelse continue;
+        if (q == p or q.killed or now - since >= call_ms) continue;
+        if (p.late or q.late) {
+            w.raced = true;
+            continue;
+        }
+        w.fail("G6: p{d}'s refresh reached the issuer beside p{d}'s", .{ p.id, q.id });
+    }
+}
+
 /// The faults after a rotation: the reply lost, closed now or held past the run, or the reply's
 /// save made to fail. Records `redeemed` as lost either way. False when no reply goes out.
 fn loseRotation(w: *World, options: struct {
+    by: *const Proc,
     redeemed: []const u8,
     access: []const u8,
     stall: bool,
@@ -420,12 +620,17 @@ fn loseRotation(w: *World, options: struct {
     }
     if (w.rng.random().int(u8) >= w.save_fault) return true;
     // The temporary file the holder reserved for this reply goes, so its save fails.
-    var path: [128]u8 = undefined;
-    const tmp = std.fmt.bufPrint(&path, "{s}/claude.json.tmp", .{home}) catch {
+    var path: [160]u8 = undefined;
+    const tmp = std.fmt.bufPrint(&path, "{s}/claude.json.{s}.tmp", .{
+        home,
+        &options.by.token,
+    }) catch {
         w.fail("the home path is too long", .{});
         return false;
     };
     Io.Dir.cwd().deleteFile(io, tmp) catch |err| {
+        // A holder that slept through its call gave up on it.
+        if (options.by.pausedSince(options.by.refresh_at)) return true;
         w.fail("the issuer found no reserved save for {s}: {s}", .{
             options.redeemed,
             @errorName(err),
@@ -475,6 +680,7 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         .gpa = gpa,
         .sim = &sim,
         .rng = .init(seed +% 1),
+        .sleeps = .init(seed ^ 0x51ee_9e25),
         .procs = procs,
         .newest_refresh = "refresh-0",
         .arena = arena,
@@ -483,6 +689,7 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         .save_fault = if (random.uintLessThan(u8, 3) == 0) random.uintAtMost(u8, 80) else 0,
         .trace = trace,
     };
+    sim.moved = .{ .ctx = &w, .call = moved };
     const io = sim.io();
     // The saved login: its access token has expired, so the first request of each process
     // meets a 401.
@@ -494,6 +701,7 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
             real_io,
             dir,
             "claude.json",
+            &@as(login.Token, @splat('0')),
             .{
                 .access_token = "access-0",
                 .refresh_token = "refresh-0",
@@ -514,6 +722,17 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     for (procs) |*p| p.future = try sim.spawnProcess(p.id, run, .{ &w, p });
     _ = try sim.spawnProcess(reader_process, read, .{&w});
 
+    if (w.sleeps.random().boolean()) w.max_pauses = 1 + w.sleeps.random().uintLessThan(u32, 3);
+    if (w.sleeps.random().boolean()) {
+        sim.unlocked = 1 + w.sleeps.random().uintLessThan(u32, count);
+        // A slow issuer keeps a holder there for longer beside the one that can break its lock.
+        if (w.sleeps.random().boolean()) w.think_ms = 12_000;
+        // Slow file calls on both sides of the moment when the lock goes stale.
+        w.edge = w.max_pauses > 0 and w.sleeps.random().boolean();
+        if (w.edge and w.sleeps.random().boolean()) w.edge_stamp = 2;
+        if (w.edge) sim.stall_ms = 400;
+        if (w.edge) sim.preempt = 160;
+    }
     const max_crashes = random.uintAtMost(u32, 2);
     while (true) {
         sleepMs(io, 1 + random.uintLessThan(u32, 500));
@@ -529,12 +748,16 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
             );
             break;
         }
+        const drowsy = &procs[w.sleeps.random().uintLessThan(u64, procs.len)];
+        const odds: u32 = if (drowsy.refreshing) 4 else 40;
+        if (w.sleeps.random().uintLessThan(u32, odds) == 0) w.sleep(drowsy);
         if (w.crashes < max_crashes and random.uintLessThan(u32, 20) == 0) {
             const p = &procs[random.uintLessThan(u64, procs.len)];
             if (!p.done and !p.killed) {
                 sim.killProcess(p.id);
                 p.killed = true;
                 w.crashes += 1;
+                w.crashed_at = w.elapsedMs();
                 totals.crashes += 1;
                 w.note("p{d} crashes", .{p.id});
             }
@@ -546,12 +769,12 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     sim.killProcess(issuer_process);
     sim.killProcess(reader_process);
 
-    if (w.failure == null and !w.excused()) {
+    if (w.failure == null and (!w.excused() or w.savedNewest())) {
         // G4: the login is still saved.
         var dir = try Io.Dir.cwd().openDir(real_io, home, .{});
         defer dir.close(real_io);
         if (dir.access(real_io, "claude.json", .{})) |_| {} else |_| w.fail(
-            "G4: the login is gone after a run with no crash or lost login",
+            "G4: the login is gone after a run that saved it with no crash or lost login",
             .{},
         );
     }
@@ -594,7 +817,8 @@ pub fn main(init: std.process.Init) !void {
     }
     std.debug.print(
         "login sim: {d} seeds from {d}, {d} failures ({d} rotations, {d} spent refresh tokens " ++
-            "refused, {d} recoveries, {d} failed recoveries, {d} crashes, {d} lost logins)\n",
+            "refused, {d} recoveries, {d} failed recoveries, {d} crashes, {d} lost logins, " ++
+            "{d} pauses, {d} refreshes after one)\n",
         .{
             seeds,
             first,
@@ -605,6 +829,8 @@ pub fn main(init: std.process.Init) !void {
             totals.failed,
             totals.crashes,
             totals.lost,
+            totals.pauses,
+            totals.late,
         },
     );
     if (failures != 0) std.process.exit(1);

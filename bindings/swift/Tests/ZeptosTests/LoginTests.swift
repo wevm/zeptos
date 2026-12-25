@@ -205,7 +205,8 @@ import Zeptos
     try saved.write(toFile: "\(home)/claude.json", atomically: false, encoding: .utf8)
     // The disk loses the temporary file the reply's save goes into.
     let issuer = try Issuer(target: "\(mock.url)/v1/oauth/token") {
-      unlink("\(home)/claude.json.tmp")
+      let token = try? String(contentsOfFile: "\(home)/claude.node-lock", encoding: .utf8)
+      unlink("\(home)/claude.json.\(token ?? "").tmp")
     }
     defer { issuer.close() }
     let login = Login.create(.init(home: home, issuer: .claude, tokenUrl: issuer.url))
