@@ -124,11 +124,9 @@ async function run(entry: Case, fn: (options: { baseUrl: string; work: string })
     await server.close()
     const sent = await bodies(record, work)
     const tasks = await Promise.all(sent.tasks.map((path) => Fs.readFile(path, 'utf8')))
-    await Promise.all(
-      sent.tasks.map((path) =>
-        Fs.rm(Path.dirname(Path.dirname(path)), { force: true, recursive: true }),
-      ),
-    )
+    // One removal per session: on macOS, two at once on one directory can fail with `EPERM`.
+    const sessions = new Set(sent.tasks.map((path) => Path.dirname(Path.dirname(path))))
+    await Promise.all([...sessions].map((path) => Fs.rm(path, { force: true, recursive: true })))
     return { bodies: sent.bodies, files: await tree(work), tasks }
   } finally {
     await Fs.rm(work, { force: true, recursive: true })
