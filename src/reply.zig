@@ -119,7 +119,10 @@ const empty_error_text = "This tool call ended with an error and no message. Che
 
 pub const Reply = struct {
     gpa: std.mem.Allocator,
+    /// The most bytes of the reply's content.
     max_bytes: u32,
+    /// The most bytes of its calls' results together.
+    max_result_bytes: u32,
     max_calls: u16,
     /// The content blocks, comma separated, without the enclosing array. A Chat Completions
     /// reply's echo follows them, from its `chat.echo_mark`.
@@ -784,7 +787,7 @@ pub const Reply = struct {
         return range.of(self.content.items);
     }
 
-    /// Stores the result text of call `index`, escaped. At most `max_bytes` across the reply.
+    /// Stores the result text of call `index`, escaped. At most `max_result_bytes` across the reply.
     pub fn setResult(self: *Reply, index: u16, result: []const u8) Error!void {
         std.debug.assert(index < self.calls.items.len);
         const start: u32 = @intCast(self.results.items.len);
@@ -794,7 +797,7 @@ pub const Reply = struct {
             .len = @intCast(self.results.items.len),
         };
         out.escaped(result) catch unreachable;
-        if (out.len > self.max_bytes) return error.TooLarge;
+        if (out.len > self.max_result_bytes) return error.TooLarge;
         self.results.items.len = out.len;
         self.calls.items[index].result = .{ .start = start, .end = @intCast(out.len) };
         self.calls.items[index].raw = false;
@@ -804,7 +807,7 @@ pub const Reply = struct {
     pub fn setRaw(self: *Reply, index: u16, value: []const u8) Error!void {
         std.debug.assert(index < self.calls.items.len);
         const start: u32 = @intCast(self.results.items.len);
-        if (start + value.len > self.max_bytes) return error.TooLarge;
+        if (start + value.len > self.max_result_bytes) return error.TooLarge;
         try self.results.appendSlice(self.gpa, value);
         self.calls.items[index].result = .{
             .start = start,
@@ -890,7 +893,7 @@ pub const Reply = struct {
 const testing = std.testing;
 
 test "text, thinking with a signature, and a streamed tool call assemble into valid content" {
-    var reply: Reply = .{ .gpa = testing.allocator, .max_bytes = 1 << 20, .max_calls = 4 };
+    var reply: Reply = .{ .gpa = testing.allocator, .max_bytes = 1 << 20, .max_result_bytes = 1 << 20, .max_calls = 4 };
     defer reply.deinit();
     const outputs = [_]messages.Output{
         .{ .thinking = .{ .index = 0, .text = "let me \"think\"" } },
@@ -956,7 +959,7 @@ test "text, thinking with a signature, and a streamed tool call assemble into va
 }
 
 test "the call limit and the byte limit are typed errors" {
-    var reply: Reply = .{ .gpa = testing.allocator, .max_bytes = 64, .max_calls = 1 };
+    var reply: Reply = .{ .gpa = testing.allocator, .max_bytes = 64, .max_result_bytes = 64, .max_calls = 1 };
     defer reply.deinit();
     _ = try reply.accept(.{ .tool_start = .{ .index = 0, .id = "a", .name = "b" } });
     try testing.expectError(

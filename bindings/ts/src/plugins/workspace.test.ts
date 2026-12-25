@@ -418,6 +418,44 @@ describe('workspace', () => {
     expect(sent).toStrictEqual(zeptos)
   })
 
+  test('reads files until a reply is full, and compacts once a request is', async () => {
+    // The PDF is 3.5 MB in base64. A reply holds two of them, and a request nine.
+    const files = { 'scan.pdf': `%PDF-1.4\n<</Type/Pages/Count 1>>\n${' '.repeat(2_600_000)}` }
+    const work = await directory(files)
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-read-'))
+    const mock = await Replay.start({ fixture: 'zeptos/read-media-full.json', record })
+    const client = Client.create({
+      plugins: [workspace({ root: work })],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: mock.url })],
+    })
+    const session = await client.session.create({
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    const seen: string[] = []
+    session.on('events', (events) => {
+      for (const event of events) {
+        if (event.type === 'tool.result')
+          seen.push(`${event.payload.callId} ${event.payload.status}`)
+        if (event.type === 'model.compaction.started') seen.push('compaction')
+      }
+    })
+    const finished = await session.wait(await session.send({ prompt: 'read it' }))
+    expect(finished.status, finished.result?.error).toBe('completed')
+    // A round's two Reads overlap, so either may end first.
+    expect(seen.slice(0, 3).sort()).toStrictEqual([
+      'toolu_01A failed',
+      'toolu_01B failed',
+      'toolu_01C failed',
+    ])
+    expect(seen.slice(3, 13).every((entry) => entry.endsWith('completed'))).toBe(true)
+    expect(seen.slice(13)).toStrictEqual(['compaction'])
+    // The last request holds the summary and the round after it.
+    const last = JSON.stringify((await Replay.request(record, 7)).body)
+    expect(last.split('"type":"document"').length - 1).toBe(2)
+    await client.dispose()
+  })
+
   test('retries an HTTP 500 after its wait and sends what native zeptos sends', async () => {
     // HTTP 500 `api_error`, then `Done.`, as the golden claude-direct-retry-500 records.
     const entry: Case = {

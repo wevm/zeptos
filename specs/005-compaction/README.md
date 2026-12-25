@@ -179,7 +179,8 @@ after every reply.
 
 An estimate can be wrong, and a host may name no window. A provider then refuses the request for its
 size. The engine recognizes a status 413, a status 400 with one of eight known phrases, and the
-Responses code `context_length_exceeded`.
+Responses code `context_length_exceeded`. It refuses a request past its own `request_bytes`, 32 MiB
+by default, the same way: images and PDFs fill that long before their tokens reach a threshold.
 
 A **recovery** compacts by a local summary and sends the request again. It asks for no block, since
 the provider refused a request of that size. Each turn recovers once. The second refusal fails the

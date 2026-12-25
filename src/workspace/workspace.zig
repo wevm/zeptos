@@ -55,6 +55,7 @@ pub const generic = @import("generic.zig");
 pub const codex = @import("codex.zig");
 pub const delegate = @import("delegate.zig");
 pub const rules = @import("rules.zig");
+const media_mod = @import("media.zig");
 
 test {
     _ = @import("memory_test.zig");
@@ -68,6 +69,16 @@ test {
 const max_read_bytes: u64 = 262_144;
 /// The most tokens one Read returns.
 const max_read_tokens: u32 = 25_000;
+/// The largest notebook file Read parses. Its result holds at most `max_read_bytes`.
+const max_notebook_bytes: u32 = 16 << 20;
+/// How to read part of a notebook, in Claude Code's words.
+const notebook_hint =
+    \\Use Bash with jq to read specific portions:
+    \\  cat <notebook_path> | jq '.cells[:20]' # First 20 cells
+    \\  cat <notebook_path> | jq '.cells[100:120]' # Cells 100-120
+    \\  cat <notebook_path> | jq '.cells | length' # Count total cells
+    \\  cat <notebook_path> | jq '.cells[] | select(.cell_type=="code") | .source' # All code sources
+;
 /// The bytes counted as one token.
 const bytes_per_token: u32 = 4;
 /// `max_read_tokens` times 128 bytes: the most text one Read collects.
@@ -123,14 +134,14 @@ pub const cut_rest = "the rest was not kept, so send the command's output to a f
 
 /// The extensions Read refuses as binary.
 const binary_extensions = [_][]const u8{
-    ".ico",  ".tiff", ".tif",    ".mp4",     ".mov",  ".avi",  ".mkv",   ".webm",  ".wmv", ".flv",  ".m4v",
-    ".mpeg", ".mpg",  ".mp3",    ".wav",     ".ogg",  ".flac", ".aac",   ".m4a",   ".wma", ".aiff", ".opus",
-    ".zip",  ".tar",  ".gz",     ".bz2",     ".7z",   ".rar",  ".xz",    ".z",     ".tgz", ".iso",  ".exe",
-    ".dll",  ".so",   ".dylib",  ".bin",     ".o",    ".a",    ".obj",   ".lib",   ".app", ".msi",  ".deb",
-    ".rpm",  ".doc",  ".docx",   ".xls",     ".xlsx", ".ppt",  ".pptx",  ".odt",   ".ods", ".odp",  ".ttf",
-    ".otf",  ".woff", ".woff2",  ".eot",     ".pyc",  ".pyo",  ".class", ".jar",   ".war", ".ear",  ".node",
-    ".wasm", ".rlib", ".sqlite", ".sqlite3", ".db",   ".mdb",  ".idx",   ".psd",   ".ai",  ".eps",  ".sketch",
-    ".fig",  ".xd",   ".blend",  ".3ds",     ".max",  ".swf",  ".fla",   ".lockb", ".dat", ".data",
+    ".bmp",   ".ico",   ".tiff",  ".tif",  ".mp4", ".mov",    ".avi",  ".mkv",  ".webm",  ".wmv",    ".flv",     ".m4v",
+    ".mpeg",  ".mpg",   ".mp3",   ".wav",  ".ogg", ".flac",   ".aac",  ".m4a",  ".wma",   ".aiff",   ".opus",    ".zip",
+    ".tar",   ".gz",    ".bz2",   ".7z",   ".rar", ".xz",     ".z",    ".tgz",  ".iso",   ".exe",    ".dll",     ".so",
+    ".dylib", ".bin",   ".o",     ".a",    ".obj", ".lib",    ".app",  ".msi",  ".deb",   ".rpm",    ".doc",     ".docx",
+    ".xls",   ".xlsx",  ".ppt",   ".pptx", ".odt", ".ods",    ".odp",  ".ttf",  ".otf",   ".woff",   ".woff2",   ".eot",
+    ".pyc",   ".pyo",   ".class", ".jar",  ".war", ".ear",    ".node", ".wasm", ".rlib",  ".sqlite", ".sqlite3", ".db",
+    ".mdb",   ".idx",   ".psd",   ".ai",   ".eps", ".sketch", ".fig",  ".xd",   ".blend", ".3ds",    ".max",     ".swf",
+    ".fla",   ".lockb", ".dat",   ".data",
 };
 
 /// A variable with one of these `_`-separated parts is not
@@ -891,47 +902,154 @@ const Call = struct {
                 try c.arena.print("EISDIR: illegal operation on a directory, read '{s}'", .{path}),
             );
         const real = try c.file(file_path);
-        if (try c.media(real, fields)) |reply| return reply;
-        return c.readText(fields, file_path, real) catch |err| switch (err) {
+        const reply = c.media(real, fields) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Failed => return c.failed(c.message),
+        };
+        return reply orelse c.readText(fields, file_path, real) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Failed => return c.failed(c.message),
         };
     }
 
-    /// Decides which files are PDFs, images, or notebooks. zeptos reads none of them yet, so
-    /// after the input checks it returns a plain error.
+    /// The result for an image, a PDF, or a notebook, or null for a text file. A name decides, and
+    /// the first bytes of a file whose name says nothing.
     fn media(c: *Call, real: []const u8, fields: json.ObjectMap) Failure!?Reply {
         var prefix: [16]u8 = undefined;
         const got = try c.fs.read(c.arena, real, 0, &prefix);
-        const count = switch (got) {
-            .ok => |n| n,
+        const head = switch (got) {
+            .ok => |n| prefix[0..n],
             .not_found, .failed => return c.fail("read: {s}", .{fs.problem(got)}),
         };
         const ext = try std.ascii.allocLowerString(
             c.arena,
             extension(fileName(real) orelse "") orelse "",
         );
-        const head = prefix[0..count];
-        const pdf = std.mem.startsWith(u8, head, "%PDF-") or std.mem.eql(u8, ext, "pdf");
-        const image = imageSignature(head) or oneOf(ext, &.{ "png", "jpg", "jpeg", "gif", "webp" });
-        if (!pdf and !image and !std.mem.eql(u8, ext, "ipynb")) return null;
-        if (!pdf and fields.get("pages") != null) return c.fail(
-            "pages is only applicable to PDF files",
+        if (std.mem.eql(u8, ext, "ipynb")) return try c.notebook(real);
+        if (std.mem.eql(u8, ext, "pdf")) return try c.pdf(real, head, fields);
+        const named = oneOf(ext, &.{ "png", "jpg", "jpeg", "gif", "webp" });
+        if (!named and media_mod.kindOf(head) == null) return null;
+        return try c.image(real, head);
+    }
+
+    fn image(c: *Call, real: []const u8, head: []const u8) Failure!Reply {
+        if (head.len == 0) return c.fail("Image file is empty: {s}", .{real});
+        const kind = media_mod.kindOf(head) orelse return c.fail(
+            "File has an image extension but its content is not a valid PNG/JPEG/GIF/WebP. " ++
+                "Detected: {s}. This usually means a download saved an error/login page instead " ++
+                "of the image. Use `file \"{s}\"` to confirm, or read it as text with Bash " ++
+                "(e.g. `head -c 500`).",
+            .{ try media_mod.detected(c.arena, try c.bytesOf(real, 64)), real },
+        );
+        // Every header but a JPEG's with long metadata lies in the first bytes.
+        const bytes = try c.bytesOf(real, media_mod.max_image_bytes + 1);
+        const size = media_mod.sizeOf(kind, bytes) orelse return c.fail(
+            "Unable to resize image \u{2014} image processing is unavailable and dimensions could " ++
+                "not be read from the file header. Please convert the image to PNG, JPEG, GIF, " ++
+                "or WebP.",
             .{},
         );
-        if ((pdf or image) and (fields.get("offset") != null or fields.get("limit") != null))
-            return c.fail(
-                "offset and limit apply to text lines or notebook cells; use pages for PDF files",
-                .{},
-            );
-        const what = if (pdf) "PDF files" else if (image) "images" else "notebooks";
-        return c.failed(
-            try c.arena.print(
-                "zeptos does not read {s} yet. Use a shell command in Bash that can read the " ++
-                    "format.",
-                .{what},
-            ),
+        const side = @max(size.width, size.height);
+        if (side > media_mod.max_side or bytes.len > media_mod.max_image_bytes) return c.fail(
+            "The image is {d}x{d} pixels{s}, and a read returns at most {d} pixels a side and {s}. " ++
+                "Make a smaller copy with Bash and read that, for example with `magick IN " ++
+                "-resize {d}x{d} OUT.jpg` or, on macOS, `sips -s format jpeg -Z {d} IN --out " ++
+                "OUT.jpg`.",
+            .{
+                size.width,
+                size.height,
+                if (bytes.len > media_mod.max_image_bytes) " and too large a file" else "",
+                media_mod.max_side,
+                try sizeText(c.arena, media_mod.max_image_bytes),
+                media_mod.max_side,
+                media_mod.max_side,
+                media_mod.max_side,
+            },
         );
+        var items: media_mod.Items = .{ .arena = c.arena };
+        try items.image(kind, bytes);
+        return .{ .text = try items.finish(), .is_error = false };
+    }
+
+    fn pdf(c: *Call, real: []const u8, head: []const u8, fields: json.ObjectMap) Failure!Reply {
+        if (head.len == 0) return c.fail("PDF file is empty: {s}", .{real});
+        if (!std.mem.startsWith(u8, head, "%PDF-")) return c.fail(
+            "File is not a valid PDF (missing %PDF- header): {s}",
+            .{real},
+        );
+        const text_hint = "Use Bash to read parts of it as text, for example with `pdftotext -f 1 " ++
+            "-l 5 FILE -`.";
+        if (fields.get("pages") != null) return c.fail(
+            "zeptos reads a PDF whole and takes no pages. Leave out pages for a PDF of at most " ++
+                "{d} pages. " ++ text_hint,
+            .{media_mod.max_pages},
+        );
+        const bytes = try c.bytesOf(real, media_mod.max_pdf_bytes + 1);
+        const pages = media_mod.pagesOf(bytes);
+        if (pages) |n| if (n > media_mod.max_pages) return c.fail(
+            "The PDF has {d} pages, more than the {d} a read returns. " ++ text_hint,
+            .{ n, media_mod.max_pages },
+        );
+        const most = if (pages == null) media_mod.max_uncounted_bytes else media_mod.max_pdf_bytes;
+        if (bytes.len > most) return c.fail(
+            "The PDF is larger than the {s} a read returns{s}. " ++ text_hint,
+            .{
+                try sizeText(c.arena, most),
+                if (pages == null) " when it does not name its page count" else "",
+            },
+        );
+        var items: media_mod.Items = .{ .arena = c.arena };
+        try items.text(try c.arena.print(
+            "PDF file read: {s} ({s})",
+            .{ real, try sizeText(c.arena, bytes.len) },
+        ));
+        try items.pdf(bytes);
+        return .{ .text = try items.finish(), .is_error = false };
+    }
+
+    fn notebook(c: *Call, real: []const u8) Failure!Reply {
+        const bytes = try c.bytesOf(real, max_notebook_bytes + 1);
+        if (bytes.len > max_notebook_bytes) return c.fail(
+            "Notebook file is larger than {s}. " ++ notebook_hint,
+            .{try sizeText(c.arena, max_notebook_bytes)},
+        );
+        var items = switch (try media_mod.notebook(c.arena, bytes)) {
+            .failed => |text| return c.fail("{s}", .{text}),
+            .items => |items| items orelse
+                return .{ .text = "(Read completed with no output)", .is_error = false },
+        };
+        const text = try items.finish();
+        if (text.len > max_read_bytes) return c.fail(
+            "Notebook content ({s}) exceeds maximum allowed size ({s}). " ++ notebook_hint,
+            .{ try sizeText(c.arena, text.len), try sizeText(c.arena, max_read_bytes) },
+        );
+        const tokens = (text.len + bytes_per_token - 1) / bytes_per_token;
+        if (tokens > max_read_tokens) return c.fail(
+            "File content ({d} tokens) exceeds maximum allowed tokens ({d}). " ++ notebook_hint,
+            .{ tokens, max_read_tokens },
+        );
+        return .{ .text = text, .is_error = false };
+    }
+
+    /// The first `most` bytes of a file.
+    fn bytesOf(c: *Call, real: []const u8, most: u32) Failure![]const u8 {
+        assert(most > 0);
+        const size = (try c.statOf(real) orelse
+            return c.fail("read: {s}", .{fs.not_found_text})).size;
+        const buffer = try c.arena.alloc(u8, @intCast(@min(size, most)));
+        var len: u32 = 0;
+        // Each read returns a byte or ends the loop.
+        while (len < buffer.len) {
+            const got = try c.fs.read(c.arena, real, len, buffer[len..]);
+            const count = switch (got) {
+                .ok => |n| n,
+                .not_found, .failed => return c.fail("read: {s}", .{fs.problem(got)}),
+            };
+            if (count == 0) break;
+            len += count;
+        }
+        assert(len <= most);
+        return buffer[0..len];
     }
 
     /// A read's byte and token caps, the defaults unless a room raises them.
@@ -2405,32 +2523,6 @@ fn binary(arena: Allocator, file_path: []const u8) Allocator.Error!?[]const u8 {
     const dot = std.mem.findScalarLast(u8, file_path, '.') orelse return null;
     const ext = try std.ascii.allocLowerString(arena, file_path[dot..]);
     return if (oneOf(ext, &binary_extensions)) ext else null;
-}
-
-/// Whether the first bytes are the signature of an image format.
-fn imageSignature(head: []const u8) bool {
-    const plain = [_][]const u8{
-        "\x89PNG\r\n\x1a\n", "\xff\xd8\xff", "GIF89a",           "GIF87a",   "MM\x00*", "II*\x00", "DDS ", "BM",
-        "\x00\x00\x01\x00",  "#?RADIANCE",   "\x76\x2f\x31\x01", "qoif",     "P1",      "P2",      "P3",   "P4",
-        "P5",                "P6",           "P7",               "farbfeld",
-    };
-    for (plain) |signature| if (std.mem.startsWith(u8, head, signature)) return true;
-    const masked = [_]struct { []const u8, []const u8 }{
-        .{ "RIFF\x00\x00\x00\x00WEBP", "\xff\xff\xff\xff\x00\x00\x00\x00" },
-        .{ "\x00\x00\x00\x00ftypavif", "\xff\xff\x00\x00" },
-        .{ "\x0a\x00", "\xff\xf8" },
-    };
-    for (masked) |entry| {
-        const signature, const mask = entry;
-        if (head.len < signature.len) continue;
-        var matched = true;
-        for (signature, 0..) |expected, i| {
-            const m: u8 = if (i < mask.len) mask[i] else 0xff;
-            if (head[i] & m != expected) matched = false;
-        }
-        if (matched) return true;
-    }
-    return false;
 }
 
 /// Missing and unexpected parameters, then type checks with numeric
