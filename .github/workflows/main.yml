@@ -92,8 +92,9 @@ jobs:
         run: '"$ZIG" build spec lab -Dfull -Drows=${{ matrix.rows }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures'
 
   # Each simulation over its full seeds in ReleaseSafe, on both platforms, since the simulations
-  # run real host code on each platform's std.Io. `delegate` runs alone and on Linux only, since its
-  # ReleaseSafe build takes 5 minutes of one core. Verify runs it on macOS too, in Debug.
+  # run real host code on each platform's std.Io. `delegate` runs on Linux only, since its
+  # ReleaseSafe build takes 5 minutes of one core. Verify runs it on macOS too, in Debug. `offload`
+  # takes 9 minutes on macOS, where processes start slowly, so it has a job of its own there.
   sim:
     name: Simulation · ${{ matrix.platform }} ${{ matrix.group }}
     runs-on: ${{ matrix.os }}
@@ -103,10 +104,11 @@ jobs:
         os: [ubuntu-24.04, macos-15]
         group: [1, 2]
         include:
-          - { os: ubuntu-24.04, platform: Linux, group: 3, sims: 'delegate' }
+          - { os: ubuntu-24.04, platform: Linux, group: 3, sims: 'delegate,offload' }
+          - { os: macos-15, platform: macOS, group: 3, sims: 'offload' }
           - { os: ubuntu-24.04, platform: Linux }
           - { os: macos-15, platform: macOS }
-          - { group: 1, sims: 'hands,sandbox,store,voice,tree,offload' }
+          - { group: 1, sims: 'hands,sandbox,store,voice,tree' }
           - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow' }
     timeout-minutes: 20
 
