@@ -58,11 +58,12 @@ import CZeptos
     )
   }
 
-  /// The pending row that adds `command`. Throws `CommandError` when the list is full (F8), or the
+  /// The pending row that adds `command`, or nil when the list holds its request already. Throws `CommandError` when the list is full (F8), or the
   /// command is longer than a server takes. With `ready` the caller sends it at once.
-  func add(_ command: String, ready: Bool) throws -> String {
+  func add(_ command: String, ready: Bool) throws -> String? {
     let row = try take(Self.with(command) { zr_add(device, $0, $1, ready ? 1 : 0) })
     if row.kind == 0 { return row.plan.text }
+    if row.kind == 3 { return nil }
     throw Session.CommandError(code: row.kind == 1 ? "pending-full" : "too-large")
   }
 

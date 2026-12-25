@@ -189,12 +189,13 @@ export function device(module: Module, options: { pending: number }) {
      * The pending row that adds `command`, or why the list does not take it: it is full (F8), or the
      * command is longer than a server takes. With `ready` the caller sends it at once.
      */
-    add(command: string, ready: boolean): { row: string } | 'pending-full' | 'too-large' {
+    add(command: string, ready: boolean): { row: string } | 'kept' | 'pending-full' | 'too-large' {
       const row = withBytes(module, {
         fn: (ptr, len) => take(module, exports.zr_add(handle, ptr!, len!, ready ? 1 : 0)),
         texts: [command],
       })
       if (row.kind === 0) return { row: row.text }
+      if (row.kind === 3) return 'kept'
       return row.kind === 1 ? 'pending-full' : 'too-large'
     },
     close: () => exports.zr_close(handle),

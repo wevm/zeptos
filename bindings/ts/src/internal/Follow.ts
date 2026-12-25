@@ -209,6 +209,8 @@ export async function create(options: Options): Promise<Follow> {
     async keep(command) {
       for (;;) {
         const added = list.add(JSON.stringify(command), current?.ready() ?? false)
+        // Another process of the device kept the request first.
+        if (added === 'kept') return undefined
         if (typeof added === 'string') return added
         if (await write(added.row)) return undefined
       }

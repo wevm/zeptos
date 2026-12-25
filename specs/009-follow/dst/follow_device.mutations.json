@@ -5,7 +5,7 @@
     {
       "id": "no_limit",
       "breaks": "F8, a device keeps inputs past its limit",
-      "find": "        if (d.inputs.items.len >= d.state.limit) return null;\n        // The input joins the list once its row is read back, so the core only answers here.\n        var state = d.state;\n",
+      "find": "        if (d.inputs.items.len >= d.state.limit) return .full;\n        // The input joins the list once its row is read back, so the core only answers here.\n        var state = d.state;\n",
       "replace": "        var state = d.state;\n        state.limit = follow.max_pending;\n"
     },
     {

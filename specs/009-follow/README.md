@@ -60,6 +60,9 @@ step. At most `limits.pending` inputs wait, 64 by default. The next one fails wi
 An input over 16 MiB fails with `too-large`. No server takes one, and it would hold back every
 input after it.
 
+The list holds a request once. When two processes of a device keep the same request at once, the
+second append conflicts, and its writer finds the request in the list.
+
 **One input is on its way at a time.** The next one leaves once the brain answered the one before.
 That answer follows a journal append, not the end of a turn, so three inputs take three round trips
 and may queue behind one running turn.

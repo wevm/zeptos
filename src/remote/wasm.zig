@@ -11,8 +11,8 @@
 //! - `zr_allocate(len) -> ptr` and `zr_free(ptr, len)`: memory for arguments.
 //! - `zr_open(me, pending_limit, inbox_limit) -> device` and `zr_close(device)`.
 //! - `zr_add(device, command, ready) -> result`: kind 0 with the pending row that adds a command,
-//!   to append at `zr_pending_length`, kind 1 when the list is full, or kind 2 when the command is
-//!   longer than a server takes.
+//!   to append at `zr_pending_length`, kind 1 when the list is full, kind 2 when the command is longer
+//!   than a server takes, or kind 3 when the list holds the request already.
 //! - `zr_withdraw(device, request) -> plan`: `refuse` with the row that takes back an input that no
 //!   attempt began, to append at `zr_pending_length`, or none.
 //! - `zr_pending_base(row) -> u32`: 1 when a reader of the pending list may start at the row, with
@@ -105,11 +105,15 @@ export fn zr_close(device: ?*Device) void {
 
 export fn zr_add(device: ?*const Device, ptr: ?[*]const u8, len: u32, ready: u32) ?*Result {
     const command = bytesOf(ptr, len) orelse return null;
-    const row = (device orelse return null).add(command, ready == 1) catch |err| switch (err) {
+    const added = (device orelse return null).add(command, ready == 1) catch |err| switch (err) {
         error.OutOfMemory => return null,
         error.TooLarge => return result(.{ .kind = 2 }),
     };
-    return result(if (row) |text| .{ .kind = 0, .text = text } else .{ .kind = 1 });
+    return result(switch (added) {
+        .row => |text| .{ .kind = 0, .text = text },
+        .full => .{ .kind = 1 },
+        .kept => .{ .kind = 3 },
+    });
 }
 
 export fn zr_withdraw(device: ?*const Device, ptr: ?[*]const u8, len: u32) ?*Result {

@@ -156,7 +156,10 @@
 
   /// Keeps an input. Throws `CommandError` when the pending list does not take it.
   func keep(_ command: JSON) async throws {
-    while try await !write(list.add(command.text, ready: sync?.ready ?? false)) {}
+    // Without a row, another process of the device kept the request first.
+    while let row = try list.add(command.text, ready: sync?.ready ?? false) {
+      if try await write(row) { return }
+    }
   }
 
   /// Takes back an input. Returns false once an attempt to send it began, since it may run.

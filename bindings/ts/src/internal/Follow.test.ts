@@ -523,6 +523,22 @@ describe('cancel', () => {
     expect(new Set(events.map((event) => event.requestId))).toStrictEqual(new Set(['r2']))
   })
 
+  test('takes back a request that two processes of the device kept at once', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    at.http.fault = () => 'before'
+    const store = Store.memory()
+    const app = await device(at, { name: 'phone', store }).session.create({ id: 's1' })
+    const widget = await device(at, { name: 'phone', store }).session.create({ id: 's1' })
+    const wrong = { prompt: 'wrong', requestId: 'r1' }
+    await Promise.all([app.send(wrong), widget.send(wrong)])
+    await app.cancel(wrong)
+    expect(app.pending()).toStrictEqual([])
+    // `hello.json` holds one exchange, so a second run would fail.
+    const last = await app.send({ prompt: 'ping' })
+    at.http.fault = undefined
+    expect((await app.wait(last)).status).toBe('completed')
+  })
+
   test('takes back every input that another process of the device kept', async () => {
     const at = await cloud({ fixture: 'anthropic/hello.json' })
     at.http.fault = () => 'before'

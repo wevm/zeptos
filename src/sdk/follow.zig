@@ -221,7 +221,12 @@ pub const Follower = struct {
     pub fn keep(f: *Follower, command: []const u8) (Error || error{TooLarge})!bool {
         assert(command.len > 0);
         while (true) {
-            const row = try f.device.add(command, f.online()) orelse return false;
+            const row = switch (try f.device.add(command, f.online())) {
+                .row => |row| row,
+                .full => return false,
+                // Another process of the device kept the request first.
+                .kept => return true,
+            };
             defer f.gpa.free(row);
             const local = f.options.local;
             const at = f.device.length;
