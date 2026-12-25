@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "score": 91,
+  "score": 92,
   "categories": [
     {
       "name": "speed",
@@ -16,7 +16,7 @@
           "description": "Do no work at startup that a command does not need, so `--version` exits at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 573000,
+          "value": 524000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -33,7 +33,7 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 4198000,
+          "value": 2617000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -50,7 +50,7 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 4643000,
+          "value": 2989000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -67,7 +67,7 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 161000,
+          "value": 155000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -84,7 +84,7 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 1112000,
+          "value": 1043000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -101,7 +101,7 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 3129000,
+          "value": 2905000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -118,7 +118,7 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2521000,
+          "value": 2234000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -145,7 +145,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 5427200,
+          "value": 6127616,
           "item": null,
           "score": 100,
           "target": 16000000,
@@ -162,7 +162,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 16473552,
+          "value": 16473936,
           "item": null,
           "score": 64,
           "target": 10000000,
@@ -206,7 +206,7 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 2156000,
+          "value": 2068000,
           "item": null,
           "score": 100,
           "target": 50000000,
@@ -353,7 +353,7 @@
       "title": "Scale",
       "subject": "zeptos",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 95,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -362,9 +362,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 3919000,
+          "value": 2758000,
           "item": null,
-          "score": 96,
+          "score": 99,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -379,7 +379,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 7249920,
+          "value": 7958528,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -396,9 +396,9 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 2470000,
+          "value": 2166000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -413,9 +413,9 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 54284000,
+          "value": 49790000,
           "item": null,
-          "score": 87,
+          "score": 90,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -430,7 +430,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 8425472,
+          "value": 9306112,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -447,7 +447,7 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 37805000,
+          "value": 23488000,
           "item": null,
           "score": 100,
           "target": 100000000,
@@ -464,7 +464,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 92598272,
+          "value": 93245440,
           "item": null,
           "score": 72,
           "target": 64000000,
@@ -481,9 +481,9 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 20206000,
+          "value": 6233000,
           "item": null,
-          "score": 89,
+          "score": 100,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -498,9 +498,9 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 5353000,
+          "value": 4563000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -515,7 +515,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 5685248,
+          "value": 6365184,
           "item": null,
           "score": 100,
           "target": 16000000,
@@ -532,7 +532,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 504000,
+          "value": 507000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -559,7 +559,7 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2170000,
+          "value": 1917000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -576,7 +576,7 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 2582000,
+          "value": 2281000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -593,7 +593,7 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 161000,
+          "value": 162000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -610,7 +610,7 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 740000,
+          "value": 723000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -627,7 +627,7 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 2589000,
+          "value": 2348000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -644,7 +644,7 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2949000,
+          "value": 2664000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -661,7 +661,7 @@
           "description": "Keep a later turn of an open session cheap. Reuse the session's state instead of rebuilding it.",
           "kind": "time",
           "unit": "ns",
-          "value": 567000,
+          "value": 484000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -688,7 +688,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 8204288,
+          "value": 8265728,
           "item": null,
           "score": 99,
           "target": 16000000,
@@ -705,7 +705,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 17377936,
+          "value": 17378448,
           "item": null,
           "score": 60,
           "target": 10000000,
@@ -749,7 +749,7 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 10672000,
+          "value": 4688000,
           "item": null,
           "score": 100,
           "target": 50000000,
@@ -896,7 +896,7 @@
       "title": "Scale",
       "subject": "zig-sdk",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 96,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -905,9 +905,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 2600000,
+          "value": 2336000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -922,7 +922,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 9265152,
+          "value": 9334784,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -939,9 +939,9 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 2488000,
+          "value": 2243000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -956,9 +956,9 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 58450000,
+          "value": 52726000,
           "item": null,
-          "score": 83,
+          "score": 88,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -973,9 +973,9 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 11804672,
+          "value": 11886592,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 24000000,
           "default": 24000000,
           "note": null,
@@ -990,7 +990,7 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 25296000,
+          "value": 20795000,
           "item": null,
           "score": 100,
           "target": 100000000,
@@ -1007,7 +1007,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 93134848,
+          "value": 93118464,
           "item": null,
           "score": 72,
           "target": 64000000,
@@ -1024,7 +1024,7 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 3639000,
+          "value": 3187000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -1041,7 +1041,7 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 3398000,
+          "value": 3002000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -1058,7 +1058,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 8630272,
+          "value": 8531968,
           "item": null,
           "score": 99,
           "target": 16000000,
@@ -1075,7 +1075,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 242000,
+          "value": 231000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -1093,7 +1093,7 @@
       "title": "Speed",
       "subject": "zeptos-ts",
       "description": "Time the harness spends outside the model. zeptos-mock answers at once, so every millisecond is the harness's own.",
-      "score": 64,
+      "score": 70,
       "rounds": 5,
       "metrics": [
         {
@@ -1102,9 +1102,9 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 45695000,
+          "value": 39052000,
           "item": null,
-          "score": 40,
+          "score": 51,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1119,9 +1119,9 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 49352000,
+          "value": 43162000,
           "item": null,
-          "score": 64,
+          "score": 72,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -1136,9 +1136,9 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 3876000,
+          "value": 3522000,
           "item": null,
-          "score": 52,
+          "score": 59,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -1153,9 +1153,9 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 8863000,
+          "value": 7900000,
           "item": null,
-          "score": 93,
+          "score": 95,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -1170,9 +1170,9 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 10297000,
+          "value": 8796000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1187,9 +1187,9 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 100447000,
+          "value": 82254000,
           "item": null,
-          "score": 4,
+          "score": 9,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1204,7 +1204,7 @@
           "description": "Keep a later turn of an open session cheap. Reuse the session's state instead of rebuilding it.",
           "kind": "time",
           "unit": "ns",
-          "value": 2027000,
+          "value": 1886000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -1231,7 +1231,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 62652416,
+          "value": 62324736,
           "item": null,
           "score": 86,
           "target": 57000000,
@@ -1248,7 +1248,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 5949564,
+          "value": 5949802,
           "item": null,
           "score": 99,
           "target": 10000000,
@@ -1265,7 +1265,7 @@
           "description": "Keep the wasm a page loads small. Export only what `src/abi.zig` declares, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 398318,
+          "value": 398382,
           "item": null,
           "score": 85,
           "target": 350000,
@@ -1300,7 +1300,7 @@
       "title": "Durability",
       "subject": "zeptos-ts",
       "description": "A process killed with SIGKILL during a tool call resumes its session: how fast, and whether the cut call runs again.",
-      "score": 98,
+      "score": 99,
       "rounds": 5,
       "metrics": [
         {
@@ -1309,9 +1309,9 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 39177000,
+          "value": 33028000,
           "item": null,
-          "score": 96,
+          "score": 98,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -1456,7 +1456,7 @@
       "title": "Scale",
       "subject": "zeptos-ts",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 77,
+      "score": 80,
       "rounds": 5,
       "metrics": [
         {
@@ -1465,9 +1465,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 4345000,
+          "value": 3612000,
           "item": null,
-          "score": 94,
+          "score": 97,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -1482,7 +1482,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 73625600,
+          "value": 73773056,
           "item": null,
           "score": 85,
           "target": 65000000,
@@ -1499,9 +1499,9 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 6274000,
+          "value": 5167000,
           "item": null,
-          "score": 80,
+          "score": 88,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -1516,9 +1516,9 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 89235000,
+          "value": 80633000,
           "item": null,
-          "score": 58,
+          "score": 65,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -1533,7 +1533,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 73961472,
+          "value": 73826304,
           "item": null,
           "score": 85,
           "target": 65000000,
@@ -1550,9 +1550,9 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 56072000,
+          "value": 42990000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 100000000,
           "default": 100000000,
           "note": null,
@@ -1567,7 +1567,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 659468288,
+          "value": 659636224,
           "item": null,
           "score": 1,
           "target": 105000000,
@@ -1584,9 +1584,9 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 16915000,
+          "value": 13778000,
           "item": null,
-          "score": 94,
+          "score": 97,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1601,9 +1601,9 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 29947000,
+          "value": 23842000,
           "item": null,
-          "score": 22,
+          "score": 37,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -1618,7 +1618,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 67391488,
+          "value": 67362816,
           "item": null,
           "score": 88,
           "target": 65000000,
@@ -1635,7 +1635,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 949000,
+          "value": 539000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -8966,7 +8966,7 @@
               "name": "src/engine.zig",
               "value": false,
               "target": null,
-              "note": "line 3970: usize; line 3970: usize; line 4064: usize; line 6921: usize; line 6923: usize (and 13 more)"
+              "note": "line 3970: usize; line 3970: usize; line 4064: usize; line 6931: usize; line 6933: usize (and 13 more)"
             },
             {
               "name": "src/host/hand.zig",
@@ -9062,7 +9062,7 @@
               "name": "src/sim/streams.zig",
               "value": false,
               "target": null,
-              "note": "line 132: usize; line 180: usize; line 223: usize; line 466: usize; line 503: usize (and 8 more)"
+              "note": "line 139: usize; line 187: usize; line 230: usize; line 473: usize; line 510: usize (and 8 more)"
             },
             {
               "name": "src/transcript.zig",
@@ -9218,7 +9218,7 @@
               "name": "tests/replay/serve.zig",
               "value": false,
               "target": null,
-              "note": "line 368: usize"
+              "note": "line 369: usize"
             },
             {
               "name": "tests/scenarios/scenarios.zig",
@@ -9296,7 +9296,7 @@
               "name": "tools/mutate.zig",
               "value": false,
               "target": null,
-              "note": "line 278: usize; line 279: usize; line 280: usize"
+              "note": "line 280: usize; line 281: usize; line 282: usize"
             },
             {
               "name": "tools/tidy.zig",
@@ -11678,7 +11678,7 @@
               "name": "src/sim/streams.zig",
               "value": 0.02702702702702703,
               "target": null,
-              "note": "1 assertions in 37 functions: fails (0, line 81), calls (0, line 96), fails (0, line 102)"
+              "note": "1 assertions in 37 functions: fails (0, line 88), calls (0, line 103), fails (0, line 109)"
             },
             {
               "name": "src/sdk/shared.zig",
@@ -12030,9 +12030,9 @@
             },
             {
               "name": "src/engine.zig",
-              "value": 0.36180904522613067,
+              "value": 0.3609022556390977,
               "target": null,
-              "note": "144 assertions in 398 functions: freeReplay (0, line 439), reset (0, line 476), intentField (0, line 548)"
+              "note": "144 assertions in 399 functions: freeReplay (0, line 439), reset (0, line 476), intentField (0, line 548)"
             },
             {
               "name": "src/wasm_heap.zig",
@@ -12278,13 +12278,13 @@
               "name": "tools/mutate.zig",
               "value": 0.6666666666666666,
               "target": null,
-              "note": "4 assertions in 6 functions: parseShard (0, line 39), main (0, line 62), build (0, line 345)"
+              "note": "4 assertions in 6 functions: parseShard (0, line 39), main (0, line 62), build (0, line 353)"
             },
             {
               "name": "src/sim/login.zig",
               "value": 0.72,
               "target": null,
-              "note": "18 assertions in 25 functions: pausedSince (0, line 111), sleptPastCheck (0, line 117), note (0, line 172)"
+              "note": "18 assertions in 25 functions: pausedSince (0, line 114), sleptPastCheck (0, line 120), note (0, line 175)"
             },
             {
               "name": "src/tree/tree.zig",
@@ -21126,7 +21126,7 @@
               "name": "src/sdk/test.zig",
               "value": false,
               "target": null,
-              "note": "line 4508: treeOnHand has 72 lines"
+              "note": "line 4552: treeOnHand has 72 lines"
             },
             {
               "name": "src/sim/engine.zig",
@@ -21156,13 +21156,13 @@
               "name": "src/sim/login.zig",
               "value": false,
               "target": null,
-              "note": "line 274: run has 103 lines; line 438: answer has 111 lines; line 646: runSeed has 138 lines"
+              "note": "line 277: run has 103 lines; line 441: answer has 111 lines; line 649: runSeed has 138 lines"
             },
             {
               "name": "src/sim/streams.zig",
               "value": false,
               "target": null,
-              "note": "line 321: responses has 81 lines"
+              "note": "line 328: responses has 81 lines"
             },
             {
               "name": "src/sim/tree.zig",
@@ -21336,7 +21336,7 @@
               "name": "tools/mutate.zig",
               "value": false,
               "target": null,
-              "note": "line 62: main has 78 lines; line 214: tree has 129 lines"
+              "note": "line 62: main has 78 lines; line 214: tree has 131 lines"
             },
             {
               "name": "tools/providers/check.zig",
@@ -25098,7 +25098,7 @@
               "name": "src/engine.zig",
               "value": false,
               "target": null,
-              "note": "line 1409: 120 columns; line 1662: 108 columns; line 1832: 106 columns; line 2163: 101 columns; line 2443: 165 columns (and 91 more)"
+              "note": "line 1409: 120 columns; line 1662: 108 columns; line 1832: 106 columns; line 2163: 101 columns; line 2443: 165 columns (and 92 more)"
             },
             {
               "name": "src/hand/cells.zig",
@@ -25344,7 +25344,7 @@
               "name": "src/sim/login.zig",
               "value": false,
               "target": null,
-              "note": "line 576: 102 columns; line 590: 103 columns"
+              "note": "line 579: 102 columns; line 593: 103 columns"
             },
             {
               "name": "src/sim/mcp.zig",
@@ -25380,7 +25380,7 @@
               "name": "src/sim/streams.zig",
               "value": false,
               "target": null,
-              "note": "line 200: 105 columns; line 243: 102 columns; line 244: 104 columns; line 275: 102 columns; line 293: 107 columns (and 3 more)"
+              "note": "line 207: 105 columns; line 250: 102 columns; line 251: 104 columns; line 282: 102 columns; line 300: 107 columns (and 3 more)"
             },
             {
               "name": "src/transcript.zig",
@@ -27816,13 +27816,13 @@
               "name": "src/core/json.zig",
               "value": false,
               "target": null,
-              "note": "line 524: std.json writes text that is no UTF-8 as an array "
+              "note": "line 526: std.json writes text that is no UTF-8 as an array "
             },
             {
               "name": "src/engine.zig",
               "value": false,
               "target": null,
-              "note": "line 12466: r1's turn stored nothing, so the moved queue's hea"
+              "note": "line 12476: r1's turn stored nothing, so the moved queue's hea"
             },
             {
               "name": "src/host/drive.zig",
@@ -69350,6 +69350,54 @@
           "rollup": null,
           "items": [
             {
+              "name": "79bd5bc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b4a9e53",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "190ac5a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c29d989",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "ceb2d60",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "a96b2d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1d7943b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "d54212a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "40d32a4",
               "value": true,
               "target": null,
@@ -69597,54 +69645,6 @@
             },
             {
               "name": "68c9b9d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5afe126",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c2e73b3",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "4c650cc",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d513916",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "399448f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2f3f0b9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "58d315b",
               "value": true,
               "target": null,
               "note": null
@@ -69668,6 +69668,54 @@
           "rollup": null,
           "items": [
             {
+              "name": "79bd5bc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b4a9e53",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "190ac5a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c29d989",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "ceb2d60",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "a96b2d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1d7943b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "d54212a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "40d32a4",
               "value": true,
               "target": null,
@@ -69915,54 +69963,6 @@
             },
             {
               "name": "68c9b9d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5afe126",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c2e73b3",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "4c650cc",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d513916",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "399448f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2f3f0b9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "58d315b",
               "value": true,
               "target": null,
               "note": null
@@ -69986,6 +69986,54 @@
           "rollup": null,
           "items": [
             {
+              "name": "79bd5bc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b4a9e53",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "190ac5a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c29d989",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "ceb2d60",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "a96b2d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1d7943b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "d54212a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "40d32a4",
               "value": true,
               "target": null,
@@ -70233,54 +70281,6 @@
             },
             {
               "name": "68c9b9d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5afe126",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c2e73b3",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "4c650cc",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d513916",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "399448f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2f3f0b9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "58d315b",
               "value": true,
               "target": null,
               "note": null
@@ -70304,6 +70304,54 @@
           "rollup": null,
           "items": [
             {
+              "name": "79bd5bc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b4a9e53",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "190ac5a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c29d989",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "ceb2d60",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "a96b2d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1d7943b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "d54212a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "40d32a4",
               "value": true,
               "target": null,
@@ -70554,54 +70602,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "5afe126",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c2e73b3",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "4c650cc",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d513916",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "399448f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2f3f0b9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "58d315b",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -70611,9 +70611,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.56,
+          "value": 0.6,
           "item": null,
-          "score": 56,
+          "score": 60,
           "target": null,
           "default": null,
           "note": null,
@@ -70621,6 +70621,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b4a9e53",
+              "value": false,
+              "target": null,
+              "note": "footer must have leading blank line: fix(engine): resume a turn whose hook shortened a result past the limit (#112)"
+            },
+            {
+              "name": "c29d989",
+              "value": false,
+              "target": null,
+              "note": "body's lines must not be longer than 100 characters: test(core): let the JSON fuzz target repeat a key that no field reads (#108)"
+            },
             {
               "name": "40d32a4",
               "value": false,
@@ -70730,28 +70742,40 @@
               "note": "body's lines must not be longer than 100 characters: fix(engine): keep a PreToolUse hook's context through a restart (#86) (and 1 more)"
             },
             {
-              "name": "5afe126",
-              "value": false,
+              "name": "79bd5bc",
+              "value": true,
               "target": null,
-              "note": "body's lines must not be longer than 100 characters: fix(engine): look for a resumed call's verdict in its own reply only (#85) (and 1 more)"
+              "note": null
             },
             {
-              "name": "c2e73b3",
-              "value": false,
+              "name": "190ac5a",
+              "value": true,
               "target": null,
-              "note": "body's lines must not be longer than 100 characters: ci: let kcov trace programs in the coverage job (#83)"
+              "note": null
             },
             {
-              "name": "4c650cc",
-              "value": false,
+              "name": "ceb2d60",
+              "value": true,
               "target": null,
-              "note": "footer must have leading blank line: fix(cli): recover each scope of the serve store before its rows are read (#78)"
+              "note": null
             },
             {
-              "name": "2f3f0b9",
-              "value": false,
+              "name": "a96b2d0",
+              "value": true,
               "target": null,
-              "note": "footer's lines must not be longer than 100 characters: fix(engine): report the end of a turn that a crash kept out of the event log (#81)"
+              "note": null
+            },
+            {
+              "name": "1d7943b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "d54212a",
+              "value": true,
+              "target": null,
+              "note": null
             },
             {
               "name": "2edb7d1",
@@ -70893,30 +70917,6 @@
             },
             {
               "name": "2386894",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d513916",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "399448f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "58d315b",
               "value": true,
               "target": null,
               "note": null
@@ -70940,6 +70940,54 @@
           "rollup": null,
           "items": [
             {
+              "name": "79bd5bc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b4a9e53",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "190ac5a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c29d989",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "ceb2d60",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "a96b2d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "1d7943b",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "d54212a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "40d32a4",
               "value": true,
               "target": null,
@@ -71190,54 +71238,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "5afe126",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c2e73b3",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "4c650cc",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d513916",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "399448f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2f3f0b9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "58d315b",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -71247,9 +71247,9 @@
           "description": "Open each subject with a verb in its base form, such as \"add\", not \"adds\" or \"added\".",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.9795918367346939,
           "item": null,
-          "score": 100,
+          "score": 98,
           "target": null,
           "default": null,
           "note": null,
@@ -71257,6 +71257,54 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "1d7943b",
+              "value": false,
+              "target": null,
+              "note": "\"date\" is not a base form"
+            },
+            {
+              "name": "79bd5bc",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "b4a9e53",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "190ac5a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "c29d989",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "ceb2d60",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "a96b2d0",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "d54212a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "40d32a4",
               "value": true,
@@ -71499,54 +71547,6 @@
             },
             {
               "name": "68c9b9d",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5afe126",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "c2e73b3",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "4c650cc",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d513916",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "399448f",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "2f3f0b9",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "58d315b",
               "value": true,
               "target": null,
               "note": null
@@ -71565,9 +71565,9 @@
           "description": "Add or edit a test source file in each `fix:` commit.",
           "kind": "check",
           "unit": null,
-          "value": 0.15384615384615385,
+          "value": 0.1,
           "item": null,
-          "score": 15,
+          "score": 10,
           "target": null,
           "default": null,
           "note": null,
@@ -71575,6 +71575,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "b4a9e53",
+              "value": false,
+              "target": null,
+              "note": "changes no test: fix(engine): resume a turn whose hook shortened a result past the limit (#112)"
+            },
             {
               "name": "40d32a4",
               "value": false,
@@ -71624,31 +71630,7 @@
               "note": "changes no test: fix(engine): keep a PreToolUse hook's context through a restart (#86)"
             },
             {
-              "name": "5afe126",
-              "value": false,
-              "target": null,
-              "note": "changes no test: fix(engine): look for a resumed call's verdict in its own reply only (#85)"
-            },
-            {
-              "name": "4c650cc",
-              "value": false,
-              "target": null,
-              "note": "changes no test: fix(cli): recover each scope of the serve store before its rows are read (#78)"
-            },
-            {
-              "name": "2f3f0b9",
-              "value": false,
-              "target": null,
-              "note": "changes no test: fix(engine): report the end of a turn that a crash kept out of the event log (#81)"
-            },
-            {
               "name": "2ab923a",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "9fdb20a",
               "value": true,
               "target": null,
               "note": null
@@ -78143,7 +78125,7 @@
               "name": "src/engine.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `TestHost.ops` in src/engine.zig accessed at `src/engine.zig:10652`, `src/engine.zig:11427` | `TestHost.payloads` in src/engine.zig accessed at `src/engine.zig:11429` | `TestHost.journal` in src/engine.zig accessed at `src/engine.zig:11836`, `src/engine.zig:12099`, `src/engine.zig:12644` | `TestHost.stored` in src/engine.zig accessed at `src/engine.zig:12135`, `src/engine.zig:12249`"
+              "note": "source scanner: `TestHost.ops` in src/engine.zig accessed at `src/engine.zig:10662`, `src/engine.zig:11437` | `TestHost.payloads` in src/engine.zig accessed at `src/engine.zig:11439` | `TestHost.journal` in src/engine.zig accessed at `src/engine.zig:11846`, `src/engine.zig:12109`, `src/engine.zig:12654` | `TestHost.stored` in src/engine.zig accessed at `src/engine.zig:12145`, `src/engine.zig:12259`"
             },
             {
               "name": "src/host/net.zig",
@@ -78161,7 +78143,7 @@
               "name": "src/sdk/test.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `Weather.input` in src/sdk/test.zig accessed at `src/sdk/test.zig:1798` | `Weather.call_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1799` | `Weather.request_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1800` | `RefusesOnce.memory` in src/sdk/test.zig accessed at `src/sdk/test.zig:3287`, `src/sdk/test.zig:3408` | `Brisk.done` in src/sdk/test.zig accessed at `src/sdk/test.zig:5453` | `Stuck.released` in src/sdk/test.zig accessed at `src/sdk/test.zig:7532`, `src/sdk/test.zig:7544`"
+              "note": "source scanner: `Weather.input` in src/sdk/test.zig accessed at `src/sdk/test.zig:1798` | `Weather.call_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1799` | `Weather.request_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1800` | `RefusesOnce.memory` in src/sdk/test.zig accessed at `src/sdk/test.zig:3287`, `src/sdk/test.zig:3452` | `Brisk.done` in src/sdk/test.zig accessed at `src/sdk/test.zig:5497` | `Stuck.released` in src/sdk/test.zig accessed at `src/sdk/test.zig:7576`, `src/sdk/test.zig:7588`"
             },
             {
               "name": "Package.swift",
@@ -98419,7 +98401,7 @@
       "metric": "install-size",
       "item": null,
       "items": 1,
-      "value": 17377936,
+      "value": 17378448,
       "target": 10000000,
       "gain": 13
     },
@@ -98439,19 +98421,9 @@
       "metric": "install-size",
       "item": null,
       "items": 1,
-      "value": 16473552,
+      "value": 16473936,
       "target": 10000000,
       "gain": 11
-    },
-    {
-      "category": "speed",
-      "subject": "zeptos-ts",
-      "metric": "request-out",
-      "item": null,
-      "items": 1,
-      "value": 45695000,
-      "target": 20000000,
-      "gain": 10
     },
     {
       "category": "speed",
@@ -98459,19 +98431,19 @@
       "metric": "turn-cpu",
       "item": null,
       "items": 1,
-      "value": 100447000,
+      "value": 82254000,
       "target": 20000000,
-      "gain": 9
+      "gain": 8
     },
     {
       "category": "speed",
       "subject": "zeptos-ts",
-      "metric": "first-token",
+      "metric": "request-out",
       "item": null,
       "items": 1,
-      "value": 49352000,
-      "target": 30000000,
-      "gain": 7
+      "value": 39052000,
+      "target": 20000000,
+      "gain": 8
     },
     {
       "category": "scale",
@@ -98479,7 +98451,7 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 659468288,
+      "value": 659636224,
       "target": 105000000,
       "gain": 6
     },
@@ -98488,19 +98460,9 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 22,
+      "items": 20,
       "value": false,
       "target": true,
-      "gain": 5
-    },
-    {
-      "category": "scale",
-      "subject": "zeptos-ts",
-      "metric": "session-cpu",
-      "item": null,
-      "items": 1,
-      "value": 29947000,
-      "target": 10000000,
       "gain": 5
     },
     {
@@ -98516,11 +98478,21 @@
     {
       "category": "speed",
       "subject": "zeptos-ts",
-      "metric": "render",
+      "metric": "first-token",
       "item": null,
       "items": 1,
-      "value": 3876000,
-      "target": 2000000,
+      "value": 43162000,
+      "target": 30000000,
+      "gain": 5
+    },
+    {
+      "category": "scale",
+      "subject": "zeptos-ts",
+      "metric": "session-cpu",
+      "item": null,
+      "items": 1,
+      "value": 23842000,
+      "target": 10000000,
       "gain": 4
     },
     {
@@ -98532,6 +98504,16 @@
       "value": false,
       "target": true,
       "gain": 4
+    },
+    {
+      "category": "speed",
+      "subject": "zeptos-ts",
+      "metric": "render",
+      "item": null,
+      "items": 1,
+      "value": 3522000,
+      "target": 2000000,
+      "gain": 3
     },
     {
       "category": "configuration",
@@ -98644,16 +98626,6 @@
       "gain": 2
     },
     {
-      "category": "scale",
-      "subject": "zeptos-ts",
-      "metric": "batch-round-trip",
-      "item": null,
-      "items": 1,
-      "value": 89235000,
-      "target": 50000000,
-      "gain": 2
-    },
-    {
       "category": "style",
       "subject": null,
       "metric": "line-length",
@@ -98694,12 +98666,22 @@
       "gain": 2
     },
     {
+      "category": "scale",
+      "subject": "zeptos-ts",
+      "metric": "batch-round-trip",
+      "item": null,
+      "items": 1,
+      "value": 80633000,
+      "target": 50000000,
+      "gain": 2
+    },
+    {
       "category": "footprint",
       "subject": "zeptos-ts",
       "metric": "turn-rss",
       "item": null,
       "items": 1,
-      "value": 62652416,
+      "value": 62324736,
       "target": 57000000,
       "gain": 2
     },
@@ -98709,7 +98691,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 398318,
+      "value": 398382,
       "target": 350000,
       "gain": 2
     },
@@ -98729,7 +98711,7 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 92598272,
+      "value": 93245440,
       "target": 64000000,
       "gain": 1
     },
@@ -98739,7 +98721,7 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 93134848,
+      "value": 93118464,
       "target": 64000000,
       "gain": 1
     },
@@ -98749,6 +98731,16 @@
       "metric": "module-cycle",
       "item": null,
       "items": 33,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "commits",
+      "subject": null,
+      "metric": "fix-tests",
+      "item": "b4a9e53",
+      "items": 1,
       "value": false,
       "target": true,
       "gain": 1
@@ -98834,36 +98826,6 @@
       "gain": 1
     },
     {
-      "category": "commits",
-      "subject": null,
-      "metric": "fix-tests",
-      "item": "5afe126",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "fix-tests",
-      "item": "4c650cc",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "commits",
-      "subject": null,
-      "metric": "fix-tests",
-      "item": "2f3f0b9",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
       "category": "testing",
       "subject": null,
       "metric": "sleeps",
@@ -98879,18 +98841,8 @@
       "metric": "long-rss",
       "item": null,
       "items": 1,
-      "value": 73625600,
+      "value": 73773056,
       "target": 65000000,
-      "gain": 1
-    },
-    {
-      "category": "scale",
-      "subject": "zeptos-ts",
-      "metric": "long-cpu",
-      "item": null,
-      "items": 1,
-      "value": 6274000,
-      "target": 5000000,
       "gain": 1
     },
     {
@@ -98962,7 +98914,7 @@
       "item": null,
       "change": "worse",
       "before": 2549840,
-      "after": 16473552
+      "after": 16473936
     },
     {
       "category": "footprint",
@@ -98971,7 +98923,7 @@
       "item": null,
       "change": "worse",
       "before": 2669968,
-      "after": 17377936
+      "after": 17378448
     },
     {
       "category": "footprint",
@@ -98980,7 +98932,7 @@
       "item": null,
       "change": "worse",
       "before": 4139696,
-      "after": 5949564
+      "after": 5949802
     },
     {
       "category": "footprint",
@@ -98989,7 +98941,7 @@
       "item": null,
       "change": "worse",
       "before": 257883,
-      "after": 398318
+      "after": 398382
     },
     {
       "category": "correctness",
@@ -111643,7 +111595,7 @@
       "item": "src/engine.zig",
       "change": "better",
       "before": 0.09722222222222222,
-      "after": 0.36180904522613067
+      "after": 0.3609022556390977
     },
     {
       "category": "correctness",
