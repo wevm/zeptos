@@ -6,7 +6,8 @@
       "id": "withdraw_while_held",
       "breaks": "X5, a sender withdraws its message while a live owner holds the lease",
       "find": "                if (!free) return .wait;\n",
-      "replace": ""
+      "replace": "",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
     },
     {
       "id": "lease_over_other",
@@ -24,13 +25,29 @@
       "id": "lost_read_as_withdrawn",
       "breaks": "X2, a claimed message reads as withdrawn",
       "find": "                        return .{ .unowned = .lost };",
-      "replace": "                        return .{ .unowned = .withdrawn };"
+      "replace": "                        return .{ .unowned = .withdrawn };",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
     },
     {
       "id": "limit_unchecked",
       "breaks": "X7, a sender queues past the limit",
       "find": "                return switch (Core.step(&state, .{ .held = .{ .unclaimed = self.unclaimed() } })) {",
-      "replace": "                return switch (Core.step(&state, .{ .held = .{ .unclaimed = 0 } })) {"
+      "replace": "                return switch (Core.step(&state, .{ .held = .{ .unclaimed = 0 } })) {",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
+    },
+    {
+      "id": "claim_reply_lost",
+      "breaks": "X5, an owner whose claim landed without a reply never runs the message, and its sender waits for as long as the owner lives",
+      "find": "        if (self.unread()) |seq| return seq;\n",
+      "replace": "",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out what an owner remembers of its own claim"
+    },
+    {
+      "id": "release_with_unread",
+      "breaks": "X4, an owner releases the lease over a claim that it never learned of",
+      "find": "        if (self.unread() != null) return false;\n",
+      "replace": "",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out what an owner remembers of its own claim"
     }
   ]
 }

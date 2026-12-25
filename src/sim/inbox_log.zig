@@ -12,14 +12,23 @@
 //! against one store in memory whose `append` names the length it expects, as `Store.Memory` and
 //! the TypeScript stores do. Each store call waits a seeded virtual time before and after it
 //! acts, so another process may write first, and a seeded crash kills a process at any of those
-//! waits. An owner may stall past its lease, as a paused process does, between calls and in the
-//! two windows around a journal append, but not while a call runs: a paused process's child keeps
-//! running, which no lease fences.
+//! waits. In half the seeds an owner may stall past its lease, as a paused process does, between
+//! calls and in the two windows around a journal append, but not while a call runs: a paused
+//! process's child keeps running, which no lease fences.
 //!
 //! Faults: the wall clocks of two processes differ by up to a quarter of the term, less the time an
 //! owner needs to notice that its margin passed. An owner's wall clock may step back by up to an
 //! hour once it holds the lease (`Sim.stepClock`), and in half the seeds a process now and then
-//! cannot reach the store for up to two terms, as a partition does.
+//! cannot reach the store for up to two terms, as a partition does. In another half an append may land and lose its reply, or fail at its caller and land
+//! later. Half of the owners then serve on, as the TypeScript and Swift sessions do, and the
+//! others close their session. A quarter of the seeds go past what the lease's margin covers:
+//! - **Far clocks.** Wall clocks differ by up to four terms.
+//! - **Mistaken probes.** Two machines share a host name, so a process that looks for the holder's
+//!   pid finds nothing and takes a live lease, as Swift processes in two containers may.
+//!
+//! In both, the rows must still decide everything, and only two checks give way: calls may
+//! overlap for as long as the old owner takes to notice, and a sender whose clock runs ahead may
+//! read `lost` while the claimer runs on.
 //!
 //! Checks, each read from the rows with `std.json` and the writer and time of each append, not
 //! from `log.zig`'s own state:
@@ -29,11 +38,14 @@
 //!   claim or withdraw row of its message.
 //! - **At most once (X2, X6).** No request runs twice, and only the process whose claim came
 //!   first runs it.
+//! - **Quiet release (X4).** A release row leaves no message unclaimed and no claim of its writer
+//!   unanswered.
 //! - **Lost only by a stop (X5).** A message reads as lost only when its claimer crashed, stalled
 //!   past its lease, or lost it, and a withdraw row lands only once the lease is free by its
 //!   writer's clock.
 //! - **One call at a time (X1, J4).** No two tool calls run at once in any processes, and no
-//!   other process's lease row lands between a call's intent row and the call's end.
+//!   other process's lease row lands between a call's intent row and the call's end. Past the
+//!   margin, a call ends within three quarters of a term of the lease row that took its lease.
 //! - **Bounded (X7).** No prefix of the log holds more than the limit's unclaimed messages.
 //! - **Every sender ends.** Every sender that was not killed returns within 300 s of virtual
 //!   time, and every allocation of a process that was not killed is freed.
@@ -84,6 +96,8 @@ const Proc = struct {
     ran: std.ArrayList([]const u8) = .empty,
     /// An owner that stalled past its lease, lost it, or closed on a store failure.
     stalled: bool = false,
+    /// An owner that serves on after a store failure.
+    stays: bool = false,
     /// An owner while it holds the lease, whose clock the world may step.
     holding: bool = false,
     done: bool = false,
@@ -94,6 +108,16 @@ const Proc = struct {
 /// lease deadlines use, and the sim's virtual time in ns, which orders rows of both scopes and
 /// calls.
 const Row = struct { bytes: []u8, writer: u32, at_ms: i64, at_ns: i96 };
+
+/// An append that failed at its caller and lands at `due_ns` if its position is still free.
+const Late = struct {
+    scope: []const u8,
+    expected: u32,
+    bytes: []u8,
+    writer: u32,
+    at_ms: i64,
+    due_ns: i96,
+};
 
 /// One tool call an owner ran, from its start to its end in virtual ns, and the position of its
 /// intent row in the journal.
@@ -110,6 +134,13 @@ const World = struct {
     calls: std.ArrayList(Call) = .empty,
     /// Out of 256, how often a store call fails, 0 for none.
     store_faults: u8 = 0,
+    /// Out of 256, how often an append's reply is lost or its row lands late, 0 for none.
+    reply_faults: u8 = 0,
+    late: std.ArrayList(Late) = .empty,
+    /// Whether owners stall, which ends most of them early.
+    stalls: bool = true,
+    /// What the seed lets go past the lease's margin.
+    past: enum { none, clocks, probes } = .none,
     lease_ms: u32,
     limit: u32,
     /// The most virtual milliseconds one store call waits on each side.
@@ -144,6 +175,8 @@ const Handle = struct {
     process: u32,
     /// Until when, in virtual ns, the process cannot reach the store, as a partition does.
     cut_until: i96 = 0,
+    /// How many calls failed.
+    failed: u32 = 0,
 
     fn store(h: *Handle) Store {
         return .{ .ctx = h, .append = append, .read = read };
@@ -161,10 +194,14 @@ const Handle = struct {
         const w = h.w;
         if (w.store_faults == 0) return false;
         const now = w.sim.elapsed().nanoseconds;
-        if (now < h.cut_until) return true;
+        if (now < h.cut_until) {
+            h.failed += 1;
+            return true;
+        }
         if (w.rng.random().int(u8) >= w.store_faults) return false;
         const ms = w.rng.random().uintAtMost(u32, 2 * w.lease_ms);
         h.cut_until = now + @as(i96, ms) * std.time.ns_per_ms;
+        h.failed += 1;
         w.note("p{d} cannot reach the store for {d} ms", .{ h.process, ms });
         return true;
     }
@@ -184,6 +221,21 @@ const Handle = struct {
             w.wait();
             return error.Conflict;
         }
+        const fate = h.fateOf();
+        if (fate == .late and rows.len == 1) {
+            const copy = w.gpa.dupe(u8, rows[0]) catch return error.OutOfMemory;
+            const ms = w.rng.random().uintAtMost(u32, w.lease_ms);
+            w.late.append(w.gpa, .{
+                .scope = if (list == &w.rows) "inbox/" ++ session else "journal/" ++ session,
+                .expected = expected,
+                .bytes = copy,
+                .writer = h.process,
+                .at_ms = Io.Clock.real.now(w.sim.io()).toMilliseconds(),
+                .due_ns = w.sim.elapsed().nanoseconds + @as(i96, ms) * std.time.ns_per_ms,
+            }) catch return error.OutOfMemory;
+            w.note("p{d} appends late: {s}", .{ h.process, rows[0] });
+            return error.Unavailable;
+        }
         for (rows) |r| {
             const copy = w.gpa.dupe(u8, r) catch return error.OutOfMemory;
             list.append(
@@ -199,6 +251,15 @@ const Handle = struct {
         }
         // A crash here leaves the rows written and the writer unaware, as a lost reply does.
         w.wait();
+        if (fate != .sent) return error.Unavailable;
+    }
+
+    /// What becomes of an append in a seed with store faults.
+    fn fateOf(h: *Handle) enum { sent, lost, late } {
+        const w = h.w;
+        if (w.reply_faults == 0 or w.rng.random().int(u8) >= w.reply_faults) return .sent;
+        h.failed += 1;
+        return if (w.rng.random().boolean()) .lost else .late;
     }
 
     fn read(
@@ -231,7 +292,7 @@ fn sleepMs(io: Io, ms: u64) void {
 
 /// A pause past the lease, as a stopped process or a long GC makes, one time in `odds`.
 fn maybeStall(w: *World, p: *Proc, odds: u8, where: []const u8) void {
-    if (w.rng.random().uintLessThan(u8, odds) != 0) return;
+    if (!w.stalls or w.rng.random().uintLessThan(u8, odds) != 0) return;
     p.stalled = true;
     w.note("p{d} stalls {s}", .{ p.id, where });
     sleepMs(w.sim.io(), w.lease_ms + w.rng.random().uintLessThan(u32, w.lease_ms));
@@ -294,7 +355,12 @@ fn serve(w: *World, p: *Proc, store: Store) void {
             io,
             store,
             session,
-            .{ .lease_ms = w.lease_ms },
+            // No process has this pid, since Linux gives out at most 2^22.
+            .{
+                .lease_ms = w.lease_ms,
+                .host = if (w.past == .probes) "laptop" else "",
+                .pid = (1 << 30) + p.id,
+            },
         ) catch |err| switch (err) {
             error.LeaseHeld, error.StoreUnavailable => {
                 sleepMs(io, 50 + w.rng.random().uintLessThan(u32, w.lease_ms));
@@ -311,18 +377,32 @@ fn serve(w: *World, p: *Proc, store: Store) void {
     p.holding = true;
     defer p.holding = false;
     // The session reads its journal when it opens, after it took the lease.
-    var known = journalLength(w, store) orelse return owner.release(io, .{});
+    var known = journalLength(w, store) orelse {
+        p.stalled = true;
+        return owner.release(io, .{});
+    };
+    const handle: *Handle = @ptrCast(@alignCast(store.ctx.?));
     const until = w.nowMs() + p.serve_ms;
+    // Whether the last call to the store failed, so a claim or an answer may be open.
+    var failing = false;
     while (w.nowMs() < until) {
         maybeStall(w, p, 40, "between calls");
         // A store that is down ends `next` with an error, and the host closes the session.
         const claim = owner.poll(io, true) catch |err| switch (err) {
             error.LeaseLost, error.StoreUnavailable => {
+                failing = true;
+                if (err == error.StoreUnavailable and p.stays and
+                    w.rng.random().uintLessThan(u8, 4) != 0)
+                {
+                    sleepMs(io, 100);
+                    continue;
+                }
                 p.stalled = true;
                 break;
             },
             error.OutOfMemory => return w.fail("p{d} ran out of memory", .{p.id}),
         } orelse {
+            failing = false;
             sleepMs(io, 10 + w.rng.random().uintLessThan(u32, 150));
             continue;
         };
@@ -348,6 +428,8 @@ fn serve(w: *World, p: *Proc, store: Store) void {
         }
         owner.answer(claim, "queued") catch |err| switch (err) {
             error.LeaseLost, error.StoreUnavailable => {
+                failing = true;
+                if (err == error.StoreUnavailable and p.stays) continue;
                 p.stalled = true;
                 break;
             },
@@ -358,7 +440,10 @@ fn serve(w: *World, p: *Proc, store: Store) void {
         p.stalled = true;
         w.note("p{d} lost the lease", .{p.id});
     }
+    const failed = handle.failed;
     owner.release(io, .{});
+    // A store that fails here leaves the lease to its deadline, and what is open with it.
+    if (failing or handle.failed != failed) p.stalled = true;
 }
 
 /// The journal's length, which a session reads when it opens, or null when the store is down.
@@ -468,6 +553,18 @@ fn check(w: *World) void {
     @memset(answers, null);
     for (rows, w.rows.items, 0..) |p, r, i| {
         if (p.lease != null) {
+            // X4: a release leaves nothing behind.
+            if ((p.until orelse 0) == 0) {
+                if (unclaimed > 0) return w.fail(
+                    "X4: p{d} released at row {d} with {d} messages unclaimed",
+                    .{ r.writer, i, unclaimed },
+                );
+                for (first[0..i], answers[0..i], 0..) |f, text, seq| if (f != null and
+                    f.?.claim and f.?.writer == r.writer and text == null) return w.fail(
+                    "X4: p{d} released at row {d} with seq {d} claimed and unanswered",
+                    .{ r.writer, i, seq },
+                );
+            }
             holder = if ((p.until orelse 0) == 0) null else r.writer;
             until = p.until orelse 0;
         } else if (p.msg != null) {
@@ -557,7 +654,7 @@ fn check(w: *World) void {
                 );
                 const claimer = w.procs[d.writer - 1];
                 // X5: only a claimer that stopped loses a message.
-                if (!claimer.killed and !claimer.stalled) return w.fail(
+                if (w.past != .clocks and !claimer.killed and !claimer.stalled) return w.fail(
                     "X5: {s} read as lost while p{d} ran on",
                     .{ p.request, d.writer },
                 );
@@ -597,18 +694,58 @@ fn check(w: *World) void {
         );
     };
 
-    // X1, J4: one call at a time, and no other process takes the lease while a call runs.
+    // X1, J4: one call at a time, and no other process takes the lease while a call runs. Past the
+    // margin, an owner that reaches the store learns of the takeover at its next renewal, and one
+    // that does not stops at its own margin.
+    const slack: i96 = 200 + 8 * w.latency_ms;
+    const notice = (slack + w.lease_ms - w.lease_ms / 4) * std.time.ns_per_ms;
     for (w.calls.items, 0..) |a, i| {
-        for (w.calls.items[i + 1 ..]) |b| if (a.start < b.end and b.start < a.end) return w.fail(
+        if (w.past == .none) for (w.calls.items[i + 1 ..]) |b| if (a.start < b.end and
+            b.start < a.end) return w.fail(
             "X1: p{d}'s call and p{d}'s call ran at once",
             .{ a.process, b.process },
         );
         const from = w.journal.items[a.intent].at_ns;
         for (w.rows.items, rows) |r, p| if (p.lease != null and r.writer != a.process and
-            r.at_ns > from and r.at_ns < a.end) return w.fail(
-            "X1: p{d} took the lease while p{d}'s call ran",
-            .{ r.writer, a.process },
-        );
+            r.at_ns > from and r.at_ns < a.end)
+        {
+            totals.overlaps += 1;
+            if (w.past == .none or a.end - r.at_ns > notice) return w.fail(
+                "X1: p{d} took the lease while p{d}'s call ran for {d} ms more",
+                .{ r.writer, a.process, @divTrunc(a.end - r.at_ns, std.time.ns_per_ms) },
+            );
+            break;
+        };
+    }
+}
+
+/// Lands the late appends that are due, each only at the position it named.
+fn landLate(w: *World) !void {
+    const now = w.sim.elapsed().nanoseconds;
+    var i: u32 = 0;
+    while (i < w.late.items.len) {
+        const l = w.late.items[i];
+        if (l.due_ns > now) {
+            i += 1;
+            continue;
+        }
+        _ = w.late.orderedRemove(i);
+        const list = Handle.scopeRows(w, l.scope);
+        if (l.expected != list.items.len) {
+            w.gpa.free(l.bytes);
+            continue;
+        }
+        const row: Row = .{
+            .bytes = l.bytes,
+            .writer = l.writer,
+            .at_ms = l.at_ms,
+            .at_ns = now,
+        };
+        try list.append(w.gpa, row);
+        totals.late += 1;
+        w.note("p{d}'s append lands late at {s} {d}: {s}", .{
+            l.writer, l.scope, l.expected, l.bytes,
+        });
     }
 }
 
@@ -652,7 +789,17 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
     var faults: std.Random.DefaultPrng = .init(seed ^ 0x5eed_fa17);
     if (faults.random().uintLessThan(u8, 2) == 0)
         w.store_faults = 4 + faults.random().uintLessThan(u8, 12);
+    if (faults.random().boolean()) w.reply_faults = 10 + faults.random().uintLessThan(u8, 40);
+    for (procs) |*p| p.stays = faults.random().boolean();
+    w.stalls = faults.random().boolean();
+    w.past = switch (faults.random().uintLessThan(u8, 8)) {
+        0 => .clocks,
+        1 => .probes,
+        else => .none,
+    };
     defer {
+        for (w.late.items) |l| gpa.free(l.bytes);
+        w.late.deinit(gpa);
         for (w.rows.items) |r| gpa.free(r.bytes);
         w.rows.deinit(gpa);
         for (w.journal.items) |r| gpa.free(r.bytes);
@@ -665,14 +812,16 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         }
     }
     w.note(
-        "seed {d}: {d} processes, lease {d} ms, limit {d}, latency {d} ms, store faults {d}",
-        .{ seed, count, w.lease_ms, w.limit, w.latency_ms, w.store_faults },
+        "seed {d}: {d} processes, lease {d} ms, limit {d}, latency {d} ms, store faults {d}, " ++
+            "past the margin {t}",
+        .{ seed, count, w.lease_ms, w.limit, w.latency_ms, w.store_faults, w.past },
     );
     const io = sim.io();
     // The owner's margin of a quarter of the term covers the skew of two clocks and the time from a
     // passed check to the end of the next one, which may append, read, and append again
     // (`specs/008-inbox`, Lease timing).
-    const skew_ms: i96 = (w.lease_ms / 4 - tick_ms - 4 * w.latency_ms) / 2;
+    const near: i96 = (w.lease_ms / 4 - tick_ms - 4 * w.latency_ms) / 2;
+    const skew_ms: i96 = if (w.past == .clocks) 2 * w.lease_ms else near;
     for (procs) |p| try sim.stepClock(
         p.id,
         (faults.random().intRangeAtMost(i96, -skew_ms, skew_ms)) * std.time.ns_per_ms,
@@ -686,6 +835,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         var live: u32 = 0;
         for (procs) |p| live += @intFromBool(!p.done and !p.killed);
         if (live == 0 or w.failure != null) break;
+        try landLate(&w);
         if (w.nowMs() > deadline_ms) {
             for (procs) |p| if (!p.done and !p.killed) w.fail(
                 "p{d} ({t}) has not ended after {d} s",
@@ -741,6 +891,8 @@ var totals: struct {
     crashes: u64 = 0,
     calls: u64 = 0,
     steps: u64 = 0,
+    late: u64 = 0,
+    overlaps: u64 = 0,
 } = .{};
 
 pub fn main(init: std.process.Init) !void {
@@ -772,7 +924,7 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print(
         "inbox_log sim: {d} seeds from {d}, {d} failures ({d} rows, {d} answered, {d} " ++
             "withdrawn, {d} lost, {d} stalled owners, {d} crashes, {d} calls, {d} clock " ++
-            "steps)\n",
+            "steps, {d} late rows, {d} calls past a takeover)\n",
         .{
             seeds,
             first,
@@ -785,6 +937,8 @@ pub fn main(init: std.process.Init) !void {
             totals.crashes,
             totals.calls,
             totals.steps,
+            totals.late,
+            totals.overlaps,
         },
     );
     if (failures != 0) std.process.exit(1);

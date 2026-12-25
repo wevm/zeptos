@@ -13,6 +13,12 @@
       "breaks": "X1, an owner that cannot renew keeps running its call past its term",
       "find": "            error.StoreUnavailable => {},\n            else => |e| return e,",
       "replace": "            error.StoreUnavailable => return,\n            else => |e| return e,"
+    },
+    {
+      "id": "answer_forgotten",
+      "breaks": "X5, an owner drops the answer that the store did not take, and the message's sender waits for as long as the owner lives",
+      "find": "        try self.hold(io);\n        try self.settle();\n",
+      "replace": "        try self.hold(io);\n        if (self.owed) |row| {\n            self.log.gpa.free(row);\n            self.owed = null;\n            self.log.answered();\n        }\n"
     }
   ]
 }

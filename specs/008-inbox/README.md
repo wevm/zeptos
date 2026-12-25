@@ -299,6 +299,33 @@ All five rows check all seven laws. `inbox-expiry` runs only with `-Dfull`. Ten 
 the model each violate their law. Four witnesses show that the model reaches a loss, a withdrawal, a
 full inbox and a takeover whose old owner appends late.
 
+[Files.tla](tla/Files.tla) models the native host at the grain of its file calls. A listing, each
+rename, each answer and the unlock are steps of their own, with a possible crash between any two.
+
+| Config | Processes | Crashes | Distinct states |
+| --- | --- | --- | --- |
+| `files` | 3 | 1 | 5,114 |
+| `files-crashy` | 3 | 2 | 7,745 |
+| `files-big` | 4 | 1 | 143,082 |
+
+`files-big` checks the invariants alone. Three planted faults and two
+witnesses hold the model to its purpose. The race between the listing and the unlock breaks no law:
+the sender that the owner missed takes the free lease, withdraws its message and serves itself.
+
+`files-torn` is a known gap. A listing that misses a new message and shows a later one lets the
+owner claim out of order. POSIX leaves open whether a directory read shows a file that appears while
+it runs, so X3 on files assumes that it does not skip an older name for a newer one.
+
+Two proofs in Lean hold without a bound on processes, messages or time:
+
+- [Inbox.lean](lean/Inbox.lean) proves one process's side of X1 to X7, and the [margin](#lease-timing). The owner's last work ends before the lease is free whenever $s + g \le T/4$, also after drift, and one more millisecond of skew breaks it.
+- [Inbox_log.lean](lean/Inbox_log.lean) proves X1, X2, X3 and X7 for every log that the append rule admits, whatever each writer's clock says. It also proves that a reader may start at the last lease row.
+
+Each proof speaks about a Lean copy of the code. The differential labs for the
+[core](../../tests/labs/inbox_model_lab.zig) and the [rows](../../tests/labs/inbox_log_model_lab.zig)
+give the same inputs to both and require equal results. Nineteen planted faults in the copies each
+break a proof, and the planted faults in the code each fail a lab.
+
 The [lab](../../tests/labs/inbox_lab.zig) walks the core along every edge of the first three graphs
 and along 1,000 random walks. Eight planted faults in the core fail it. Five of them also fail a
 simulation or scenario. The hosts decide the other three a second time, so no host reaches those
@@ -310,17 +337,17 @@ Two simulations run the shipped host code under a seeded scheduler, and a third 
 | Simulation | Code under test | Faults | Seeds | Planted faults |
 | --- | --- | --- | --- | --- |
 | [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes | 2,000 | 11 |
-| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$ | 1,000 | 7 |
+| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$, store calls that fail and rows that land without a reply, owners that serve on after either, clocks past the margin, wrong process probes | 1,000 | 10 |
 | [`files`](../../src/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, and power losses that keep any pages of a write and any unsynced name | 2,000 | 15 |
 
-The initial clocks in `inbox_log` differ by at most $T/4$, so it does not test a larger lead.
-The [follow simulation](../009-follow/README.md#verification) steps clocks past the margin.
+In one seed of eight, the clocks of `inbox_log` differ by more than the margin. The laws about rows
+hold there, and the run checks no overlap of calls. In another eighth, a process believes that a
+live holder on its own machine is gone, as two machines with one host name would.
 
 The model leaves out:
 
-- **Time.** The margin above is arithmetic on the code's constants. No tool checks it.
+- **Time.** The models read no clock. The Lean proof covers the margin, for the constants as the code computes them.
 - **`lost` by a fast clock.** The model marks a message `lost` only after the lease ended for everyone. An SDK sender decides by its own clock.
-- **The release race on files.** The model checks for waiting messages and releases in one step. The native host lists first and unlocks second.
 - **Paused owners in a call.** The simulation never stalls an owner during a tool call. SIGSTOP, a suspended laptop or a hidden browser tab can carry a call past the lease and repeat its side effects.
 - **Agent mail and the process probe.** Neither is in the model.
 - **The TypeScript and Swift loops.** They run the same rows and core, but no simulation drives their timers.
@@ -331,6 +358,9 @@ zig build spec lab trace mutate -Dpackets=inbox -Dtla2tools="$TLA2TOOLS_JAR"
 
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=inbox
+
+# Check the Lean proofs, compare their models with the code and plant bugs in both.
+zig build proofs -Dpackets=inbox -Dlean="$LEAN"
 
 # Run the simulations, then plant their bugs.
 zig build sim -Dsim=inbox,inbox_log,files

@@ -1,0 +1,60 @@
+{
+  "about": "Planted bugs in the Lean model of the inbox's rows. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/008-inbox/lean/Inbox_log.lean",
+  "code": [
+    {
+      "id": "last_decides",
+      "breaks": "X2, a withdraw overrides a claim",
+      "find": "  if m.seq = seq ∧ m.status = was then",
+      "replace": "  if m.seq = seq then"
+    },
+    {
+      "id": "answer_unclaimed",
+      "breaks": "X2, an answer decides a message that waits",
+      "find": "l.messages.map (settle seq .claimed .answered)",
+      "replace": "l.messages.map (settle seq .queued .answered)"
+    },
+    {
+      "id": "claim_any",
+      "breaks": "X3, an owner claims any message that waits",
+      "find": "      (waitingAfter rows).head? = some n",
+      "replace": "      n ∈ waitingAfter rows"
+    },
+    {
+      "id": "claim_stale",
+      "breaks": "X2, an owner claims a message that is decided",
+      "find": "      (waitingAfter rows).head? = some n",
+      "replace": "      n ≤ rows.length"
+    },
+    {
+      "id": "limit_unchecked",
+      "breaks": "X7",
+      "find": "  | .msg => (waitingAfter rows).length < limit",
+      "replace": "  | .msg => (waitingAfter rows).length ≤ limit"
+    },
+    {
+      "id": "release_owned",
+      "breaks": "X1, an owner that released still believes that it owns",
+      "find": "    if l.taken || until_ = 0 || owner ≠ l.me then",
+      "replace": "    if l.taken || owner ≠ l.me then"
+    },
+    {
+      "id": "any_owner",
+      "breaks": "X1, a process reads another's lease as its own",
+      "find": "    if l.taken || until_ = 0 || owner ≠ l.me then",
+      "replace": "    if l.taken || until_ = 0 then"
+    },
+    {
+      "id": "base_unnamed",
+      "breaks": "a lease row leaves out a message that waits",
+      "find": "  | .lease owner until_ waiting => owner = p ∧ waiting = waitingAfter rows ∧",
+      "replace": "  | .lease owner until_ waiting => owner = p ∧ waiting = (waitingAfter rows).tail ∧"
+    },
+    {
+      "id": "seq_off_by_one",
+      "breaks": "X3, two messages share a seq",
+      "find": "  | .msg => { l with messages := l.messages ++ [{ seq := position + 1 }] }",
+      "replace": "  | .msg => { l with messages := l.messages ++ [{ seq := position }] }"
+    }
+  ]
+}
