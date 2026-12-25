@@ -11924,5 +11924,480 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "retry-unavailable",
+    "note": "A 502, a 503 with a Retry-After, and a 504 are the patient statuses: each waits its share of the patience, and the fourth attempt answers (R3, R4).",
+    "fixture": "zeptos/retry-unavailable.json",
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "codex-retry-unavailable",
+    "note": "The Responses lane waits for a 503 and a 408 with their two schedules, and obeys x-should-retry on a 400 (R11).",
+    "fixture": "zeptos/codex-retry-unavailable.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "generic-retry-unavailable",
+    "note": "The Chat Completions lane waits for a 502 and a 504 (R11).",
+    "fixture": "zeptos/generic-retry-unavailable.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "generic-quota",
+    "note": "A Chat Completions 429 for a used-up quota ends the call at once, whatever x-should-retry says, since the protocol defines no such header (R2, R11).",
+    "fixture": "zeptos/generic-quota.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "generic-conflict",
+    "note": "The Chat Completions lane does not retry a 409, which the other lanes do (R11).",
+    "fixture": "zeptos/generic-conflict.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "codex-quota",
+    "note": "A Responses 429 for a used-up quota ends the call at once (R2, R11).",
+    "fixture": "zeptos/codex-quota.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "retry-server-decides",
+    "note": "x-should-retry decides on the Messages lane: a 400 with true goes again, and a 500 with false ends the call (R11).",
+    "fixture": "zeptos/retry-server-decides.json",
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "retry-error-body-stall",
+    "note": "Two 500s whose bodies stop halfway: each missed deadline ends its attempt as the 500 it is, so the second one is no second timeout and the third attempt answers (R12).",
+    "fixture": "zeptos/retry-error-body-stall.json",
+    "deadlines": {
+      "stallMs": 200
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "compact-discard",
+    "note": "An automatic summary longer than what it replaces is discarded: the request keeps every message, and the steer read at the boundary follows them. No summary is asked again before the next reply, and the one after that reply shrinks history and commits (C7, C11, C19).",
+    "fixture": "zeptos/compact-discard.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "compaction": {
+        "windowTokens": 200000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "tool.call"
+        }
+      },
+      {
+        "send": {
+          "prompt": "also this",
+          "requestId": "r2",
+          "steer": true
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hook-prompt-restart",
+    "note": "SessionStart and UserPromptSubmit hooks add context to a prompt. The journal store refuses the reply, and the resumed turn sends the stored prompt with that context and asks neither hook again.",
+    "fixture": "anthropic/two-turns.json",
+    "hooks": {
+      "SessionStart": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Session context."
+              }
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "Prompt context."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 1
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-fails",
+    "note": "A failed callback at every event adds nothing, and the turn goes on as without hooks (K7).",
+    "fixture": "anthropic/tool.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "hooks": {
+      "SessionStart": [
+        {
+          "outputs": [
+            null
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            null
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "outputs": [
+            null
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "outputs": [
+            null
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "outputs": [
+            null
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-post-failed-tool",
+    "note": "A PostToolUse hook runs for no failed call (K5).",
+    "fixture": "anthropic/tool.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "No such city",
+        "isError": true
+      }
+    ],
+    "hooks": {
+      "PostToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": "replaced"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-cell-ask",
+    "note": "A PreToolUse ask about a call nested in a Code Mode cell sends a permit of its own, beside the cell's, and the permit's allow runs the call (K3).",
+    "fixture": "zeptos/claude-cell.json",
+    "codeMode": true,
+    "permissionMode": "ask",
+    "permit": "allow",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "matcher": "Write",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "ask",
+                "permissionDecisionReason": "Writes need a review."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-cell-ask-bypass",
+    "note": "In bypass mode no one answers a permit, so a PreToolUse ask denies a nested call with its reason, and the cell reads the error (K3).",
+    "fixture": "zeptos/claude-cell.json",
+    "codeMode": true,
+    "hooks": {
+      "PreToolUse": [
+        {
+          "matcher": "Write",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "ask",
+                "permissionDecisionReason": "Writes need a review."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
   }
 ]
