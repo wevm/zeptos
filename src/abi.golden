@@ -1,0 +1,54 @@
+OpHeader size=40 align=8
+  id offset=0 size=8
+  node offset=8 size=8
+  stream offset=16 size=8
+  hand offset=24 size=4
+  kind offset=28 size=2
+  flags offset=30 size=2
+  len offset=32 size=4
+  limit offset=36 size=4
+Limits size=36 align=4
+  event_bytes offset=0 size=4
+  read_bytes offset=4 size=4
+  scratch_bytes offset=8 size=4
+  reply_bytes offset=12 size=4
+  request_bytes offset=16 size=4
+  tool_calls offset=20 size=4
+  result_bytes offset=24 size=4
+  queue offset=28 size=4
+  model_calls offset=32 size=4
+Status.ok=0
+Status.out_of_memory=-1
+Status.invalid_command=-2
+Status.busy=-3
+Status.no_run=-4
+Status.unknown_operation=-5
+Status.invalid_argument=-6
+Status.queue_full=-7
+Status.not_queued=-8
+Status.not_running=-9
+Status.conflict=-10
+Status.corrupt=-11
+Status.limit_exceeded=-12
+Status.unsupported=-13
+OpKind.fetch=1
+OpKind.read=2
+OpKind.close=3
+OpKind.tool=4
+OpKind.permit=5
+OpKind.cancel=6
+OpKind.hold=7
+OpKind.wait=8
+OpKind.store=9
+OpKind.cell=10
+OpKind.hook=11
+OpKind.select_hand=12
+default event_bytes=65536
+default read_bytes=16384
+default scratch_bytes=65536
+default reply_bytes=1048576
+default request_bytes=33554432
+default tool_calls=64
+default result_bytes=8388608
+default queue=16
+default model_calls=500

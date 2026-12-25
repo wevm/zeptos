@@ -1,0 +1,310 @@
+{
+ "body": {
+  "cache_control": {
+   "type": "ephemeral"
+  },
+  "context_management": {
+   "edits": [
+    {
+     "keep": "all",
+     "type": "clear_thinking_20251015"
+    }
+   ]
+  },
+  "max_tokens": 32768,
+  "messages": [
+   {
+    "content": [
+     {
+      "text": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<tools-used-before-summary></tools-used-before-summary>\nSummary:\nThe user asked to print hi, and the assistant ran echo hi.\nContinue the conversation from where it left off without asking the user any further questions. Resume directly — do not acknowledge the summary, do not recap what was happening, do not preface with \"I'll continue\" or similar. Pick up the last task as if the break never happened.",
+      "type": "text"
+     }
+    ],
+    "role": "user"
+   },
+   {
+    "content": [
+     {
+      "text": "next",
+      "type": "text"
+     }
+    ],
+    "role": "user"
+   }
+  ],
+  "metadata": {
+   "user_id": "{\"device_id\":\"<device>\",\"account_uuid\":\"\",\"session_id\":\"<session>\"}"
+  },
+  "model": "custom-claude",
+  "output_config": {
+   "effort": "medium"
+  },
+  "stream": true,
+  "system": [
+   {
+    "cache_control": {
+     "type": "ephemeral"
+    },
+    "text": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+    "type": "text"
+   },
+   {
+    "cache_control": {
+     "type": "ephemeral"
+    },
+    "text": "\nYou are an agent working with the user toward their goals, using your own judgment along the way.\n\nIMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.\n\n# Harness\n - The system may send updates, reminders, or modifications to rules via mid-conversation system turns. These are system-controlled, unlike function results.\n - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.\n\nSending content to an external service publishes it; it may be cached or indexed even if later deleted. Before deleting or overwriting, look at the target. Report outcomes faithfully: if tests fail, say so with the output; if a step was skipped, say that; when something is done and verified, state it plainly without hedging.\n\n# Environment\n - The most recent Claude models are the Claude 5 family. Model IDs — Fable 5.2: 'claude-fable-5-2', Opus 5.5: 'claude-opus-5-5', Sonnet 5.5: 'claude-sonnet-5-5', Haiku 5.5: 'claude-haiku-5-5'. When building AI applications, default to the latest and most capable Claude models.\n\n# Context management\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task.\n\nWhen you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey",
+    "type": "text"
+   }
+  ],
+  "thinking": {
+   "block_binding": {
+    "prefix_mismatch_behavior": "drop_block"
+   },
+   "display": "summarized",
+   "type": "adaptive"
+  },
+  "tools": [
+   {
+    "description": "Executes a bash command and returns its output.\n\n- `cd` carries to the next call only in the main session, if the command succeeds and ends inside the working directories. Outside them the shell returns to the start folder; otherwise it stays where it was. Prefer absolute paths — `cd` in a compound command can trigger a permission prompt. Shell state (env vars, functions) does not persist; the shell is initialized from the user's profile.\n- IMPORTANT: Avoid using this tool to run `cat`, `head`, `tail`, `sed`, `awk`, or `echo` commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user.\n- Command output is displayed to you, not reliably to the user.\n- `timeout` is in milliseconds: default 120000, max 600000 for a foreground command.\n- `run_in_background` runs the command detached: it keeps running across turns and re-invokes you when it exits. With it, `timeout` is how long the command may run in the background (default 600000, max 7200000); at that limit it is stopped and you are re-invoked. No `&` needed. Foreground `sleep` is blocked; use Monitor with an until-loop to wait on a condition.\n\n# Git\n- Interactive flags (`-i`, e.g. `git rebase -i`, `git add -i`) are not supported in this environment.\n- Commit or push only when the user asks. If on the default branch, branch first.",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "command": {
+       "description": "The command to execute",
+       "type": "string"
+      },
+      "dangerouslyDisableSandbox": {
+       "description": "Set this to true to dangerously override sandbox mode and run commands without sandboxing.",
+       "type": "boolean"
+      },
+      "description": {
+       "description": "Clear, concise description of what this command does in active voice. Never use words like \"complex\" or \"risk\" in the description - just describe what it does.\n\nSay what the command does in plain words: do not echo the command's text, its flags, or file paths - the user reads this description, often without seeing the command.\n\nFor simple commands (git, npm, standard CLI tools), keep it brief (5-10 words):\n- ls → \"List files in current directory\"\n- git status → \"Show working tree status\"\n- npm install → \"Install package dependencies\"\n\nFor commands that are harder to parse at a glance (piped commands, obscure flags, etc.), add enough context to clarify what it does:\n- find . -name \"*.tmp\" -exec rm {} \\; → \"Find and delete all .tmp files recursively\"\n- git reset --hard origin/main → \"Discard all local changes and match remote main\"\n- curl -s url | jq '.data[]' → \"Fetch JSON from URL and extract data array elements\"",
+       "type": "string"
+      },
+      "run_in_background": {
+       "description": "Set to true to run this command in the background. With it, `timeout` limits how long the command may run in the background before it is stopped (default 600000 ms, max 7200000 ms).",
+       "type": "boolean"
+      },
+      "timeout": {
+       "description": "Optional timeout in milliseconds (max 600000 for a foreground command)",
+       "type": "number"
+      }
+     },
+     "required": [
+      "command"
+     ],
+     "type": "object"
+    },
+    "name": "Bash"
+   },
+   {
+    "description": "Performs exact string replacement in a file.\n\n- You must Read the file in this conversation before editing, or the call will fail.\n- `old_string` must match the file exactly, including indentation, and be unique — the edit fails otherwise. Strip the Read line prefix (line number + tab) before matching.\n- `replace_all: true` replaces every occurrence instead.",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "file_path": {
+       "description": "The absolute path to the file to modify",
+       "type": "string"
+      },
+      "new_string": {
+       "description": "The text to replace it with (must be different from old_string)",
+       "type": "string"
+      },
+      "old_string": {
+       "description": "The text to replace",
+       "type": "string"
+      },
+      "replace_all": {
+       "default": false,
+       "description": "Replace all occurrences of old_string (default false)",
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "file_path",
+      "old_string",
+      "new_string"
+     ],
+     "type": "object"
+    },
+    "name": "Edit"
+   },
+   {
+    "description": "Reads a file from the local filesystem.\n\n- `file_path` must be an absolute path.\n- Reads up to 2000 lines by default.\n- When you already know which part of the file you need, only read that part. This can be important for larger files.\n- Results are returned using cat -n format, with line numbers starting at 1\n- Reads images (PNG, JPG, …) and presents them visually. Reads PDFs via the `pages` parameter (e.g. \"1-5\", max 20 pages/request; required for PDFs over 10 pages). Reads Jupyter notebooks (.ipynb) as cells with outputs.\n- Reading a directory, a missing file, or an empty file returns an error or system reminder rather than content.\n- Do NOT re-read a file you just edited to verify — Edit/Write would have errored if the change failed, and the harness tracks file state for you.",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "allow_large": {
+       "description": "Set to true to read a text file, or a line range of one, that is over the usual size limits, up to what still fits in your context. Only use this when you genuinely need all of it or the user asked for the whole file; otherwise read it in parts with offset and limit, or search it.",
+       "type": "boolean"
+      },
+      "file_path": {
+       "description": "The absolute path to the file to read",
+       "type": "string"
+      },
+      "limit": {
+       "description": "The number of lines to read. Only provide if the file is too large to read at once.",
+       "exclusiveMinimum": 0,
+       "maximum": 9007199254740991,
+       "type": "integer"
+      },
+      "offset": {
+       "description": "The line number to start reading from. Only provide if the file is too large to read at once",
+       "maximum": 9007199254740991,
+       "minimum": 0,
+       "type": "integer"
+      },
+      "pages": {
+       "description": "Page range for PDF files (e.g., \"1-5\", \"3\", \"10-20\"). Only applicable to PDF files. Maximum 20 pages per request.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "file_path"
+     ],
+     "type": "object"
+    },
+    "name": "Read"
+   },
+   {
+    "description": "\n- Stops a running background task by its ID\n- Takes a task_id parameter identifying the task to stop\n- To stop an agent-team teammate, pass its agent ID or bare teammate name as task_id\n- To stop a background agent spawned with a name, pass that name as task_id\n- Returns a success or failure status\n- Use this tool when you need to terminate a long-running task\n",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "shell_id": {
+       "description": "Deprecated: use task_id instead",
+       "type": "string"
+      },
+      "task_id": {
+       "description": "The ID of the background task to stop. Agent-team teammates and named background agents are also accepted by agent ID or name.",
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "name": "TaskStop"
+   },
+   {
+    "description": "Fetches a URL, converts the page to markdown, and answers `prompt` against it using a small fast model.\n\n- Fails on authenticated/private URLs — use an authenticated MCP tool or `gh` for those instead.\n- Fails on localhost and other hostnames without a dot; for a local server, use curl via Bash.\n- HTTP is upgraded to HTTPS. Cross-host redirects are returned to you rather than followed; call again with the redirect URL.\n- Responses are cached for 15 minutes per URL.",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "offset": {
+       "description": "Character position in the page text to start reading from. Use it to read on through a page too long for one call, with the value the previous result gave.",
+       "maximum": 9007199254740991,
+       "minimum": 0,
+       "type": "integer"
+      },
+      "prompt": {
+       "description": "The prompt to run on the fetched content",
+       "type": "string"
+      },
+      "url": {
+       "description": "The URL to fetch content from",
+       "format": "uri",
+       "type": "string"
+      }
+     },
+     "required": [
+      "url",
+      "prompt"
+     ],
+     "type": "object"
+    },
+    "name": "WebFetch"
+   },
+   {
+    "description": "Search the web. Returns result blocks with titles and URLs. US-only.\n\n- The current month is (provided in the conversation below) — use this when searching for recent information.\n- `allowed_domains` / `blocked_domains` filter results.\n- After answering from results, end with a \"Sources:\" list of the URLs you used as markdown links.",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "allowed_domains": {
+       "description": "Only include search results from these domains",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "blocked_domains": {
+       "description": "Never include search results from these domains",
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      "query": {
+       "description": "The search query to use",
+       "minLength": 2,
+       "type": "string"
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "type": "object"
+    },
+    "name": "WebSearch"
+   },
+   {
+    "description": "Writes a file to the local filesystem, overwriting if one exists.\n\nWhen to use: creating a new file, or fully replacing one you've already Read. Overwriting an existing file you haven't Read will fail. For partial changes, use Edit instead.",
+    "input_schema": {
+     "$schema": "https://json-schema.org/draft/2020-12/schema",
+     "additionalProperties": false,
+     "properties": {
+      "content": {
+       "description": "The content to write to the file",
+       "type": "string"
+      },
+      "file_path": {
+       "description": "The absolute path to the file to write (must be absolute, not relative)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "file_path",
+      "content"
+     ],
+     "type": "object"
+    },
+    "name": "Write"
+   },
+   {
+    "cache_control": {
+     "type": "ephemeral"
+    },
+    "description": "# Tool discovery\n\nSearches over deferred tool metadata with BM25 and exposes matching tools for the next model call.\n\nYou have access to tools from the following sources:\n- gateway\n- mercator\nSome of the tools may not have been provided to you upfront. For MCP tool discovery, always use `tool_search`. Each search result reports whether it supports parallel tool calls. After discovery, invoke two or more independent supported tools together from one `exec` cell with `Promise.all` instead of using serial model rounds.",
+    "input_schema": {
+     "additionalProperties": false,
+     "properties": {
+      "limit": {
+       "description": "Maximum number of tools to return. Defaults to 8.",
+       "type": "number"
+      },
+      "query": {
+       "description": "Search query for deferred tools.",
+       "type": "string"
+      }
+     },
+     "required": [
+      "query"
+     ],
+     "type": "object"
+    },
+    "name": "tool_search"
+   }
+  ]
+ },
+ "headers": {
+  "anthropic-beta": "context-management-2025-06-27,thinking-binding-controls-2026-08-01",
+  "anthropic-version": "2023-06-01",
+  "content-type": "application/json"
+ },
+ "method": "POST",
+ "path": "/messages"
+}

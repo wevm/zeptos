@@ -1,0 +1,6 @@
+data: {"id":"gen-error","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"Partial"},"finish_reason":null}]}
+
+data: {"id":"gen-error","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","error":{"code":502,"message":"Upstream provider disconnected"},"choices":[{"index":0,"delta":{"content":""},"finish_reason":"error"}]}
+
+data: [DONE]
+

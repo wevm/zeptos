@@ -1,0 +1,6 @@
+1 thinking "Inspect."
+3 text "Answer."
+finish stop
+usage input=12 output=20 cache_read=null reasoning=null
+generation "gen-details"
+provider_state "{\"reasoning\":\"Inspect.\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"Inspect.\",\"signature\":null,\"format\":\"anthropic-claude-v1\",\"index\":0},{\"type\":\"reasoning.text\",\"text\":\"\",\"signature\":\"opaque-signature\",\"format\":\"anthropic-claude-v1\",\"index\":0}],\"_tool_call_ids\":[]}"

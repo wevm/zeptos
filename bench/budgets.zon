@@ -1,0 +1,1074 @@
+// Budgets for `zig build bench`, from the latest measurement on Linux x86_64 plus a margin. Raise
+// one only for a change that has to grow, with the measurement and the cause in the commit body.
+// Each dated note names the change that moved a budget, which `git log` finds.
+.{
+    // 1,682,768 bytes measured once the default build links the chat family: Chat Completions,
+    // fx's generic harness, and its file tools (ReleaseSafe, stripped, baseline CPU,
+    // 2026-11-18, the generic harness). +2.7%. `zeptos_*_bytes` below hold each family alone.
+    // 1,738,832 bytes with the connect, head, and stall timer tasks (2026-11-19).
+    // 1,756,368 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
+    // 1,867,344 bytes with the agent tree (2026-11-19, agent tree in zeptos): 47.7 KB
+    // of `src/host/tree.zig`, 13.8 KB of agent tool text, and the rest std.json's
+    // dynamic `Value`, `Stringify` instances, and child threads.
+    // 1,896,016 bytes with the saved agent tree (2026-11-19, saved agent tree):
+    // `Tree.restore` is 10.0 KB of ReleaseSafe code, the rest the log rows and child journals.
+    // 1,903,568 bytes with parked agents (2026-11-19, parked agents), which cut a
+    // tree's peak memory from 267 KB to 53 KB per agent.
+    // 1,928,016 bytes with the Claude subscription request (2026-11-19, Claude
+    // subscription): the plan head, the body reorder, the digests, and the login reader.
+    // 1,934,288 bytes with the shared login refresh (2026-11-20, shared Claude
+    // login): +13,952 bytes for the lock, the issuer request, and the record writer.
+    // 1,959,248 bytes with `zeptos login claude`, `login status`, and `logout`
+    // (2026-11-20, zeptos login): +24,960 bytes for the listener, PKCE, the callback parser, and the
+    // commands.
+    // 1,985,232 bytes with the known models on the codex harness (2026-11-20,
+    // known codex models): +25,984 bytes, 17,511 of them the rendered sol and glm prompts and the
+    // known catalog, and luna sent as slices of sol.
+    // 1,988,816 bytes with relative addressing (2026-11-20, relative addressing):
+    // +3,584 bytes for the 534 bytes of schema text spliced into the agent tools, the `"parent"` and
+    // `relation` code, and `--relative-addressing`.
+    // 1,999,696 bytes with the ChatGPT lane (2026-11-20, ChatGPT lane): +10,880 bytes
+    // for the ChatGPT refresh, its JWT reader, and the zstd frame writer.
+    // 2,005,456 bytes with `zeptos login chatgpt` (2026-11-20, ChatGPT sign-in): +6,912
+    // bytes for the ChatGPT URL, code exchange, callback answers, and `zeptos login status` for both.
+    // 2,009,040 bytes with the runner summary for a ready hand (2026-11-20,
+    // runner summary): +3,328 bytes for the summary writer, its text, and three settings fields.
+    // 2,052,688 bytes with `zeptos exec --runner-connect` (2026-11-20, hand client):
+    // +43,648 bytes, about 40 KB of it the hand frame decoder, the reply rebuild, the WebSocket
+    // reader, and the dial, linked only with the codex harness.
+    // 2,107,600 bytes with `zeptos hand` (2026-11-20, zeptos hand): +54,912 bytes, 20,137 of
+    // them the twelve hand tool definitions and 23 KB the server's session, upgrade,
+    // catalog, and compact reply, linked only with the codex harness.
+    // 2,118,352 bytes with calls that overlap, cancels, and the heartbeat on `zeptos hand`
+    // (2026-11-20, zeptos hand cancels): +10,752 bytes.
+    // 2,123,728 bytes with the stdio transport (2026-11-20, stdio hands): +5,376.
+    // 2,136,528 bytes with selected tools on `zeptos hand` (2026-11-20, selected
+    // tools): +12,416 over the deadline's 2,124,112.
+    // 2,143,056 bytes with job notices on `zeptos hand` (2026-11-20, job notices):
+    // +6,528.
+    // 2,148,048 bytes with the frame limit and the `exec_command` output cut
+    // (2026-11-20, exec_command cut): +4,992.
+    // 2,191,568 bytes with `zeptos hand --pricing` (2026-11-20, hand pricing): +41,344
+    // over 2,150,224, 18.6 KB of it `src/host/pricing.zig` and the rest std.json's parse
+    // instances for the rules file and the screened frames.
+    // 2,198,864 bytes once a host messages one agent and `zeptos exec --json` prints agent lines
+    // (2026-11-21, host messages to agents): the inlined mail writer, the inbox's agent branch, and the tree's step.
+    // 2,207,952 bytes once `zeptos hand`'s decisions move into `src/hand/server.zig`, which the Node
+    // hand server shares (2026-11-21, zeptos hand budget): +3,622 bytes of code.
+    // 2,224,592 bytes with `zeptos exec --trajectory` (2026-11-21, ATIF trajectory): the
+    // event fold, about 6 KB inlined into the event renderer, and the 4.7 KB writer.
+    // 2,233,168 bytes once the trajectory embeds the tree's agents (2026-11-21, trajectory
+    // agents): +8,576, the agents' fold and the nested writer.
+    // 2,239,184 bytes with request records and the stopped engine (2026-11-21, request records): +6,016, most
+    // of it page alignment of the stripped binary.
+    // 2,257,232 bytes, +18,048, with the Codex CLI 0.169.1 text (2026-11-21): the gpt-6.2
+    // prompt, the longer 0.169.1 sol prompt, and apply_patch's replacement and heredoc refusal.
+    // 2,262,224 bytes, +4,992, with the hand's `written` metadata (2026-11-22, hand
+    // goldens): two typed input parses, an insertion sort, and the path normalizer.
+    // 2,323,920 bytes, +66,688, with Code Mode (2026-11-22, cells): the
+    // `exec` and `wait` catalog, 25,709 bytes of text, the engine's cell path and exec output,
+    // and the host that runs `zeptos-cell`. 2,329,936 bytes rebased on the hand's `written` metadata.
+    // 2,365,520 bytes, +35,584, with cell yields and `wait` (2026-11-22, cell yields):
+    // `Engine.onCellOp`, `onCellCall`, and `carryCell`, 29.5 KB, replace 14 KB of cell answers, and
+    // `cells.step` and the drive loop's timers add the rest. 2,367,568 bytes rebased on d8f95bd.
+    // 2,408,784 bytes, +41,216, with Code Mode on the claude harness (2026-11-22, claude Code Mode): 22,369 bytes of
+    // Claude Code Mode text, the claude cell path, and the nested Bash plan and JSON.
+    // 2,458,832 bytes, +51,456, with the harness texts taken straight from upstream (2026-11-22, harness texts from Claude Code and Codex CLI): Codex CLI 0.169.1's five model
+    // prompts are 121,360 bytes against the 53,590 bytes they replace.
+    // 2,473,296 bytes, +14,464, with the cell helpers, timers, steer preemption, and `--hand` Code Mode (2026-11-22, `--hand` Code Mode).
+    // 2,522,064 bytes, +44,288 against `a7d276c`, with cells on the hand (2026-11-22, cells on the hand): `zeptos hand`
+    // links the hand's cell sessions (`src/hand/cells.zig`), its cell tasks, and `handCell`. The cell loop itself was linked before.
+    // 2,579,536 bytes, +27,776 against 3f30723, with the host's tools nested in Code Mode (2026-11-23, host tools in Code Mode): the JSON
+    // Schema renderer in `src/core/declaration.zig`, about 16 KB of ReleaseSafe code, and 7.4 KB more
+    // of `setHostTools`, which renders each tool's `exec` entry.
+    // 2,588,752 bytes, +9,216 against a6050d7, with host tools called back from cells on the hand (2026-11-23, host tools from cells on the hand):
+    // `Hand.request`'s callback answer, 2,553 bytes, the hand's callback frames, 1,796, the hand loop's
+    // `callback_result` branch, 1,500, and the host tool names of a cell request.
+    // 2,606,288 bytes, +7,424 against f41e8a3 (2026-12-05, issuer deadline and line endings): Edit's line endings
+    // and quote matching, apply_patch's line table, the issuer call's timer race, and the lost cell text. f41e8a3
+    // already measured 2,598,864, 864 over, so the budget rises by this change's growth only.
+    // 2,606,288 bytes at 6a50132 on CI's Linux bench, still 788 over. jxom raised the budget to the measurement plus
+    // about 0.25% headroom, as the other binary rows keep.
+    // 2,646,224 bytes on an orb, +49,792 against 4b2bb73 measured on the same orb, with structured output
+    // (2026-12-05, structured output): the schema checker, the StructuredOutput answer, and the codex
+    // text.format. The budget rises by this change's growth only.
+    // 2,720,720 bytes on an orb, +72,704 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 2,774,352 bytes on an orb, +47,360 against 5c35348 measured on the same orb, with compaction on every
+    // harness (2026-12-06, codex and generic compaction): the codex remote and local summaries,
+    // fx's notes for the generic harness, and overflow recovery. The budget rises by this change's growth.
+    // 2,811,728 bytes on an orb, +37,632 against c1ed998 (2,774,096) measured on the same orb, with
+    // hooks (2026-12-06, hooks): the hook operation, the merge, the held results, and the captured
+    // texts. The budget rises by this change's growth.
+    // 2,821,584 bytes on an orb after the rebase onto 061f17c, with a provider block across a model
+    // switch (2026-12-06, model switch): +3,840 against a364ffd (2,813,904) measured
+    // on the same orb before the rebase. The budget rises by this change's growth.
+    // 2,825,936 bytes on an orb, +2,048 against cbd9180 (2,823,888 on Linux CI), with the
+    // summary trim and C19 (2026-12-06, summary must fit and shrink). The budget
+    // rises by this growth.
+    // 2,827,856 bytes on an orb, +3,968 against cbd9180 (2,823,888) measured on the same orb, with
+    // the login lock's owner token and the reserved save (2026-12-07, login). The
+    // budget rises by this change's growth.
+    // 2,836,304 bytes on an orb, +10,368 against 80f574a (2,825,936) measured on the same orb,
+    // with hand replies kept by session, the resume answers of H3, and the bounded host-tool
+    // backlog (2026-12-06, hands ledger in memory). The budget rises by this growth.
+    // The two raises above add up.
+    // 2,841,808 bytes on an orb, +17,920 against dcc6f9b (2,823,888) measured on the same orb, with
+    // the turn cap, the deadlines, the retry seed, and the limiter (2026-12-06,
+    // bounds). The budget rises by this change's growth.
+    // 2,830,672 bytes on an orb, +4,736 against 80f574a (2,825,936), with the native inbox's sweep,
+    // its 16 MiB cap, and the claim slot it gives back (2026-12-07, session lease).
+    // The budget rises by this growth.
+    // The raises above add up.
+    // 2,860,624 bytes on an orb, +1,792 against the same stack without the codex harness's
+    // history cut (2,858,832), measured on the same orb (2026-12-07, codex host
+    // tool cut). The budget rises by this growth.
+    // 2,887,888 bytes on an orb, +22,528 against 8b51cc0 (2,865,360) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 2,889,296 bytes on Linux CI at 5edc49f, +1,408 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 2,901,840 bytes on an orb, +12,544 against 5edc49f (2,889,296) measured on the same orb, with
+    // sized integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 2,901,968 bytes on an orb, +128 with the engine's trace fixes: `syncForeign` before the
+    // prompt joins history and no turn step in a run that fails while queued
+    // (2026-12-07, trace validation). The trace recorder compiles out. The budget rises by this.
+    // 2,914,000 bytes on an orb, +12,544 against main (2,901,456) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 2,951,504 bytes on an orb, +31,104 against main (2,920,400) measured on the same orb, with 16
+    // KB of sliced CRC tables, the vfork spawn, the read pump, the vector scans, and the in-place
+    // delta reads (2026-12-10, 29 MiB history step). The budget rises by this change's
+    // growth.
+    // 2,956,240 bytes on an orb, +4,736 against main (2,951,504) measured on the same orb, with the
+    // cell loop's line of waiting `exec` calls and the drive loop's group commit
+    // (2026-12-11, Code Mode batch). The budget rises by this change's growth.
+    // Named hands add 8,960 bytes for selection and durable request keys. Each family below
+    // reads the same journal format (2026-12-12, named hands).
+    // Child routing adds 1,408 bytes with Claude and 128 bytes without it.
+    // Tracked mail and child resume cursors add 1,664 bytes (child history).
+    // The retained directory and cold wake path add 7,936 bytes (idle children).
+    // Child routing and hand tool checks (2026-12-13, hosted trees).
+    // Per-request completion and recovery (2026-12-13, child modes).
+    // Model child modes and completion routes (2026-12-13, agent tools).
+    // Agent tools on the codex harness add 640 bytes against main on the same orb
+    // (2026-12-15, codex agent tools).
+    // The harness switch adds 19,456 bytes, most of it the transcript reader, linked only with two
+    // or more families (2026-12-15, harness switch).
+    // A provider's transport in place of `std.http` (2026-12-15, transports):
+    // 3,028,944 bytes measured on an orb after #73, +4,480 against main's budget. The budget is
+    // the measured size, which jxom reviews.
+    // ChatGPT's device code sign-in and the cancel to port 1455 (2026-12-15, ChatGPT
+    // sign-in): 3,040,848 bytes in CI's bench, +11,904. The budget is the measured size.
+    // Prompt attachments add 15,616 bytes, as `wasm_bytes`.
+    // Naming a failed connect's cause adds 256 bytes on top of #78 (2026-12-15, its cause).
+    // `system` on every harness and harness tools only with a workspace
+    // (2026-12-16): +1,408 bytes against main measured on the same orb. The budget is the
+    // measured size.
+    // A steer that ends a hold adds 128 bytes (2026-12-16, a steer ends a hold).
+    // Moving a queued request adds 1,792 bytes (2026-12-16, move a queued request).
+    // Code Mode in a host's Zembed sandbox (2026-12-16): +3,072 bytes, the
+    // declarations in `exec` and the cell runtime seam in `src/host/cell.zig`. The budget is
+    // the measured size.
+    // Code Mode cells in process in a Zembed sandbox (2026-12-16, cells in zeptos):
+    // 5,532,368 bytes, +2,469,248, nearly all Zembed's uncompressed realm image and SDK, which
+    // `zeptos-cell` held. `zeptos-cell` measured 2,357,736 bytes, so the two shipped 5,420,856, and the
+    // one binary is +111,512 (+2.1%). The budget is the measured size.
+    // Zembed 0.22.0 (2026-12-16, Zembed 0.22.0): 5,614,032 bytes, +82,560 against
+    // 467b062, `.text` +65,488 and `.rodata` +17,056 by `size -A`, of which Zembed's default realm
+    // image is 10,304. The budget is the measured size.
+    // Cell replay (2026-12-17, cell replay): 5,645,392 bytes. Zembed 0.25.0 alone
+    // measured 5,621,328 (+7,296), and replay adds 24,064: `sandbox.pass` now inlines Zembed's
+    // `takeAnswers` and the answer writer (+14,182 net with `sandbox.run`), and the engine's
+    // intent fields add 6,612 in `sendCellOp` and `carryJournal`, by `nm -S`. The budget is the
+    // measured size.
+    // Zembed 0.26.0 (2026-12-17, Swift on Zembed): 5,646,672 bytes, +1,280. Zembed's
+    // SDK journal and `Sandbox.Machine.hop` and `settle` add 2,843 bytes of `.text` and `.rodata`
+    // by `nm -S`, and no zeptos code `zeptos` links changed. The budget is the measured size.
+    // The gpt-6.3-astra prompt from Codex CLI 0.178.0 adds 16,896 bytes.
+    // Zembed 0.32.4, brain-owned cells and receipts add 162,304 bytes after the JavaScript-only
+    // build drops the Python and shell runtimes (brain-owned cells).
+    // Durable admission, resource keys and hand dispatch checks add 7,296 bytes on Linux
+    // (durable admission).
+    // Command commits, restore and expired hand ids add 3,968 bytes (queue replies).
+    // Zembed 0.38.1 and checkpoint recovery add 143,232 bytes (Zembed 0.38.1).
+    // The brain's sandbox links Zembed's files, shell and Python, and the workspace runs
+    // `sh.command`: +7,083,904 bytes. Python is 3,993,984 of them and the shell 2,958,592, each
+    // measured by a build without it (the brain's sandbox).
+    // Zembed 0.38.3 embeds Python's recorded startup image, 1,580,416 bytes, and its other
+    // read-only data grew 841,512 (2026-12-22, Zembed 0.38.3).
+    // The sandbox's image option reaches Zembed's JavaScript options: +128 bytes
+    // (2026-12-22, the sandbox plugin).
+    // The sandbox's seeded files, their SHA-256 revision and directory listing: +14,464 bytes in
+    // CI's bench at 1fcb9ef0 (2026-12-22, sandbox files).
+    // The sandbox's `exec` entry adds 1,792 bytes in CI's bench at 39e3eba
+    // (2026-12-22, sandbox files).
+    // `zeptos serve` links the SDK's store server and its sessions, and calls to one hand run side by
+    // side: +308,480 bytes (2026-12-23, shared sessions).
+    // A wait for the model that looks at the inbox meanwhile, in the drive loop and the SDK's session:
+    // +7,552 bytes on an orb (2026-12-24, silent model). This budget and the three family budgets
+    // rise by their growth and 1 KiB, since CI's builds differ by a few hundred bytes.
+    // Events for each call a cell makes (`nested_events`): +10,624 bytes, cross-compiled on macOS,
+    // where the build without them matches CI's sizes (2026-12-24, nested events).
+    // `zeptos serve`'s lock for each scope, its listeners, and its allocator: over the budget by 10,368
+    // bytes on an orb, plus 1 KiB (2026-12-24, sessions side by side).
+    // `run_on_hand`, its script, and lazy hands: 15,891,152 bytes on an orb, plus 1 KiB, against
+    // 15,851,600 at 8d43442f in CI (2026-12-24, commands on another hand).
+    // Hands at `wss://` addresses, with headers and their own token: 15,896,912 bytes on an orb,
+    // +5,760, plus 1 KiB (2026-12-24, private hand addresses).
+    .zeptos_bytes = 15_897_936,
+    // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
+    // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
+    // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
+    // anthropic family's growth below. 238,464 bytes with the manual `compact` command
+    // (2026-11-19, manual compaction). +1.5%.
+    // 250,018 bytes with the agent tool text in the claude harness
+    // (2026-11-19, agent tree in zeptos).
+    // 259,600 bytes with the Claude subscription request (2026-11-19, Claude
+    // subscription), the anthropic family's growth below.
+    // 281,002 bytes with the known models on the codex harness (2026-11-20,
+    // known codex models), the openai family's growth below.
+    // 284,361 bytes once the wasm engine takes a hand's settings and renders the runner
+    // summary (2026-11-21, TypeScript hand client): +1,180 bytes.
+    // 287,161 bytes with request records and the stopped engine (2026-11-21, request records): +1,418.
+    // 301,106 bytes, +13,945, with the Codex CLI 0.169.1 text (2026-11-21), the
+    // openai family's growth below.
+    // 345,566 bytes, +44,460, with Code Mode (2026-11-22, cells): 27,736 of it the
+    // vendored catalog at a143c89, the rest the cell path and exec output.
+    // 362,056 bytes, +16,490, with cell yields and `wait` (2026-11-22, cell yields), the
+    // openai family's growth below.
+    // 391,759 bytes, +29,703, with Code Mode on the claude harness (2026-11-22, claude Code Mode), 22,369
+    // bytes of it Claude Code Mode text.
+    // 442,831 bytes, +54,717, with the harness texts taken straight from upstream (2026-11-22, harness texts from Claude Code and Codex CLI): Codex CLI 0.169.1's five model
+    // prompts are 121,360 bytes against the 53,590 bytes they replace.
+    // 450,513 bytes, +7,682, with the cell helpers, timers, steer preemption, and `--hand` Code Mode (2026-11-22, `--hand` Code Mode).
+    // 461,749 bytes, +9,091 against c8a97f7, with nested call records, their recovery, and the lost cell text (2026-11-22, nested calls journaled).
+    // 467,318 bytes, +5,569 against ed424a8, with agent trees in Code Mode (2026-11-23, agent trees run Code Mode): the agent tools' TypeScript
+    // declarations and a cell runtime per child.
+    // 485,913 bytes, +18,167 against 3f30723, with the host's tools nested in Code Mode (2026-11-23, host tools in Code Mode): the
+    // JSON Schema renderer and the `exec` entries.
+    // 490,561 bytes on an orb, +24,192 against 4b2bb73 measured on the same orb, with structured output
+    // (2026-12-05, structured output): about 9.5 KB of named checker functions, about 10 KB of it inlined into
+    // `Engine.poll`, and the `output_schema` command member.
+    // 525,821 bytes on an orb, +33,680 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 550,180 bytes on an orb, +24,359 against 5c35348 measured on the same orb, with compaction on every
+    // harness (2026-12-06, codex and generic compaction): as `zeptos_bytes`. The budget rises by this
+    // change's growth.
+    // 570,673 bytes on an orb, +1,508 against 83f2d94 (569,165) measured on the same orb, with yield and
+    // the durable cancel (2026-12-06, yield). The budget rises by this change's growth.
+    // 572,952 bytes on an orb, +2,279 against a364ffd (570,673) measured on the same orb, with a
+    // provider block across a model switch (2026-12-06, model switch). The budget
+    // rises by this change's growth.
+    // 574,586 bytes on an orb, +1,292 against cbd9180 (573,294 on Linux CI), with the
+    // summary trim and C19 (2026-12-06, summary must fit and shrink). The budget
+    // rises by this growth.
+    // 574,994 bytes on an orb, +1,700 against dcc6f9b (573,294) measured on the same orb, with
+    // the turn cap, the deadlines, the retry seed, and the limiter (2026-12-06,
+    // bounds). The budget rises by this change's growth.
+    // The raises above add up.
+    // 591,269 bytes on an orb, +14,340 against 8b51cc0 (576,929) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 591,809 bytes on Linux CI at 5edc49f, +540 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 592,544 bytes on an orb, +735 against 5edc49f (591,809) measured on the same orb, with sized
+    // integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 592,943 bytes on an orb, +373 against main (592,570) measured on the same orb, with the
+    // running history digest and the request and checkpoint buffers freed at a turn's end
+    // (2026-12-08, 29 MiB history). The budget rises by this change's growth.
+    // 598,777 bytes on an orb, +5,834 against main (592,943) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 603,078 bytes on an orb, +1,174 against main (601,904) measured on the same orb, with the
+    // checkpoint record kept for its store and the in-place text delta read
+    // (2026-12-10, 29 MiB history step). The budget rises by this change's growth.
+    // 605,361 bytes on an orb, +2,283 against main (603,078) measured on the same orb, with the
+    // cell loop's line of waiting `exec` calls (2026-12-11, Code Mode batch). The
+    // budget rises by this change's growth.
+    // Named hands add 4,254 bytes, from 605,361 to 609,615 after wasm-opt -Oz. The family
+    // budgets below follow their measured sizes (2026-12-12, named hands).
+    // Direct schemas and Code Mode declarations for the agent tools.
+    // Agent tools on the codex harness add 212 bytes, as zeptos_bytes above.
+    // The harness switch adds 8,743 bytes, most of it the transcript reader
+    // (2026-12-15, harness switch).
+    // Prompt attachments add 12,821 bytes, 6,556 of them the SHA-256 and base64 decode that name
+    // each file in `input.accepted` (2026-12-15, attachments).
+    // `system` and harness tools add 1,265 bytes, as zeptos_bytes above.
+    // A steer that ends a hold adds 158 bytes (2026-12-16, a steer ends a hold).
+    // Moving a queued request adds 1,404 bytes (2026-12-16, move a queued request).
+    // A host's Zembed sandbox adds 933 bytes, as zeptos_bytes above.
+    // Cell replay adds 3,318 bytes against Zembed 0.25.0 alone, as zeptos_bytes above.
+    // Leaving out a known Codex model's empty tool namespace adds 107 bytes.
+    // The gpt-6.3-astra prompt from Codex CLI 0.178.0 adds 16,878 bytes.
+    // Journal receipts, stored values and recovery add 4,954 bytes, as zeptos_bytes above.
+    // Durable admission and resource keys add 2,479 bytes, as zeptos_bytes above.
+    // Restore missing results and unread steers: 626 bytes (queue replies).
+    // A thawed nested call compares its input without the sandbox's `base`: 291 bytes
+    // (the brain's sandbox).
+    // The sandbox's entry in Code Mode's `exec` description: +1,132 bytes
+    // (2026-12-22, sandbox files).
+    // A prompt's `meta` in the command, journal, and checkpoint, and model calls that leave before
+    // their record lands: +2,993 bytes (2026-12-23, shared sessions).
+    // Events for each call a cell makes, their writer and the cut calls' results: +3,995 bytes
+    // (2026-12-24, nested events).
+    .wasm_bytes = 674_159,
+    // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
+    // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
+    // (2026-11-18, the Node host and the Zig SDK). +4.2%.
+    // 195,937 bytes once it serves the codex catalog (24 KB, apply_patch) and fx's generic
+    // catalog (29 KB, the file tools) to JavaScript hosts (2026-11-21, every
+    // harness's tools in the TypeScript workspace). +2.1%.
+    // 202,991 bytes, +4,418, with nested Bash calls (2026-11-22, claude Code Mode): the nested plan, its
+    // JSON writer, and the sleep block.
+    // 205,950 bytes, +4,503 against f41e8a3 (2026-12-05, issuer deadline and line endings): a per-function
+    // profile puts 4,435 bytes in code, 1,101 in `Edit.apply` with the quote match inlined, 658 in `zw_run` with the
+    // line ending rules inlined, 803 in `apply_patch`, and 177 in `isLetter`.
+    // 260,160 bytes, +50,660, with `sh.command` (2026-12-22, the brain's sandbox): the
+    // scratch tree's writer and walk, base64, and std.json's parse and write of the changes.
+    .workspace_wasm_bytes = 260_160,
+    // 119,578 bytes measured for zeptos-tree.wasm, the agent tree's semantics for JavaScript
+    // hosts, after `wasm-opt -Oz`, once it restores a saved tree (2026-11-19, durable
+    // TypeScript trees): 90.6 KB of code, 4.1 KB of it `zt_restore`. +1.2%.
+    // 121,527 bytes from 120,038 once a host sends one agent a prompt (`zt_message`,
+    // 2026-11-21, host messages to agents): +1,489.
+    // Host creation, paging and wake checks (idle children).
+    // Child options, retention and restore (2026-12-13, hosted trees).
+    // Per-request completion and recovery, as zeptos_bytes above.
+    // The agent tools share route parsing with host commands.
+    // The tree's harness flag and backend name add 98 bytes, as zeptos_bytes above.
+    .tree_wasm_bytes = 142_972,
+    // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
+    // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
+    // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
+    // 37,700 bytes on an orb, +498 against 5edc49f (37,202) measured on the same orb, with sized
+    // integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 68,292 bytes, +30,483, with `run_on_hand` (2026-12-24, commands on another hand): 5 KB its
+    // script, 6 KB its steps, 2.5 KB its definition, and std's JSON scanner for strings and lists.
+    .hand_wasm_bytes = 69_316,
+    // 113,522 bytes measured for zeptos-hand-server.wasm, a hand server's decisions for the
+    // Node hand server, after `wasm-opt -Oz` (2026-11-21, TypeScript hand server).
+    // +3.2%.
+    // 170,874 bytes, +56,852 against `a7d276c`, with cells on the hand (2026-11-22, cells on the hand). Per function,
+    // unstripped: `cells.Loop` 23,041, the hand's `cells.Cells` 11,655, `server.Server` 5,697, codemode's value builders about
+    // 4,700, `core.cells` 1,612, and JSON readers about 4,500.
+    // 179,419 bytes at f41e8a3 and 6a50132 on CI's Linux bench, 3,419 over. jxom raised the budget to the measurement
+    // plus about 1.4% headroom.
+    // 189,622 bytes on an orb, +8,347 against 80f574a (181,275) measured on the same orb, with
+    // hand replies kept by session and the resume answers of H3 (2026-12-06, hands
+    // ledger in memory). Per function, unstripped, the request path grew: `server.Server.answer`
+    // and `receive` with `sessionOf` inlined, `retain`, `drop`, and `resumed`. The budget rises by
+    // this growth.
+    // 190,507 bytes on an orb, +464 against 5edc49f (190,043) measured on the same orb, with sized
+    // integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 191,174 bytes on an orb, +667 against main (190,507) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 193,672 bytes on an orb, +2,435 against main (191,237) measured on the same orb, with the
+    // cell loop's line, which the hand runs too (2026-12-11, Code Mode batch). The
+    // budget rises by this change's growth.
+    // Agent tool results for codex cells add 325 bytes, as zeptos_bytes above.
+    // `system` and harness tools add 13 bytes, as zeptos_bytes above.
+    // A cell's call of a `tool` action, `tools.<name>.<action>`, adds 244 bytes.
+    // Cell replay adds 850 bytes, as zeptos_bytes above.
+    // The hand server shares cell routing and storage with the brain, adding 1,805 bytes.
+    // Retain expired hand ids in bounded ranges: 1,524 bytes (queue replies).
+    // A thawed nested call's comparison without `base`: 33 bytes (the brain's
+    // sandbox).
+    // Reports of ended nested calls add 193 bytes (nested events).
+    .hand_server_wasm_bytes = 198_659,
+    // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
+    // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
+    // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read
+    // cursor at the latest lease row, and the owner's compaction (2026-12-07,
+    // session lease). The budget rises by this growth.
+    .inbox_wasm_bytes = 32_960,
+    // 41,822 bytes measured for zeptos-remote.wasm, a shared session's device and server rules for
+    // the TypeScript package, after `wasm-opt -Oz` (2026-12-23, shared sessions). +3.1%.
+    .remote_wasm_bytes = 43_100,
+    // 64,068 bytes measured for zeptos-mcp.wasm, the MCP client for the TypeScript package's
+    // `mcp()` plugin, after `wasm-opt -Oz` (2026-12-06, MCP in TypeScript). +3.0%.
+    .mcp_wasm_bytes = 66_000,
+    // 89,672 bytes measured for zeptos-claude-code.wasm, the Claude Code bridge for the
+    // TypeScript package's `claudeCode()` provider, after `wasm-opt -Oz`
+    // (2026-12-15, Claude Code provider). +3.0%.
+    .claude_code_wasm_bytes = 92_400,
+    // 82,064 bytes measured for zeptos-voice.wasm, the GPT-Live and Gemini Live voice for the
+    // TypeScript package, after `wasm-opt -Oz` (2026-12-06, Gemini Live). Gemini's
+    // message parser is 8.5 KB of the 12,010 it added. +4.8%.
+    .voice_wasm_bytes = 86_000,
+    // Builds that link one protocol family (`-Dfamilies`), measured with the size pass
+    // (2026-11-18, per-family builds): zeptos 1,440,592 and 1,336,144 bytes, the engine
+    // wasm 121,446 and 133,560 bytes, each about +3%.
+    // 1,481,168 bytes once a journaled session compacts (2026-11-19, journaled
+    // compaction): the summary step's record, its replay, and its restore. +2.0%.
+    // With the session inbox and `zeptos send`: 1,518,672 and 1,379,408 bytes
+    // (2026-11-19, inbox).
+    // With the agent tree, which links only with the anthropic family: 1,638,736 bytes
+    // (2026-11-19, agent tree in zeptos). With the saved agent tree: 1,667,152 bytes.
+    // With parked agents: 1,674,832 bytes.
+    // With the Claude subscription request: 1,699,024 and 1,387,472 bytes
+    // (2026-11-19, Claude subscription). The openai build grows by the login reader and the
+    // tool input rewrite, which every family links.
+    // With the shared login refresh: 1,705,936 bytes, +14,592. The openai and chat builds link
+    // none of it (2026-11-20, shared Claude login).
+    // With `zeptos login`: 1,730,512 bytes, +24,576. The openai and chat builds grow 2,176 and
+    // 2,048 bytes for the commands' text and argument parsing (2026-11-20, zeptos login).
+    // With relative addressing: 1,734,736 bytes, +4,224 (2026-11-20, relative
+    // addressing). With the ChatGPT lane too: 1,737,168 bytes, +2,432 for its help text
+    // (2026-11-20, ChatGPT lane).
+    // With `--runner-connect` in the help text: 1,740,112 bytes, +1,280
+    // (2026-11-20, hand client). The hand client itself links only with the codex harness.
+    // 1,746,640 bytes once a host messages one agent and `zeptos exec --json` prints agent lines
+    // (2026-11-21, host messages to agents): the inlined mail writer, the inbox's agent branch, and the tree's step.
+    // 1,750,480 bytes with the stream plugin's engine settings, from 1,748,432 at 205fb47: +2,048
+    // bytes, one page of the stripped binary (2026-11-21, stream plugin).
+    // 1,752,016 bytes with the model switch, from 1,751,376 at 97aa11f: +640
+    // (2026-11-21, model switch).
+    // 1,767,888 bytes with `zeptos exec --trajectory` (2026-11-21, ATIF trajectory): the
+    // event fold, about 6 KB inlined into the event renderer, and the 4.7 KB writer.
+    // 1,776,592 bytes once the trajectory embeds the tree's agents (2026-11-21, trajectory
+    // agents): +8,704, the agents' fold and the nested writer.
+    // 1,781,712 bytes with request records (2026-11-21, request records): +5,120.
+    // 1,785,808 bytes with the `cell` operation and `--orchestration` (2026-11-22,
+    // cells): +4,096. The cell path itself links only with the codex harness.
+    // 1,798,224 bytes, +11,392, with timers in the drive loop and codex commands on their own tasks
+    // (2026-11-22, cell yields): `drive.Queue.drain` grew 4.3 KB.
+    // 1,901,392 bytes, +103,168, with Code Mode on the claude harness (2026-11-22, claude Code Mode): the cells,
+    // the exec output writer, and the host that runs `zeptos-cell`, which linked only with the codex
+    // harness, and 22,369 bytes of Claude Code Mode text.
+    // 1,909,456 bytes with the cell helpers, timers, steer preemption, and `--hand` Code Mode (2026-11-22, `--hand` Code Mode).
+    // 1,915,728 bytes, +1,024, with typed failures on every failed allocation of a turn and the
+    // inbox served during tool calls (2026-11-22, size after the failure paths).
+    // 1,933,008 bytes, +17,280 against c8a97f7, with nested call records, their recovery, and the lost cell text (2026-11-22, nested calls journaled).
+    // 1,941,328 bytes, +8,320 against ed424a8, with agent trees in Code Mode (2026-11-23, agent trees run Code Mode).
+    // 1,968,976 bytes, +25,728 against 3f30723, with the host's tools nested in Code Mode, as `zeptos_bytes`.
+    // 1,972,944 bytes, +7,168 against f41e8a3, as `zeptos_bytes`, without apply_patch.
+    // 2,019,152 bytes on an orb, +47,488 against 4b2bb73 measured on the same orb, with structured output, as
+    // `zeptos_bytes`.
+    // 2,078,288 bytes on an orb, +57,728 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 2,121,168 bytes on an orb, +38,656 against c1ed998 (2,082,512) measured on the same orb, with
+    // hooks (2026-12-06, hooks): the hook operation, the merge, the held results, and the captured
+    // texts. The budget rises by this change's growth.
+    // 2,123,472 bytes on an orb, +2,304 against 83f2d94 (2,121,168) measured on the same orb, with yield and
+    // the durable cancel (2026-12-06, yield). The budget rises by this change's growth.
+    // 2,125,904 bytes on an orb, +384 against 824ae0f (2,125,520) measured on the same orb, with the
+    // SIGTERM yield (2026-12-06, SIGTERM). The budget rises by this change's growth.
+    // 2,127,696 bytes on an orb after the rebase onto 061f17c, with a provider block across a model
+    // switch (2026-12-06, model switch): +1,792 against a364ffd (2,123,472) measured
+    // on the same orb before the rebase. The budget rises by this change's growth.
+    // 2,128,464 bytes on Linux CI, +768 against 34e708c (2,127,696) on the same runner, with the
+    // zeptos --resume exits (2026-12-06, resume exits). The budget rises by this growth.
+    // 2,129,744 bytes on Linux CI, +1,280 against 43ea53e (2,128,464) on the same runner, with the
+    // compaction core counting engine segments (2026-12-06, compaction segments).
+    // The budget rises by this growth.
+    // 2,131,920 bytes on an orb, +2,176 against cbd9180 (2,129,744 on Linux CI), with the
+    // summary trim and C19 (2026-12-06, summary must fit and shrink). The budget
+    // rises by this growth.
+    // 2,134,224 bytes on an orb, +4,480 against cbd9180 (2,129,744) measured on the same orb, with
+    // the login lock's owner token and the reserved save (2026-12-07, login). The
+    // budget rises by this growth.
+    // 2,148,048 bytes on an orb, +18,304 against dcc6f9b (2,129,744) measured on the same orb, with
+    // the turn cap, the deadlines, the retry seed, and the limiter (2026-12-06,
+    // bounds). The budget rises by this change's growth.
+    // 2,136,016 bytes on an orb, +4,096 against 80f574a (2,131,920), with the native inbox's sweep,
+    // its 16 MiB cap, and the claim slot it gives back (2026-12-07, session lease).
+    // The budget rises by this growth.
+    // The raises above add up.
+    // 2,159,440 bytes on an orb with every change above. The codex harness's history cut adds
+    // +128 (2,154,576 without it), and the session lease adds +4,736 on this stack, 640 more
+    // than it measured on 80f574a. The budget rises by both.
+    // 2,180,944 bytes on an orb, +21,504 against 8b51cc0 (2,159,440) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 2,182,480 bytes on Linux CI at 5edc49f, +1,536 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 2,186,320 bytes on an orb, +3,840 against 5edc49f (2,182,480) measured on the same orb, with
+    // sized integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 2,198,352 bytes on an orb, +12,800 against main (2,185,552) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 2,236,112 bytes on an orb, +31,232 against main (2,204,880) measured on the same orb, with 16
+    // KB of sliced CRC tables, the vfork spawn, the read pump, the vector scans, and the in-place
+    // delta reads (2026-12-10, 29 MiB history step). The budget rises by this change's
+    // growth.
+    // 2,236,368 bytes on Linux CI at ca801b9, +88 with the spawn's move of pipe ends above
+    // descriptor 2 (2026-12-10, 29 MiB history step). The budget rises by this growth.
+    // 2,240,720 bytes on an orb, +4,352 against main (2,236,368) measured on the same orb, with as
+    // `zeptos_bytes` (2026-12-11, Code Mode batch). The budget rises by this change's
+    // growth.
+    // Named hands, as zeptos_bytes above.
+    // Child history, as zeptos_bytes above.
+    // Idle children, as zeptos_bytes above.
+    // Hosted trees, as zeptos_bytes above.
+    // Per-request completion and recovery, as zeptos_bytes above.
+    // Agent tools, as zeptos_bytes above.
+    // Agent tools on the codex harness add 896 bytes, as zeptos_bytes above.
+    // The harness switch adds 1,152 bytes: the `switch` command and the checkpoint's harness.
+    // A provider's transport in place of `std.http` (2026-12-15, transports) adds
+    // its growth to the budget, which jxom reviews.
+    // ChatGPT's sign-in adds 3,328 bytes, as zeptos_bytes above: `zeptos login` links it in every build.
+    // Prompt attachments add 12,288 bytes on top of ChatGPT's sign-in, as `wasm_bytes`.
+    // Naming a failed connect's cause adds 512 bytes, with #78 (2026-12-15, its cause).
+    // `system` and harness tools add 512 bytes, as zeptos_bytes above.
+    // A steer that ends a hold adds 128 bytes (2026-12-16, a steer ends a hold).
+    // Moving a queued request adds 2,176 bytes (2026-12-16, move a queued request).
+    // A host's Zembed sandbox adds 3,840 bytes, as zeptos_bytes above.
+    // Cells in process add 2,464,256 bytes, as zeptos_bytes above.
+    // Zembed 0.22.0 adds 81,408 bytes over the budget, as zeptos_bytes above.
+    // Zembed 0.25.0 adds 9,984 bytes and cell replay 24,704, as zeptos_bytes above.
+    // Zembed 0.26.0 adds 3,328 bytes, as zeptos_bytes above.
+    // Knowing gpt-6.3-astra adds 128 bytes for its model table entries.
+    // Brain-owned cells add 167,424 bytes, as zeptos_bytes above.
+    // Durable admission adds 5,760 bytes, as zeptos_bytes above.
+    // Durable queue replies and expired hand ids add 2,176 bytes, as zeptos_bytes above.
+    // Zembed 0.38.1 adds 150,016 bytes, as zeptos_bytes above.
+    // The brain's sandbox with files, the shell and Python, as zeptos_bytes above.
+    // Zembed 0.38.3 embeds Python's recorded startup image, 1,580,416 bytes, and its other
+    // read-only data grew 841,512 (2026-12-22, Zembed 0.38.3).
+    // The sandbox's image option adds 128 bytes, as zeptos_bytes above.
+    // The sandbox's seeded files add 14,720 bytes, as zeptos_bytes above.
+    // The sandbox's `exec` entry adds 1,920 bytes, as zeptos_bytes above.
+    // `zeptos serve` and parallel hand calls add 350,336 bytes, as zeptos_bytes above.
+    // The wait for a silent model adds 21,632 bytes, as zeptos_bytes above.
+    // Nested events add 11,392 bytes, as zeptos_bytes above.
+    // Sessions side by side: over the budget by 11,136 bytes, as zeptos_bytes above.
+    // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
+    .zeptos_anthropic_bytes = 15_195_472,
+    // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
+    // codex models).
+    // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
+    // login refresh the anthropic build has had since 79d38ed, and the ChatGPT parts above
+    // (2026-11-20, ChatGPT lane).
+    // With `zeptos login chatgpt`: 1,466,320 bytes, +26,112, since the openai build now links the
+    // sign-in, its loopback listener, and sign-out, which only the anthropic build had.
+    // With the runner summary: 1,469,520 bytes, +3,200 (2026-11-20, runner summary).
+    // With the hand client: 1,513,552 bytes, +44,032 (2026-11-20, hand client).
+    // With `zeptos hand`: 1,569,616 bytes, +56,064 (2026-11-20, zeptos hand).
+    // With its cancels and heartbeat: 1,580,752 bytes, +11,136 (2026-11-20, zeptos
+    // hand cancels). With the stdio transport: 1,586,000 bytes, +5,248
+    // (2026-11-20, stdio hands). With selected tools: 1,601,104 bytes, +14,720
+    // (2026-11-20, selected tools). With job notices: 1,607,632 bytes, +6,528
+    // (2026-11-20, job notices). With the frame limit and the `exec_command` output cut:
+    // 1,613,520 bytes, +5,888 (2026-11-20, exec_command cut). With `zeptos hand
+    // --pricing`: 1,656,016 bytes, +42,432 over Read room and credentials
+    // (2026-11-20, hand pricing).
+    // 1,670,480 bytes once a host messages one agent and `zeptos exec --json` prints agent lines
+    // (2026-11-21, host messages to agents): the inlined mail writer, the inbox's agent branch, and the tree's step.
+    // 1,678,416 bytes once `zeptos hand`'s decisions move into `src/hand/server.zig`
+    // (2026-11-21, zeptos hand budget).
+    // 1,695,056 bytes with `zeptos exec --trajectory` (2026-11-21, ATIF trajectory): the
+    // event fold, about 6 KB inlined into the event renderer, and the 4.7 KB writer.
+    // 1,701,712 bytes once the trajectory embeds the tree's agents (2026-11-21, trajectory
+    // agents): +6,656, the agents' fold and the nested writer.
+    // 1,707,984 bytes with request records (2026-11-21, request records): +6,272.
+    // 1,725,520 bytes, +17,536, with the Codex CLI 0.169.1 text (2026-11-21).
+    // 1,730,384 bytes, +4,864, with the hand's `written` metadata (2026-11-22, hand
+    // goldens).
+    // 1,793,616 bytes, +68,096, with Code Mode (2026-11-22, cells), and 1,798,480
+    // rebased on the hand's `written` metadata.
+    // 1,836,112 bytes, +37,632, with cell yields and `wait` (2026-11-22, cell yields).
+    // 1,847,504 bytes, +11,392, with nested Bash calls and the claude cell guards (2026-11-22, claude Code Mode).
+    // 1,903,568 bytes, +56,320, with the harness texts taken straight from upstream (2026-11-22, harness texts from Claude Code and Codex CLI): Codex CLI 0.169.1's five model
+    // prompts are 121,360 bytes against the 53,590 bytes they replace.
+    // 1,918,160 bytes, +14,592, with the cell helpers, timers, steer preemption, and `--hand` Code Mode (2026-11-22, `--hand` Code Mode).
+    // 1,969,104 bytes, +46,848 against `a7d276c`, with cells on the hand, as `zeptos_bytes`.
+    // 2,021,072 bytes, +28,160 against 3f30723, with the host's tools nested in Code Mode, as `zeptos_bytes`.
+    // 2,030,032 bytes, +8,960 against a6050d7, with host tools called back from cells on the hand, as `zeptos_bytes`.
+    // 2,045,264 bytes, +2,944 against f41e8a3, as `zeptos_bytes`. f41e8a3 already measured 2,042,320, 8,320
+    // over, so the budget rises by this change's growth only.
+    // 2,045,264 bytes at 6a50132 on CI's Linux bench, still 8,264 over. jxom raised the budget to the measurement plus
+    // about 0.33% headroom.
+    // 2,054,864 bytes on an orb, +17,920 against 4b2bb73 measured on the same orb, with structured output, as
+    // `zeptos_bytes`: the schema check and the text.format.
+    // 2,172,368 bytes on an orb, +117,120 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 2,218,192 bytes on an orb, +34,688 against 5c35348 measured on the same orb, with compaction on every
+    // harness (2026-12-06, codex and generic compaction): the codex summaries and their history
+    // rewrite. The budget rises by this change's growth.
+    // 2,222,800 bytes on an orb, +1,664 against 83f2d94 (2,221,136) measured on the same orb, with yield and
+    // the durable cancel (2026-12-06, yield). The budget rises by this change's growth.
+    // 2,226,128 bytes on an orb, +3,328 against 5871dad (2,222,800) measured on the same orb, with zeptos's
+    // --deadline and prompt-less --resume (2026-12-06, zeptos yield). The budget rises by
+    // this change's growth.
+    // 2,226,640 bytes on an orb, +3,840 against a364ffd (2,222,800) measured on the same orb, with
+    // a provider block across a model switch (2026-12-06, model switch). The budget
+    // rises by this change's growth.
+    // Its growth adds to the budget the rebase onto 061f17c brought.
+    // 2,230,736 bytes on Linux CI, +896 against 34e708c (2,229,840) on the same runner, with the
+    // zeptos --resume exits (2026-12-06, resume exits). The budget rises by this growth.
+    // 2,231,888 bytes on Linux CI, +1,152 against 43ea53e (2,230,736) on the same runner, with the
+    // compaction core counting engine segments (2026-12-06, compaction segments).
+    // The budget rises by this growth.
+    // 2,234,192 bytes on an orb, +2,304 against cbd9180 (2,231,888 on Linux CI), with the
+    // summary trim and C19 (2026-12-06, summary must fit and shrink). The budget
+    // rises by this growth.
+    // 2,235,344 bytes on an orb, +3,456 against cbd9180 (2,231,888) measured on the same orb, with
+    // the login lock's owner token and the reserved save (2026-12-07, login). The
+    // budget rises by this growth.
+    // 2,243,920 bytes on an orb, +9,728 against 80f574a (2,234,192) measured on the same orb, as
+    // `zeptos_bytes` (2026-12-06, hands ledger in memory). The budget rises by this growth.
+    // The two raises above add up.
+    // 2,242,640 bytes on an orb, +10,752 against dcc6f9b (2,231,888) measured on the same orb, with
+    // the turn cap, the deadlines, the retry seed, and the limiter (2026-12-06,
+    // bounds). The budget rises by this change's growth.
+    // 2,239,056 bytes on an orb, +4,864 against 80f574a (2,234,192), with the native inbox's sweep,
+    // its 16 MiB cap, and the claim slot it gives back (2026-12-07, session lease).
+    // The budget rises by this growth.
+    // The raises above add up.
+    // 2,260,176 bytes on an orb, +1,792 against the same stack without the codex harness's
+    // history cut (2,258,384), measured on the same orb (2026-12-07, codex host
+    // tool cut). The budget rises by this growth.
+    // 2,286,416 bytes on an orb, +21,504 against 8b51cc0 (2,264,912) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 2,287,952 bytes on Linux CI at 5edc49f, +1,536 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 2,299,984 bytes on an orb, +12,032 against 5edc49f (2,287,952) measured on the same orb, with
+    // sized integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 2,310,992 bytes on an orb, +12,160 against main (2,298,832) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 2,340,816 bytes on an orb, +23,040 against main (2,317,776) measured on the same orb, with 16
+    // KB of sliced CRC tables, the vfork spawn, the read pump, the vector scans, and the in-place
+    // delta reads (2026-12-10, 29 MiB history step). The budget rises by this change's
+    // growth.
+    // 2,345,680 bytes on an orb, +4,864 against main (2,340,816) measured on the same orb, with as
+    // `zeptos_bytes` (2026-12-11, Code Mode batch). The budget rises by this change's
+    // growth.
+    // Named hands, as zeptos_bytes above.
+    // Child history, as zeptos_bytes above.
+    // Idle children, as zeptos_bytes above.
+    // Hosted trees, as zeptos_bytes above.
+    // Per-request completion and recovery, as zeptos_bytes above.
+    // The codex-only build now links the agent tree, which the claude family linked alone:
+    // +177,664 bytes against main on the same orb, mostly `src/host/tree.zig`, `src/tree`, and the
+    // agent tool text (2026-12-15, codex agent tools).
+    // The harness switch adds 1,024 bytes, as `zeptos_anthropic_bytes`.
+    // A provider's transport in place of `std.http` (2026-12-15, transports) adds
+    // its growth to the budget, which jxom reviews.
+    // ChatGPT's sign-in adds 11,136 bytes, as zeptos_bytes above.
+    // Prompt attachments add 12,416 bytes on top of ChatGPT's sign-in, as `wasm_bytes`.
+    // Naming a failed connect's cause adds 256 bytes (2026-12-15, its cause).
+    // `system` and harness tools add 640 bytes, as zeptos_bytes above.
+    // A steer that ends a hold adds 128 bytes (2026-12-16, a steer ends a hold).
+    // Moving a queued request adds 2,688 bytes (2026-12-16, move a queued request).
+    // A host's Zembed sandbox adds 3,712 bytes, as zeptos_bytes above.
+    // Cells in process add 2,474,112 bytes, as zeptos_bytes above.
+    // Zembed 0.22.0 adds 64,896 bytes over the budget, as zeptos_bytes above.
+    // Zembed 0.25.0 adds 23,552 bytes and cell replay 24,192, as zeptos_bytes above.
+    // Zembed 0.26.0 adds 1,280 bytes, as zeptos_bytes above.
+    // Leaving out a known Codex model's empty tool namespace adds 128 bytes.
+    // The gpt-6.3-astra prompt from Codex CLI 0.178.0 adds 17,408 bytes.
+    // Brain-owned cells add 164,224 bytes, as zeptos_bytes above.
+    // Durable admission adds 6,016 bytes, as zeptos_bytes above.
+    // Durable queue replies and expired hand ids add 3,840 bytes, as zeptos_bytes above.
+    // Zembed 0.38.1 adds 143,232 bytes, as zeptos_bytes above.
+    // The brain's sandbox with files, the shell and Python, as zeptos_bytes above.
+    // Zembed 0.38.3 embeds Python's recorded startup image, 1,580,416 bytes, and its other
+    // read-only data grew 841,512 (2026-12-22, Zembed 0.38.3).
+    // The sandbox's seeded files add 14,464 bytes, as zeptos_bytes above.
+    // The sandbox's `exec` entry adds 2,048 bytes, as zeptos_bytes above.
+    // `zeptos serve` and parallel hand calls add 325,632 bytes, as zeptos_bytes above.
+    // The wait for a silent model adds 7,680 bytes, as zeptos_bytes above.
+    // Nested events add 11,136 bytes, as zeptos_bytes above.
+    // Sessions side by side: over the budget by 10,240 bytes, as zeptos_bytes above.
+    // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
+    .zeptos_openai_bytes = 15_421_264,
+    // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
+    // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
+    // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
+    // bytes once a journaled session compacts (2026-11-19, journaled compaction).
+    // 146,900 bytes with `replace` and the manual `compact` command (2026-11-19,
+    // replace). +2.1%.
+    // 157,110 bytes with the agent tool text (2026-11-19, agent tree in zeptos).
+    // 166,923 bytes with the Claude subscription request, from 157,110: +7,851 bytes of code, 4,281
+    // of them in `Engine.send` (the plan head, fingerprint, tail marker, and checksum), and about
+    // 2,000 bytes of header and beta text (2026-11-19, Claude subscription).
+    // 169,694 bytes with the stream plugin's live deltas and `tool.input.delta`, from 168,781:
+    // +913 bytes of engine code (2026-11-21, stream plugin).
+    // 170,095 bytes with the `switch` command and its reminder, from 169,706 at 97aa11f: +389
+    // (2026-11-21, model switch).
+    // 171,587 bytes with request records (2026-11-21, request records): +1,492.
+    // 172,904 bytes with the `cell` operation (2026-11-22, cells): +1,317.
+    // 234,731 bytes, +61,827, with Code Mode on the claude harness (2026-11-22, claude Code Mode): the cells
+    // core, the exec output writer, and 22,369 bytes of Claude Code Mode text.
+    // 237,388 bytes, +1,908 against `a7d276c`, with cells on the hand: the `hand_cells` setting, `cell_flag` dispatch, and the
+    // answer of a cell on the hand, which the claude harness serves.
+    // 247,418 bytes, +9,228 against c8a97f7, with the same (2026-11-22, nested calls journaled).
+    // 252,985 bytes, +5,567 against ed424a8, with the same (2026-11-23, agent trees run Code Mode).
+    // 270,373 bytes, +16,960 against 3f30723, with the host's tools nested in Code Mode, as `wasm_bytes`.
+    // 289,029 bytes on an orb, +23,925 against 4b2bb73 measured on the same orb, with structured output, as
+    // `wasm_bytes`.
+    // 317,495 bytes on an orb, +27,062 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 338,114 bytes on an orb, +18,850 against c1ed998 (319,264) measured on the same orb, with
+    // hooks (2026-12-06, hooks): the hook operation, the merge, the held results, and the captured
+    // texts. The budget rises by this change's growth.
+    // 342,870 bytes on an orb, +1,343 against cbd9180 (341,527 on Linux CI), with the
+    // summary trim and C19 (2026-12-06, summary must fit and shrink). The budget
+    // rises by this growth.
+    // 343,242 bytes on an orb, +1,715 against dcc6f9b (341,527) measured on the same orb, with
+    // the turn cap, the deadlines, the retry seed, and the limiter (2026-12-06,
+    // bounds). The budget rises by this change's growth.
+    // The raises above add up.
+    // 358,795 bytes on an orb, +14,325 against 8b51cc0 (344,470) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 359,336 bytes on Linux CI at 5edc49f, +541 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 360,151 bytes on an orb, +376 against main (359,775) measured on the same orb, with the
+    // running history digest and the request and checkpoint buffers freed at a turn's end
+    // (2026-12-08, 29 MiB history). The budget rises by this change's growth.
+    // 366,342 bytes on an orb, +6,191 against main (360,151) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 370,296 bytes on an orb, +1,162 against main (369,134) measured on the same orb, with the
+    // checkpoint record kept for its store and the in-place text delta read
+    // (2026-12-10, 29 MiB history step). The budget rises by this change's growth.
+    // 372,546 bytes on an orb, +2,250 against main (370,296) measured on the same orb, with as
+    // `wasm_bytes` (2026-12-11, Code Mode batch). The budget rises by this change's
+    // growth.
+    // Named hands, as wasm_bytes above.
+    // Agent tools, as wasm_bytes above.
+    // Agent tools on the codex harness add 304 bytes, as zeptos_bytes above.
+    // The harness switch adds 737 bytes, as `zeptos_anthropic_bytes`.
+    // Prompt attachments add 11,914 bytes, as `wasm_bytes`.
+    // `system` and harness tools add 725 bytes, as zeptos_bytes above.
+    // A steer that ends a hold adds 153 bytes (2026-12-16, a steer ends a hold).
+    // Moving a queued request adds 1,414 bytes (2026-12-16, move a queued request).
+    // A host's Zembed sandbox adds 925 bytes, as zeptos_bytes above.
+    // Cell replay adds 3,398 bytes, as zeptos_bytes above.
+    // Brain-owned cells add 4,934 bytes, as wasm_bytes above.
+    // Durable admission adds 2,430 bytes, as wasm_bytes above.
+    // Queue recovery adds 621 bytes, as wasm_bytes above.
+    // The thawed call's comparison without `base`: 291 bytes, as wasm_bytes above.
+    // The sandbox's `exec` entry adds 1,211 bytes, as zeptos_bytes above.
+    // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
+    // Nested events add 4,018 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 414_673,
+    // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
+    // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
+    // about 3,700 of code, the known body, the runtime identity, and custom tool calls
+    // (2026-11-20, known codex models).
+    // 163,361 bytes with the stream plugin, from 162,480: +881 bytes (2026-11-21,
+    // stream plugin). 163,646 bytes with the model switch, from 163,374 at 97aa11f: +272
+    // (2026-11-21, model switch).
+    // 164,931 bytes with request records (2026-11-21, request records): +1,285.
+    // 178,889 bytes, +13,958, with the Codex CLI 0.169.1 text, about 13,600 bytes of it the gpt-6.2
+    // prompt and the longer sol prompt (2026-11-21).
+    // 223,079 bytes, +44,190, with Code Mode (2026-11-22, cells).
+    // 240,021 bytes, +16,942, with cell yields and `wait` (2026-11-22, cell yields): the
+    // cells core, the observer's timers and clock, and the yield and wait outputs.
+    // 298,843 bytes, +58,479, with the harness texts taken straight from upstream (2026-11-22, harness texts from Claude Code and Codex CLI): Codex CLI 0.169.1's five model
+    // prompts are 121,360 bytes against the 53,590 bytes they replace.
+    // 307,227 bytes, +8,384, with the cell helpers, timers, steer preemption, and `--hand` Code Mode (2026-11-22, `--hand` Code Mode).
+    // 319,677 bytes, +9,453 against c8a97f7, with the same (2026-11-22, nested calls journaled).
+    // 338,451 bytes, +18,401 against 3f30723, with the host's tools nested in Code Mode, as `wasm_bytes`.
+    // 365,892 bytes on an orb, +34,297 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 380,312 bytes on an orb, +14,424 against 5c35348 measured on the same orb, with compaction on every
+    // harness (2026-12-06, codex and generic compaction): as `zeptos_openai_bytes`. The budget rises
+    // by this change's growth.
+    // 389,173 bytes on an orb, +747 against the same stack without the codex harness's
+    // history cut (388,426), measured on the same orb (2026-12-07, codex host
+    // tool cut). The budget rises by this growth.
+    // 403,518 bytes on an orb, +14,345 against 8b51cc0 (389,173) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 404,079 bytes on Linux CI at 5edc49f, +561 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 404,583 bytes on an orb, +504 against 5edc49f (404,079) measured on the same orb, with sized
+    // integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 404,909 bytes on an orb, +306 against main (404,603) measured on the same orb, with the
+    // running history digest and the request and checkpoint buffers freed at a turn's end
+    // (2026-12-08, 29 MiB history). The budget rises by this change's growth.
+    // 412,349 bytes on an orb, +7,440 against main (404,909) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 415,841 bytes on an orb, +801 against main (415,040) measured on the same orb, with the
+    // checkpoint record kept for its store and the in-place text delta read
+    // (2026-12-10, 29 MiB history step). The budget rises by this change's growth.
+    // 418,052 bytes on an orb, +2,211 against main (415,841) measured on the same orb, with as
+    // `wasm_bytes` (2026-12-11, Code Mode batch). The budget rises by this change's
+    // growth.
+    // Named hands, as wasm_bytes above.
+    // The codex-only engine now holds the agent tool text and its writers: +17,300 bytes against
+    // main (422,406) on the same orb (2026-12-15, codex agent tools).
+    // The harness switch adds 714 bytes, as `zeptos_anthropic_bytes`.
+    // Prompt attachments add 12,037 bytes, as `wasm_bytes`.
+    // `system` and harness tools add 759 bytes, as zeptos_bytes above.
+    // A steer that ends a hold adds 154 bytes (2026-12-16, a steer ends a hold).
+    // Moving a queued request adds 1,408 bytes (2026-12-16, move a queued request).
+    // A host's Zembed sandbox adds 875 bytes, as zeptos_bytes above.
+    // Cell replay adds 3,466 bytes, as zeptos_bytes above.
+    // Leaving out a known Codex model's empty tool namespace adds 103 bytes.
+    // The gpt-6.3-astra prompt from Codex CLI 0.178.0 adds 16,878 bytes.
+    // Brain-owned cells add 5,192 bytes, as wasm_bytes above.
+    // Durable admission adds 2,476 bytes, as wasm_bytes above.
+    // Queue recovery adds 610 bytes, as wasm_bytes above.
+    // The thawed call's comparison without `base`: 291 bytes, as wasm_bytes above.
+    // The sandbox's `exec` entry adds 1,197 bytes, as zeptos_bytes above.
+    // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
+    // Nested events add 4,241 bytes, as wasm_bytes above.
+    .wasm_openai_bytes = 493_042,
+    // The chat family alone, Chat Completions with the generic harness (2026-11-18,
+    // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
+    // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
+    // 1,441,104 bytes with the login reader and the tool input rewrite (2026-11-19,
+    // Claude subscription).
+    // 1,448,272 bytes with `--runner-connect` in the help text (2026-11-20, hand
+    // client).
+    // 1,450,192 bytes with `--hand` and `hand --stdio` in the help text (2026-11-20,
+    // stdio hands): +768.
+    // 1,464,272 bytes once a host messages one agent and `zeptos exec --json` prints agent lines
+    // (2026-11-21, host messages to agents): the inlined mail writer, the inbox's agent branch, and the tree's step.
+    // 1,483,216 bytes with `zeptos exec --trajectory` (2026-11-21, ATIF trajectory): the
+    // event fold, about 6 KB inlined into the event renderer, and the 4.7 KB writer.
+    // 1,489,104 bytes once the trajectory embeds the tree's agents (2026-11-21, trajectory
+    // agents): +5,888, the agents' fold and the nested writer.
+    // 1,494,224 bytes with request records (2026-11-21, request records): +5,120.
+    // 1,497,936 bytes with the `cell` operation and `--orchestration` (2026-11-22,
+    // cells): +3,712.
+    // 1,509,072 bytes, +11,008, with timers in the drive loop (2026-11-22, cell yields).
+    // 1,515,216 bytes, +6,144, with nested Bash calls in the workspace (2026-11-22, claude Code Mode).
+    // 1,520,336 bytes, +5,120 since the last row, with typed allocation failures and inbox service
+    // (2026-11-22, size after the failure paths).
+    // 1,526,736 bytes, +6,400 against c8a97f7: the core journal fold that pairs nested records, which every
+    // family links, though only Code Mode builds recover nested calls (2026-11-22, nested calls journaled).
+    // 1,532,624 bytes on an orb, +4,864 against 4b2bb73 measured on the same orb, with the `output_schema` member,
+    // which a chat build refuses without the checker.
+    // 1,542,736 bytes, +10,112 against 6c50d23, with the bounded hosts: the generic shell runs on
+    // the codex runner, with its reaper and `HeadTail` (2026-12-06, bounded hosts).
+    // 1,535,568 bytes on an orb, +2,944 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 1,595,088 bytes on an orb, +49,408 against 5c35348 measured on the same orb, with compaction on every
+    // harness (2026-12-06, codex and generic compaction): the compaction core, the summary path,
+    // and fx's notes, which the chat build linked none of. The budget rises by this change's growth.
+    // 1,599,184 bytes on an orb, +4,096 against c1ed998 (1,595,088) measured on the same orb, with
+    // hooks (2026-12-06, hooks): the `hooks` setting, the turn's `stopping` phase, and the `hook`
+    // operation, since the generic harness serves no hooks. The budget rises by this change's growth.
+    // 1,601,104 bytes on an orb, +1,920 against 83f2d94 (1,599,184) measured on the same orb, with yield and
+    // the durable cancel (2026-12-06, yield). The budget rises by this change's growth.
+    // 1,604,176 bytes on an orb, +3,072 against 5871dad (1,601,104) measured on the same orb, with zeptos's
+    // --deadline and prompt-less --resume (2026-12-06, zeptos yield). The budget rises by
+    // this change's growth.
+    // 1,602,384 bytes on an orb, +1,280 against a364ffd (1,601,104) measured on the same orb, with
+    // a provider block across a model switch (2026-12-06, model switch). The budget
+    // rises by this change's growth.
+    // Its growth adds to the budget the rebase onto 061f17c brought.
+    // 1,606,992 bytes on Linux CI, +1,152 against 43ea53e (1,605,840) on the same runner, with the
+    // compaction core counting engine segments (2026-12-06, compaction segments).
+    // The budget rises by this growth.
+    // 1,609,424 bytes on an orb, +2,432 against cbd9180 (1,606,992 on Linux CI), with the
+    // summary trim and C19 (2026-12-06, summary must fit and shrink). The budget
+    // rises by this growth.
+    // 1,616,080 bytes on an orb, +9,088 against dcc6f9b (1,606,992) measured on the same orb, with
+    // the turn cap, the deadlines, the retry seed, and the limiter (2026-12-06,
+    // bounds). The budget rises by this change's growth.
+    // 1,614,032 bytes on an orb, +4,608 against 80f574a (1,609,424), with the native inbox's sweep,
+    // its 16 MiB cap, and the claim slot it gives back (2026-12-07, session lease).
+    // The budget rises by this growth.
+    // The raises above add up.
+    // 1,644,496 bytes on an orb, +20,992 against 8b51cc0 (1,623,504) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 1,646,032 bytes on Linux CI at 5edc49f, +1,536 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 1,654,096 bytes on an orb, +8,064 against 5edc49f (1,646,032) measured on the same orb, with
+    // sized integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 1,676,752 bytes on an orb, +22,784 against main (1,653,968) measured on the same orb, with 16
+    // KB of sliced CRC tables, the vfork spawn, the read pump, the vector scans, and the in-place
+    // delta reads (2026-12-10, 29 MiB history step). The budget rises by this change's
+    // growth.
+    // 1,678,160 bytes on an orb, +1,408 against main (1,676,752) measured on the same orb, with the
+    // drive loop's group commit and the cells core's line (2026-12-11, Code Mode
+    // batch). The budget rises by this change's growth.
+    // Named hands, as zeptos_bytes above.
+    // Child history, as zeptos_bytes above.
+    // Idle children, as zeptos_bytes above.
+    // Hosted trees, as zeptos_bytes above.
+    // Per-request completion and recovery, as zeptos_bytes above.
+    // The longer `--max-depth` refusal adds 128 bytes, as zeptos_bytes above.
+    // The harness switch adds 1,024 bytes, as `zeptos_anthropic_bytes`.
+    // A provider's transport in place of `std.http` (2026-12-15, transports) adds
+    // its growth to the budget, which jxom reviews.
+    // Prompt attachments, measured after ChatGPT's sign-in: 12,672 bytes over this budget's
+    // last value, as `wasm_bytes`.
+    // `system` and harness tools add 384 bytes, as zeptos_bytes above.
+    // Moving a queued request adds 2,560 bytes (2026-12-16, move a queued request).
+    // A host's Zembed sandbox adds 768 bytes, as zeptos_bytes above.
+    // The workspace's `sh.command`, which every catalog serves: +77,440 bytes
+    // (the brain's sandbox).
+    // Zembed 0.38.3 adds 256 bytes to the code every build links (2026-12-22).
+    // The sandbox's `exec` entry adds 2,048 bytes, as zeptos_bytes above.
+    // `meta`, eager model calls, and parallel hand calls add 8,704 bytes, as zeptos_bytes above.
+    // The wait for a silent model adds 6,016 bytes, as zeptos_bytes above.
+    // The nested events option and event fields add 6,528 bytes. The events are compiled out.
+    .zeptos_chat_bytes = 1_810_512,
+    // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
+    // 129,344 bytes with request records (2026-11-21, request records): +1,398.
+    // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
+    // 132,059 bytes, +740 from 0231c9b, with typed failures on every failed allocation of a
+    // turn (2026-11-22, size after the failure paths).
+    // 134,603 bytes, +2,544 against c8a97f7, the same core fold (2026-11-22, nested calls journaled).
+    // 136,036 bytes, +1,433 against 3f30723: the host tools' name list, the empty `exec` entries, and
+    // the engine's check of nested names, which returns at once without Code Mode (2026-11-23, host tools in Code Mode).
+    // 138,024 bytes on an orb, +1,396 against 660133e measured on the same orb, with MCP servers in zeptos and the
+    // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
+    // 163,568 bytes on an orb, +25,544 against 5c35348 measured on the same orb, with compaction on every
+    // harness (2026-12-06, codex and generic compaction): as `zeptos_chat_bytes`. The budget rises by
+    // this change's growth.
+    // 166,137 bytes on an orb, +2,591 against c1ed998 (163,546) measured on the same orb, with
+    // hooks (2026-12-06, hooks): the `hooks` setting, the turn's `stopping` phase, and the `hook`
+    // operation, since the generic harness serves no hooks. The budget rises by this change's growth.
+    // 167,669 bytes on an orb, +1,532 against 83f2d94 (166,137) measured on the same orb, with yield and
+    // the durable cancel (2026-12-06, yield). The budget rises by this change's growth.
+    // 168,227 bytes on an orb, +558 against a364ffd (167,669) measured on the same orb, with a
+    // provider block across a model switch (2026-12-06, model switch). The budget
+    // rises by this change's growth.
+    // 169,863 bytes on an orb, +1,313 against cbd9180 (168,550 on Linux CI), with the
+    // summary trim and C19 (2026-12-06, summary must fit and shrink). The budget
+    // rises by this growth.
+    // 170,052 bytes on an orb, +1,502 against dcc6f9b (168,550) measured on the same orb, with
+    // the turn cap, the deadlines, the retry seed, and the limiter (2026-12-06,
+    // bounds). The budget rises by this change's growth.
+    // The raises above add up.
+    // 185,121 bytes on an orb, +13,893 against 8b51cc0 (171,228) measured on the same orb, with
+    // journal checkpoints, the durable queue, torn-tail recovery, and salvage
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // The raises above add up.
+    // 185,729 bytes on Linux CI at 5edc49f, +608 with the journal review fixes
+    // (2026-12-07, journal durability). The budget rises by this growth.
+    // 186,052 bytes on an orb, +323 against 5edc49f (185,729) measured on the same orb, with sized
+    // integers and asserts in every src file (2026-12-07, src spells no usize):
+    // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
+    // 186,425 bytes on an orb, +349 against main (186,076) measured on the same orb, with the
+    // running history digest and the request and checkpoint buffers freed at a turn's end
+    // (2026-12-08, 29 MiB history). The budget rises by this change's growth.
+    // 186,994 bytes on an orb, +569 against main (186,425) measured on the same orb, with
+    // cell resume: the thawed cell, the stored nested call lookup, and the journal pump
+    // (2026-12-10, cell resume). The budget rises by this change's growth.
+    // 187,819 bytes on an orb, +782 against main (187,037) measured on the same orb, with the
+    // checkpoint record kept for its store and the in-place text delta read
+    // (2026-12-10, 29 MiB history step). The budget rises by this change's growth.
+    // 188,065 bytes on an orb, +240 against main (187,825) measured on the same orb, with as
+    // `wasm_bytes` (2026-12-11, Code Mode batch). The budget rises by this change's
+    // growth.
+    // Named hands, as wasm_bytes above.
+    // The harness switch adds 705 bytes, as `zeptos_anthropic_bytes`.
+    // Prompt attachments add 12,221 bytes, as `wasm_bytes`.
+    // `system` and harness tools add 311 bytes, as zeptos_bytes above.
+    // A steer that ends a hold adds 163 bytes (2026-12-16, a steer ends a hold).
+    // Moving a queued request adds 1,645 bytes (2026-12-16, move a queued request).
+    // A host's Zembed sandbox adds 152 bytes, as zeptos_bytes above.
+    // Cell replay adds 297 bytes, as zeptos_bytes above.
+    // The shared journal format adds 888 bytes, as wasm_bytes above.
+    // Durable admission adds 2,392 bytes, as wasm_bytes above.
+    // Queue recovery adds 597 bytes, as wasm_bytes above.
+    // The sandbox's `exec` entry adds 1,231 bytes, as zeptos_bytes above.
+    // `meta` and eager model calls add 3,048 bytes, as wasm_bytes above.
+    // The nested events setting adds 143 bytes. The events are compiled out.
+    .wasm_chat_bytes = 216_201,
+    // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
+    // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
+    // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032
+    // touches 208 KB (2026-11-18, startup RSS is mostly fault-around). +11% over CI.
+    // CI measured 772 KB at bfac17f and 972 KB at 4745f66, whose code touches the same 208 KB
+    // as bfac17f's with fault_around_bytes at 4096 (2026-11-19, startup RSS). The
+    // same binary measured 972 and 928 KB in two CI runs (2026-11-19, RSS noise).
+    // The 1,999,696-byte zeptos of e6fa5d8 and e7d5b6f measured 952 and 1,064 KB in two CI runs,
+    // 1,064 KB plus 11% (2026-11-20, RSS budgets).
+    // CI measured 696 to 1,200 KB over eight commits from 77d3ad5 to d9b7b64, 952 and 888 KB for
+    // two of them with the same zeptos, and 888 KB here at d9b7b64. 1,200 KB plus 11%
+    // (2026-11-20, startup RSS spread).
+    // CI measured 1,180 to 1,240 KB or 1,404 to 1,408 KB over ten runs from e090e28 to c8a97f7,
+    // 1,208 and 1,404 KB for two commits with the same tree. 1,408 KB plus 11%
+    // (2026-11-22, two RSS levels on CI).
+    // Cells in process at 8f8f47c grew the binary by 2.5 MB. CI measured 1,388 KB at 259f938 and
+    // 1,716 to 1,836 KB over three runs at 467b062 and c94d8f8. This orb read 1,044 and 1,280 KB,
+    // with anonymous memory at 60 KB in both, so the growth is file pages. 1,836 KB plus 11%
+    // (2026-12-16, RSS of cells in process).
+    // The brain's sandbox: CI read 1,920 and 2,480 KB for d1ac5b0's binary in two runs, so the
+    // budget is the higher reading plus that spread (2026-12-22).
+    .zeptos_startup_rss_kb = 3_040,
+    // 1,788 to 1,804 KB median peak RSS for `zeptos exec ping` against zeptos-mock once the default
+    // build links the chat family. With fault_around_bytes at 4096 the turn touches 1,164 KB,
+    // +24 KB, so the rest is fault-around over the larger binary (2026-11-18, the
+    // generic harness). +3% over 1,804. CI measured 1,756 KB before the engine compacted and
+    // 1,908 KB at 64584fc and 9a78fd1, with anonymous memory unchanged at 604 KB in this orb, so
+    // the growth is file pages of the larger binary (2026-11-19, turn RSS). The same
+    // binary then measured 1,868 and 2,008 KB in two CI runs (2026-11-19, RSS noise).
+    // `smp_allocator` took CI from 1,892 KB at 8530691 to 2,216 KB at dbb5e1c, and the long turn
+    // from 6,804 to 4,876 KB (2026-11-19, parked agents). The same zeptos of e6fa5d8
+    // and e7d5b6f measured 2,208 and 2,424 KB, 2,424 KB plus 11% (2026-11-20, RSS
+    // budgets).
+    // CI measured 2,348 to 2,508 KB for one zeptos over three runs, and 2,760 KB at 43ec143. In this
+    // orb the text pages a turn touches grew from 1,040 to 1,172 KB at e6193ad, whose text segment
+    // grew 1,280 bytes, with anonymous memory at 640 to 652 KB, so the growth is layout. 2,760 KB
+    // plus 11% (2026-11-22, cell yields).
+    // CI measured 3,180 and 3,264 KB at 8443409 and ca801b9, against 2,844 to 2,972 KB on main,
+    // and this orb 2,928 KB against 2,836 KB. The binary grew 31 KB, which moves the text pages a
+    // turn touches, and each stream adds a pump task and its ring. 3,264 KB plus 11%
+    // (2026-12-10, 29 MiB history step).
+    // Cells in process: CI measured 3,476 KB at 259f938 and 3,936 to 4,128 KB over three runs at
+    // 467b062 and c94d8f8. This orb's text and rodata pages grew 484 KB with anonymous memory
+    // unchanged at 144 KB, though the turn runs no cell. 4,128 KB plus 11%
+    // (2026-12-16, RSS of cells in process).
+    // The brain's sandbox: CI measured 4,960 KB at d1ac5b0, where main read 3,840 to 4,460 KB,
+    // and this orb 4,044 KB against 3,600 at 398aa36. Anonymous memory held at 836 to 844 KB,
+    // and Python and the shell add 450 KB of the binary's pages.
+    // The brain's sandbox: CI read 4,960 and 5,324 KB for d1ac5b0's binary in two runs, so the
+    // budget is the higher reading plus that spread (2026-12-22).
+    .zeptos_turn_rss_kb = 5_688,
+    // Peak RSS for one `zeptos exec` of 500 steps, 499 `Read` calls of LICENSE-MIT, against zeptos-mock
+    // (2026-11-19, the long turn). CI measured 6,788 and 6,920 KB for one binary.
+    // 7,332 KB on an orb with the sandbox's larger binary (the brain's sandbox).
+    // The brain's sandbox: CI read 7,228 and 7,592 KB for d1ac5b0's binary in two runs, so the
+    // budget is the higher reading plus that spread (2026-12-22).
+    .zeptos_long_turn_rss_kb = 7_960,
+    // Median wall time of one codex turn with one `exec_command` on a warm `zeptos hand --listen`,
+    // 3.88 ms here (2026-11-21, hand latency). Two delayed-ACK stalls took it to
+    // 176.76 ms, and the brain's alone to about 50 ms, so 30 ms catches either on a slower CI.
+    .zeptos_hand_warm_turn_ms = 30,
+    // Median wall time and peak RSS of one `zeptos exec --resume` turn of a session that ran 500
+    // turns, 8 ms and 3,176 KB here (2026-12-07, journal durability). The time is
+    // Uphill's resume target. The memory budget leaves the turn row's headroom.
+    .zeptos_resume_turn_ms = 50,
+    // 3,352 KB on an orb, +148 KB against 79e78c4 (3,204 KB), both medians of 10 rounds on the
+    // same orb, with sized integers and asserts in every src file (2026-12-07, src
+    // spells no usize). CI measured 3,632 KB at f099938 and 3,768 KB at be3b7b1, which changed no
+    // code, so a CI run moves it by at least 136 KB. The budget is the higher CI reading plus that
+    // spread, rounded up. The read pump's 64 KiB ring at 2e60f749 raised the turn rows
+    // (2026-12-10, 29 MiB history step) and this one with them: CI read 3,644 to 3,692 KB before it
+    // and 3,860 to 3,912 KB after, and that change raised only `zeptos_turn_rss_kb`. The budget is the
+    // higher reading plus the 136 KB spread.
+    // Prompt attachments: 3,632 KB against main's 3,604 on one orb (+28 KB), and CI read 4,052 and
+    // 4,056 KB in two runs, where main read 3,832 to 4,000 (2026-12-15,
+    // attachments). The budget is the higher reading plus the 136 KB spread.
+    // Cells in process: CI measured 3,968 KB at 259f938 and 4,356 to 4,736 KB over three runs at
+    // 467b062 and c94d8f8. The budget is the higher reading plus the 136 KB spread
+    // (2026-12-16, RSS of cells in process).
+    // The brain's sandbox: CI measured 6,104 KB at d1ac5b0, and this orb 4,828 KB against 4,332
+    // at 398aa36. Main read 4,332 to 5,068 KB over four runs of unchanged code, so the spread is
+    // 736 KB, and the budget is the reading plus that spread (2026-12-22).
+    // The brain's sandbox: CI read 6,104 and 6,540 KB for d1ac5b0's binary in two runs, so the
+    // budget is the higher reading plus that spread (2026-12-22).
+    .zeptos_resume_turn_rss_kb = 6_980,
+}

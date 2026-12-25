@@ -1,0 +1,1 @@
+{"model":"opaque/model:8b","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"reply with \"quotes\"\nand a newline é \u0001 \\ end"},{"role":"user","content":"second\ttab"}],"max_tokens":512}

@@ -1,0 +1,5 @@
+{"send":{"type":"request","id":7,"operation":{"Call":{"name":"exec_command","input":{"cmd":"echo s"},"context":{"model":"m","session_id":"s","call_id":"c1","turn_id":"s:1","output_token_budget":100,"instruction_revision":null,"host_context":null}}},"resumable":true}}
+{"send":{"type":"request","id":7,"operation":{"Call":{"name":"exec_command","input":{"cmd":"echo t"},"context":{"model":"m","session_id":"t","call_id":"c1","turn_id":"t:1","output_token_budget":100,"instruction_revision":null,"host_context":null}}},"resumable":true}}
+{"send":{"type":"resume","pending":[7]}}
+{"send":{"type":"request","id":8,"operation":"Capabilities"}}
+{"send":{"type":"resume","pending":[8,9]},"wait":2}

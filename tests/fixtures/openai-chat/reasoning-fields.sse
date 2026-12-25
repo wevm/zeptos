@@ -1,0 +1,18 @@
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"reasoning_content":"The user wants ","content":null},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"reasoning_content":"a greeting.\n"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"reasoning":"Second field.","reasoning_content":null},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"reasoning_content":null,"content":"Hello"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"reasoning":"late","content":"!"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-think","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[],"usage":{"prompt_tokens":20,"completion_tokens":30,"total_tokens":50,"completion_tokens_details":{"reasoning_tokens":22}}}
+
+data: [DONE]
+

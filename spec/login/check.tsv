@@ -1,0 +1,20 @@
+# spec	config	expect	[deep]
+# deep: a row at large bounds, which `zig build spec -Dfull` checks on main and nightly, and `verify` leaves out.
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+# G5's Settles is []OneResend /\ <>Settled, and TLC names the conjunct a mutant breaks.
+Login	login	-
+Login	login-wide	-	deep
+Login	login-deep	-	deep
+Login	login-mutation-always-rotate	NoRedundantRotation
+Login	login-mutation-adopt-expired	AdoptOnlyLive
+Login	login-mutation-decide-outside-lock	NoSpentRefresh
+Login	login-mutation-delete-on-failure	SignInOnlyWithCause
+Login	login-mutation-resend-forever	OneResend
+Login	login-mutation-no-verify	ExclusiveRedeem
+Login	login-mutation-release-any	ExclusiveRedeem
+Login	login-mutation-delete-unchecked	SignInOnlyWithCause
+Login	login-witness-shared-rotation	WitnessSharedRotation
+Login	login-witness-adoption	WitnessAdoption
+Login	login-witness-kept	WitnessKept
+Login	login-witness-lost	WitnessLost
+Login	login-witness-break	WitnessBreak

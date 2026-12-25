@@ -1,0 +1,23 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "entryPoints": [
+    "../src/index.ts",
+    "../src/hand/index.ts",
+    "../src/lite/index.ts",
+    "../src/login/index.ts",
+    "../src/plugins/index.ts",
+    "../src/providers/index.ts",
+    "../src/transports/index.ts",
+    "../src/voices/index.ts"
+  ],
+  "exclude": ["**/*.test.ts", "**/*.test-d.ts"],
+  "name": "zeptos",
+  "out": "out",
+  "readme": "none",
+  "treatWarningsAsErrors": true,
+  "tsconfig": "../tsconfig.json",
+  "validation": {
+    "invalidLink": true,
+    "notExported": false
+  }
+}

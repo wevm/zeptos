@@ -1,0 +1,72 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-zc1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"pong\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-zc1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 400,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"error\": {\"message\": \"This model's maximum context length is 1000 tokens. However, your messages resulted in 1200 tokens.\", \"type\": \"invalid_request_error\", \"param\": \"messages\", \"code\": \"context_length_exceeded\"}}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-zc2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"Turn in progress\\nIn between: the assistant ran echo one, which printed one.\\nT1: printed one.\\n\\nRules:\\nnone\\n\\nFacts:\\nF1 (T1): echo one prints one.\\n\\nDecisions:\\nnone\\n\\nStatus:\\nS1 (T1): one printed.\\n\\nOpen:\\nnone\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-zc2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-zc3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"Done.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-zc3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-zc4\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"Done.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc4\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-zc4\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  }
+ }
+]

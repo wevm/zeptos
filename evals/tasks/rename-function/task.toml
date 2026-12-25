@@ -1,0 +1,16 @@
+schema_version = "1.4"
+
+[metadata]
+description = "Rename calc_total to sum_items in two files. Rewards: the old name is gone, the new name is defined, and main.py prints the same total."
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "shared"
+
+[agent]
+timeout_sec = 300.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"

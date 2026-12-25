@@ -1,0 +1,35 @@
+name: Pinned tools
+description: >-
+  The pinned Zig, tla2tools.jar, and wasm-opt from tools/ci/install.sh, libsqlite3 on Linux, and
+  Zig's global cache, which holds compiler_rt, libc, and the build runner, but no project output.
+
+inputs:
+  cache:
+    description: The cache key's job part, since jobs build different libc and compiler_rt variants.
+    required: true
+
+runs:
+  using: composite
+
+  steps:
+    - name: Install tools
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+        echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global" >> "$GITHUB_ENV"
+      shell: bash
+
+    # zeptos-store-session and examples/sqlite.zig link the system libsqlite3, which macOS ships.
+    - name: Install libsqlite3
+      if: runner.os == 'Linux'
+      run: dpkg -s libsqlite3-dev > /dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y libsqlite3-dev)
+      shell: bash
+
+    # The global cache is about 80 MB and changes only with the compiler, so one key per pin and
+    # job part. The project's .zig-cache grows past 10 GB and is not cached.
+    - name: Cache Zig
+      uses: actions/cache@v4
+      with:
+        key: zig-global-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('tools/ci/install.sh') }}
+        path: ${{ runner.temp }}/zig-global

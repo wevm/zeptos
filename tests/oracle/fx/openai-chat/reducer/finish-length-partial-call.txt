@@ -1,0 +1,5 @@
+call 0 id "call_cut" name "write_file" arguments "{\"path\":\"a.txt\",\"content\":\"partial"
+finish length
+usage input=80 output=16 cache_read=null reasoning=null
+generation "chatcmpl-cut"
+provider_state null

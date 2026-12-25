@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "target": "esnext",
+    "paths": {
+      "zeptos": ["./src/index.ts"],
+      "zeptos/channels": ["./src/channels/index.ts"],
+      "zeptos/lite": ["./src/lite/index.ts"],
+      "zeptos/login": ["./src/login/index.ts"],
+      "zeptos/plugins": ["./src/plugins/index.ts"],
+      "zeptos/providers": ["./src/providers/index.ts"],
+      "zeptos/transports": ["./src/transports/index.ts"],
+      "zeptos/voices": ["./src/voices/index.ts"]
+    },
+    "types": ["node", "vite-plus/test/globals"],
+
+    "sourceMap": true,
+    "declaration": true,
+    "declarationMap": true,
+
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+
+    "strict": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "noUncheckedSideEffectImports": true,
+    "moduleDetection": "force",
+    "skipLibCheck": true
+  },
+  "exclude": ["coverage", "dist", "examples/playground", "node_modules"]
+}

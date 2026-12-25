@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"hm"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{},"finish_reason":"function_call"}]}
+
+data: [DONE]
+

@@ -1,0 +1,5 @@
+call 0 id "call_split" name "read_file" arguments "{\"path\":\"src/main.zig\",\"offset\":120,\"limit\":40,\"note\":\"a \\\"quoted\\\" word\"}"
+finish tool_calls
+usage input=210 output=31 cache_read=128 reasoning=null
+generation "chatcmpl-split"
+provider_state null

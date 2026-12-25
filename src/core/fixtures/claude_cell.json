@@ -1,0 +1,47 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc1\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_01Cell\", \"name\": \"exec\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"code\\\": \\\"const dir = (await tools.Bash({ command: \\\\\\\"pwd\\\\\\\", description: \\\\\\\"Print the directory\\\\\\\" })).stdout.trim();\\\\nconst wrote = await tools.Write({ file_path: dir + \\\\\\\"/notes.txt\\\\\\\", content: \\\\\\\"one\\\\\\\\ntwo\\\\\\\\n\\\\\\\" });\\\\nconst edited = await tools.Edit({ file_path: dir + \\\\\\\"/notes.tx\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"t\\\\\\\", old_string: \\\\\\\"two\\\\\\\", new_string: \\\\\\\"three\\\\\\\" });\\\\nconst read = await tools.Read({ file_path: dir + \\\\\\\"/notes.txt\\\\\\\" });\\\\nconst failed = await tools.Bash({ command: \\\\\\\"echo oops >&2; exit 3\\\\\\\", description: \\\\\\\"Fail\\\\\\\" });\\\\ntext(JSON.stringify({ wrote, edited, read, failed }));\\\\n\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc2\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_01Top\", \"name\": \"Bash\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"command\\\": \\\"echo top\\\", \\\"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"description\\\": \\\"Top level\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream; charset=utf-8",
+    "request-id": "req_zc"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_zc3\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Done.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 20}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  }
+ }
+]

@@ -1,0 +1,402 @@
+//! One device's side of a session it shares through a remote store: the rows of its pending list
+//! and of the session's inbox, over the decisions of `core.follow` (`spec/follow`, F1 to F9). The
+//! host reads rows into it, asks for the next step, and carries out the plan on its stores.
+//!
+//! The pending list is the scope `pending/<session>` of the device's own store. A row is one JSON
+//! object:
+//!
+//! - `{"add":COMMAND}`: the user sent COMMAND, an engine `send`. Its id is its row's position plus
+//!   one, so ids follow the order in which the device's processes wrote them. `"tried":true`
+//!   beside it says that the process sends it at once.
+//! - `{"try":ID}`: the device is about to send an input for the first time, or to admit it as the
+//!   brain. An input without this row or `tried` cannot run yet, so a refusal ends it (F7).
+//! - `{"drop":ID}` and `{"refuse":ID,"code":WORD}`: the input left the list, done or refused.
+//!   `"empty":true` on either marks that nothing waits after it, so a reader may start there.
+//!
+//! One process of a device syncs at a time, under a lease in the device's store. The others read
+//! the same rows and only add inputs. A process that takes over starts a new `Device`, which is a
+//! restart to the core.
+//!
+//! Bounds: at most `core.follow.max_pending` inputs, and the inbox bounds of `src/inbox/log.zig`.
+const std = @import("std");
+const core = @import("core");
+const inbox = @import("inbox");
+
+const follow = core.follow;
+const json = core.json;
+const assert = std.debug.assert;
+
+pub const Id = follow.Id;
+
+/// An input of the pending list, whose strings are owned.
+const Input = struct { id: Id, request: []u8, command: []u8, tried: bool };
+
+/// The message on its way, and the lease that claimed it.
+const Way = struct { seq: inbox.Seq, by: ?[]u8 = null };
+
+const PendingRow = struct {
+    add: json.Raw = .{},
+    tried: bool = false,
+    @"try": ?json.Uint(Id) = null,
+    drop: ?json.Uint(Id) = null,
+    refuse: ?json.Uint(Id) = null,
+    empty: bool = false,
+};
+const Named = struct { request_id: ?json.String = null };
+const MessageRow = struct { msg: ?Named = null };
+const LogRow = struct { request_id: ?json.String = null, payload: ?Named = null };
+
+/// What the host does next. The caller frees `text`.
+pub const Plan = struct {
+    kind: Kind = .none,
+    /// The input that `send`, `admit`, `drop`, and `refuse` name.
+    id: Id = 0,
+    /// The rows to skip for `copy`, and the position to read from for `read`.
+    value: u32 = 0,
+    /// The inbox row of `send`, the command of `admit`, and the pending row of `drop`, `refuse`,
+    /// and `mark`.
+    text: []u8 = &.{},
+
+    pub const Kind = enum(u8) { none, send, admit, wake, drop, refuse, copy, read, mark };
+};
+
+/// Whether a reader of the pending list may start at `row`.
+pub fn isBase(gpa: std.mem.Allocator, row: []const u8) bool {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const r = json.parse(PendingRow, arena.allocator(), row) catch return false;
+    return r.empty;
+}
+
+pub const Device = struct {
+    gpa: std.mem.Allocator,
+    state: follow.State,
+    /// The session's inbox as this device reads it.
+    log: inbox.Log,
+    inbox_limit: u32,
+    /// The pending list's rows read, the length the next append names.
+    length: u32 = 0,
+    inputs: std.ArrayList(Input) = .empty,
+    way: ?Way = null,
+    /// The host read every row that an earlier process wrote, so this process sends each input it
+    /// reads from here on first.
+    started: bool = false,
+
+    /// `me` names this process, `pending_limit` is `limits.pending`, and `inbox_limit` is
+    /// `limits.inbox`.
+    pub fn init(
+        gpa: std.mem.Allocator,
+        me: []const u8,
+        limits: struct { pending: u32, inbox: u32 },
+    ) error{OutOfMemory}!Device {
+        assert(limits.pending > 0);
+        assert(limits.pending <= follow.max_pending);
+        return .{
+            .gpa = gpa,
+            .state = .{ .limit = limits.pending },
+            .log = try .init(gpa, me, limits.inbox),
+            .inbox_limit = limits.inbox,
+        };
+    }
+
+    pub fn deinit(d: *Device) void {
+        for (d.inputs.items) |input| d.freeInput(input);
+        d.inputs.deinit(d.gpa);
+        d.clearWay();
+        d.log.deinit();
+    }
+
+    fn freeInput(d: *Device, input: Input) void {
+        d.gpa.free(input.request);
+        d.gpa.free(input.command);
+    }
+
+    fn clearWay(d: *Device) void {
+        if (d.way) |way| if (way.by) |by| d.gpa.free(by);
+        d.way = null;
+    }
+
+    /// Starts the pending list at `position`, a row `isBase` accepts. Before any row.
+    pub fn begin(d: *Device, position: u32) void {
+        assert(d.length == 0);
+        assert(d.inputs.items.len == 0);
+        d.length = position;
+    }
+
+    /// The host read the stored list to its end.
+    pub fn start(d: *Device) void {
+        assert(!d.started);
+        d.started = true;
+    }
+
+    /// The pending row that adds `command`, to append at `length`, or null when the list is full
+    /// (F8). With `ready` the host sends it at once, so the row counts as its `mark`. The caller
+    /// frees it.
+    pub fn add(d: *const Device, command: []const u8, ready: bool) error{OutOfMemory}!?[]u8 {
+        // The core forgets an input it refused, which waits here until its row lands. The row may
+        // not land, since another process of the device may take the lease first.
+        if (d.inputs.items.len >= d.state.limit) return null;
+        // The input joins the list once its row is read back, so the core only answers here.
+        var state = d.state;
+        switch (follow.step(&state, .{ .submit = d.length + 1 })) {
+            .keep => {},
+            else => return null,
+        }
+        const end = if (ready) ",\"tried\":true}" else "}";
+        const row = try std.mem.concat(d.gpa, u8, &.{ "{\"add\":", command, end });
+        assert(row.len > command.len);
+        return row;
+    }
+
+    /// Reads the pending row at position `length`. A row that does not read changes nothing.
+    pub fn pending(d: *Device, row: []const u8) error{OutOfMemory}!void {
+        assert(d.length < std.math.maxInt(u32));
+        d.length += 1;
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        const r = json.parse(PendingRow, arena.allocator(), row) catch return;
+        if (r.add.bytes.len > 0) return d.restore(arena.allocator(), r);
+        if (r.@"try") |id| {
+            const i = d.indexOf(id.value) orelse return;
+            d.inputs.items[i].tried = true;
+            // An earlier process sent it, which the core reads only from `restore`.
+            if (!d.started) d.rebuild();
+            return;
+        }
+        const gone = if (r.drop) |id| id.value else (r.refuse orelse return).value;
+        const i = d.indexOf(gone) orelse return;
+        _ = follow.step(&d.state, .{ .dropped = gone });
+        d.freeInput(d.inputs.orderedRemove(i));
+        // Another process of the device settled the input, so this core never saw it end.
+        for (d.state.pending()) |entry| if (entry.id == gone) return d.rebuild();
+    }
+
+    fn restore(d: *Device, arena: std.mem.Allocator, row: PendingRow) error{OutOfMemory}!void {
+        const command = row.add.bytes;
+        const head = json.parse(Named, arena, command) catch return;
+        const request = (head.request_id orelse return).value;
+        // Only a writer that skips `add` fills the list past its limit.
+        if (d.state.count >= follow.max_pending) return;
+        try d.inputs.ensureUnusedCapacity(d.gpa, 1);
+        const name = try d.gpa.dupe(u8, request);
+        errdefer d.gpa.free(name);
+        const bytes = try d.gpa.dupe(u8, command);
+        errdefer d.gpa.free(bytes);
+        const id: Id = d.length;
+        const fresh = !row.tried or d.started;
+        _ = follow.step(&d.state, .{ .restore = .{ .id = id, .fresh = fresh } });
+        const input: Input = .{ .id = id, .request = name, .command = bytes, .tried = row.tried };
+        d.inputs.appendAssumeCapacity(input);
+        // An input that the core refused stays here until its row is read back.
+        assert(d.inputs.items.len >= d.state.count);
+    }
+
+    /// Starts the core again on the inputs left, for a process that only reads the list.
+    fn rebuild(d: *Device) void {
+        var state: follow.State = .{
+            .limit = d.state.limit,
+            .holding = d.state.holding,
+            .copied = d.state.copied,
+        };
+        for (d.inputs.items) |input|
+            _ = follow.step(&state, .{ .restore = .{ .id = input.id, .fresh = !input.tried } });
+        d.state = state;
+        assert(d.state.count == d.inputs.items.len);
+    }
+
+    fn indexOf(d: *const Device, id: Id) ?u32 {
+        for (d.inputs.items, 0..) |input, i| if (input.id == id) return @intCast(i);
+        return null;
+    }
+
+    fn named(d: *const Device, request: []const u8) ?Id {
+        for (d.inputs.items) |input| if (std.mem.eql(u8, input.request, request)) return input.id;
+        return null;
+    }
+
+    /// Reads the inbox row at position `log.length`.
+    pub fn ingest(d: *Device, row: []const u8) error{OutOfMemory}!void {
+        try d.log.ingest(row);
+        const seq: inbox.Seq = d.log.length;
+        if (std.mem.startsWith(u8, row, "{\"msg\":")) return d.track(row, seq);
+        const way = if (d.way) |*way| way else return;
+        if (way.by != null) return;
+        const message = d.find(way.seq) orelse return;
+        if (message.status != .claimed) return;
+        // Rows are in order, so the last lease row read is the claimer's.
+        if (d.log.lease) |lease| way.by = try d.gpa.dupe(u8, lease.owner);
+    }
+
+    fn track(d: *Device, row: []const u8, seq: inbox.Seq) error{OutOfMemory}!void {
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        const r = json.parse(MessageRow, arena.allocator(), row) catch return;
+        const request = ((r.msg orelse return).request_id orelse return).value;
+        const id = d.named(request) orelse return;
+        _ = follow.step(&d.state, .{ .sent = .{ .id = id, .seq = seq } });
+        for (d.state.pending()) |entry| if (entry.id == id and entry.sent == seq) {
+            d.clearWay();
+            d.way = .{ .seq = seq };
+            // The log keeps the message this device waits for.
+            d.log.mine = seq;
+        };
+    }
+
+    fn find(d: *const Device, seq: inbox.Seq) ?@TypeOf(d.log.messages.items[0]) {
+        for (d.log.messages.items) |m| if (m.seq == seq) return m;
+        return null;
+    }
+
+    /// This device became the brain, or stopped being it.
+    pub fn hold(d: *Device, holding: bool) void {
+        _ = follow.step(&d.state, .{ .lease = .{ .holding = holding } });
+        assert(d.state.holding == holding);
+    }
+
+    /// The brain on this device admitted its own input `id`.
+    pub fn direct(d: *Device, id: Id) error{OutOfMemory}!Plan {
+        return d.settle(follow.step(&d.state, .{ .direct = id }), "");
+    }
+
+    /// The server refused the append of input `id`'s message for good, or the brain on this
+    /// device refused the input, with `code`. No step when an earlier message may have run it.
+    pub fn deny(d: *Device, id: Id, code: []const u8) error{OutOfMemory}!Plan {
+        return d.settle(follow.step(&d.state, .{ .denied = id }), code);
+    }
+
+    /// The device read `count` rows of the log from position `from`: `copy` those after `value`,
+    /// `read` again from `value`, or nothing (F6).
+    pub fn rows(d: *Device, from: u32, count: u32) Plan {
+        return switch (follow.step(&d.state, .{ .rows = .{ .from = from, .count = count } })) {
+            .copy => |copy| .{ .kind = .copy, .value = copy.skip },
+            .read => |at| .{ .kind = .read, .value = at },
+            else => .{},
+        };
+    }
+
+    /// The device's copy of the log holds `length` rows.
+    pub fn copied(d: *Device, length: u32) void {
+        _ = follow.step(&d.state, .{ .copied = length });
+        assert(d.state.copied >= length);
+    }
+
+    /// The copy holds `row`. Only a device with pending inputs needs to report one.
+    pub fn show(d: *Device, row: []const u8) error{OutOfMemory}!Plan {
+        if (d.inputs.items.len == 0) return .{};
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        const r = json.parse(LogRow, arena.allocator(), row) catch return .{};
+        // A steered prompt first appears on the running request, which names it in the payload.
+        const steered = if (r.payload) |payload| payload.request_id else null;
+        for ([_]?json.String{ r.request_id, steered }) |request| {
+            const id = d.named((request orelse continue).value) orelse continue;
+            return d.settle(follow.step(&d.state, .{ .shown = id }), "");
+        }
+        return .{};
+    }
+
+    /// The device's next step at `now`, once it read the inbox to its end. `current`: the copy
+    /// holds every row of the log.
+    pub fn next(d: *Device, now: u64, current: bool) error{OutOfMemory}!Plan {
+        const holder = d.log.holder(now);
+        const live = holder != .free;
+        const answered = try d.answer(live);
+        if (answered.kind != .none) return answered;
+        var state = d.state;
+        const plan = follow.step(&state, .{ .next = .{
+            .unclaimed = d.log.unclaimed(),
+            .limit = d.inbox_limit,
+            .live = live,
+            .cut = !live and d.log.lease != null and d.log.lease.?.until != 0,
+            .current = current,
+        } });
+        // The device's store learns of the first attempt before the attempt can land.
+        const first: ?Id = switch (plan) {
+            .send, .admit => |id| if (d.inputs.items[d.indexOf(id).?].tried) null else id,
+            else => null,
+        };
+        if (first) |id| return .{
+            .kind = .mark,
+            .id = id,
+            .text = try d.gpa.print("{{\"try\":{d}}}", .{id}),
+        };
+        d.state = state;
+        return switch (plan) {
+            .send => |id| .{
+                .kind = .send,
+                .id = id,
+                .text = try std.mem.concat(d.gpa, u8, &.{ "{\"msg\":", d.commandOf(id), "}" }),
+            },
+            .admit => |id| .{
+                .kind = .admit,
+                .id = id,
+                .text = try d.gpa.dupe(u8, d.commandOf(id)),
+            },
+            .wake => .{ .kind = .wake },
+            else => .{},
+        };
+    }
+
+    fn commandOf(d: *const Device, id: Id) []const u8 {
+        return d.inputs.items[d.indexOf(id).?].command;
+    }
+
+    /// Reports how the message on its way stands.
+    fn answer(d: *Device, live: bool) error{OutOfMemory}!Plan {
+        const way = d.way orelse return .{};
+        const m = d.find(way.seq) orelse return .{};
+        var ended = false;
+        const word: []const u8 = m.answer orelse "";
+        const status: follow.Status = switch (m.status) {
+            .queued => .queued,
+            // Only a sender that gives up withdraws, so the input goes again.
+            .withdrawn => withdrawn: {
+                ended = true;
+                break :withdrawn .claimed;
+            },
+            .claimed => claimed: {
+                // The claim is lost once the lease that wrote it ended.
+                const by = way.by orelse break :claimed .claimed;
+                ended = !live or !std.mem.eql(u8, by, d.log.lease.?.owner);
+                break :claimed .claimed;
+            },
+            .answered => if (admits(word)) .admitted else .refused,
+        };
+        if (ended or m.status == .answered) d.clearWay();
+        return d.settle(follow.step(&d.state, .{
+            .message = .{ .seq = m.seq, .status = status, .ended = ended },
+        }), word);
+    }
+
+    fn admits(word: []const u8) bool {
+        const words = [_][]const u8{ "queued", "steered", "existing", "sent" };
+        for (words) |w| if (std.mem.eql(u8, w, word)) return true;
+        return false;
+    }
+
+    /// Whether an answer is one of the brain's kebab-case words.
+    fn plain(word: []const u8) bool {
+        for (word) |c| if (c != '-' and (c < 'a' or c > 'z')) return false;
+        return word.len > 0;
+    }
+
+    /// Writes the row that ends an input.
+    fn settle(d: *const Device, plan: follow.Plan, code: []const u8) error{OutOfMemory}!Plan {
+        const kind: Plan.Kind, const id = switch (plan) {
+            .drop => |id| .{ .drop, id },
+            .refuse => |id| .{ .refuse, id },
+            else => return .{},
+        };
+        assert(d.inputs.items.len > 0);
+        const empty: []const u8 = if (d.inputs.items.len == 1) ",\"empty\":true" else "";
+        const text = if (kind == .drop)
+            try d.gpa.print("{{\"drop\":{d}{s}}}", .{ id, empty })
+        else
+            try d.gpa.print("{{\"refuse\":{d},\"code\":\"{s}\"{s}}}", .{
+                id,
+                if (plain(code)) code else "refused",
+                empty,
+            });
+        return .{ .kind = kind, .id = id, .text = text };
+    }
+};

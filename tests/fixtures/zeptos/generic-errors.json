@@ -1,0 +1,59 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 500,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"error\": {\"message\": \"The server had an error while processing your request.\", \"type\": \"server_error\", \"code\": null}}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 429,
+   "headers": {
+    "content-type": "application/json",
+    "retry-after": "1"
+   },
+   "body": "{\"error\": {\"message\": \"Rate limit reached.\", \"type\": \"rate_limit_exceeded\", \"code\": null}}"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\":\"chatcmpl-zc3\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Partial\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"The server is overloaded.\",\"type\":\"server_error\",\"code\":null}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Do\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ne.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5,\"total_tokens\":35}}\n\ndata: [DONE]\n\n"
+  }
+ }
+]

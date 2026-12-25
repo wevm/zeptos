@@ -1,0 +1,204 @@
+# zeptos's metrics, scored by Uphill (wevm/uphill). The five categories below are zeptos's own:
+# `zig build metrics` runs each harness in bench/metrics.zon through the same scenarios against
+# zeptos-mock, which answers at once, so every time is the harness's own. It writes one subject per
+# harness, such as `zeptos: startup 0.638ms`, and Uphill runs it 5 times and takes the median of each
+# time and peak memory. `zig build conventions` adds two checks to the testing category. The packs
+# at the end score the source against TigerStyle, the TypeScript, commit, and prose conventions in
+# AGENTS.md, and deslop's architecture lints.
+#
+# Each metric's `description` is its rule: `uphill rules --write` writes them with their targets
+# to rules.md beside this file, which AGENTS.md loads. The comment above a metric says what it
+# measures. After an edit to a description or a target, run `uphill rules --write`, since
+# `uphill check` fails while rules.md is out of date.
+#
+# Targets and accepted values live in uphill.baseline.yaml beside this file. Each harness target is
+# the value a native harness should reach, and moving one needs a DECISIONS.md entry.
+#
+# A harness this repository does not build runs once METRICS_ARGS passes its path, such as
+# `-Dmetrics-npm=$HOME/metrics-npm`, and `-Dmetrics-only=zeptos` runs only the harnesses it names.
+# The agent framework rows run once `zig build frameworks -Dmetrics-frameworks=DIR` installed
+# them and METRICS_ARGS passes the same `-Dmetrics-frameworks=DIR`.
+run: "${ZIG:-zig} build metrics $METRICS_ARGS"
+# Each worktree that `uphill --compare` creates builds the wasm engine the TypeScript row loads.
+setup: cd bindings/ts && pnpm install --frozen-lockfile && pnpm build:wasm
+timeout: 20m
+
+speed:
+  description: "Time the harness spends outside the model. zeptos-mock answers at once, so every millisecond is the harness's own."
+  # Spawn to exit of `--version`, the floor of every command.
+  startup: { weight: 10, description: "Do no work at startup that a command does not need, so `--version` exits at once." }
+  # Spawn to the head of the first main-agent request at the provider, on a one-word turn.
+  request-out: { title: "Time to first request", weight: 20, description: "Send a turn's first model request at once. Read and build only what that request needs." }
+  # Spawn to the reply's first word on stdout. Includes startup, the request, and the render.
+  first-token: { title: "Time to first token", weight: 25, description: "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count." }
+  # The provider's first byte of the reply to its first word on stdout.
+  render: { weight: 10, description: "Write each streamed word to stdout as it arrives. Do not hold back the reply." }
+  # The provider's last byte to the process's exit.
+  tail: { weight: 5, description: "Exit as soon as the reply ends. Do not wait on work the turn no longer needs." }
+  # The last byte of a reply that calls a shell tool to the head of the request that carries its
+  # result. Includes running `printf`.
+  tool-round-trip: { weight: 20, description: "Run a tool call and send its result in the next request without delay. The time includes the tool." }
+  # User and system CPU time of the one-word turn and the children it reaped, from wait4.
+  turn-cpu: { title: "CPU time, one turn", weight: 10, varies: true, description: "Spend little CPU on a turn. Load, build, and run only what the turn needs." }
+  # A later turn in the same process, send to done. Only harnesses that keep a session open across
+  # turns from one command.
+  warm-turn: { weight: 10, description: "Keep a later turn of an open session cheap. Reuse the session's state instead of rebuilding it." }
+
+footprint:
+  description: "Memory one turn holds, what an install puts on disk, the wasm a page downloads, and the prompt every turn sends."
+  # Peak resident set of the one-word turn, from wait4. A JavaScript harness writes a 57 MB target:
+  # 41 MB more, what an empty Node script peaks at.
+  turn-rss: { title: "Peak memory, one turn", weight: 40, varies: true, description: "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at." }
+  # Bytes on disk of the binary, or of the installed package and its platform packages.
+  install-size:
+    weight: 30
+    description: "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses."
+  # The wasm a page or Worker loads to run a Claude turn, gzip level 9. Only packages that run on the
+  # web.
+  wasm-size:
+    title: "Wasm download"
+    weight: 30
+    description: "Keep the wasm a page loads small. Export only what `src/abi.zig` declares, and build with `wasm-opt -Oz`."
+  # Bytes of the first main-agent request body, which every turn resends. A diagnostic: more prompt
+  # can mean a better agent. It has no description, so rules.md states no rule against the oracle
+  # prompts the engine sends.
+  prompt-size:
+    title: "Prompt size (diagnostic)"
+    weight: 0
+
+durability:
+  description: "A process killed with SIGKILL during a tool call resumes its session: how fast, and whether the cut call runs again."
+  # Spawn of the resuming command to the head of its first main-agent request.
+  resume: { title: "Resume after SIGKILL", weight: 50, description: "Resume a killed session fast. Read the journal and send the next request without redoing finished work." }
+  # The resumed request carries the cut tool call, and the call's side effect happened once.
+  resume-safe:
+    title: "Resumed without rerun"
+    weight: 50
+    description: "Never run a cut tool call again on resume. Carry the cut call into the resumed request and report its outcome."
+
+robustness:
+  description: "Provider faults the harness meets mid-turn: a 429, a 500, and a stream cut before its end, each followed by a good answer, a fleet refused at once, and a full context."
+  # A 429 with `retry-after-ms: 1`, then a good answer.
+  fault-429:
+    title: "Recovers from a 429"
+    description: "Retry a 429 after the provider's `retry-after-ms` and finish the turn."
+  # A 500 provider error, then a good answer.
+  fault-500:
+    title: "Recovers from a 500"
+    description: "Retry a 500 with backoff and finish the turn."
+  # A 200 stream closed after 40 bytes without its end, then a good answer.
+  fault-cut:
+    title: "Recovers from a cut stream"
+    description: "Retry a stream that closes before its end and finish the turn."
+  # Eight processes at once, each refused by a 429 with `retry-after-ms: 1`, then good answers.
+  storm:
+    title: "Finishes a retry storm"
+    description: "Finish every turn of a fleet that a 429 refused at once."
+  # The same eight processes: their retries spread over at least 100 ms.
+  storm-jitter:
+    title: "Retries out of lockstep"
+    description: "Spread a fleet's retries with jitter that differs between sessions, so they do not retry in lockstep."
+  # A reply whose usage passes the 1,000,000-token window's threshold, so the next boundary
+  # compacts: the summary call goes out and the turn finishes.
+  compact:
+    title: "Compacts a full context"
+    description: "Compact once the context passes the threshold, and finish the turn on the summary."
+
+scale:
+  description: "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at."
+  # Wall time of a 50-step turn of `printf` calls divided by its steps.
+  step-time: { title: "Time per step", weight: 30, description: "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request." }
+  # Peak resident set of the 50-step turn. A JavaScript harness writes a 65 MB target.
+  long-rss:
+    title: "Peak memory, 50 steps"
+    weight: 20
+    varies: true
+    description: "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target."
+  # User and system CPU time of the 50-step turn, from wait4, divided by its steps. Includes each
+  # step's `printf` shell.
+  long-cpu: { title: "CPU per step", weight: 10, varies: true, description: "Keep each step's CPU small. Do no work per step that the next request does not need." }
+  # One reply of 64 `printf` calls: its last byte to the head of the request with every result.
+  batch-round-trip: { title: "64-call batch", weight: 10, description: "Run a reply's 64 tool calls side by side and send their results in one request without delay." }
+  # Peak resident set of the 64-call turn. A JavaScript harness writes a 65 MB target.
+  batch-rss:
+    title: "Peak memory, 64 calls"
+    weight: 10
+    varies: true
+    description: "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target."
+  # 32 steps whose replies carry 900 KiB of text each, so the last request holds about 29 MiB:
+  # wall time, less the mock's time from each body to its answer, divided by steps.
+  big-step-time: { title: "Time per step, 29 MiB history", weight: 10, description: "Keep a step cheap when the history nears the request limit. Serialize the history once per request." }
+  # Peak resident set of that turn. A JavaScript harness writes a 105 MB target.
+  big-rss:
+    title: "Peak memory, 29 MiB history"
+    weight: 10
+    varies: true
+    description: "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target."
+  # Five turns of one session, each a `printf` call and an answer: wall time per turn, in one
+  # process or one resumed process per turn for a CLI.
+  session-turn: { title: "Time per turn, 5 turns", weight: 10, description: "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn." }
+  # User and system CPU time of those five turns, from wait4, divided by the turns.
+  session-cpu: { title: "CPU per turn, 5 turns", weight: 10, varies: true, description: "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need." }
+  # Peak resident set over those five turns. A JavaScript harness writes a 65 MB target.
+  session-rss:
+    title: "Peak memory, 5 turns"
+    weight: 10
+    varies: true
+    description: "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target."
+  # The summary reply's last byte to the head of the main request after it.
+  compact-round-trip: { title: "Compaction round trip", weight: 10, description: "Commit a summary and send the next call at once." }
+
+# The packs' categories merge with these by name. Each `false` drops a pack metric that misreads
+# zeptos or contradicts AGENTS.md, for the reason above it.
+correctness:
+  # Both read a tsconfig.json at the root. bindings/ts/tsconfig.json sets all four options, and
+  # `pnpm check:types` type-checks the package.
+  type-errors: false
+  compiler-options: false
+
+style:
+  # zig fmt and the package's oxfmt own formatting. TypeScript indents with 2 spaces, and the pack's
+  # oxfmt runs without the package's settings in bindings/ts/vite.config.ts.
+  indentation: false
+  formatted: false
+  # TypeScript modules are PascalCase files (AGENTS.md, Layout).
+  file-names: false
+  # function-length scores the 70-line limit. Exact lines per function score nothing, and their
+  # baselines, one per function, change with every edit.
+  function-lines: false
+  # The failures are recorded fixtures, whose SSE framing ends in a blank line, and vendor/.
+  whitespace: false
+
+documentation:
+  # Headings use sentence case, and DECISIONS.md and spec/ headings state takeaways (AGENTS.md,
+  # Documents). The pack checks Title Case and fewer than four words.
+  heading-case: false
+  heading-words: false
+
+testing:
+  # tools/conventions.zig writes zeptos's two checks here, and the typescript pack writes its own.
+  run: "${ZIG:-zig} build conventions"
+  # One item per Zig file under src, which passes without a named test outside the fuzz tests.
+  # src/sdk/test.zig drives the SDK against zeptos-mock and skips.
+  unit-tests:
+    title: "No unit tests"
+    description: "Write no unit tests. Test through a host: a scenario, a replay case, a simulation, or `src/sdk/test.zig` (AGENTS.md, Testing)."
+  # One item per example name, which passes when examples/<name>.zig and
+  # bindings/ts/examples/<name>.ts both exist.
+  parity:
+    title: "TypeScript and Zig parity"
+    description: "Land each user-facing feature in TypeScript and Zig together, with an example in `examples` and in `bindings/ts/examples` (AGENTS.md, Mirrored APIs)."
+  # Tests assert with `toStrictEqual` on the whole result or with inline snapshots (AGENTS.md,
+  # TypeScript tests). The pack counts `toStrictEqual` as a miss.
+  inline-snapshots: false
+
+commits:
+  # The pack reads bindings/ts/.env.example as a `.env` file.
+  tracked-output: false
+
+packs:
+  - { pack: wevm/uphill/packs/tigerstyle@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
+  - { pack: wevm/uphill/packs/git@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
+  - { pack: wevm/uphill/packs/writing-docs@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
+  - { pack: wevm/uphill/packs/deslop@ef989147759bc4e0fe867560588bdd5f997115ac, install: true } # main
+  - { pack: wevm/uphill/packs/typescript@ef989147759bc4e0fe867560588bdd5f997115ac, categories: [correctness, style, architecture, documentation, testing, configuration], install: true } # main

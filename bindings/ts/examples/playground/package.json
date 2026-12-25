@@ -1,0 +1,27 @@
+{
+  "name": "zeptos-playground",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "check:types": "tsc",
+    "dev": "vite",
+    "server": "node --import ../../scripts/internal/resolve.ts server.ts",
+    "start": "vite build && node --import ../../scripts/internal/resolve.ts server.ts"
+  },
+  "dependencies": {
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "skullet": "catalog:",
+    "streamdown": "catalog:",
+    "zeptos": "workspace:*",
+    "zyzz": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@vitejs/plugin-react": "catalog:",
+    "vite": "catalog:"
+  }
+}

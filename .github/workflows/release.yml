@@ -1,0 +1,482 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and check every asset of the next release without tagging or publishing.
+        default: false
+        type: boolean
+      ref:
+        description: The branch, tag, or commit to release.
+        default: main
+        type: string
+  workflow_run:
+    branches: [main]
+    types: [completed]
+    workflows: [Verify]
+
+# One release at a time, and a later trigger never cancels one that started. Verify runs on pull
+# requests too, and those runs skip in a group of their own, so they never replace a pending
+# release of main.
+concurrency:
+  cancel-in-progress: false
+  group: >-
+    ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event != 'push' &&
+    format('release-skip-{0}', github.run_id) || 'release' }}
+
+jobs:
+  # The commit to release and the version, changelog, and manifests of the next release, which
+  # later jobs apply to their checkout. Verify's success on a push to main starts this workflow
+  # for that commit. A dispatch names any ref and publishes it only once Verify passed on it. A
+  # run without a pending changeset skips every other job. A dry run builds past a missing
+  # Verify, since it publishes nothing. The flow follows wevm/zembed's release.yml.
+  plan:
+    name: Plan release
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push')
+    outputs:
+      passed: ${{ steps.verify.outputs.passed }}
+      publish: ${{ steps.plan.outputs.publish }}
+      ref: ${{ steps.plan.outputs.ref }}
+      sha: ${{ steps.verify.outputs.sha }}
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Find Verify
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == workflow_run ]]; then
+            echo "sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/verify.yml/runs?head_sha=$sha&status=success&per_page=1" \
+            --jq .total_count)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "passed=$([[ $runs != 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "Commit $sha has $runs passing verify runs." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Clone repository
+        uses: actions/checkout@v4
+        if: steps.verify.outputs.passed == 'true' || inputs.dry-run
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.verify.outputs.sha }}
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        if: steps.verify.outputs.passed == 'true' || inputs.dry-run
+        with:
+          node-version: '24'
+
+      - name: Plan release
+        if: steps.verify.outputs.passed == 'true' || inputs.dry-run
+        id: plan
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.verify.outputs.sha }}
+        run: |
+          if [[ $DRY_RUN == true ]]; then
+            # The checkout's own version names the assets, which no tag or release ever holds.
+            node bindings/ts/scripts/release.ts
+            echo "publish=v$(jq -r .version bindings/ts/package.json)" >> "$GITHUB_OUTPUT"
+            echo "ref=$SHA" >> "$GITHUB_OUTPUT"
+          elif tag=$(git tag --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !n++') &&
+            [[ -n "$tag" ]] &&
+            [[ $(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null) != false ]]; then
+            # Resume a run interrupted between pushing its tag and publishing the release, which
+            # may have left the release missing or still a draft.
+            if [[ $(git rev-parse "$tag^") != "$SHA" ]]; then
+              echo "::error::Rerun the unfinished release for $tag before this commit."
+              exit 1
+            fi
+            git checkout --detach "$tag"
+            echo "publish=$tag" >> "$GITHUB_OUTPUT"
+            echo "ref=$tag" >> "$GITHUB_OUTPUT"
+          else
+            # Release the checked commit while it is on main, even after later pushes.
+            git fetch --no-tags origin refs/heads/main
+            if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+              echo 'Skip release: main has different history.'
+              exit 0
+            fi
+            node bindings/ts/scripts/release.ts --write
+            echo "ref=$SHA" >> "$GITHUB_OUTPUT"
+          fi
+          mkdir -p "$RUNNER_TEMP/plan"
+          touch CHANGELOG.md
+          awk '/^## / && ++n == 2 { exit } n == 1 && !/^## /' CHANGELOG.md > "$RUNNER_TEMP/plan/notes.md"
+          tar -cf "$RUNNER_TEMP/plan/files.tar" CHANGELOG.md bindings/ts/package.json build.zig.zon \
+            src/cli/main.zig
+
+      - name: Upload plan
+        uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.publish
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+          retention-days: 1
+
+  # zeptos for each target tools/install.sh serves, and the wasm engine, built with the plan's version
+  # so `zeptos --version` names the release. Each target builds in its own job on macOS, which compiled
+  # a ReleaseSafe zeptos in 4 minutes where Linux took 13 (Main, 547af64).
+  zeptos:
+    name: Binaries · ${{ matrix.label }}
+    needs: plan
+    if: needs.plan.outputs.publish
+    permissions:
+      contents: read
+    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - assets: x86_64-linux,wasm
+            label: Linux x64
+            triple: x86_64-linux
+          - assets: aarch64-linux
+            label: Linux arm64
+            triple: aarch64-linux
+          - assets: x86_64-macos
+            label: macOS x64
+            triple: x86_64-macos
+          - assets: aarch64-macos
+            label: macOS arm64
+            triple: aarch64-macos
+    timeout-minutes: 7
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Apply plan
+        run: tar -xf "$RUNNER_TEMP/plan/files.tar"
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: release
+
+      - name: Build assets
+        env:
+          ASSETS: ${{ matrix.assets }}
+        run: '"$ZIG" build release -Drelease-assets="$ASSETS" -Dwasm-opt="$WASM_OPT" --summary failures'
+
+      - name: Check assets
+        working-directory: zig-out/release
+        run: shasum -a 256 -c SHA256SUMS
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeptos-${{ matrix.triple }}
+          path: zig-out/release
+          retention-days: 1
+
+  # The npm tarball, packed from the plan's manifest on freshly built wasm modules. Publish only
+  # uploads it. Verify already ran `test:pack`, with publint and attw, on this commit's tarball.
+  npm:
+    name: Pack npm package
+    needs: plan
+    if: needs.plan.outputs.publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Apply plan
+        run: tar -xf "$RUNNER_TEMP/plan/files.tar"
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: release
+
+      - name: Install pnpm
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Pack package
+        working-directory: bindings/ts
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build:wasm
+          pnpm exec zile publish:prepare
+          # pnpm, not npm, packs it, since only pnpm resolves the `catalog:` version of zembed.
+          pnpm pack --pack-destination "$RUNNER_TEMP/npm"
+          tarball=$(ls "$RUNNER_TEMP"/npm/zeptos-*.tgz)
+          tar -xOf "$tarball" package/package.json | jq -e '.dependencies.zembed | test("^[0-9]")'
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/npm
+          retention-days: 1
+
+  # The Swift binding's xcframework, which the Basic example links before the release names its
+  # zip in Package.swift.
+  swift:
+    name: Swift xcframework
+    needs: plan
+    if: needs.plan.outputs.publish
+    permissions:
+      contents: read
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: release-swift
+
+      - name: Pack xcframework
+        run: |
+          "$ZIG" build swift --summary failures
+          # Fixed timestamps and a sorted file list make the zip, and its checksum, reproducible.
+          # xcodebuild lists the libraries in Info.plist in a different order on each run, so the
+          # list is sorted too.
+          cd zig-out/swift
+          python3 - <<'EOF'
+          import plistlib
+          path = 'Zeptos.xcframework/Info.plist'
+          with open(path, 'rb') as f:
+              info = plistlib.load(f)
+          info['AvailableLibraries'].sort(key=lambda library: library['LibraryIdentifier'])
+          with open(path, 'wb') as f:
+              plistlib.dump(info, f, sort_keys=True)
+          EOF
+          find Zeptos.xcframework -exec touch -h -t 198001010000 {} +
+          find Zeptos.xcframework | LC_ALL=C sort | zip -X -y -q -@ "$GITHUB_WORKSPACE/Zeptos.xcframework.zip"
+
+      - name: Build example
+        working-directory: bindings/swift
+        run: swift build --product Basic
+
+      - name: Upload xcframework
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-xcframework
+          path: Zeptos.xcframework.zip
+          retention-days: 1
+
+  # The Zig package as a consumer fetches it: an archive of the release tree, filtered by
+  # `.paths`, which a fresh project depends on to build examples/basic.zig and run it against
+  # zeptos-mock. It fails when `.paths` leaves out a file the build reads.
+  zig:
+    name: Package · Zig
+    needs: plan
+    if: needs.plan.outputs.publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: release-zig
+
+      - name: Archive package
+        run: |
+          tar -xf "$RUNNER_TEMP/plan/files.tar"
+          git -c user.name=release -c user.email=release@localhost commit -qam 'chore: release' \
+            --allow-empty
+          git archive --format=tar.gz --prefix=zeptos/ -o "$RUNNER_TEMP/zeptos.tar.gz" HEAD
+
+      - name: Run consumer
+        run: |
+          "$ZIG" build --summary failures
+          mock=$PWD/zig-out/bin/zeptos-mock
+          fixture=$PWD/tests/fixtures/anthropic/hello.json
+          mkdir -p "$RUNNER_TEMP/consumer/src" && cp examples/basic.zig "$RUNNER_TEMP/consumer/src/main.zig"
+          cd "$RUNNER_TEMP/consumer"
+          cat > build.zig <<'EOF'
+          const std = @import("std");
+
+          pub fn build(b: *std.Build) void {
+              const target = b.standardTargetOptions(.{});
+              const optimize = b.standardOptimizeOption(.{});
+              const zeptos = b.dependency("zeptos", .{ .target = target, .optimize = optimize });
+              const exe = b.addExecutable(.{ .name = "consumer", .root_module = b.createModule(.{
+                  .root_source_file = b.path("src/main.zig"),
+                  .target = target,
+                  .optimize = optimize,
+                  .imports = &.{.{ .name = "zeptos", .module = zeptos.module("zeptos") }},
+              }) });
+              b.installArtifact(exe);
+          }
+          EOF
+          printf '.{\n    .name = .consumer,\n    .version = "0.0.0",\n    .fingerprint = 0x705b3727fb9cd81f,\n    .dependencies = .{},\n    .paths = .{""},\n}\n' > build.zig.zon
+          "$ZIG" fetch --save=zeptos "$RUNNER_TEMP/zeptos.tar.gz"
+          "$ZIG" build --summary failures
+          mkfifo stdin
+          sleep 300 > stdin &
+          "$mock" replay "$fixture" < stdin > mock.out &
+          for _ in $(seq 1 50); do grep -q port mock.out && break; sleep 0.1; done
+          port=$(jq -r .port mock.out)
+          ZEPTOS_ANTHROPIC_BASE_URL="http://127.0.0.1:$port" ZEPTOS_ANTHROPIC_API_KEY=test \
+            zig-out/bin/consumer ping | tee answer.txt
+          grep -Fq 'Hello from zeptos.' answer.txt
+
+  # The tag, npm, and the GitHub release with every asset, once every build passed.
+  publish:
+    name: Publish
+    needs: [plan, zeptos, npm, swift, zig]
+    if: >-
+      !cancelled() && !inputs.dry-run && needs.plan.outputs.passed == 'true' &&
+      needs.zeptos.result == 'success' && needs.npm.result == 'success' &&
+      needs.swift.result == 'success' && needs.zig.result == 'success'
+    permissions:
+      contents: write
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.ref }}
+
+      # npm's trusted publishing needs npm 11.5 or later, which Node 24 ships.
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Name assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.publish }}
+        run: |
+          artifacts=$RUNNER_TEMP/artifacts
+          tar -xf "$artifacts/release-plan/files.tar"
+          mkdir dist
+          # Each zeptos job's SHA256SUMS covers only its files, and the release writes its own.
+          find "$artifacts"/zeptos-* -type f ! -name SHA256SUMS -exec cp -t dist {} +
+          # The zeptos jobs run on macOS, so the Linux zeptos runs here. Artifacts drop the mode bits.
+          chmod +x dist/zeptos-*
+          version=$(dist/zeptos-x86_64-linux --version)
+          echo "$version"
+          [[ $version == "zeptos ${TAG#v}" ]]
+          # SwiftPM's checksum of a binary target is the zip's SHA-256.
+          zip="Zeptos-$TAG.xcframework.zip"
+          cp "$artifacts/swift-xcframework/Zeptos.xcframework.zip" "dist/$zip"
+          # A resumed release keeps the zip its tag's Package.swift already names, if uploaded.
+          if grep -Fxq "$TAG" <<< "$(git tag --points-at HEAD)"; then
+            if gh release download "$TAG" -p "$zip" -D "$RUNNER_TEMP/uploaded" 2>/dev/null; then
+              cp "$RUNNER_TEMP/uploaded/$zip" "dist/$zip"
+            fi
+          fi
+          checksum=$(sha256sum "dist/$zip" | cut -d' ' -f1)
+          url="https://github.com/wevm/zeptos/releases/download/$TAG/$zip"
+          sed -i -E "s|^let xcframework = \".*\"$|let xcframework = \"$url\"|" Package.swift
+          sed -i -E "s|^let checksum = \".*\"$|let checksum = \"$checksum\"|" Package.swift
+          grep -Fq "let checksum = \"$checksum\"" Package.swift
+          # A resumed release already tagged its Package.swift, which must match this zip.
+          if grep -Fxq "$TAG" <<< "$(git tag --points-at HEAD)"; then
+            git diff --exit-code Package.swift
+          fi
+          (cd dist && sha256sum -- * > SHA256SUMS)
+
+      - name: Tag release
+        env:
+          TAG: ${{ needs.plan.outputs.publish }}
+        run: |
+          if grep -Fxq "$TAG" <<< "$(git tag --points-at HEAD)"; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add CHANGELOG.md Package.swift bindings/ts/package.json build.zig.zon src/cli/main.zig
+          # GitHub rejects tags that reintroduce workflows superseded while the release built.
+          git rm -r -q --cached .github/workflows
+          git commit -m "chore: release $TAG"
+          git tag "$TAG"
+          git push origin "refs/tags/$TAG"
+
+      - name: Publish npm
+        working-directory: ${{ runner.temp }}/artifacts/npm-package
+        run: |
+          tarball=$(ls zeptos-*.tgz)
+          version=$(tar -xOf "$tarball" package/package.json | jq -r .version)
+          if npm view zeptos versions --json | jq -e --arg v "$version" 'index($v) != null'; then
+            # A resumed release already published this version, which must be this tarball.
+            integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)"
+            test "$(npm view "zeptos@$version" dist.integrity)" = "$integrity"
+          else
+            npm publish "$tarball" --access public
+          fi
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.publish }}
+        run: |
+          # A resumed release may already hold the draft, which then takes the uploads.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" \
+              --notes-file "$RUNNER_TEMP/artifacts/release-plan/notes.md"
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          gh release edit "$TAG" --draft=false --latest

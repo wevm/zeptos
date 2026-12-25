@@ -1,0 +1,547 @@
+/**
+ * The store server: serves a client's store to devices over HTTP, so their sessions share one log,
+ * and runs a fallback brain for a session that no device runs. Devices reach it with
+ * `Store.remote`. The Zig SDK serves the same routes with `zeptos serve`.
+ *
+ * | Route under `/v1/sessions/:id` | Answer |
+ * | --- | --- |
+ * | `POST /send`, a command | 200 `{"seq":1}`, 409 `inbox-full`, 413 `too-large` |
+ * | `POST /append` | 204, 409 `conflict` or `fenced`, 403 `forbidden`, 413 `too-large` |
+ * | `GET /read?scope=&from=&limit=` | 200 `{"rows":[],"more":false}` |
+ * | `GET /follow?scope=&from=` | server-sent events, each `{"from":0,"rows":[]}` |
+ * | `POST /wake` | 204, also when a brain runs |
+ * | `POST /channel/:topic` | 204 |
+ * | `GET /channel/:topic` | server-sent events, one for each message |
+ * | `GET /socket` | every route over one WebSocket (`internal/Socket.ts`) |
+ *
+ * The scopes under `app/` and the `sessions` index sit under `/v1` itself, as do the app's own
+ * channel topics.
+ *
+ * `src/remote/rules.zig` decides the routes and which appends may land.
+ * @module
+ */
+import * as Client from '../Client.js'
+import * as Remote from '../internal/Remote.js'
+import * as Socket from '../internal/Socket.js'
+import * as Space from '../internal/Space.js'
+import * as Sse from '../internal/Sse.js'
+import * as Plugin from '../Plugin.js'
+import * as Session from '../Session.js'
+import * as Store from '../Store.js'
+
+/** The server on a client with the plugin, as `client.server`. */
+export type Server = {
+  /**
+   * Ends the open streams of a caller, for an app that revokes access. The app removes the grant
+   * first, so the device's reconnect fails `authorize`.
+   */
+  close(options: close.Options): void
+  /**
+   * Serves the routes over one WebSocket, which the host accepted for a request whose path ends in
+   * `/socket`. Devices reach it with the `socket()` transport. Each call passes `authorize`, as
+   * over HTTP.
+   */
+  connect(socket: connect.Socket, options?: connect.Options): connect.ReturnType
+  /** Answers one request. Pass it to `Bun.serve`, `Deno.serve`, or a Worker's `fetch`. */
+  fetch(request: Request): Promise<Response>
+}
+
+/** Types of {@link Server}'s `connect`. */
+export declare namespace connect {
+  type Options = {
+    /** Headers that every call carries, such as the upgrade request's cookie. @default none */
+    headers?: HeadersInit | undefined
+  }
+
+  /** For a host whose sockets have no `addEventListener`, such as Bun's. */
+  type ReturnType = {
+    /** The socket closed. */
+    close(): void
+    /** A text message arrived. */
+    message(data: string): void
+  }
+
+  /** The part of a WebSocket the server uses. */
+  type Socket = {
+    /** Tells the server of messages and of the end, where the host's sockets have it. */
+    addEventListener?(
+      type: 'close' | 'message',
+      listener: (event: { data?: unknown }) => void,
+    ): void
+    /** Closes the socket. */
+    close(): void
+    /** Sends a text message. */
+    send(data: string): unknown
+  }
+}
+
+/** Types of {@link Server}'s `close`. */
+export declare namespace close {
+  type Options = {
+    /** The caller that `authorize` returned. */
+    caller: string
+    /** Ends only the streams of this scope. @default every scope */
+    scope?: string | undefined
+    /** Ends only the streams of this session. @default every session */
+    session?: string | undefined
+    /** Ends only the streams of this channel topic. @default every topic */
+    topic?: string | undefined
+  }
+}
+
+/**
+ * Returns a plugin that adds `client.server`, which serves the client's store. Every scope and
+ * channel topic lives under the namespace `authorize` returns. With `brain`, a session whose lease
+ * nobody holds runs on the client's providers once an input waits, a device asks, or the last
+ * holder stopped with a turn open. Needs a store with `appendFenced`, as every built-in store is.
+ *
+ * @example
+ * ```ts
+ * import { Client, Store } from 'zeptos'
+ * import { server } from 'zeptos/plugins'
+ * import { anthropic } from 'zeptos/providers'
+ *
+ * const client = Client.create({
+ *   plugins: [
+ *     server({
+ *       authorize: async (request) => {
+ *         const user = await verify(request.headers.get('authorization'))
+ *         return user && { caller: user.id, namespace: user.team }
+ *       },
+ *     }),
+ *   ],
+ *   providers: [anthropic()],
+ *   store: Store.postgres(pool),
+ * })
+ *
+ * export default { fetch: client.server.fetch }
+ * ```
+ */
+export function server(options: server.Options): Plugin.Plugin<'server', unknown, Server> {
+  return Plugin.from({
+    clientActions: (context) => create(context.client, options),
+    id: 'server',
+  })
+}
+
+/** Types of {@link server}. */
+export declare namespace server {
+  type Options = {
+    /**
+     * Admits a request and names its namespace. Runs on every route, with what the call touches.
+     * Returns `undefined` for 401 and `{ forbidden: true }` for 403. It checks a stream when it
+     * opens, so an app that revokes access also calls `client.server.close`.
+     */
+    authorize(request: Request, options: Touched): Grant | Promise<Grant>
+    /**
+     * Keeps a fallback run alive past its request, such as `ctx.waitUntil(work)` on a Worker.
+     * @default the run lives as long as the process
+     */
+    background?: ((work: Promise<void>) => void) | undefined
+    /** Runs sessions that no device runs. @default true when the client has providers */
+    brain?: boolean | undefined
+    /**
+     * The namespaces whose sessions the server runs on as it starts, when an earlier one stopped
+     * in the middle of a turn. Without them, such a session waits for a device or its next input.
+     * @default []
+     */
+    namespaces?: readonly string[] | undefined
+    /** The URL path the routes live under, such as `/v1/spaces/viem/sync`. @default '/' */
+    path?: string | undefined
+    /**
+     * The options a fallback run opens a session with, such as its model. Devices that may run
+     * the session pass the same ones. @default the defaults of `session.create`
+     */
+    session?: ((input: SessionInput) => SessionOptions | Promise<SessionOptions>) | undefined
+  }
+
+  /** What `session` receives. */
+  type SessionInput = {
+    /** The namespace the session lives in. */
+    namespace: string
+    /** The session to run. */
+    sessionId: string
+  }
+
+  /** The options of a fallback run. The server sets the id and the lease. */
+  type SessionOptions = Omit<Session.create.Options, 'id' | 'inbox'>
+
+  /** What `authorize` answers. */
+  type Grant =
+    | {
+        /** Who sent the request, which `client.server.close` names. */
+        caller: string
+        /** The tenant whose sessions the caller reaches. */
+        namespace: string
+      }
+    | { forbidden: true }
+    | undefined
+
+  /** What a request touches. */
+  type Touched =
+    /** A write to a scope. With `session`, the caller runs the session's brain. */
+    | { action: 'append'; rows: readonly string[]; scope: string; session?: string | undefined }
+    | { action: 'follow' | 'read'; scope: string; session?: string | undefined }
+    | { action: 'publish' | 'subscribe'; session?: string | undefined; topic: string }
+    /** A prompt, a cancel, or another command for the session. */
+    | { action: 'send'; command: Command; session: string }
+    | { action: 'wake'; session: string }
+
+  /** A command a device sends. */
+  type Command = {
+    /** The hand a prompt asks for. */
+    hand?: string | undefined
+    /** The app's data on a prompt. */
+    meta?: Readonly<Record<string, unknown>> | undefined
+    /** The request it names. */
+    requestId?: string | undefined
+    /** A prompt's text. */
+    text?: string | undefined
+    /** What it asks for. */
+    type: 'agent' | 'cancel' | 'move' | 'replace' | 'send' | 'steer'
+  }
+}
+
+/** The fewest milliseconds between two pings of a stream. */
+const pingMs = 15_000
+/** The most bytes of rows one event or one read holds, unless its first row is longer. */
+const batchBytes = 1 << 20
+
+type Stream = {
+  caller: string
+  close: () => void
+  scope?: string | undefined
+  session?: string | undefined
+  topic?: string | undefined
+}
+
+function create(client: Client.Client, options: server.Options): Server {
+  const internal = client[Client.internal]
+  if (!internal.store.appendFenced)
+    throw new Session.InvalidOptionError({
+      option: 'store',
+      reason: 'needs `appendFenced` with the server plugin',
+    })
+  const base = `/${options.path ?? ''}`.replace(/\/+/g, '/').replace(/\/$/, '')
+  const brain = options.brain !== false && client.providers.length > 0
+  const spaces = new Map<string, Space.Space>()
+  let ended = false
+  const streams = new Set<Stream>()
+
+  function spaceOf(module: Remote.Module, namespace: string) {
+    const known = spaces.get(namespace)
+    if (known) return known
+    const space = Space.create(client, {
+      background: options.background,
+      brain: brain && !ended,
+      done: () => spaces.delete(namespace),
+      module,
+      namespace,
+      session: options.session,
+    })
+    spaces.set(namespace, space)
+    return space
+  }
+
+  for (const namespace of options.namespaces ?? []) {
+    const work = (async () => {
+      const space = spaceOf(await internal.remoteModule(), namespace)
+      await space.using(space.recall)
+    })()
+    const settled = work.catch(internal.fail)
+    options.background?.(settled)
+  }
+
+  async function answer(request: Request): Promise<Response> {
+    const module = await internal.remoteModule()
+    const url = new URL(request.url)
+    if (!url.pathname.startsWith(`${base}/`)) return refuse(404, 'not-found')
+    const route = Remote.route(module, {
+      method: request.method,
+      path: url.pathname.slice(base.length),
+      query: url.search.slice(1),
+    })
+    if (route.action === 'not-found') return refuse(404, 'not-found')
+    if (route.action === 'invalid') return refuse(400, 'invalid-request')
+    // The host upgrades a socket before it calls `fetch`.
+    if (route.action === 'socket') return refuse(426, 'upgrade-required')
+
+    const call = await read(request, route)
+    if (call instanceof Response) return call
+    const grant = await options.authorize(request, call.touched)
+    if (!grant) return refuse(401, 'unauthorized')
+    if ('forbidden' in grant) return refuse(403, 'forbidden')
+    const space = spaceOf(module, grant.namespace)
+    return space.using(() => serve({ call, caller: grant.caller, request, route, space }))
+  }
+
+  /** Answers an admitted call. */
+  async function serve(input: Admitted): Promise<Response> {
+    const { call, caller, request, route, space } = input
+    const { touched } = call
+    switch (touched.action) {
+      case 'append':
+        return append(space, call)
+      case 'send': {
+        const seq = await space.send({
+          after: route.from,
+          command: call.message!,
+          requestId: touched.command.type === 'send' ? touched.command.requestId : undefined,
+          sessionId: touched.session,
+        })
+        return seq === undefined ? refuse(409, 'inbox-full') : Response.json({ seq })
+      }
+      case 'read':
+        if (!(await space.mayRead(touched))) return refuse(403, 'forbidden')
+        return Response.json(await page(space.store, route))
+      case 'wake':
+        space.wake(touched.session)
+        return new Response(null, { status: 204 })
+      case 'publish':
+        space.channel.publish(touched.topic, call.message ?? '')
+        return new Response(null, { status: 204 })
+      case 'follow':
+      case 'subscribe': {
+        if ('scope' in touched && !(await space.mayRead(touched))) return refuse(403, 'forbidden')
+        const ended = new AbortController()
+        const stream: Stream = { ...touched, caller, close: () => ended.abort() }
+        streams.add(stream)
+        request.signal.addEventListener('abort', stream.close)
+        const release = space.hold()
+        ended.signal.addEventListener('abort', () => {
+          streams.delete(stream)
+          request.signal.removeEventListener('abort', stream.close)
+          release()
+        })
+        const next =
+          'scope' in touched
+            ? rowsOf(space.store, { from: route.from, scope: touched.scope, signal: ended.signal })
+            : messagesOf(space, { signal: ended.signal, topic: touched.topic })
+        return Sse.respond({ close: stream.close, next, pingMs })
+      }
+    }
+  }
+
+  // A disposed client still answers for its store, and runs no session.
+  internal.endings.add(async () => {
+    ended = true
+    for (const stream of streams) stream.close()
+    await Promise.all([...spaces.values()].map((space) => space.end()))
+  })
+
+  const fetch = (request: Request) =>
+    answer(request).catch((error: unknown) => {
+      internal.fail(error)
+      return refuse(503, 'unavailable')
+    })
+
+  return {
+    close(input) {
+      const { caller, scope, session, topic } = input
+      const all = scope === undefined && session === undefined && topic === undefined
+      for (const stream of streams) {
+        if (stream.caller !== caller) continue
+        const named =
+          (scope !== undefined && stream.scope === scope) ||
+          (session !== undefined && stream.session === session) ||
+          (topic !== undefined && stream.topic === topic)
+        if (all || named) stream.close()
+      }
+    },
+    connect: (socket, input = {}) => Socket.serve(socket, { fetch, headers: input.headers }),
+    fetch,
+  }
+}
+
+type Admitted = {
+  call: Call
+  caller: string
+  request: Request
+  route: Remote.Route
+  space: Space.Space
+}
+
+/** A call's body, once read. */
+type Call = {
+  append?: { expected: number; fence: Store.Fence | undefined }
+  message?: string
+  touched: server.Touched
+}
+
+function refuse(status: number, code: string, detail: { actual?: number } = {}): Response {
+  return Response.json({ code, ...detail }, { status })
+}
+
+/** Reads what a request touches, or refuses its body. */
+async function read(request: Request, route: Remote.Route): Promise<Call | Response> {
+  const { action, name } = route
+  const at = route.session === '' ? {} : { session: route.session }
+  if (action === 'read' || action === 'follow') return { touched: { action, scope: name, ...at } }
+  const topic = route.session === '' ? name : `sessions/${route.session}/${name}`
+  if (action === 'subscribe') return { touched: { action, topic, ...at } }
+  if (action === 'wake') return { touched: { action, session: route.session } }
+  const most = action === 'publish' ? Remote.maxMessageBytes : Remote.maxAppendBytes
+  const text = await bodyOf(request, most)
+  if (text === undefined) return refuse(413, 'too-large')
+  if (action === 'publish') return { message: text, touched: { action, topic, ...at } }
+  const body = (() => {
+    try {
+      return JSON.parse(text) as Record<string, unknown> | null
+    } catch {
+      return undefined
+    }
+  })()
+  if (action === 'send') {
+    const command = commandOf(body)
+    if (!command) return refuse(400, 'invalid-request')
+    // The row is one line of JSON, whatever the body's layout.
+    const message = JSON.stringify(body)
+    return { message, touched: { action, command, session: route.session } }
+  }
+  const { expected, fence, rows, scope } = (body ?? {}) as {
+    expected?: unknown
+    fence?: Partial<Record<'owner' | 'scope', unknown>>
+    rows?: unknown
+    scope?: unknown
+  }
+  const valid =
+    typeof scope === 'string' &&
+    Number.isSafeInteger(expected) &&
+    (expected as number) >= 0 &&
+    Array.isArray(rows) &&
+    rows.length > 0 &&
+    rows.every((row) => typeof row === 'string') &&
+    (fence === undefined || (typeof fence?.owner === 'string' && typeof fence.scope === 'string'))
+  if (!valid) return refuse(400, 'invalid-request')
+  return {
+    append: { expected: expected as number, fence: fence as Store.Fence | undefined },
+    touched: { action: 'append', rows, scope, ...at },
+  }
+}
+
+const commands: ReadonlySet<unknown> = new Set<server.Command['type']>([
+  'agent',
+  'cancel',
+  'move',
+  'replace',
+  'send',
+  'steer',
+])
+
+/** What `authorize` learns of a command, or `undefined` when the body holds none. */
+function commandOf(body: Record<string, unknown> | null | undefined): server.Command | undefined {
+  if (!body || !commands.has(body.type)) return undefined
+  const textOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
+  return {
+    hand: textOf(body.hand),
+    meta: body.meta as server.Command['meta'],
+    requestId: textOf(body.request_id),
+    text: textOf(body.text),
+    type: body.type as server.Command['type'],
+  }
+}
+
+/** Reads a body of at most `most` bytes, or returns `undefined` for a longer one. */
+async function bodyOf(request: Request, most: number): Promise<string | undefined> {
+  if (Number(request.headers.get('content-length') ?? 0) > most) return undefined
+  if (!request.body) return ''
+  const decoder = new TextDecoder()
+  let text = ''
+  let bytes = 0
+  const reader = request.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text + decoder.decode()
+    bytes += value.length
+    if (bytes > most) {
+      await reader.cancel()
+      return undefined
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+}
+
+async function append(space: Space.Space, call: Call): Promise<Response> {
+  const { rows, scope, session } = call.touched as Extract<server.Touched, { action: 'append' }>
+  const { expected, fence } = call.append!
+  if (!(await space.mayAppend({ expected, fence: fence?.scope ?? '', rows, scope, session })))
+    return refuse(403, 'forbidden')
+  try {
+    if (fence) await space.store.appendFenced!(scope, expected, rows, fence)
+    else await space.store.append(scope, expected, rows)
+  } catch (error) {
+    if (error instanceof Store.FenceError) return refuse(409, 'fenced')
+    if (error instanceof Store.ConflictError)
+      return refuse(409, 'conflict', { actual: error.actual })
+    throw error
+  }
+  return new Response(null, { status: 204 })
+}
+
+/** One page of a scope, cut at {@link batchBytes}. */
+async function page(store: Store.Store, route: Remote.Route) {
+  const all = await store.read(route.name, route.from, route.limit)
+  const rows = cut(all)
+  return { more: rows.length < all.length || all.length === route.limit, rows }
+}
+
+/** The first rows that fit one answer, at least one. */
+function cut(rows: readonly string[]): readonly string[] {
+  let bytes = 0
+  const end = rows.findIndex((row) => (bytes += row.length) > batchBytes)
+  return end < 0 ? rows : rows.slice(0, Math.max(1, end))
+}
+
+/** The events of a followed scope. */
+function rowsOf(
+  store: Store.Store,
+  options: { from: number; scope: string; signal: AbortSignal },
+): () => Promise<string | undefined> {
+  const { scope, signal } = options
+  let from = options.from
+  return async () => {
+    try {
+      for (;;) {
+        if (signal.aborted) return undefined
+        const rows = cut(await store.read(scope, from, 256))
+        if (rows.length === 0) {
+          await store.wait!(scope, from, signal)
+          continue
+        }
+        const data = JSON.stringify({ from, rows })
+        from += rows.length
+        return data
+      }
+    } catch (error) {
+      if (signal.aborted) return undefined
+      throw error
+    }
+  }
+}
+
+/** The messages of a channel topic, of which a slow reader loses the oldest. */
+function messagesOf(
+  space: Space.Space,
+  options: { signal: AbortSignal; topic: string },
+): () => Promise<string | undefined> {
+  const { signal, topic } = options
+  const queue: string[] = []
+  let wake = () => {}
+  const stop = space.channel.subscribe(topic, (message) => {
+    if (queue.length >= 1024) queue.shift()
+    queue.push(message)
+    wake()
+  })
+  signal.addEventListener('abort', () => {
+    stop()
+    wake()
+  })
+  return async () => {
+    while (!signal.aborted) {
+      const message = queue.shift()
+      if (message !== undefined) return JSON.stringify(message)
+      await new Promise<void>((resolve) => (wake = resolve))
+    }
+    return undefined
+  }
+}

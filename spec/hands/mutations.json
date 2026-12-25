@@ -1,0 +1,68 @@
+{
+  "about": "Planted bugs in src/core/hands.zig, one per law of spec/hands/DESIGN.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/core/hands.zig",
+  "code": [
+    {
+      "id": "leak_key",
+      "breaks": "H1",
+      "find": "    try out.raw(\",\\\"operation\\\":\");",
+      "replace": "    try out.raw(\",\\\"authorization\\\":\\\"Bearer\\\",\\\"operation\\\":\");",
+      "check": [
+        "replay"
+      ]
+    },
+    {
+      "id": "resend_unknown",
+      "breaks": "H2",
+      "find": "                c.phase = .unknown;\n                return .none;",
+      "replace": "                c.phase = .sent;\n                return .{ .send = x };",
+      "check": [
+        "test"
+      ]
+    },
+    {
+      "id": "cross_replies",
+      "breaks": "H3",
+      "find": "                .not_received => .not_dispatched,",
+      "replace": "                .not_received => .value,",
+      "check": [
+        "sim",
+        "-Dsim=hands"
+      ]
+    },
+    {
+      "id": "skip_record",
+      "breaks": "H4",
+      "find": "            return .{ .record = .{ .call = x, .runtime = state.runtime } };",
+      "replace": "            c.phase = .sent;\n            return .{ .send = x };",
+      "unreachable": "src/host/hand.zig keeps the ledger in memory and the journal holds the call's intent before the tool operation reaches it (J3, scenario:tool-ask-none), so a record move then a send move writes the same frames as a send move alone"
+    },
+    {
+      "id": "ack_before_store",
+      "breaks": "H5",
+      "find": "            return .{ .store = .{ .call = x, .reply = r.reply } };",
+      "replace": "            return .{ .ack = x };",
+      "unreachable": "src/host/hand.zig keeps the ledger in memory, steps `stored` as soon as it holds the reply, and acks only on the `.ack` that `act` returns after that, so the store plan this replaces is never read. A brain that dies after the ack resumes the call interrupted (J4, scenario:store-fails-log-resume)"
+    },
+    {
+      "id": "forget_pending",
+      "breaks": "H6",
+      "find": "            c.phase = .sent;\n            return .{ .resume_call = x };",
+      "replace": "            return .none;",
+      "check": [
+        "sim",
+        "-Dsim=hands"
+      ]
+    },
+    {
+      "id": "mangle_runtime",
+      "breaks": "H9",
+      "find": "            const x: u32 = @intCast(r.id - 1);",
+      "replace": "            const x: u32 = @intCast(r.id % state.calls.len);",
+      "check": [
+        "sim",
+        "-Dsim=hands"
+      ]
+    }
+  ]
+}

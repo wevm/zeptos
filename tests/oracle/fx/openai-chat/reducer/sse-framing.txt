@@ -1,0 +1,6 @@
+1 text "one"
+2 text " two"
+finish stop
+usage input=7 output=2 cache_read=null reasoning=null
+generation "chatcmpl-frame"
+provider_state null

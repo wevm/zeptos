@@ -1,0 +1,6 @@
+data: {"id":"chatcmpl-short","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-short","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-short","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":1,"total_tokens":11}}
+

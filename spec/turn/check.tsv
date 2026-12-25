@@ -1,0 +1,16 @@
+# spec	config	expect
+# expect: "-" must pass; an invariant or property name must be the one violated; "temporal" any liveness violation.
+Turn	turn	-
+Turn	turn-big	-
+Turn	turn-mutation-reopen	TerminalAbsorbing
+Turn	turn-mutation-send-after-cancel	NoSendAfterCancel
+Turn	turn-mutation-send-with-pending-tools	OneCallAtATime
+Turn	turn-mutation-lost-tool-result	CanFinish
+Turn	turn-mutation-complete-without-hold	CompletesAfterHold
+Turn	turn-mutation-call-after-output	NoCallAfterOutput
+Turn	turn-mutation-enforce-forever	OneEnforcement
+Turn	turn-mutation-complete-without-stop	CompletesAfterStop
+Turn	turn-mutation-continue-forever	BoundedContinues
+Turn	turn-mutation-yield-with-tools	YieldedQuiet
+Turn	turn-mutation-unbounded-calls	BoundedCalls
+Turn	turn-mutation-unbounded-calls-live	CanFinish

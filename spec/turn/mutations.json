@@ -1,0 +1,113 @@
+{
+  "about": "Planted bugs in src/core/turn.zig. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/core/turn.zig",
+  "code": [
+    {
+      "id": "reopen_after_finish",
+      "breaks": "L1",
+      "find": "    if (state.terminal()) {\n        if (event == .tool_done and state.pending > 0) state.pending -= 1;\n        return .{};\n    }",
+      "replace": "    if (state.terminal() and event != .start) {\n        if (event == .tool_done and state.pending > 0) state.pending -= 1;\n        return .{};\n    }\n    if (state.terminal()) return sendNext(state);",
+      "unreachable": "the engine sets a new turn state before each start (self.state in begin, src/engine.zig), so start never reaches a finished turn. begin_keeps_state in src/sim/engine.mutations.json plants the bug in that guard, and the engine sim catches it"
+    },
+    {
+      "id": "send_after_cancel",
+      "breaks": "L2",
+      "find": "        if (event == .tool_done and state.pending > 0) state.pending -= 1;\n        return .{};",
+      "replace": "        if (event == .tool_done and state.pending > 0) {\n            state.pending -= 1;\n            if (state.pending == 0 and state.phase == .cancelled) return .{ .send = true };\n        }\n        return .{};",
+      "check": [
+        "sim",
+        "-Dsim=engine"
+      ]
+    },
+    {
+      "id": "send_on_first_tool_result",
+      "breaks": "L3",
+      "find": "            state.pending -= 1;\n            if (state.pending != 0) return .{};",
+      "replace": "            state.pending -= 1;\n            if (state.pending != 0) return sendNext(state);",
+      "check": [
+        "scenarios",
+        "-Dscenario=bash-parallel-order"
+      ]
+    },
+    {
+      "id": "model_calls_ignored",
+      "breaks": "L4",
+      "find": "    if (state.sent >= state.max_calls) return finish(state, .failed, .model_calls);\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=turn-model-calls"
+      ]
+    },
+    {
+      "id": "drop_pending_count",
+      "breaks": "L5",
+      "find": "            if (state.phase != .tools or state.pending == 0) return .{};\n            state.pending -= 1;",
+      "replace": "            if (state.phase != .tools or state.pending == 0 or state.output) return .{};\n            state.pending -= 1;",
+      "check": [
+        "scenarios",
+        "-Dscenario=structured-output"
+      ]
+    },
+    {
+      "id": "complete_without_hold",
+      "breaks": "L6",
+      "find": "                // L6: a reply without tools holds the turn until the host answers.\n                state.phase = .holding;\n                return .{ .hold = true };",
+      "replace": "                // L6: a reply without tools holds the turn until the host answers.\n                return finish(state, .completed, .none);",
+      "check": [
+        "scenarios",
+        "-Dscenario=hello"
+      ]
+    },
+    {
+      "id": "call_after_output",
+      "breaks": "L7",
+      "find": "            if (state.output) {\n                state.phase = .holding;",
+      "replace": "            if (false) {\n                state.phase = .holding;",
+      "check": [
+        "scenarios",
+        "-Dscenario=structured-output"
+      ]
+    },
+    {
+      "id": "enforce_forever",
+      "breaks": "L8",
+      "find": "state.schema and !state.output and !state.enforced",
+      "replace": "state.schema and !state.output",
+      "check": [
+        "scenarios",
+        "-Dscenario=structured-output-enforce"
+      ]
+    },
+    {
+      "id": "complete_without_stop",
+      "breaks": "L9",
+      "find": "    if (!state.stop) return finish(state, .completed, .none);",
+      "replace": "    if (!state.stop or state.continues == 0) return finish(state, .completed, .none);",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-stop"
+      ]
+    },
+    {
+      "id": "continue_forever",
+      "breaks": "L10",
+      "find": "            if (blocked and state.continues < state.max_continues) {\n                state.continues += 1;",
+      "replace": "            if (blocked) {\n                state.continues +|= 1;",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-stop-cap"
+      ]
+    },
+    {
+      "id": "yield_ignored",
+      "breaks": "L11",
+      "find": "            if (state.phase != .calling or state.sent < 2) return .{};",
+      "replace": "            if (true) return .{};",
+      "check": [
+        "scenarios",
+        "-Dscenario=yield-resume"
+      ]
+    }
+  ]
+}

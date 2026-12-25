@@ -1,0 +1,66 @@
+{
+  "about": "Planted bugs in src/host/journal.zig that src/sim/store.zig must catch. keep_torn_tail and no_salvage_sync are bugs the sim found. tools/mutate.zig applies one at a time to a copy and requires src/sim/store_check.sh to fail.",
+  "file": "src/host/journal.zig",
+  "code": [
+    {
+      "id": "keep_torn_tail",
+      "breaks": "torn is not corrupt",
+      "find": "        file.setLength(io, end) catch return error.Unavailable;\n",
+      "replace": ""
+    },
+    {
+      "id": "no_entry_crc",
+      "breaks": "corrupt is refused",
+      "find": "    if (Crc.hash(payload) != std.mem.readInt(u32, head[4..8], .little)) return null;\n",
+      "replace": ""
+    },
+    {
+      "id": "crc_table",
+      "breaks": "corrupt is refused: the sliced CRC equals std.hash.Crc32, which the sim frames with",
+      "find": "(c >> 1) ^ 0xedb88320",
+      "replace": "(c >> 1) ^ 0xedb88321"
+    },
+    {
+      "id": "no_head_crc",
+      "breaks": "corrupt is refused, durable",
+      "find": "    if (Crc.hash(head[0..8]) != std.mem.readInt(u32, head[8..12], .little)) return null;\n",
+      "replace": ""
+    },
+    {
+      "id": "torn_as_corrupt",
+      "breaks": "torn is not corrupt: a zero-extended or unordered tail is refused",
+      "find": "    while (p < bytes.len) : (p += 1) if (frameAt(bytes, p, version) != null) return error.Corrupt;\n",
+      "replace": "    p += 0;\n    if (at < bytes.len) return error.Corrupt;\n"
+    },
+    {
+      "id": "no_sync",
+      "breaks": "durable: an acknowledged append is lost at a power loss",
+      "find": "                try syncFile(self.io, file);\n                self.end += written;\n",
+      "replace": "                self.end += written;\n"
+    },
+    {
+      "id": "no_dir_sync",
+      "breaks": "durable: a new or replaced file loses its name at a power loss",
+      "find": "        try syncDir(self.io, dir);\n",
+      "replace": ""
+    },
+    {
+      "id": "no_tmp_sync",
+      "breaks": "durable: a checkpoint's file is renamed before its bytes are synced",
+      "find": "        try syncFile(self.io, file);\n        dir.rename(",
+      "replace": "        dir.rename("
+    },
+    {
+      "id": "no_salvage_sync",
+      "breaks": "corrupt is refused: a salvaged file's damage comes back after a power loss",
+      "find": "        syncFile(io, file) catch |err| return if (err == error.Canceled) error.Canceled else error.Unavailable;\n",
+      "replace": ""
+    },
+    {
+      "id": "entries_apart",
+      "breaks": "torn is not corrupt: part of an unacknowledged append comes back",
+      "find": "                const written = try writeFrame(self.io, file, self.end, \"\", entries);\n",
+      "replace": "                var written: u64 = 0;\n                for (entries, 0..) |_, i| written += try writeFrame(self.io, file, self.end + written, \"\", entries[i..][0..1]);\n"
+    }
+  ]
+}

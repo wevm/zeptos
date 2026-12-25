@@ -1,0 +1,73 @@
+{
+  "tarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.178.0-linux-x64.tgz",
+  "version": "rust-v0.178.0",
+  "integrity": "sha512-B/+rnXGqC65TJO29PE38R2W/q+fdUe3l/+EMtStML5l2+0RHWO++8U2nOYMz26CYIeXO4b/m6eQluGbi9Upb+g==",
+  "executable_sha256": "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4",
+  "command": "zig build capture",
+  "files": [
+    {
+      "file": "codex-unknown-model.md",
+      "sha256": "3b08633fa672906666659d764864dfda1d7af5b5111ea5817c8f46e5de4e1a8d"
+    },
+    {
+      "file": "tools.json",
+      "sha256": "6a81c875d63d30fb2f8ea5a85aebc7239740c461d41255a153cd365846d11fa0"
+    },
+    {
+      "file": "known-gpt-6.3-astra.md",
+      "sha256": "26a39ddb8d5da995aa60907f106e935b2a0f55bfdc256336746d427339367222"
+    },
+    {
+      "file": "known-gpt-6.2-sol.md",
+      "sha256": "64afe9266dba0213c560567b993661d091f5b942c7746e918b16770a38fe32c7"
+    },
+    {
+      "file": "known-gpt-6-astra.md",
+      "sha256": "02a3c16cb84b984c7962a943c5c9face60e7b9e11fd5fc98f500a96bd6aed328"
+    },
+    {
+      "file": "known-gpt-6.1-sol.md",
+      "sha256": "8f03ff67a20c77c39b1800d22313985612934bdc622eeddba8f730e72d78ba8f"
+    },
+    {
+      "file": "known-gpt-6-luna.md",
+      "sha256": "c76d7cf8f375d4217a8db19d19269e151336a6dfefbc48fe4c412ee66e031d25"
+    },
+    {
+      "file": "known-gpt-daybreak-blue-latest.md",
+      "sha256": "a91357a1cd2727a0be06d461248d6e3a7274746e38108f548a3adf2cc2430415"
+    },
+    {
+      "file": "code-tools.json",
+      "sha256": "fe770c819a504e5415301a9c452938fcd7a4ec556fb2eb1fa4a9af77713d2bdb"
+    },
+    {
+      "file": "apply-patch.json",
+      "sha256": "9930c828028954c8594455d64bcbb6c70d9ba3edc5c5e047012e814ddfe0b105"
+    },
+    {
+      "file": "danger_full_access.md",
+      "sha256": "0d887cb1eaba21a6cade67ab958a6ffee00f671c46f8cf29c83706e397942dbf"
+    },
+    {
+      "file": "never.md",
+      "sha256": "41c7931bac2391a24046362bd07615d5a3e73dca4672b911516fac99646be8c4"
+    },
+    {
+      "file": "compact-prompt.md",
+      "sha256": "ab0c334d4faca17e3afbb9b16967c1b2fdcc7242a9a0880af57949fa236d6d07"
+    },
+    {
+      "file": "summary-prefix.md",
+      "sha256": "e9b088e794a6bb9082ac053fcc760bd818d7e720ee4bcdc72c6e480de7b7cb0e"
+    },
+    {
+      "file": "models.json",
+      "sha256": "6a0292a35fc8c56f8d9897617ed7819c80665e4fbd609f2838c05bb1b0b3e6b0"
+    },
+    {
+      "file": "mcp.json",
+      "sha256": "4cbdff0fcf702cd80be81616134ac2dc2c78b5c0ec726e1b9ee77897ee6df975"
+    }
+  ]
+}

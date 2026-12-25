@@ -1,0 +1,51 @@
+# spec	config	expect	[deep]
+# deep: a row at large bounds, which `zig build spec -Dfull` checks on main and nightly, and `verify` leaves out.
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Journal	journal	-
+Journal	journal-drift	-
+Journal	journal-wide	-	deep
+Journal	journal-mutation-truncate-on-resume	AppendOnly
+Journal	journal-mutation-land-out-of-order	InOrder
+Journal	journal-mutation-act-before-intent	IntentBeforeEffect
+Journal	journal-mutation-rerun-external	ToolAtMostOnce
+Journal	journal-mutation-rerun-completed	StoredOutcomeReplayed
+Journal	journal-mutation-replay-changed-input	ChangedStepRefused
+Journal	journal-mutation-finish-twice	FinishedIsLast
+Journal	journal-mutation-resume-stuck	TurnEnds
+Journal	journal-mutation-safe-without-intent	IntentBeforeEffect
+Journal	journal-witness-interrupted	WitnessInterrupted
+Journal	journal-witness-finish-after-crash	WitnessFinishAfterCrash
+Journal	journal-witness-safe-interrupted	WitnessSafeInterrupted
+Journal	journal-mutation-next-batch-early	BatchInOrder
+Journal	journal-mutation-interrupt-once	BatchInOrder
+Journal	journal-witness-results-any-order	WitnessResultsAnyOrder
+Journal	journal-witness-batch-interrupted	WitnessBatchInterrupted
+Journal	journal-cells	-	deep
+Journal	journal-mutation-nested-without-intent	IntentBeforeEffect
+Journal	journal-mutation-nested-no-interrupt	ToolAtMostOnce
+Journal	journal-mutation-rerun-cell	CellNotRerun
+Journal	journal-mutation-nested-late	CellNotRerun
+Journal	journal-witness-nested-interrupted	WitnessNestedInterrupted
+Journal	journal-witness-nested-after-yield	WitnessNestedAfterYield
+Journal	journal-witness-cell-interrupted	WitnessCellInterrupted
+Journal	journal-witness-cell-thawed	WitnessCellThawed
+Journal	journal-cancel	-
+Journal	journal-yield	-
+Journal	journal-cancel-cells	-
+Journal	journal-cancel-big	-
+Journal	journal-deep	-	deep
+Journal	journal-mutation-yield-unsafe	YieldCutsNothing
+Journal	journal-mutation-yield-first	YieldMovesOn
+Journal	journal-mutation-resume-after-cancel	CancelHolds
+Journal	journal-witness-cancel-after-crash	WitnessCancelAfterCrash
+Journal	journal-witness-finish-after-yield	WitnessFinishAfterYield
+Journal	journal-mutation-takeover-running	ToolAtMostOnce
+Journal	journal-batch-final	-
+Journal	journal-mutation-outcome-before-finish	OutcomeBeforeFinish
+Journal	journal-turns	-
+Journal	journal-mutation-next-turn-early	TurnsInOrder
+Journal	journal-mutation-forget-queued	QueuedRuns
+Journal	journal-witness-turns-after-crash	WitnessTurnsAfterCrash
+Journal	journal-eager	-
+Journal	journal-mutation-eager-tool	IntentBeforeEffect
+Journal	journal-witness-eager	WitnessEager

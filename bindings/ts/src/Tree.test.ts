@@ -1,0 +1,1246 @@
+/**
+ * The agent tree on the wasm engine and `zeptos-tree.wasm`, against native `zeptos exec
+ * --max-depth 2`: each agent script of `tests/fixtures/zeptos` runs through both hosts, which must
+ * send the same requests in every session and answer the same root messages. Then a host
+ * policy, the tree's kinship queries on a tree the model built, and closing a child.
+ * @module
+ */
+import * as ChildProcess from 'node:child_process'
+import * as Fs from 'node:fs/promises'
+import * as Os from 'node:os'
+import * as Path from 'node:path'
+import * as Util from 'node:util'
+import { Client, Session, Store, Tree } from 'zeptos'
+import { hand, stream, workspace } from 'zeptos/plugins'
+import { anthropic } from 'zeptos/providers'
+import * as Replay from '../test/Replay.js'
+
+const root = new URL('../../../', import.meta.url)
+
+/** The agent scripts `zig build replay` runs on `zeptos exec --max-depth 2`, each started by `ping`. */
+const scripts = [
+  'agents-budget.json',
+  'agents-close.json',
+  'agents-fail.json',
+  'agents-interrupt.json',
+  'agents-list.json',
+  'agents-message.json',
+  'agents-nested.json',
+  'agents-root-message.json',
+  'agents-root-submit.json',
+  'agents-siblings.json',
+  'agents-spawn.json',
+  'agents-subtree.json',
+  'agents-wait.json',
+]
+
+/** A fresh directory, resolved as the hosts report it. */
+async function directory(prefix: string): Promise<string> {
+  return Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), prefix)))
+}
+
+/**
+ * Each session's request bodies in `record`, in the order it sent them, with the working
+ * directory replaced and `metadata.user_id`, which names the session, removed. Sessions run at
+ * once, so the list is sorted, not in arrival order.
+ */
+async function sessions(record: string, work: string): Promise<readonly string[]> {
+  const names = (await Fs.readdir(record)).sort(
+    (a, b) => Number(a.slice(4, -5)) - Number(b.slice(4, -5)),
+  )
+  const bySession = new Map<string, readonly unknown[]>()
+  for (const name of names) {
+    const entry = JSON.parse(await Fs.readFile(Path.join(record, name), 'utf8')) as { body: string }
+    const body = JSON.parse(Replay.spawnSessions(entry.body).replaceAll(work, '<workdir>')) as {
+      metadata: { user_id: string }
+    }
+    const { session_id } = JSON.parse(body.metadata.user_id) as { session_id: string }
+    const { metadata: _, ...rest } = body
+    bySession.set(session_id, [...(bySession.get(session_id) ?? []), rest])
+  }
+  return [...bySession.values()].map((list) => JSON.stringify(list)).sort()
+}
+
+/** Runs a prompt, `ping` by default, on a session with agents until it settles. */
+async function host(options: host.Options) {
+  const work = options.work ?? (await directory('zeptos-tree-work-'))
+  const record = await directory('zeptos-tree-rec-')
+  const server = await Replay.start({
+    fixture: `zeptos/${options.script}`,
+    mode: 'script',
+    record,
+  })
+  const client = Client.create({
+    plugins: [workspace({ root: work })],
+    providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+    ...(options.store ? { store: options.store } : {}),
+  })
+  const session = await client.session.create({
+    id: options.id,
+    inbox: options.inbox,
+    maxDepth: 2,
+    maxDrives: options.maxDrives,
+    model: 'custom-claude',
+    // The fixtures script direct calls, as `zeptos exec --orchestration direct` runs them.
+    orchestration: 'direct',
+    policy: options.policy,
+    relativeAddressing: options.relativeAddressing,
+  })
+  const messages: string[] = []
+  session.on('request', (request) => {
+    if (request.result?.ok) messages.push(request.result.ok.message)
+  })
+  await session.send({ prompt: options.prompt ?? 'ping', requestId: options.requestId ?? 'r1' })
+  await session.settle()
+  return { client, messages, record, server, session, work }
+}
+
+declare namespace host {
+  type Options = {
+    id?: string | undefined
+    inbox?: boolean | undefined
+    maxDrives?: number | undefined
+    policy?: Tree.Policy | undefined
+    prompt?: string | undefined
+    relativeAddressing?: boolean | undefined
+    requestId?: string | undefined
+    script: string
+    store?: Store.Store | undefined
+    work?: string | undefined
+  }
+}
+
+/**
+ * Runs native `zeptos exec --max-depth 2` on `script`: `--ephemeral ping` by default, or `args` in
+ * `work`.
+ */
+async function native(script: string, options: native.Options = {}) {
+  const work = options.work ?? (await directory('zeptos-tree-work-'))
+  const record = await directory('zeptos-tree-rec-')
+  const server = await Replay.start({ fixture: `zeptos/${script}`, mode: 'script', record })
+  const running = Util.promisify(ChildProcess.execFile)(
+    new URL('zig-out/bin/zeptos', root).pathname,
+    [
+      'exec',
+      '--orchestration',
+      'direct',
+      '-m',
+      'custom-claude',
+      '--max-depth',
+      '2',
+      ...(options.args ?? ['--ephemeral', 'ping']),
+    ],
+    {
+      cwd: work,
+      env: {
+        ...process.env,
+        ZEPTOS_ANTHROPIC_API_KEY: 'sk-replay',
+        ZEPTOS_ANTHROPIC_BASE_URL: server.url,
+      },
+    },
+  )
+  running.child.stdin?.end()
+  const { stderr, stdout } = await running
+  await server.close()
+  return { record, stderr, stdout, work }
+}
+
+declare namespace native {
+  type Options = { args?: readonly string[] | undefined; work?: string | undefined }
+}
+
+describe('create', () => {
+  test.each(scripts)('runs %s as zeptos does', async (script) => {
+    const expected = await native(script)
+    const run = await host({ script })
+    await run.client.dispose()
+    await run.server.close()
+
+    expect(run.messages.map((message) => `${message}\n`).join('')).toBe(expected.stdout)
+    expect(await sessions(run.record, run.work)).toStrictEqual(
+      await sessions(expected.record, expected.work),
+    )
+    for (const dir of [run.record, run.work, expected.record, expected.work])
+      await Fs.rm(dir, { force: true, recursive: true })
+  })
+
+  test('lets an agent close its sibling only under a policy that allows it', async () => {
+    // Agent 1 closes agent 2, and the root answers by whether the close was refused or done.
+    const refused = await host({ script: 'agents-siblings-close.json' })
+    const closed = await host({
+      policy: { close: { maxUp: 1 } },
+      script: 'agents-siblings-close.json',
+    })
+    for (const run of [refused, closed]) await run.client.dispose()
+
+    expect(refused.messages.at(-1)).toBe('Siblings refused.')
+    expect(closed.messages.at(-1)).toBe('Siblings closed.')
+  })
+
+  test.each([
+    [true, 'Waiting.\nHeard.\n'],
+    [false, 'Waiting.\nDone.\n'],
+  ])('with relativeAddressing %s sends what zeptos does', async (relativeAddressing, stdout) => {
+    // The scripted worker sends to "parent" either way. Only with the flag does the tree resolve
+    // it to agent 1, so the lead submits `parent heard` and the root answers `Heard.`.
+    const flags = relativeAddressing ? ['--relative-addressing'] : []
+    const expected = await native('agents-relative.json', {
+      args: [...flags, '--ephemeral', 'ping'],
+    })
+    const run = await host({ relativeAddressing, script: 'agents-relative.json' })
+    await run.client.dispose()
+    await run.server.close()
+
+    expect(expected.stdout).toBe(stdout)
+    expect(run.messages.map((message) => `${message}\n`).join('')).toBe(stdout)
+    expect(await sessions(run.record, run.work)).toStrictEqual(
+      await sessions(expected.record, expected.work),
+    )
+    for (const dir of [run.record, run.work, expected.record, expected.work])
+      await Fs.rm(dir, { force: true, recursive: true })
+  })
+
+  test.each([
+    ['agents-wait.json', 'Waiting.\nWaited.\n'],
+    ['agents-spawn.json', 'Waiting.\nDone.\n'],
+  ])('restores the tree %s saved, as zeptos --resume does', async (script, first) => {
+    // The second run reads the saved agent: its id, result, and usage, and the
+    // next agent takes the next id. A completion the root already read is not routed again.
+    const work = await directory('zeptos-tree-work-')
+    const home = await directory('zeptos-tree-home-')
+    const once = await native(script, { args: ['--home', home, 'ping'], work })
+    const id = /zeptos: session (\S+)/.exec(once.stderr)![1]!
+    const again = await native('agents-restart.json', {
+      args: ['--home', home, '--resume', id, 'again'],
+      work,
+    })
+    expect(once.stdout).toBe(first)
+    expect(again.stdout).toBe('Waiting again.\nWaited again.\n')
+
+    const store = Store.memory()
+    const ours = await host({ script, store, work })
+    await ours.client.dispose()
+    await ours.server.close()
+    const resumed = await host({
+      id: ours.session.id,
+      prompt: 'again',
+      requestId: 'r2',
+      script: 'agents-restart.json',
+      store,
+      work,
+    })
+    await resumed.client.dispose()
+    await resumed.server.close()
+
+    expect(ours.messages.map((message) => `${message}\n`).join('')).toBe(first)
+    expect(resumed.messages).toStrictEqual(['Waiting again.', 'Waited again.'])
+    expect(await sessions(resumed.record, work)).toStrictEqual(await sessions(again.record, work))
+    for (const dir of [work, home, once.record, again.record, ours.record, resumed.record])
+      await Fs.rm(dir, { force: true, recursive: true })
+  })
+
+  test('resumes a tree disposed during a tool call, each completion reaching its parent once', async () => {
+    // The root spawns a lead, the lead spawns a worker and naps in Bash, and the worker's Bash
+    // call touches `started` and sleeps. The session is disposed once `started` exists, as
+    // `zig build replay` kills zeptos there, then created again on `agents-crash-resume.json`.
+    const work = await directory('zeptos-tree-work-')
+    const store = Store.memory()
+    const record = await directory('zeptos-tree-rec-')
+    const server = await Replay.start({
+      fixture: 'zeptos/agents-crash.json',
+      mode: 'script',
+      record,
+    })
+    const client = Client.create({
+      plugins: [workspace({ root: work })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const session = await client.session.create({
+      maxDepth: 2,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    await session.send({ prompt: 'ping', requestId: 'r1' })
+    const started = () =>
+      Fs.stat(Path.join(work, 'started')).then(
+        () => true,
+        () => false,
+      )
+    await expect.poll(started, { timeout: 20_000 }).toBe(true)
+    const before = await session.child.history({ id: 2 })
+    await client.dispose()
+    await server.close()
+
+    const resumed = await host({
+      id: session.id,
+      prompt: 'next',
+      requestId: 'r2',
+      script: 'agents-crash-resume.json',
+      store,
+      work,
+    })
+    const after = await resumed.session.child.history({ id: 2 })
+    expect(after.next).toBeGreaterThan(before.next)
+    expect(after.events.map((event) => event.seq)).toStrictEqual(after.events.map((_, i) => i))
+    await resumed.client.dispose()
+    await resumed.server.close()
+
+    expect(resumed.messages).toStrictEqual(['Next.', 'Done.'])
+    const bodies = await Promise.all(
+      (await Fs.readdir(resumed.record)).map(async (name) => {
+        const entry = JSON.parse(await Fs.readFile(Path.join(resumed.record, name), 'utf8'))
+        return (entry as { body: string }).body
+      }),
+    )
+    // The most times one request names the agent's completion.
+    const naming = (id: number) =>
+      Math.max(
+        ...bodies.map((body) => body.split(`<agent_completion agent_id=\\"${id}\\"`).length - 1),
+      )
+    expect({ agent1: naming(1), agent2: naming(2), sent: bodies.length }).toStrictEqual({
+      agent1: 1,
+      agent2: 1,
+      sent: 8,
+    })
+    for (const dir of [work, record, resumed.record])
+      await Fs.rm(dir, { force: true, recursive: true })
+  })
+
+  test('with maxDrives 1 runs the second agent after the first, as zeptos --max-drives 1 does', async () => {
+    // The `agents-drives-bound.json` fixture: agent 1 holds the file `a-busy` for 2 s, and agent
+    // 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The answers are zeptos's in
+    // replay.
+    const one = await host({ maxDrives: 1, script: 'agents-drives-bound.json' })
+    const many = await host({ script: 'agents-drives-bound.json' })
+    const waited = await host({ maxDrives: 1, script: 'agents-drives.json' })
+    for (const run of [one, many, waited]) await run.client.dispose()
+
+    expect(one.messages).toStrictEqual(['Waiting.', 'Got A.', 'Serial.'])
+    // The `agents-drives.json` fixture: the lead spawns a child and ends its turn, which gives
+    // the one drive up, and submits from the child's completion. The root answers `Done.` only to
+    // that.
+    expect(waited.messages.at(-1)).toBe('Done.')
+    expect(many.messages).toStrictEqual(['Waiting.', 'Parallel.', 'Got A.'])
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic()],
+    })
+    await expect(
+      Session.create(client, { maxDepth: 1, maxDrives: 0 }),
+    ).rejects.toThrowErrorMatchingInlineSnapshot(
+      `[Session.InvalidOptionError: The option \`maxDrives\` needs to be a whole number of at least 1.]`,
+    )
+  })
+
+  test('throws for agents without the workspace plugin', async () => {
+    const client = Client.create({ defaults: [], providers: [anthropic()] })
+
+    await expect(
+      Session.create(client, { maxDepth: 1 }),
+    ).rejects.toThrowErrorMatchingInlineSnapshot(
+      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude or codex harness and the workspace plugin.]`,
+    )
+  })
+
+  test('throws for agents on the generic harness, which offers no agent tools', async () => {
+    const client = Client.create({ providers: [anthropic()] })
+
+    await expect(
+      Session.create(client, { harness: 'generic', maxDepth: 1 }),
+    ).rejects.toThrowErrorMatchingInlineSnapshot(
+      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude or codex harness and the workspace plugin.]`,
+    )
+  })
+})
+
+describe('createChild', () => {
+  const input = { prompt: 'Say hello.', requestId: 'greeting' }
+  const settings = { maxDepth: 2, model: 'custom-claude', orchestration: 'direct' } as const
+
+  test('opens a conversation without a turn and wakes it after restart', async () => {
+    const store = Store.memory()
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const options = { ...settings, id: 'conversation' }
+    const session = await client.session.create(options)
+    const start = { mode: 'foreground', requestId: 'chat' } as const
+    await expect(session.child.create({ prompt: '' })).rejects.toMatchObject({
+      code: 'invalid-command',
+    })
+    await expect(
+      session.child.create({ ...start, completion: 'parent', prompt: '' }),
+    ).rejects.toMatchObject({ code: 'invalid-command' })
+    const child = await session.child.create(start)
+    await session.settle()
+    expect(child).toMatchObject({ mode: 'foreground', prompt: '', status: 'completed' })
+    expect(await store.read(`journal/${child.sessionId}`, 0, 1)).toStrictEqual([])
+    expect((await session.child.history(child)).events).toStrictEqual([])
+    const rows = await store.read(`tree/${session.id}`, 0, 100)
+    expect(rows.map((row) => JSON.parse(row))).toContainEqual(
+      expect.objectContaining({ idle: true, node: child.id, revision: 0, virgin: true }),
+    )
+    await session.dispose()
+    await expect(client.session.create({ id: child.sessionId })).rejects.toMatchObject({
+      code: 'invalid-command',
+    })
+
+    const resumed = await client.session.create(options)
+    expect(await resumed.child.create(start)).toStrictEqual(child)
+    const target = { id: child.id, prompt: 'Hi', requestId: 'first' }
+    await resumed.child.send(target)
+    expect((await resumed.child.wait(target)).status).toBe('completed')
+    await resumed.settle()
+    const { events } = await resumed.child.history(child)
+    expect(
+      events.filter((event) => event.type === 'run.started').map((event) => event.requestId),
+    ).toStrictEqual(['first'])
+    expect(await store.read(`journal/${child.sessionId}`, 0, 1)).toHaveLength(1)
+    expect((await resumed.history()).events).toStrictEqual([])
+    await client.dispose()
+    await server.close()
+  })
+
+  test('keeps host completions private and binds retries to the original settings', async () => {
+    const store = Store.memory()
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const zeptos = new URL('../../../zig-out/bin/zeptos', import.meta.url).pathname
+    const client = Client.create({
+      plugins: ['local', 'remote'].map((id) =>
+        hand({ command: `${zeptos} hand --stdio -C .`, id }),
+      ),
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const options = { ...settings, hand: 'local', id: 'private' }
+    const session = await client.session.create(options)
+    const start = { ...input, completion: 'host', hand: 'remote', model: 'other-claude' } as const
+    await expect(session.child.create({ ...start, hand: 'missing' })).rejects.toThrow(
+      Session.InvalidOptionError,
+    )
+    const child = await session.child.create(start)
+    await session.settle()
+    const rows = await store.read(`tree/${session.id}`, 0, 100)
+    expect(rows.map((row) => JSON.parse(row))).toContainEqual(
+      expect.objectContaining({ hand: 'remote', model: 'other-claude', node: child.id }),
+    )
+    expect((await session.child.wait({ id: child.id, requestId: 'agent-task' })).status).toBe(
+      'completed',
+    )
+    expect((await session.history()).events).toStrictEqual([])
+    await session.dispose()
+
+    const resumed = await client.session.create(options)
+    expect((await resumed.child.create(start)).sessionId).toBe(child.sessionId)
+    for (const change of [
+      { completion: 'parent' },
+      { hand: 'local' },
+      { mode: 'foreground' },
+      { model: 'custom-claude' },
+    ] as const)
+      await expect(resumed.child.create({ ...start, ...change })).rejects.toMatchObject({
+        code: 'conflict',
+      })
+    await resumed.settle()
+    expect((await resumed.history()).events).toStrictEqual([])
+    await client.dispose()
+    await server.close()
+  })
+
+  test('refuses creation at depth zero without a tree', async () => {
+    const client = Client.create({ defaults: [], providers: [anthropic()] })
+    const session = await client.session.create()
+    expect(session.child.list({ limit: 1 })).toStrictEqual([])
+    await expect(session.child.create(input)).rejects.toMatchObject({
+      id: 0,
+      name: 'Session.ChildRefusedError',
+      reason: 'too-deep',
+    })
+    await client.dispose()
+  })
+
+  test('pages retained children without reading sleeping leaves and wakes only the target', async () => {
+    const memory = Store.memory()
+    const reads = new Set<string>()
+    const store = Store.from({
+      append: memory.append,
+      read(scope, from, limit) {
+        reads.add(scope)
+        return memory.read(scope, from, limit)
+      },
+    })
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const options = { ...settings, id: 'retained', maxAgents: 2, maxDrives: 1 }
+    const session = await client.session.create(options)
+    for (let i = 1; i <= 18; i++) {
+      const child = await session.child.create({ ...input, requestId: `agent${i}` })
+      expect(child.id).toBe(i)
+      await session.settle()
+    }
+    const nodes = session.child.list()
+    expect(nodes).toHaveLength(18)
+    const first = nodes[0]!
+    const target = { id: first.id, prompt: 'Again.', requestId: 'again' }
+    reads.clear()
+    await session.child.send(target)
+    await session.settle()
+    expect(reads.has(`journal/${first.sessionId}`)).toBe(true)
+    const receipt = await session.child.wait(target)
+    expect(receipt.status).toBe('completed')
+    const { next } = await session.child.history(first)
+    await session.dispose()
+
+    reads.clear()
+    const resumed = await client.session.create(options)
+    await resumed.settle()
+    expect(resumed.child.list()).toStrictEqual(nodes)
+    expect(resumed.child.list({ after: 15, limit: 2 })).toStrictEqual(nodes.slice(15, 17))
+    expect(resumed.child.list({ after: 18, limit: 500 })).toStrictEqual([])
+    expect(resumed.child.list({ after: 2 ** 32 })).toStrictEqual([])
+    for (const limit of [0, 1.5, 501])
+      expect(() => resumed.child.list({ limit })).toThrow(Session.InvalidOptionError)
+    for (const node of nodes)
+      for (const prefix of ['journal', 'log', 'child'])
+        expect(reads.has(`${prefix}/${node.sessionId}`)).toBe(false)
+
+    const preview = await resumed.child.history({ id: first.id, limit: 1 })
+    expect(preview.next).toBe(1)
+    expect(reads.has(`journal/${first.sessionId}`)).toBe(false)
+    expect(reads.has(`child/${first.sessionId}`)).toBe(false)
+    await resumed.child.send({ id: first.id, prompt: 'Wake up.' })
+    expect(await resumed.child.send(target)).toStrictEqual(receipt)
+    await resumed.settle()
+    const page = await resumed.child.history({ after: next, id: first.id })
+    expect(page.events[0]?.seq).toBe(next)
+    expect(page.events.at(-1)?.type).toBe('run.completed')
+    expect(reads.has(`journal/${first.sessionId}`)).toBe(true)
+    for (const node of nodes.slice(1)) expect(reads.has(`journal/${node.sessionId}`)).toBe(false)
+    await client.dispose()
+    await server.close()
+  })
+
+  test('a failed journal read on wake closes the root without replaying the assignment', async () => {
+    const memory = Store.memory()
+    let unavailable = ''
+    const store = Store.from({
+      append: memory.append,
+      read(scope, from, limit) {
+        if (scope === unavailable) throw new Error('Journal unavailable.')
+        return memory.read(scope, from, limit)
+      },
+    })
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const session = await client.session.create(settings)
+    const child = await session.child.create(input)
+    await session.settle()
+    const before = await memory.read(`log/${child.sessionId}`, 0, 100)
+    unavailable = `journal/${child.sessionId}`
+    const errors: unknown[] = []
+    session.on('error', (event) => errors.push(event.error))
+    await session.child.send({ id: child.id, prompt: 'Wake up.' })
+    await expect(session.settle()).rejects.toThrow(Session.ClosedError)
+    await client.dispose()
+    expect(errors).toStrictEqual([new Error('Journal unavailable.')])
+    expect(await memory.read(`log/${child.sessionId}`, 0, 100)).toStrictEqual(before)
+    await server.close()
+  })
+
+  test('recovers a nested completion once when its parent slept before delivery', async () => {
+    const store = Store.memory()
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const options = { ...settings, id: 'nested' }
+    const session = await client.session.create(options)
+    const parent = await session.child.create(input)
+    await session.settle()
+    const before = await session.child.history(parent)
+
+    // Keep the store at the cut between the nested result and its delivery to the parent.
+    const cut = Store.memory()
+    for (const id of [session.id, parent.sessionId])
+      for (const prefix of ['journal', 'log', 'owner']) {
+        const scope = `${prefix}/${id}`
+        await cut.append(scope, 0, await store.read(scope, 0, 100))
+      }
+    const leaf = await session.child.create({ ...input, parentId: parent.id })
+    await session.settle()
+    await client.dispose()
+    for (const prefix of ['journal', 'log', 'owner']) {
+      const scope = `${prefix}/${leaf.sessionId}`
+      await cut.append(scope, 0, await store.read(scope, 0, 100))
+    }
+    const rows = await store.read('tree/nested', 0, 100)
+    const end = rows.findIndex((row) => {
+      const entry = JSON.parse(row) as { idle?: boolean; node: number }
+      return entry.node === leaf.id && entry.idle
+    })
+    expect(end).toBeGreaterThan(0)
+    await cut.append('tree/nested', 0, rows.slice(0, end + 1))
+
+    const recovery = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store: cut,
+    })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const resumed = await recovery.session.create(options)
+      await resumed.settle()
+      const { events } = await resumed.child.history({ after: before.next, id: parent.id })
+      expect(events.filter((event) => event.type === 'run.completed')).toHaveLength(1)
+      await resumed.dispose()
+    }
+    await recovery.dispose()
+    await server.close()
+  })
+
+  test('recovers only the missing recipient of a foreground prompt', async () => {
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const store = Store.memory()
+    const cut = Store.memory()
+    const config = {
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+    }
+    const client = Client.create({ ...config, store })
+    const recovery = Client.create({ ...config, store: cut })
+    try {
+      const options = { ...settings, id: 'fanout', maxAgents: 1, maxDrives: 1 }
+      const session = await client.session.create(options)
+      const peer = await session.child.create({ mode: 'foreground' })
+      const source = await session.child.create({
+        completion: ['parent', 0, peer.id, peer.id],
+        mode: 'foreground',
+        prompt: 'Say hello.',
+      })
+      await session.settle()
+      for (const page of [await session.history(), await session.child.history(peer)])
+        expect(page.events.filter((event) => event.type === 'run.completed')).toHaveLength(1)
+      await session.dispose()
+
+      // The root committed its turn, but neither receipt reached the sender's tree row.
+      for (const id of [session.id, source.sessionId])
+        for (const prefix of ['journal', 'log', 'owner']) {
+          const scope = `${prefix}/${id}`
+          await cut.append(scope, 0, await store.read(scope, 0, 100))
+        }
+      const rows = await store.read('tree/fanout', 0, 100)
+      const end = rows.findIndex((row) => {
+        const entry = JSON.parse(row) as { idle?: boolean; node: number }
+        return entry.node === source.id && entry.idle
+      })
+      expect(end).toBeGreaterThan(0)
+      await cut.append('tree/fanout', 0, rows.slice(0, end + 1))
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const resumed = await recovery.session.create(options)
+        await resumed.settle()
+        for (const page of [await resumed.history(), await resumed.child.history(peer)])
+          expect(page.events.filter((event) => event.type === 'run.completed')).toHaveLength(1)
+        await resumed.dispose()
+      }
+    } finally {
+      await recovery.dispose()
+      await client.dispose()
+      await server.close()
+    }
+  })
+
+  test('deduplicates by root and parent across simultaneous calls and restart', async () => {
+    const store = Store.memory()
+    const ids = new Set<string>()
+    for (const id of ['first', 'second']) {
+      const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+      const client = Client.create({
+        plugins: [workspace({ root: '.' })],
+        providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+        store,
+      })
+      const session = await client.session.create({ ...settings, id })
+      const [child, duplicate] = await Promise.all([
+        session.child.create(input),
+        Session.createChild(session, input),
+      ])
+      expect(child).toMatchObject({
+        depth: 1,
+        id: 1,
+        parentId: 0,
+        mode: 'background',
+        prompt: 'Say hello.',
+      })
+      expect(duplicate.sessionId).toBe(child.sessionId)
+      expect(await store.read(`owner/${child.sessionId}`, 0, 1)).toStrictEqual([JSON.stringify(id)])
+      ids.add(child.sessionId)
+      await session.settle()
+      await session.dispose()
+
+      const resumed = await client.session.create({ ...settings, id, model: 'other-claude' })
+      expect((await resumed.child.create(input)).sessionId).toBe(child.sessionId)
+      expect(resumed.child.list()).toHaveLength(1)
+      await expect(resumed.child.create({ ...input, prompt: 'Other.' })).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      await expect(resumed.child.create({ ...input, parentId: 77 })).rejects.toThrow(
+        Session.UnknownChildError,
+      )
+      await expect(resumed.child.create({ ...input, requestId: 'agent-x' })).rejects.toMatchObject({
+        code: 'invalid-command',
+      })
+      const nested = await resumed.child.create({
+        ...input,
+        parentId: child.id,
+        prompt: 'Say hi.',
+      })
+      expect(nested).toMatchObject({ depth: 2, id: 2, parentId: 1 })
+      const rows = await store.read(`tree/${id}`, 0, 100)
+      expect(rows.map((row) => JSON.parse(row))).toContainEqual(
+        expect.objectContaining({ model: 'custom-claude', session: nested.sessionId }),
+      )
+      await expect(resumed.child.create({ ...input, parentId: nested.id })).rejects.toMatchObject({
+        reason: 'too-deep',
+      })
+      await resumed.settle()
+      expect((await resumed.child.wait({ id: 2, requestId: 'agent-task' })).status).toBe(
+        'completed',
+      )
+      expect(resumed.child.list({ after: 1, depth: 1, limit: 1 })).toStrictEqual([])
+      expect(resumed.child.list({ after: 1, depth: 2, limit: 1 })).toStrictEqual([
+        resumed.tree().nodes[2],
+      ])
+      resumed.child.close({ id: child.id })
+      expect(resumed.child.list().map((node) => node.status)).toStrictEqual(['closed', 'closed'])
+      await client.dispose()
+      await server.close()
+    }
+    expect(ids.size).toBe(2)
+  })
+
+  test('a refused create row stops the session before the first child event', async () => {
+    const memory = Store.memory()
+    const store = Store.from({
+      async append(scope, expected, rows) {
+        if (scope.startsWith('tree/')) throw new Error('Tree unavailable.')
+        await memory.append(scope, expected, rows)
+      },
+      read: memory.read,
+    })
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const session = await client.session.create(settings)
+    const events: string[] = []
+    session.on('child', (batch) => events.push(...batch.events.map((event) => event.type)))
+    await expect(session.child.create(input)).rejects.toThrow(Session.ClosedError)
+    expect(session.status).toBe('closed')
+    await client.dispose()
+    expect(events).toStrictEqual([])
+  })
+})
+
+describe('retainChild', () => {
+  test('commits a model child once and wakes it after restart', async () => {
+    const store = Store.memory()
+    const { client, server, session } = await host({ script: 'agents-host-message.json', store })
+    const child = session.child.list()[0]!
+    await expect(session.child.retain({ id: 0 })).rejects.toThrow(Session.UnknownChildError)
+    await session.child.retain(child)
+    const scope = `tree/${session.id}`
+    const rows = await store.read(scope, 0, 100)
+    expect(JSON.parse(rows.at(-1)!)).toMatchObject({
+      create_id: expect.any(String),
+      foreground: true,
+      idle: true,
+      node: child.id,
+    })
+    await Session.retainChild(session, child)
+    expect(await store.read(scope, 0, 100)).toStrictEqual(rows)
+    await session.dispose()
+
+    const resumed = await client.session.create({
+      id: session.id,
+      maxDepth: 2,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    expect(resumed.child.list()).toStrictEqual([{ ...child, mode: 'foreground' }])
+    const target = { id: child.id, prompt: 'Now say bye.', requestId: 'bye' }
+    await resumed.child.send(target)
+    expect((await resumed.child.wait(target)).result?.ok?.message).toBe('Said bye.')
+    await resumed.settle()
+    resumed.child.close(child)
+    await expect(resumed.child.retain(child)).rejects.toMatchObject({ reason: 'closing' })
+    await client.dispose()
+    await server.close()
+  })
+})
+
+describe('sendChild', () => {
+  test('reports one child reply to its peer and parent once, including after restart', async () => {
+    const record = await directory('zeptos-child-reports-')
+    const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script', record })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store: Store.memory(),
+    })
+    try {
+      const options = { id: 'reports', maxDepth: 1, orchestration: 'direct' } as const
+      const session = await client.session.create(options)
+      const peer = await session.child.create({ mode: 'foreground' })
+      const { id } = await session.child.create({ mode: 'foreground' })
+      const target = { completion: ['parent', peer.id], id, prompt: 'Say hello.' } as const
+      await expect(session.child.send({ ...target, steer: true })).rejects.toMatchObject({
+        code: 'invalid-command',
+      })
+      for (const completion of [[], [-1], [2 ** 32], [0.5], Array<number>(17).fill(0)])
+        await expect(session.child.send({ ...target, completion })).rejects.toMatchObject({
+          code: 'invalid-command',
+        })
+
+      const { requestId } = await session.child.send(target)
+      await session.settle()
+      const receipt = await session.child.wait({ id, requestId })
+      expect(receipt.result?.ok?.message).toBe('Hello from zeptos.')
+      await session.dispose()
+
+      const resumed = await client.session.create(options)
+      expect(await resumed.child.send({ ...target, requestId })).toStrictEqual(receipt)
+      await expect(
+        resumed.child.send({ ...target, completion: 'parent', requestId }),
+      ).rejects.toMatchObject({ code: 'conflict' })
+      await resumed.settle()
+      for (const page of [await resumed.history(), await resumed.child.history(peer)])
+        expect(page.events.filter((event) => event.type === 'run.completed')).toHaveLength(1)
+      // One original request and two private deliveries. Neither recipient reports back.
+      const bodies = await sessions(record, process.cwd())
+      expect(await Fs.readdir(record)).toHaveLength(3)
+      expect(bodies.filter((body) => body.includes('Hello from zeptos.'))).toHaveLength(2)
+    } finally {
+      await client.dispose()
+      await server.close()
+      await Fs.rm(record, { force: true, recursive: true })
+    }
+  })
+
+  test('isolates the same node and request id in two roots on one store', async () => {
+    const store = Store.memory()
+    const runs = await Promise.all(
+      ['left', 'right'].map((id) => host({ id, script: 'agents-host-message.json', store })),
+    )
+    const target = { id: 1, requestId: 'shared' }
+    const ids = runs.map((run) => run.session.child.list()[0]!.sessionId)
+    expect(new Set(ids).size).toBe(2)
+    for (const run of runs) {
+      const { session } = run
+      expect(await session.child.get(target)).toBeUndefined()
+      const prompt = `Now say bye. Only for ${session.id}.`
+      await session.child.send({ ...target, prompt })
+      expect((await session.child.wait(target)).status).toBe('completed')
+      const child = session.child.list()[0]!
+      expect(await store.read(`child/${child.sessionId}`, 0, 2)).toStrictEqual([
+        JSON.stringify({ request_id: target.requestId, completion: 'host', prompt, steer: false }),
+      ])
+      await run.client.dispose()
+      await run.server.close()
+      for (const dir of [run.work, run.record]) await Fs.rm(dir, { force: true, recursive: true })
+    }
+  })
+
+  test('keeps an assigned turn on a steer and omits only live deltas from history', async () => {
+    const server = await Replay.start({
+      fixture: 'zeptos/agents-host-message.json',
+      mode: 'script',
+    })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' }), stream({ toolInput: true })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+    })
+    const session = await client.session.create({
+      maxDepth: 2,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    const target = { id: 1, prompt: 'Also greet me.', requestId: 'greet', steer: true }
+    const submitted: Promise<Session.Request>[] = []
+    const roots: number[] = []
+    const live: string[] = []
+    session.on('history', (event) => {
+      if (event.id === 0) roots.push(event.through)
+    })
+    session.on('child', (child) => {
+      for (const event of child.events) {
+        if (event.type === 'run.started') submitted.push(session.child.send(target))
+        if (event.type === 'assistant.delta') live.push(event.payload.text)
+      }
+    })
+    await session.send({ prompt: 'ping' })
+    await session.settle()
+    await Promise.all(submitted)
+    expect(live.length).toBeGreaterThan(0)
+    expect(roots.at(-1)).toBe((await session.history()).next)
+    expect((await session.child.wait(target)).result).toStrictEqual({
+      error: 'cancelled',
+      status: 'cancelled',
+      steered: true,
+    })
+    const { events } = await session.child.history({ id: 1 })
+    expect(events.some((event) => event.type.endsWith('.delta'))).toBe(false)
+    expect(events.find((event) => event.type === 'run.steered')?.payload.messageId).toBe('greet')
+    expect(
+      events.filter((event) => event.type === 'input.accepted').at(-1)?.payload.requestId,
+    ).toBe('greet')
+    expect(events.at(-1)).toMatchObject({ requestId: 'agent-task', type: 'run.completed' })
+    await client.dispose()
+  })
+
+  test('keeps an inbox id and refuses a different prompt for it', async () => {
+    const { client, session } = await host({ inbox: true, script: 'agents-host-message.json' })
+    const input = { agent: 1, prompt: 'Now say bye.', requestId: 'mail', sessionId: session.id }
+    expect(await client.inbox.send(input)).toBe('sent')
+    const answer = await session.child.wait({ id: 1, requestId: 'mail' })
+    expect(answer.result?.ok?.message).toBe('Said bye.')
+    expect(await client.inbox.send({ ...input, prompt: 'different' })).toBe('conflict')
+    await client.dispose()
+  })
+
+  test('fails closed when a child log refuses the result', async () => {
+    const memory = Store.memory()
+    let refuse = ''
+    const store = Store.from({
+      append(scope, expected, rows) {
+        if (scope === refuse && rows.some((row) => row.includes('"type":"run.completed"')))
+          throw new Error('Log unavailable.')
+        return memory.append(scope, expected, rows)
+      },
+      read: memory.read,
+    })
+    const { client, session } = await host({ script: 'agents-host-message.json', store })
+    refuse = `log/${session.child.list()[0]!.sessionId}`
+    const target = { id: 1, prompt: 'Now say bye.', requestId: 'lost' }
+    await session.child.send(target)
+    await expect(session.child.wait(target)).rejects.toThrow(Session.ClosedError)
+    await session.dispose()
+    const resumed = await client.session.create({
+      id: session.id,
+      maxDepth: 2,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    expect((await resumed.child.send(target)).status).toBe('failed')
+    await resumed.settle()
+    await client.dispose()
+  })
+
+  test('marks a legacy journal partial even after later child events commit', async () => {
+    const original = await host({ script: 'agents-host-message.json' })
+    const id = original.session.id
+    const { sessionId } = original.session.child.list()[0]!
+    await original.session.dispose()
+
+    // Before child logs, only the root log, tree and both journals survived a restart.
+    const store = Store.memory()
+    for (const scope of [`tree/${id}`, `log/${id}`, `journal/${id}`, `journal/${sessionId}`])
+      await store.append(scope, 0, await original.client.store.read(scope, 0, 1000))
+    const client = Client.create({
+      plugins: [workspace({ root: original.work })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: original.server.url })],
+      store,
+    })
+    const options = { id, maxDepth: 2, model: 'custom-claude', orchestration: 'direct' } as const
+    const session = await client.session.create(options)
+    expect(await session.child.history({ id: 1 })).toStrictEqual({
+      events: [],
+      hasMore: false,
+      next: 0,
+      partial: true,
+    })
+    const target = { id: 1, prompt: 'Now say bye.', requestId: 'private' }
+    await session.child.send(target)
+    await session.child.wait(target)
+    await session.dispose()
+    const resumed = await client.session.create(options)
+    const history = await resumed.child.history(target)
+    expect(history.partial).toBe(true)
+    expect(history.events[0]).toMatchObject({ requestId: 'private', seq: 0 })
+    expect(await store.read(`partial/${sessionId}`, 0, 2)).toStrictEqual(['true'])
+    await client.dispose()
+    await original.client.dispose()
+  })
+
+  test('keeps the assigned turn and a private answer across restart without a listener', async () => {
+    const store = Store.memory()
+    const { client, session } = await host({ script: 'agents-host-message.json', store })
+    const { sessionId } = session.child.list()[0]!
+    expect(session.tree().nodes[0]!.sessionId).toBe(session.id)
+    expect(await store.read(`owner/${sessionId}`, 0, 2)).toStrictEqual([JSON.stringify(session.id)])
+    await expect(client.session.create({ id: sessionId })).rejects.toMatchObject({
+      code: 'invalid-command',
+    })
+    const first = await session.child.history({ id: 1, limit: 1 })
+    expect(first).toMatchObject({
+      events: [{ requestId: 'agent-task', seq: 0 }],
+      hasMore: true,
+      next: 1,
+      partial: false,
+    })
+    const assigned = await session.child.wait({ id: 1, requestId: 'agent-task' })
+    expect(assigned.status).toBe('completed')
+    expect((await session.history({ limit: 1 })).events[0]?.requestId).toBe('r1')
+    for (const limit of [0, 501, 1.5])
+      await expect(session.history({ limit })).rejects.toThrow(Session.InvalidOptionError)
+    const tail = await session.child.history({ after: first.next, id: 1, limit: 500 })
+    expect(tail.events[0]?.seq).toBe(1)
+    expect(tail.hasMore).toBe(false)
+    const target = { id: 1, prompt: 'Now say bye.', requestId: 'é'.repeat(48) }
+    const invalid = ['', 'agent-task', 'host-message-x', 'a\nb', 'a\x7f', `${target.requestId}x`]
+    for (const requestId of invalid)
+      await expect(session.child.send({ ...target, requestId })).rejects.toMatchObject({
+        code: 'invalid-command',
+      })
+    const commits: Session.EventMap['history'][] = []
+    session.on('history', (event) => commits.push(event))
+    await Promise.all([session.child.send(target), Session.sendChild(session, target)])
+    const answer = await session.child.wait(target)
+    expect(answer).toMatchObject({
+      requestId: target.requestId,
+      result: { ok: { message: 'Said bye.' } },
+    })
+    const page = await session.child.history({ after: tail.next, id: 1 })
+    expect(page.events.every((event) => event.requestId === target.requestId)).toBe(true)
+    expect(commits.at(-1)).toStrictEqual({ id: 1, sessionId, through: page.next })
+    expect(await store.read(`child/${sessionId}`, 0, 2)).toHaveLength(1)
+    await session.dispose()
+    const resumed = await client.session.create({
+      id: session.id,
+      maxDepth: 2,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    expect(await resumed.child.get(target)).toStrictEqual(answer)
+    expect(await resumed.child.send(target)).toStrictEqual(answer)
+    await expect(resumed.child.send({ ...target, steer: true })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await expect(resumed.child.send({ ...target, prompt: 'different' })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await resumed.settle()
+    expect(await resumed.child.history({ after: page.next, id: 1 })).toStrictEqual({
+      events: [],
+      hasMore: false,
+      next: page.next,
+      partial: false,
+    })
+    await client.dispose()
+  })
+
+  test('withdraws one queued send without cancelling its neighbor', async () => {
+    const { client, session } = await host({ script: 'agents-host-message.json' })
+    const first = { id: 1, prompt: 'Now say bye.', requestId: 'one' }
+    const second = { id: 1, prompt: 'Never send this', requestId: 'two' }
+    await session.child.send(first)
+    await session.child.send(second)
+    await session.child.cancel(second)
+    expect(await session.child.wait(second)).toStrictEqual({
+      requestId: 'two',
+      result: { error: 'cancelled', status: 'cancelled' },
+      status: 'cancelled',
+    })
+    expect((await session.child.wait(first)).result?.ok?.message).toBe('Said bye.')
+    const active = { id: 1, prompt: 'Now spawn a helper.', requestId: 'three' }
+    await session.child.send(active)
+    await session.child.cancel(active)
+    expect((await session.child.wait(active)).status).toBe('cancelled')
+    const refused = { id: 1, prompt: 'Never send this', requestId: 'four' }
+    session.child.close({ id: 1 })
+    await expect(session.child.send(refused)).rejects.toMatchObject({ reason: 'closing' })
+    await expect(session.child.send(refused)).rejects.toMatchObject({ reason: 'closing' })
+    expect(await session.child.get(refused)).toBeUndefined()
+    expect((await session.child.history({ id: 1 })).events.at(-1)?.requestId).toBe('three')
+    await session.dispose()
+    const resumed = await client.session.create({
+      id: session.id,
+      maxDepth: 2,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    expect((await resumed.child.send(second)).status).toBe('cancelled')
+    await expect(resumed.child.send(refused)).rejects.toMatchObject({ reason: 'closing' })
+    await client.dispose()
+  })
+})
+
+describe('closeChild', () => {
+  test(
+    "sends the host's prompt to one agent, streams each agent's events, and keeps the answer " +
+      'from its parent',
+    async () => {
+      // The `agents-host-message.json` fixture: the root spawns a greeter, which submits `hello`.
+      // The host then sends the greeter `Now say bye.`, which it answers `Said bye.` to the host
+      // alone: the root runs no turn on it, and the script has no answer for one.
+      const children: { id: number; type: string; text?: string }[] = []
+      const root: string[] = []
+      const run = await host({ script: 'agents-host-message.json' })
+      run.session.on('child', (child) => {
+        for (const event of child.events)
+          children.push({
+            id: child.id,
+            type: event.type,
+            ...(event.type === 'assistant.message' ? { text: event.payload.text } : {}),
+          })
+      })
+      run.session.on('events', (events) => {
+        for (const event of events) if (event.type === 'tool.call') root.push(event.payload.tool)
+      })
+      expect(run.messages).toStrictEqual(['Waiting.', 'Done.'])
+
+      await run.session.child.send({ id: 1, prompt: 'Now say bye.' })
+      await run.session.settle()
+      expect(run.messages).toStrictEqual(['Waiting.', 'Done.'])
+      // The greeter's own turn, streamed as it ran, and none of the root's events.
+      expect(children.filter((event) => event.type === 'assistant.message')).toStrictEqual([
+        { id: 1, text: 'Said bye.', type: 'assistant.message' },
+      ])
+      expect(children.at(-1)).toStrictEqual({ id: 1, type: 'run.completed' })
+      expect(root).toStrictEqual([])
+
+      // The greeter read the prompt as a turn of its own, without the completion reminder.
+      const bodies = await Promise.all(
+        (await Fs.readdir(run.record)).map(async (name) =>
+          JSON.parse(await Fs.readFile(Path.join(run.record, name), 'utf8')),
+        ),
+      )
+      const asked = bodies
+        .map((entry: { body: string }) => entry.body)
+        .filter((body) => body.includes('Now say bye.'))
+      expect(asked.length).toBeGreaterThan(0)
+      // The prompt is followed by the agent context alone, in the body's escaped JSON.
+      expect(asked.at(-1)).toContain('"text":"Now say bye.\\n\\n<agent_context>')
+      expect(asked.at(-1)).not.toContain('with output that matches the schema in your task')
+
+      // D-10: the greeter spawns a helper in a conversation, and the helper's result comes back to
+      // the greeter in another conversation, not to the root, which the script has no answer for.
+      children.length = 0
+      await run.session.child.send({ id: 1, prompt: 'Now spawn a helper.', requestId: 'helper' })
+      await run.session.settle()
+      expect(run.messages).toStrictEqual(['Waiting.', 'Done.'])
+      expect(
+        children.filter((event) => event.type === 'assistant.message' && event.id === 1),
+      ).toStrictEqual([
+        { id: 1, text: 'Started a helper.', type: 'assistant.message' },
+        { id: 1, text: 'Helper said hi.', type: 'assistant.message' },
+      ])
+      expect(run.session.child.list()).toStrictEqual([
+        {
+          depth: 1,
+          id: 1,
+          parentId: 0,
+          mode: 'background',
+          prompt: 'Say hello.',
+          sessionId: expect.any(String),
+          status: 'completed',
+        },
+        {
+          depth: 2,
+          id: 2,
+          parentId: 1,
+          mode: 'background',
+          prompt: 'Say hi.',
+          sessionId: expect.any(String),
+          status: 'completed',
+        },
+      ])
+      expect(root).toStrictEqual([])
+
+      await expect(run.session.child.send({ id: 0, prompt: 'x' })).rejects.toThrow(
+        Session.UnknownChildError,
+      )
+      await expect(run.session.child.send({ id: 7, prompt: 'x' })).rejects.toThrow(
+        Session.UnknownChildError,
+      )
+      run.session.child.close({ id: 1 })
+      await expect(run.session.child.send({ id: 1, prompt: 'x' })).rejects
+        .toThrowErrorMatchingInlineSnapshot(`
+      [Session.ChildRefusedError: The agent 1 takes no more prompts.
+
+      Details: closing]
+    `)
+      await run.client.dispose()
+    },
+  )
+
+  test("streams the root's own agent tool calls in its events", async () => {
+    const tools: string[] = []
+    const run = await host({ script: 'agents-spawn.json' })
+    for await (const event of run.session.events({ requestId: 'r1' }))
+      if (event.type === 'tool.call') tools.push(event.payload.tool)
+    await run.client.dispose()
+
+    expect(tools).toStrictEqual(['spawn_agent'])
+  })
+
+  test('closes a finished agent once, and throws for an id the session never started', async () => {
+    // The root spawns a greeter, which submits `hello`, and the root's next turn reads it.
+    const run = await host({ script: 'agents-spawn.json' })
+
+    expect(run.session.child.list()).toStrictEqual([
+      {
+        depth: 1,
+        id: 1,
+        parentId: 0,
+        mode: 'background',
+        prompt: 'Say hello.',
+        sessionId: expect.any(String),
+        status: 'completed',
+      },
+    ])
+    expect(run.session.child.list({ depth: 0 })).toStrictEqual([])
+
+    run.session.child.close({ id: 1 })
+    run.session.child.close({ id: 1 })
+    expect(() => run.session.child.close({ id: 2 })).toThrowErrorMatchingInlineSnapshot(
+      `[Session.UnknownChildError: The session has no agent 2.]`,
+    )
+    expect(() => run.session.child.close({ id: 0 })).toThrowErrorMatchingInlineSnapshot(
+      `[Session.UnknownChildError: The session has no agent 0.]`,
+    )
+    expect(run.session.tree().nodes.map((node) => node.status)).toStrictEqual(['running', 'closed'])
+    await run.client.dispose()
+  })
+})
+
+describe('relation', () => {
+  test('relates the nodes of a tree the model built', async () => {
+    // The root spawns two agents, siblings under it, and the third node does not exist.
+    const run = await host({ script: 'agents-siblings.json' })
+    const tree = run.session.tree()
+    await run.client.dispose()
+
+    expect(tree.nodes.map((node) => node.parentId)).toStrictEqual([undefined, 0, 0])
+    expect(Tree.relation(tree, { from: 1, to: 0 })).toStrictEqual({ down: 0, up: 1 })
+    expect(Tree.relation(tree, { from: 0, to: 2 })).toStrictEqual({ down: 1, up: 0 })
+    expect(Tree.relation(tree, { from: 1, to: 2 })).toStrictEqual({ down: 1, up: 1 })
+    expect(Tree.relation(tree, { from: 1, to: 3 })).toBe(undefined)
+    expect(Tree.relatives(tree, { down: 1, of: 1, up: 1 })).toStrictEqual([2])
+    expect(Tree.relatives(tree, { down: 1, of: 0, up: 0 })).toStrictEqual([1, 2])
+  })
+})

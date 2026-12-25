@@ -1,0 +1,42 @@
+{
+  "about": "Planted bugs in src/host/login.zig that src/sim/login.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/login_check.sh to fail.",
+  "file": "src/host/login.zig",
+  "code": [
+    {
+      "id": "unlocked",
+      "breaks": "G3, two processes redeem one refresh token",
+      "find": "    var file: ?std.Io.File = null;\n    errdefer if (file) |f| f.close(io);",
+      "replace": "    if (true) return .{ .file = dir.createFile(io, path, .{ .truncate = false }) catch return error.LockTimeout, .dir = dir, .node_path = node_path, .token = @splat('0') };\n    var file: ?std.Io.File = null;\n    errdefer if (file) |f| f.close(io);"
+    },
+    {
+      "id": "always_expired",
+      "breaks": "G1, a process rotates a live login",
+      "find": "const saved: ?machine.Saved = if (read) |r| .{ .token = tokenName(r.access_token), .expired = r.expires_at_ms <= std.Io.Clock.real.now(self.io).toMilliseconds() } else null;",
+      "replace": "const saved: ?machine.Saved = if (read) |r| .{ .token = tokenName(r.access_token), .expired = true } else null;"
+    },
+    {
+      "id": "save_in_place",
+      "breaks": "G4, a reader sees a login half written",
+      "find": "    return std.fmt.bufPrint(buffer, \"{s}.tmp\", .{name});",
+      "replace": "    return std.fmt.bufPrint(buffer, \"{s}\", .{name});"
+    },
+    {
+      "id": "refuse_on_fault",
+      "breaks": "G4, an issuer fault deletes the login",
+      "find": "        if (answer.status == 400 or answer.status == 401) return error.Refused;\n        if (answer.status != 200) return error.Unreachable;",
+      "replace": "        if (answer.status != 200) return error.Refused;"
+    },
+    {
+      "id": "no_issuer_deadline",
+      "breaks": "G5, a refresh that never gets an answer holds the lock and its process never ends",
+      "find": "    return within(client.io, issuer_wait_ms, send, .{ arena, client, url, content_type, body }) orelse return error.IssuerTimedOut;",
+      "replace": "    return send(arena, client, url, content_type, body);"
+    },
+    {
+      "id": "drop_on_failed_save",
+      "breaks": "G5, a failed save fails the request and drops the tokens the issuer handed out",
+      "find": "                commit(self.io, self.dir, self.name, file, got.?) catch {};",
+      "replace": "                commit(self.io, self.dir, self.name, file, got.?) catch return error.IssuerUnreachable;"
+    }
+  ]
+}

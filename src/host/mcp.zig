@@ -1,0 +1,687 @@
+//! MCP servers for the native host: the processes and connections behind the MCP tools of a
+//! session, and the calls they serve. `src/mcp/client.zig` renders and reads every message, and
+//! this file moves the bytes, over a server's stdin and stdout or over Streamable HTTP.
+//!
+//! `connect` opens each server in the modern era and falls back to the 2025 era when the server
+//! refuses `server/discover`. It then lists the server's tools, page by page. The session offers
+//! each tool as a host tool named `mcp__<server>__<tool>`, with its server, so the engine frames
+//! its results as the harness's oracle does. `call` answers with the envelope the engine reads,
+//! `{"result":<CallToolResult>,"wall_us":N}`, the result's bytes as the server sent them. A
+//! JSON-RPC error fails the call with zeptos's own text.
+//!
+//! A stdio server runs with the host's environment and the config's variables, and its stderr is
+//! dropped, as Codex CLI drops it. A request the server sends, such as `roots/list`, gets
+//! `-32601`, since zeptos offers the server no capability. Bounds: a message holds at most
+//! `max_message_bytes`, a server lists at most `max_pages` pages and `max_tools` tools, a
+//! session opens at most `max_servers` servers, and each read of a server's answer waits at most
+//! `read_ms`. A read past it fails the call with `TimedOut`, and a later answer to that call is
+//! skipped by its id, so the server serves the next call.
+const std = @import("std");
+const dialer = @import("dialer.zig");
+const protocol = @import("mcp");
+const within = @import("login.zig").within;
+
+pub const max_message_bytes = 8 << 20;
+pub const max_pages = 64;
+pub const max_tools = 1024;
+pub const max_servers = 32;
+/// The default wait for one read of a server's answer: a stdio line, or an HTTP head or body.
+/// Codex CLI's `tool_timeout_sec` defaults to 60 s, and Claude Code's `MCP_TOOL_TIMEOUT` is
+/// unbounded, so zeptos takes the 300 s of a model stream's stall deadline.
+pub const default_read_ms = 300_000;
+
+/// How to reach one server: a command to start, or a URL to POST to.
+pub const Server = struct {
+    /// The name the model's tool names carry: `[A-Za-z0-9_-]`, at most 64 bytes.
+    name: []const u8,
+    /// The program and its arguments for a stdio server.
+    command: ?[]const u8 = null,
+    args: []const []const u8 = &.{},
+    /// Variables the stdio server gets besides the host's.
+    env: []const Var = &.{},
+    /// The endpoint of a Streamable HTTP server.
+    url: ?[]const u8 = null,
+    /// Headers each HTTP request sends besides the protocol's, such as `authorization`.
+    headers: []const protocol.Header = &.{},
+
+    pub const Var = struct { name: []const u8, value: []const u8 };
+};
+
+pub const Error = error{
+    OutOfMemory,
+    InvalidServer,
+    ConnectFailed,
+    ServerRefused,
+    InvalidMessage,
+    TooManyTools,
+    ToolNameCollision,
+    /// A read of the server's answer waited past `read_ms`.
+    TimedOut,
+};
+
+/// An MCP tool as the session offers it.
+pub const Tool = struct {
+    /// The model's name, `mcp__<server>__<tool>`.
+    name: []const u8,
+    server: []const u8,
+    description: []const u8,
+    input_schema: []const u8,
+};
+
+/// The answer to one call: the envelope, or a failure's text.
+pub const Answer = struct { text: []const u8, failed: bool };
+
+/// The servers of one session. Every slice lives until `deinit`.
+pub const Mcp = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    arena: std.heap.ArenaAllocator,
+    connections: []Connection,
+    tools: []Tool,
+    http: ?*std.http.Client = null,
+    /// How long one read of a server's answer may wait, in milliseconds.
+    read_ms: u64 = default_read_ms,
+
+    /// Starts or reaches each server, opens it, and lists its tools. `environ` is the host's
+    /// environment, which a stdio server inherits.
+    pub fn connect(
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        servers: []const Server,
+        environ: ?*const std.process.Environ.Map,
+    ) Error!*Mcp {
+        if (servers.len > max_servers) return error.InvalidServer;
+        const self = try gpa.create(Mcp);
+        errdefer gpa.destroy(self);
+        self.* = .{ .gpa = gpa, .io = io, .arena = .init(gpa), .connections = &.{}, .tools = &.{} };
+        errdefer self.arena.deinit();
+        const a = self.arena.allocator();
+        const connections = try a.alloc(Connection, servers.len);
+        self.connections = connections[0..0];
+        errdefer self.close();
+        for (servers, connections) |server, *c| {
+            if (!protocol.validServer(server.name)) return error.InvalidServer;
+            for (self.connections) |earlier| if (std.mem.eql(
+                u8,
+                earlier.name,
+                server.name,
+            )) return error.InvalidServer;
+            c.* = try Connection.open(self, server, environ);
+            self.connections = connections[0 .. self.connections.len + 1];
+        }
+        self.tools = try self.listTools();
+        std.debug.assert(self.connections.len == servers.len);
+        return self;
+    }
+
+    pub fn deinit(self: *Mcp) void {
+        const gpa = self.gpa;
+        self.close();
+        self.arena.deinit();
+        gpa.destroy(self);
+    }
+
+    fn close(self: *Mcp) void {
+        for (self.connections) |*c| c.close(self.io);
+        if (self.http) |h| {
+            h.deinit();
+            self.gpa.destroy(h);
+            self.http = null;
+        }
+    }
+
+    /// The servers' tools in server order, each server's in its listed order.
+    fn listTools(self: *Mcp) Error![]Tool {
+        const a = self.arena.allocator();
+        var tools: std.ArrayList(Tool) = .empty;
+        for (self.connections) |*c| for (c.tools) |tool| {
+            if (tools.items.len == max_tools) return error.TooManyTools;
+            var name: std.ArrayList(u8) = .empty;
+            try protocol.appendToolName(a, &name, c.name, tool.name);
+            for (tools.items) |earlier| if (std.mem.eql(
+                u8,
+                earlier.name,
+                name.items,
+            )) return error.ToolNameCollision;
+            try tools.append(
+                a,
+                .{
+                    .name = name.items,
+                    .server = c.name,
+                    .description = tool.description,
+                    .input_schema = tool.input_schema,
+                },
+            );
+        };
+        std.debug.assert(tools.items.len <= max_tools);
+        return tools.items;
+    }
+
+    /// The server's instructions, or empty.
+    pub fn instructions(self: *const Mcp, server: []const u8) []const u8 {
+        for (self.connections) |c| if (std.mem.eql(u8, c.name, server)) return c.instructions;
+        return "";
+    }
+
+    /// Whether `name` is one of the session's MCP tools.
+    pub fn has(self: *const Mcp, name: []const u8) bool {
+        for (self.tools) |tool| if (std.mem.eql(u8, tool.name, name)) return true;
+        return false;
+    }
+
+    /// Calls the tool the model names `name` with `arguments`, a JSON object, and answers with
+    /// the envelope or a failure's text in `arena`.
+    pub fn call(
+        self: *Mcp,
+        arena: std.mem.Allocator,
+        name: []const u8,
+        arguments: []const u8,
+    ) error{OutOfMemory}!Answer {
+        const begin = std.Io.Timestamp.now(self.io, .awake);
+        const answer = try self.result(arena, name, arguments);
+        if (answer.failed) return answer;
+        const wall_ns = begin.durationTo(std.Io.Timestamp.now(self.io, .awake)).toNanoseconds();
+        const wall_us: u64 = @intCast(@max(@divTrunc(wall_ns, 1000), 0));
+        const text = try arena.print(
+            "{{\"result\":{s},\"wall_us\":{d}}}",
+            .{ answer.text, wall_us },
+        );
+        std.debug.assert(text.len > answer.text.len);
+        return .{ .text = text, .failed = false };
+    }
+
+    /// Calls the tool as `call` does, and answers with the server's `CallToolResult` as it sent
+    /// it, for a host that wraps the envelope itself, such as the Zig SDK's session.
+    pub fn result(
+        self: *Mcp,
+        arena: std.mem.Allocator,
+        name: []const u8,
+        arguments: []const u8,
+    ) error{OutOfMemory}!Answer {
+        const found = self.find(
+            name,
+        ) orelse return .{
+            .text = try arena.print("No MCP tool named {s} is available.", .{name}),
+            .failed = true,
+        };
+        const params: protocol.Params = .{
+            .call = .{ .name = found.tool.name, .arguments = arguments },
+        };
+        const message = found.connection.request(
+            self,
+            arena,
+            "tools/call",
+            params,
+            found.tool.params,
+        ) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => .{
+                .text = try arena.print(
+                    "The MCP server {s} failed: {s}.",
+                    .{ found.connection.name, @errorName(err) },
+                ),
+                .failed = true,
+            },
+        };
+        if (message.@"error") |e| return .{
+            .text = try arena.print("MCP error {d}: {s}", .{ e.code, e.message }),
+            .failed = true,
+        };
+        const text = message.result orelse return .{
+            .text = try arena.print("The MCP server {s} sent no result.", .{found.connection.name}),
+            .failed = true,
+        };
+        std.debug.assert(text.len > 0);
+        return .{ .text = text, .failed = false };
+    }
+
+    const Found = struct { connection: *Connection, tool: protocol.Tool };
+
+    fn find(self: *Mcp, name: []const u8) ?Found {
+        // The servers' tools are one list, which the engine's tool limits bound far below 2^32.
+        std.debug.assert(self.tools.len <= std.math.maxInt(u32));
+        var at: u32 = 0;
+        for (self.connections) |*c| for (c.tools) |tool| {
+            defer at += 1;
+            if (std.mem.eql(u8, self.tools[at].name, name)) return .{
+                .connection = c,
+                .tool = tool,
+            };
+        };
+        return null;
+    }
+
+    fn httpClient(self: *Mcp) error{OutOfMemory}!*std.http.Client {
+        if (self.http) |h| return h;
+        const h = try self.gpa.create(std.http.Client);
+        h.* = .{ .allocator = self.gpa, .io = dialer.over(self.io) };
+        self.http = h;
+        return h;
+    }
+};
+
+/// One open server.
+const Connection = struct {
+    name: []const u8,
+    era: protocol.Era = .modern,
+    instructions: []const u8 = "",
+    tools: []const protocol.Tool = &.{},
+    next_id: u32 = 1,
+    transport: union(enum) { stdio: Stdio, http: Http },
+
+    const Stdio = struct { child: std.process.Child, buffer: []u8, reader: std.Io.File.Reader };
+    const Http = struct {
+        url: []const u8,
+        headers: []const protocol.Header,
+        session: ?[]const u8 = null,
+    };
+
+    fn open(mcp: *Mcp, server: Server, environ: ?*const std.process.Environ.Map) Error!Connection {
+        const a = mcp.arena.allocator();
+        var c: Connection = .{ .name = try a.dupe(u8, server.name), .transport = undefined };
+        if (server.command) |command| {
+            if (server.url != null) return error.InvalidServer;
+            c.transport = .{ .stdio = try spawn(mcp, command, server, environ) };
+        } else if (server.url) |url| {
+            c.transport = .{
+                .http = .{
+                    .url = try a.dupe(u8, url),
+                    .headers = try dupeHeaders(a, server.headers),
+                },
+            };
+        } else return error.InvalidServer;
+        errdefer c.close(mcp.io);
+        try c.handshake(mcp);
+        c.tools = try c.list(mcp);
+        std.debug.assert(c.next_id > 1);
+        return c;
+    }
+
+    fn spawn(
+        mcp: *Mcp,
+        command: []const u8,
+        server: Server,
+        environ: ?*const std.process.Environ.Map,
+    ) Error!Stdio {
+        const a = mcp.arena.allocator();
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.append(a, command);
+        try argv.appendSlice(a, server.args);
+        var env: std.process.Environ.Map = .init(a);
+        if (environ) |e| {
+            var it = e.iterator();
+            while (it.next()) |entry| try env.put(entry.key_ptr.*, entry.value_ptr.*);
+        }
+        for (server.env) |v| try env.put(v.name, v.value);
+        const child = std.process.spawn(
+            mcp.io,
+            .{
+                .argv = argv.items,
+                .environ_map = &env,
+                .stdin = .pipe,
+                .stdout = .pipe,
+                .stderr = .ignore,
+            },
+        ) catch return error.ConnectFailed;
+        const buffer = try a.alloc(u8, max_message_bytes);
+        return .{
+            .child = child,
+            .buffer = buffer,
+            .reader = child.stdout.?.readerStreaming(mcp.io, buffer),
+        };
+    }
+
+    fn close(c: *Connection, io: std.Io) void {
+        switch (c.transport) {
+            .stdio => |*s| {
+                // Closing stdin asks the server to exit, and the kill reaps it.
+                if (s.child.stdin) |stdin| stdin.close(io);
+                s.child.stdin = null;
+                s.child.kill(io);
+            },
+            .http => {},
+        }
+    }
+
+    /// Opens the modern era, or the 2025 era when the server refuses discovery.
+    fn handshake(c: *Connection, mcp: *Mcp) Error!void {
+        const a = mcp.arena.allocator();
+        const discovered = c.request(
+            mcp,
+            a,
+            "server/discover",
+            .none,
+            &.{},
+        ) catch |err| switch (err) {
+            error.ServerRefused => null,
+            else => return err,
+        };
+        if (discovered) |m| if (m.result) |result| {
+            c.instructions = try protocol.readInstructions(a, result);
+            return;
+        };
+        c.era = .legacy;
+        const opened = try c.request(mcp, a, "initialize", .initialize, &.{});
+        const result = opened.result orelse return error.ServerRefused;
+        c.instructions = try protocol.readInstructions(a, result);
+        try c.notify(mcp, a, "notifications/initialized");
+        std.debug.assert(c.era == .legacy);
+    }
+
+    fn list(c: *Connection, mcp: *Mcp) Error![]const protocol.Tool {
+        const a = mcp.arena.allocator();
+        var tools: std.ArrayList(protocol.Tool) = .empty;
+        var cursor: ?[]const u8 = null;
+        for (0..max_pages) |_| {
+            const params: protocol.Params = if (cursor) |cur| .{ .cursor = cur } else .none;
+            const message = try c.request(mcp, a, "tools/list", params, &.{});
+            const page = try protocol.readTools(
+                a,
+                message.result orelse return error.ServerRefused,
+            );
+            if (tools.items.len + page.tools.len > max_tools) return error.TooManyTools;
+            try tools.appendSlice(a, page.tools);
+            cursor = page.next orelse return tools.items;
+        }
+        return error.TooManyTools;
+    }
+
+    /// Sends a request and reads its response. A refusal of discovery is `ServerRefused`.
+    fn request(
+        c: *Connection,
+        mcp: *Mcp,
+        arena: std.mem.Allocator,
+        method: []const u8,
+        params: protocol.Params,
+        header_params: []const protocol.Tool.HeaderParam,
+    ) Error!protocol.Message {
+        const id = c.next_id;
+        c.next_id += 1;
+        var body: std.Io.Writer.Allocating = .init(arena);
+        protocol.writeMessage(
+            &body.writer,
+            c.era,
+            .{ .version = "0.0.0" },
+            id,
+            method,
+            params,
+        ) catch return error.OutOfMemory;
+        const message = switch (c.transport) {
+            .stdio => try c.stdioExchange(mcp, arena, body.written(), id),
+            .http => try c.httpExchange(
+                mcp,
+                arena,
+                body.written(),
+                method,
+                params,
+                header_params,
+                id,
+            ),
+        };
+        if (std.mem.eql(
+            u8,
+            method,
+            "server/discover",
+        ) and message.result == null) return error.ServerRefused;
+        if (message.id) |got| std.debug.assert(got == id);
+        return message;
+    }
+
+    fn notify(c: *Connection, mcp: *Mcp, arena: std.mem.Allocator, method: []const u8) Error!void {
+        var body: std.Io.Writer.Allocating = .init(arena);
+        protocol.writeMessage(
+            &body.writer,
+            c.era,
+            .{ .version = "0.0.0" },
+            null,
+            method,
+            .none,
+        ) catch return error.OutOfMemory;
+        switch (c.transport) {
+            .stdio => try c.writeLine(mcp, body.written()),
+            .http => _ = try c.post(mcp, arena, body.written(), method, null),
+        }
+    }
+
+    fn writeLine(c: *Connection, mcp: *Mcp, line: []const u8) Error!void {
+        const stdin = c.transport.stdio.child.stdin orelse return error.ConnectFailed;
+        var writer = stdin.writerStreaming(mcp.io, &.{});
+        writer.interface.writeAll(line) catch return error.ConnectFailed;
+        writer.interface.writeAll("\n") catch return error.ConnectFailed;
+    }
+
+    /// Writes one line and reads lines until the response with `id`. A server's own request
+    /// gets `-32601`, and a notification is skipped.
+    fn stdioExchange(
+        c: *Connection,
+        mcp: *Mcp,
+        arena: std.mem.Allocator,
+        line: []const u8,
+        id: u32,
+    ) Error!protocol.Message {
+        try c.writeLine(mcp, line);
+        const reader = &c.transport.stdio.reader;
+        while (true) {
+            const read = within(
+                mcp.io,
+                mcp.read_ms,
+                takeLine,
+                .{&reader.interface},
+            ) orelse return error.TimedOut;
+            const got = (read catch return error.InvalidMessage) orelse return error.ConnectFailed;
+            const copy = try arena.dupe(u8, std.mem.trimEnd(u8, got, "\r"));
+            if (copy.len == 0) continue;
+            const message = try protocol.readMessage(arena, copy);
+            if (message.method != null) {
+                if (message.id) |n| try c.writeLine(
+                    mcp,
+                    try arena.print(
+                        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message" ++
+                            "\":\"Method not found\"}}}}",
+                        .{n},
+                    ),
+                );
+                continue;
+            }
+            if (message.id != null and message.id.? == id) return message;
+        }
+    }
+
+    fn httpExchange(
+        c: *Connection,
+        mcp: *Mcp,
+        arena: std.mem.Allocator,
+        body: []const u8,
+        method: []const u8,
+        params: protocol.Params,
+        header_params: []const protocol.Tool.HeaderParam,
+        id: u32,
+    ) Error!protocol.Message {
+        const call: ?protocol.HeaderOptions.Call = switch (params) {
+            .call => |p| .{ .name = p.name, .arguments = p.arguments, .params = header_params },
+            else => null,
+        };
+        const answer = try c.post(mcp, arena, body, method, call);
+        for (try protocol.bodyMessages(arena, answer.content_type, answer.body)) |bytes| {
+            const message = protocol.readMessage(arena, bytes) catch continue;
+            if (message.id != null and message.id.? == id) return message;
+        }
+        // A refusal without a JSON-RPC body, such as the legacy server's HTTP 400 to discovery.
+        if (answer.status >= 400) return .{
+            .id = id,
+            .@"error" = .{ .code = 0, .message = "HTTP error" },
+        };
+        return error.InvalidMessage;
+    }
+
+    const Posted = struct { status: u16, content_type: ?[]const u8, body: []const u8 };
+
+    fn post(
+        c: *Connection,
+        mcp: *Mcp,
+        arena: std.mem.Allocator,
+        body: []const u8,
+        method: []const u8,
+        call: ?protocol.HeaderOptions.Call,
+    ) Error!Posted {
+        const h = &c.transport.http;
+        var extra: std.ArrayList(std.http.Header) = .empty;
+        for (try protocol.headers(
+            arena,
+            .{ .era = c.era, .method = method, .session = h.session, .call = call },
+        )) |header| try extra.append(arena, .{ .name = header.name, .value = header.value });
+        for (h.headers) |header| try extra.append(
+            arena,
+            .{ .name = header.name, .value = header.value },
+        );
+        const client = try mcp.httpClient();
+        const uri = std.Uri.parse(h.url) catch return error.InvalidServer;
+        var req = client.request(.POST, uri, .{
+            .headers = .{
+                .content_type = .{ .override = "application/json" },
+                .accept_encoding = .{ .override = "identity" },
+            },
+            .extra_headers = extra.items,
+            .redirect_behavior = .unhandled,
+        }) catch return error.ConnectFailed;
+        defer req.deinit();
+        req.transfer_encoding = .{ .content_length = body.len };
+        req.sendBodyComplete(@constCast(body)) catch return error.ConnectFailed;
+        var response = (within(
+            mcp.io,
+            mcp.read_ms,
+            std.http.Client.Request.receiveHead,
+            .{ &req, &.{} },
+        ) orelse return error.TimedOut) catch return error.ConnectFailed;
+        const status: u16 = @intCast(@backingInt(response.head.status));
+        const content_type = if (response.head.content_type) |t| try arena.dupe(u8, t) else null;
+        var it = response.head.iterateHeaders();
+        while (it.next()) |header| if (std.ascii.eqlIgnoreCase(header.name, "mcp-session-id")) {
+            h.session = try mcp.arena.allocator().dupe(u8, header.value);
+        };
+        var transfer: [4096]u8 = undefined;
+        const reader = response.reader(&transfer);
+        const text = (within(
+            mcp.io,
+            mcp.read_ms,
+            std.Io.Reader.allocRemaining,
+            .{ reader, arena, std.Io.Limit.limited(max_message_bytes) },
+        ) orelse return error.TimedOut) catch return error.InvalidMessage;
+        return .{ .status = status, .content_type = content_type, .body = text };
+    }
+};
+
+/// One line of a stdio server's output, or null at its end.
+fn takeLine(reader: *std.Io.Reader) std.Io.Reader.DelimiterError!?[]u8 {
+    return reader.takeDelimiter('\n');
+}
+
+fn dupeHeaders(
+    a: std.mem.Allocator,
+    headers: []const protocol.Header,
+) error{OutOfMemory}![]const protocol.Header {
+    const out = try a.alloc(protocol.Header, headers.len);
+    for (out, headers) |*o, h| o.* = .{
+        .name = try a.dupe(u8, h.name),
+        .value = try a.dupe(u8, h.value),
+    };
+    return out;
+}
+
+/// Reads a config in Claude Code's `--mcp-config` shape, `{"mcpServers": {name: server}}`,
+/// where a server is `{"command", "args", "env"}` for stdio, or `{"type": "http", "url",
+/// "headers"}`. The servers keep the config's order. Every slice lives in `arena`.
+pub fn parseConfig(
+    arena: std.mem.Allocator,
+    bytes: []const u8,
+) error{ OutOfMemory, InvalidServer }![]const Server {
+    const root = std.json.parseFromSliceLeaky(
+        std.json.Value,
+        arena,
+        bytes,
+        .{ .parse_numbers = false },
+    ) catch return error.InvalidServer;
+    if (root != .object) return error.InvalidServer;
+    const map = root.object.get("mcpServers") orelse return error.InvalidServer;
+    if (map != .object) return error.InvalidServer;
+    var servers: std.ArrayList(Server) = .empty;
+    for (map.object.keys(), map.object.values()) |name, entry| {
+        if (entry != .object) return error.InvalidServer;
+        var server: Server = .{ .name = name };
+        const kind = stringField(entry, "type") orelse "stdio";
+        if (std.mem.eql(u8, kind, "stdio")) {
+            server.command = stringField(entry, "command") orelse return error.InvalidServer;
+            if (entry.object.get("args")) |args| {
+                if (args != .array) return error.InvalidServer;
+                const list = try arena.alloc([]const u8, args.array.items.len);
+                for (list, args.array.items) |*arg, item| arg.* =
+                    if (item == .string) item.string else return error.InvalidServer;
+                server.args = list;
+            }
+            server.env = try pairs(Server.Var, arena, entry.object.get("env"));
+        } else if (std.mem.eql(u8, kind, "http")) {
+            server.url = stringField(entry, "url") orelse return error.InvalidServer;
+            server.headers = try pairs(protocol.Header, arena, entry.object.get("headers"));
+        } else return error.InvalidServer;
+        try servers.append(arena, server);
+    }
+    std.debug.assert(servers.items.len == map.object.count());
+    return servers.items;
+}
+
+fn stringField(value: std.json.Value, name: []const u8) ?[]const u8 {
+    const field = value.object.get(name) orelse return null;
+    return if (field == .string) field.string else null;
+}
+
+/// The members of a JSON object of strings as name and value pairs.
+fn pairs(
+    comptime T: type,
+    arena: std.mem.Allocator,
+    value: ?std.json.Value,
+) error{ OutOfMemory, InvalidServer }![]const T {
+    const object = value orelse return &.{};
+    if (object != .object) return error.InvalidServer;
+    const list = try arena.alloc(T, object.object.count());
+    for (list, object.object.keys(), object.object.values()) |*pair, name, v| {
+        if (v != .string) return error.InvalidServer;
+        pair.* = .{ .name = name, .value = v.string };
+    }
+    return list;
+}
+
+/// Writes the members a session's `settings` command takes for these servers:
+/// `,"servers":[…],"tools":[…]`, each tool with its server.
+pub fn writeSettings(mcp: *const Mcp, w: *std.Io.Writer) std.Io.Writer.Error!void {
+    std.debug.assert(mcp.connections.len > 0);
+    var json: std.json.Stringify = .{ .writer = w };
+    try w.writeAll(",\"servers\":");
+    try json.beginArray();
+    for (mcp.connections) |c| {
+        try json.beginObject();
+        try json.objectField("name");
+        try json.write(c.name);
+        try json.objectField("instructions");
+        try json.write(c.instructions);
+        try json.endObject();
+    }
+    try json.endArray();
+    try w.writeAll(",\"tools\":");
+    json = .{ .writer = w };
+    try json.beginArray();
+    for (mcp.tools) |tool| {
+        try json.beginObject();
+        try json.objectField("name");
+        try json.write(tool.name);
+        try json.objectField("description");
+        try json.write(tool.description);
+        try json.objectField("input_schema");
+        try json.beginWriteRaw();
+        try json.writer.writeAll(tool.input_schema);
+        json.endWriteRaw();
+        try json.objectField("server");
+        try json.write(tool.server);
+        try json.endObject();
+    }
+    try json.endArray();
+}

@@ -1,0 +1,6602 @@
+//! The Zig SDK through its public module, against `zeptos-mock` replaying the recorded
+//! exchanges in `tests/fixtures/anthropic`, the cases the TypeScript package's suites run
+//! (`bindings/ts/src/Session.test.ts` and `plugins/tool.test.ts`). The workspace plugin runs in
+//! `zig build eval`, through `examples/basic.zig`, and here for a background Bash command, on the
+//! scripted `tests/fixtures/zeptos/bash-moved.json`, and for a steer during a tool round on
+//! `tests/fixtures/zeptos/bash-echo.json`, and for a batch of Bash calls and a cancel during one on
+//! `tests/fixtures/zeptos/bash-parallel.json` and `bash-parallel-order.json`. The retry of a model
+//! call runs on `anthropic/server-error.json`, with its real 585 ms wait, and a compaction on
+//! `tests/fixtures/zeptos/compact-auto.json`, and the agent tree on
+//! `tests/fixtures/zeptos/agents-spawn.json`.
+const builtin = @import("builtin");
+const std = @import("std");
+const dialer = @import("host").dialer;
+const login = @import("host").login;
+const zeptos = @import("zeptos");
+const options = @import("options");
+const sqlite3 = @import("zeptos-sqlite3");
+
+const testing = std.testing;
+const io = testing.io;
+
+/// A running `zeptos-mock`. It refuses a request that breaks the provider contract, and `stop`
+/// fails the test when it did.
+const Mock = struct {
+    child: std.process.Child,
+    url_buffer: [64]u8,
+    url_len: u32,
+
+    fn start(fixture: []const u8, record: ?[]const u8) !Mock {
+        return startIn("replay", fixture, record);
+    }
+
+    /// `mode` is `replay`, which answers in file order, or `script`, which routes a fixture's
+    /// exchanges by body (`tools/mock/README.md`).
+    fn startIn(mode: []const u8, fixture: []const u8, record: ?[]const u8) !Mock {
+        return startWith(mode, fixture, record, false);
+    }
+
+    /// `zeptos-mock script --lenient` answering a live Claude Code, whose own requests do not follow
+    /// the engine's request contract.
+    fn startLive(fixture: []const u8) !Mock {
+        return startFlags("script", fixture, null, false, true);
+    }
+
+    /// With `issuer`, the mock also takes only the newest access token, `access-1` at first.
+    fn startWith(mode: []const u8, fixture: []const u8, record: ?[]const u8, issuer: bool) !Mock {
+        return startFlags(mode, fixture, record, issuer, false);
+    }
+
+    fn startFlags(
+        mode: []const u8,
+        fixture: []const u8,
+        record: ?[]const u8,
+        issuer: bool,
+        lenient: bool,
+    ) !Mock {
+        const path = try std.fs.path.join(testing.allocator, &.{ options.fixtures, fixture });
+        defer testing.allocator.free(path);
+        var argv_buffer: [7][]const u8 = undefined;
+        var argv: std.ArrayList([]const u8) = .initBuffer(&argv_buffer);
+        argv.appendSliceAssumeCapacity(&.{ options.zeptos_mock, mode, path });
+        if (record) |dir| argv.appendSliceAssumeCapacity(&.{ "--record", dir });
+        if (issuer) argv.appendAssumeCapacity("--issuer");
+        if (lenient) argv.appendAssumeCapacity("--lenient");
+        std.debug.assert(argv.items.len >= 3);
+        std.debug.assert(argv.items.len <= argv_buffer.len);
+        var mock: Mock = .{
+            .child = try std.process.spawn(
+                io,
+                .{ .argv = argv.items, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe },
+            ),
+            .url_buffer = undefined,
+            .url_len = 0,
+        };
+        var buffer: [64]u8 = undefined;
+        var reader = mock.child.stdout.?.reader(io, &buffer);
+        const line = try reader.interface.takeDelimiterExclusive('\n');
+        const port = std.mem.trimEnd(u8, line["{\"port\":".len..], "}");
+        // The URL fits `url_buffer`, 64 bytes, or `bufPrint` fails.
+        mock.url_len = @intCast((try std.fmt.bufPrint(
+            &mock.url_buffer,
+            "http://127.0.0.1:{s}",
+            .{port},
+        )).len);
+        std.debug.assert(mock.url_len > "http://127.0.0.1:".len);
+        return mock;
+    }
+
+    fn url(self: *const Mock) []const u8 {
+        std.debug.assert(self.url_len > 0);
+        std.debug.assert(self.url_len <= self.url_buffer.len);
+        return self.url_buffer[0..self.url_len];
+    }
+
+    /// Closes the mock's stdin, which ends it, and checks it refused nothing.
+    fn stop(self: *Mock) !void {
+        // A mock stops once, and its stdin pipe ends it.
+        std.debug.assert(self.child.stdin != null);
+        self.child.stdin.?.close(io);
+        self.child.stdin = null;
+        var buffer: [4096]u8 = undefined;
+        var reader = self.child.stderr.?.reader(io, &buffer);
+        const log = try reader.interface.allocRemaining(testing.allocator, .limited(1 << 20));
+        defer testing.allocator.free(log);
+        _ = try self.child.wait(io);
+        // `zeptos-mock` logs each refused request as `zeptos-mock: request <n>: <reason>`.
+        if (std.mem.indexOf(u8, log, "zeptos-mock: request ") != null) {
+            std.debug.print("{s}", .{log});
+            return error.MockRefusedRequest;
+        }
+    }
+};
+
+/// The body of the `index`th request the mock recorded in `dir`, parsed.
+fn recorded(arena: std.mem.Allocator, dir: []const u8, index: u32) !std.json.Value {
+    std.debug.assert(dir.len > 0);
+    const path = try arena.print("{s}/req-{d}.json", .{ dir, index });
+    const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 22));
+    const entry = try std.json.parseFromSliceLeaky(
+        struct { body: []const u8 },
+        arena,
+        text,
+        .{ .ignore_unknown_fields = true },
+    );
+    return std.json.parseFromSliceLeaky(std.json.Value, arena, entry.body, .{});
+}
+
+test "a session streams a turn's events and answers with its last message" {
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{
+                zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() }),
+            },
+        },
+    );
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    const request = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    try testing.expectEqualStrings("r1", request.id);
+    try testing.expectEqual(.running, request.status);
+    // The same id returns the same request.
+    try testing.expectEqualStrings(
+        "r1",
+        (try session.send(.{ .prompt = "ping", .request_id = "r1" })).id,
+    );
+
+    var kinds: std.ArrayList(std.meta.Tag(zeptos.event.Payload)) = .empty;
+    defer kinds.deinit(testing.allocator);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    var seq: u64 = 0;
+    while (try session.next()) |event| {
+        try testing.expectEqualStrings("r1", event.request_id);
+        try testing.expectEqual(seq, event.seq);
+        seq += 1;
+        const kind = std.meta.activeTag(event.payload);
+        if (kinds.items.len == 0 or kinds.items[kinds.items.len - 1] != kind) try kinds.append(
+            testing.allocator,
+            kind,
+        );
+        if (event.payload == .assistant_delta) try text.appendSlice(
+            testing.allocator,
+            event.payload.assistant_delta.text,
+        );
+    }
+    try testing.expectEqualSlices(
+        std.meta.Tag(zeptos.event.Payload),
+        &.{ .input_accepted, .run_started, .assistant_delta, .assistant_message, .run_completed },
+        kinds.items,
+    );
+    // The fixture's two text deltas.
+    try testing.expectEqualStrings("Hello from zeptos.", text.items);
+
+    const finished = try session.wait("r1");
+    try testing.expectEqual(.completed, finished.status);
+    try testing.expectEqualStrings("Hello from zeptos.", finished.result.?.ok.message);
+    try testing.expectEqualStrings("claude-opus-5-5", finished.result.?.ok.model);
+    try testing.expectEqual(null, session.get("r2"));
+    try testing.expectError(error.RequestNotFound, session.wait("r2"));
+
+    session.close();
+    try testing.expectError(error.Closed, session.send(.{ .prompt = "ping" }));
+    try testing.expectEqual(.completed, session.get("r1").?.status);
+}
+
+test "a session runs 64 turns in a row, each request buffer sized to its history" {
+    var mock: Mock = try .startIn("script", "anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{
+                zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() }),
+            },
+        },
+    );
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    // A request buffer that kept half again of the last one's capacity reached 2^32 bytes
+    // within about 30 turns, past the u32 hint the engine keeps, and 2 GiB of wasm memory in
+    // TypeScript by turn 25.
+    var id_buffer: [8]u8 = undefined;
+    for (0..64) |turn| {
+        const id = try std.fmt.bufPrint(&id_buffer, "r{d}", .{turn});
+        _ = try session.send(.{ .prompt = "ping", .request_id = id });
+        while (try session.next()) |_| {}
+        const finished = try session.wait(id);
+        try testing.expectEqual(.completed, finished.status);
+    }
+}
+
+test "an openai session runs the codex harness and sends its key as a bearer token" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var mock: Mock = try .start("zeptos/codex-ping.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{
+                zeptos.providers.openai(.{ .api_key = "sk-test", .base_url = mock.url() }),
+            },
+        },
+    );
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-gpt", .harness = .codex });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    const finished = try session.wait("r1");
+    try testing.expectEqual(.completed, finished.status);
+    try testing.expectEqualStrings("pong", finished.result.?.ok.message);
+    // `tests/golden/codex-direct-ping`: Codex CLI's path and its turn metadata's model.
+    const text = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        try std.fs.path.join(arena, &.{ record, "req-0.json" }),
+        arena,
+        .limited(1 << 22),
+    );
+    const entry = try std.json.parseFromSliceLeaky(
+        struct { path: []const u8, headers: std.json.Value },
+        arena,
+        text,
+        .{ .ignore_unknown_fields = true },
+    );
+    try testing.expectEqualStrings("/responses", entry.path);
+    try testing.expectEqualStrings(
+        "<redacted>",
+        entry.headers.object.get("authorization").?.string,
+    );
+}
+
+test "with plan, sessions run on the saved Claude and ChatGPT logins, shaped for them" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "home");
+    try tmp.dir.createDirPath(io, "claude");
+    try tmp.dir.createDirPath(io, "chatgpt");
+    const home = try tmp.dir.realPathFileAlloc(io, "home", arena);
+    // A login record, with the token the issuer takes first.
+    try tmp.dir.writeFile(
+        io,
+        .{
+            .sub_path = "home/claude.json",
+            .data = "{\"version\":1,\"access_token\":\"access-1\",\"refresh_token\":\"refresh-1" ++
+                "\",\"expires_at_ms\":9999999999999,\"account_id\":null}",
+        },
+    );
+    try tmp.dir.writeFile(
+        io,
+        .{
+            .sub_path = "home/chatgpt.json",
+            .data = "{\"version\":1,\"access_token\":\"access-1\",\"refresh_token\":\"refresh-1" ++
+                "\",\"expires_at_ms\":9999999999999,\"account_id\":\"acct-1\"}",
+        },
+    );
+    const Entry = struct { path: []const u8, headers: std.json.ArrayHashMap(
+        []const u8,
+    ), body: []const u8 };
+    {
+        const record = try tmp.dir.realPathFileAlloc(io, "claude", arena);
+        var mock: Mock = try .startWith("replay", "anthropic/hello.json", record, true);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(
+            testing.allocator,
+            io,
+            .{
+                .providers = &.{
+                    zeptos.providers.anthropic(
+                        .{ .base_url = mock.url(), .plan = .{ .home = home } },
+                    ),
+                },
+            },
+        );
+        defer client.deinit();
+        const session = try client.session(.{});
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqualStrings("Hello from zeptos.", finished.result.?.ok.message);
+        const text = try std.Io.Dir.cwd().readFileAlloc(
+            io,
+            try std.fs.path.join(arena, &.{ record, "req-0.json" }),
+            arena,
+            .limited(1 << 22),
+        );
+        const entry = try std.json.parseFromSliceLeaky(
+            Entry,
+            arena,
+            text,
+            .{ .ignore_unknown_fields = true },
+        );
+        // A bearer token and no key, and Claude Code's OAuth beta and subscription metadata
+        // (`tests/golden/claude-subscription-bash`).
+        try testing.expectEqualStrings("<redacted>", entry.headers.map.get("authorization").?);
+        try testing.expectEqual(null, entry.headers.map.get("x-api-key"));
+        try testing.expect(
+            std.mem.indexOf(
+                u8,
+                entry.headers.map.get("anthropic-beta").?,
+                "oauth-2025-04-20",
+            ) != null,
+        );
+        try testing.expect(
+            std.mem.indexOf(
+                u8,
+                entry.body,
+                "\"metadata\":{\"user_id\":\"{\\\"device_id\\\"",
+            ) != null,
+        );
+    }
+    {
+        const record = try tmp.dir.realPathFileAlloc(io, "chatgpt", arena);
+        var mock: Mock = try .startWith("script", "zeptos/codex-ping.json", record, true);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        const base_url = try arena.print("{s}/backend-api/codex", .{mock.url()});
+        var client: zeptos.Client = try .init(
+            testing.allocator,
+            io,
+            .{
+                .providers = &.{
+                    zeptos.providers.openai(
+                        .{ .base_url = base_url, .plan = .{ .home = home } },
+                    ),
+                },
+            },
+        );
+        defer client.deinit();
+        const session = try client.session(.{ .model = "custom-gpt", .harness = .codex });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqualStrings("pong", finished.result.?.ok.message);
+        const text = try std.Io.Dir.cwd().readFileAlloc(
+            io,
+            try std.fs.path.join(arena, &.{ record, "req-0.json" }),
+            arena,
+            .limited(1 << 22),
+        );
+        const entry = try std.json.parseFromSliceLeaky(
+            Entry,
+            arena,
+            text,
+            .{ .ignore_unknown_fields = true },
+        );
+        // `tests/golden/codex-chatgpt-ping`: ChatGPT's path, the account, and a zstd body.
+        try testing.expectEqualStrings("/backend-api/codex/responses", entry.path);
+        try testing.expectEqualStrings("acct-1", entry.headers.map.get("chatgpt-account-id").?);
+        try testing.expectEqualStrings("zstd", entry.headers.map.get("content-encoding").?);
+    }
+    // A plan names a directory with no login.
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{
+                zeptos.providers.anthropic(
+                    .{ .plan = .{ .home = try tmp.dir.realPathFileAlloc(io, "claude", arena) } },
+                ),
+            },
+        },
+    );
+    defer client.deinit();
+    try testing.expectError(error.NoLogin, client.session(.{}));
+}
+
+test "an openaiCompatible session runs the generic harness over Chat Completions" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var mock: Mock = try .start("zeptos/generic-ping.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const base_url = try arena.print("{s}/v1", .{mock.url()});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{
+                zeptos.providers.openaiCompatible(
+                    .{ .api_key = "sk-test", .base_url = base_url },
+                ),
+            },
+        },
+    );
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-chat", .harness = .generic });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    const finished = try session.wait("r1");
+    try testing.expectEqual(.completed, finished.status);
+    try testing.expectEqualStrings("pong", finished.result.?.ok.message);
+    // `tests/oracle/fx/generic-ping`: the path under the base URL, and the key as a bearer token.
+    const text = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        try std.fs.path.join(arena, &.{ record, "req-0.json" }),
+        arena,
+        .limited(1 << 22),
+    );
+    const entry = try std.json.parseFromSliceLeaky(
+        struct { path: []const u8, headers: std.json.Value },
+        arena,
+        text,
+        .{ .ignore_unknown_fields = true },
+    );
+    try testing.expectEqualStrings("/v1/chat/completions", entry.path);
+    try testing.expectEqualStrings(
+        "<redacted>",
+        entry.headers.object.get("authorization").?.string,
+    );
+}
+
+/// The path and headers of the `index`th request the mock recorded in `dir`.
+fn head(
+    arena: std.mem.Allocator,
+    dir: []const u8,
+    index: u32,
+) !struct { path: []const u8, headers: std.json.ObjectMap } {
+    std.debug.assert(dir.len > 0);
+    const text = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        try arena.print("{s}/req-{d}.json", .{ dir, index }),
+        arena,
+        .limited(1 << 22),
+    );
+    const entry = try std.json.parseFromSliceLeaky(
+        struct { path: []const u8, headers: std.json.Value },
+        arena,
+        text,
+        .{ .ignore_unknown_fields = true },
+    );
+    return .{ .path = entry.path, .headers = entry.headers.object };
+}
+
+test "an ollama session replays the recorded Ollama exchange and sends no key" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var mock: Mock = try .start("ollama/ping.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const provider = zeptos.providers.ollama(
+        .{ .base_url = try arena.print("{s}/v1", .{mock.url()}) },
+    );
+    try testing.expectEqualStrings("ollama", provider.id);
+    // The catalog's default, written by hand.
+    try testing.expectEqualStrings(
+        "http://localhost:11434/v1",
+        zeptos.providers.ollama(.{}).base_url,
+    );
+    var client: zeptos.Client = try .init(testing.allocator, io, .{ .providers = &.{provider} });
+    defer client.deinit();
+    const session = try client.session(
+        .{ .model = "qwen2.5:0.5b", .harness = .generic, .provider = "ollama" },
+    );
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "Reply with the single word pong.", .request_id = "r1" });
+    const finished = try session.wait("r1");
+    try testing.expectEqual(.completed, finished.status);
+    // `tests/fixtures/ollama/ping.json`: Ollama's recorded answer.
+    try testing.expectEqualStrings("PONG!", finished.result.?.ok.message);
+    const sent = try head(arena, record, 0);
+    try testing.expectEqualStrings("/v1/chat/completions", sent.path);
+    try testing.expectEqual(null, sent.headers.get("authorization"));
+    try testing.expectEqual(null, sent.headers.get("x-api-key"));
+}
+
+test "a provider from parts sends its key by its protocol's auth rule" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    // Messages: `x-api-key`, as Anthropic takes it.
+    const messages_record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("anthropic/hello.json", messages_record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        const gateway = zeptos.providers.from(
+            .{
+                .id = "gateway",
+                .base_url = mock.url(),
+                .api_key = "sk-gateway",
+                .protocol = .@"anthropic-messages",
+            },
+        );
+        var client: zeptos.Client = try .init(
+            testing.allocator,
+            io,
+            .{ .providers = &.{ zeptos.providers.ollama(.{}), gateway } },
+        );
+        defer client.deinit();
+        const session = try client.session(.{ .provider = "gateway" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Say hello.", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqualStrings("Hello from zeptos.", finished.result.?.ok.message);
+        const sent = try head(arena, messages_record, 0);
+        try testing.expectEqualStrings("/v1/messages", sent.path);
+        try testing.expectEqualStrings("<redacted>", sent.headers.get("x-api-key").?.string);
+        try testing.expectEqual(null, sent.headers.get("authorization"));
+    }
+
+    // Chat Completions: a bearer token.
+    try tmp.dir.createDir(io, "chat", .default_dir);
+    const chat_record = try tmp.dir.realPathFileAlloc(io, "chat", arena);
+    {
+        var mock: Mock = try .start("zeptos/generic-ping.json", chat_record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        const gateway = zeptos.providers.from(
+            .{
+                .id = "gateway",
+                .base_url = try arena.print("{s}/v1", .{mock.url()}),
+                .api_key = "sk-gateway",
+                .protocol = .@"openai-chat-completions",
+            },
+        );
+        var client: zeptos.Client = try .init(
+            testing.allocator,
+            io,
+            .{ .providers = &.{gateway} },
+        );
+        defer client.deinit();
+        const session = try client.session(.{ .model = "custom-chat", .harness = .generic });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqualStrings("pong", finished.result.?.ok.message);
+        const sent = try head(arena, chat_record, 0);
+        try testing.expectEqualStrings("/v1/chat/completions", sent.path);
+        try testing.expectEqualStrings("<redacted>", sent.headers.get("authorization").?.string);
+        try testing.expectEqual(null, sent.headers.get("x-api-key"));
+    }
+}
+
+/// A response body that a transport hands out `step` bytes per read, so the engine's SSE parser
+/// meets each field split across reads.
+const Drip = struct {
+    bytes: []const u8,
+    at: u32 = 0,
+    step: u32,
+    interface: std.Io.Reader = .{
+        .vtable = &.{ .stream = stream },
+        .buffer = &.{},
+        .seek = 0,
+        .end = 0,
+    },
+
+    fn stream(
+        r: *std.Io.Reader,
+        w: *std.Io.Writer,
+        limit: std.Io.Limit,
+    ) std.Io.Reader.StreamError!usize {
+        const self: *Drip = @fieldParentPtr("interface", r);
+        if (self.at == self.bytes.len) return error.EndOfStream;
+        const n: u32 = @intCast(limit.minInt(@min(self.step, self.bytes.len - self.at)));
+        try w.writeAll(self.bytes[self.at..][0..n]);
+        self.at += n;
+        return n;
+    }
+};
+
+/// A transport that answers in process with the recorded responses of a `zeptos-mock` fixture, in
+/// file order, as a host that bridges to another process answers, and keeps each request it
+/// received. Its first `hangs` calls wait until canceled.
+const Bridge = struct {
+    arena: std.mem.Allocator,
+    responses: []const std.json.Value,
+    step: u32,
+    hangs: u32 = 0,
+    calls: u32 = 0,
+    canceled: u32 = 0,
+    closed: u32 = 0,
+    seen: [4]Seen = undefined,
+    drips: [4]Drip = undefined,
+
+    const Seen = struct {
+        method: std.http.Method,
+        url: []const u8,
+        headers: []const std.http.Header,
+        body: []const u8,
+        session: []const u8,
+    };
+
+    fn load(arena: std.mem.Allocator, fixture: []const u8, step: u32) !Bridge {
+        const path = try std.fs.path.join(arena, &.{ options.fixtures, fixture });
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 22));
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
+        const responses = try arena.alloc(std.json.Value, parsed.array.items.len);
+        for (parsed.array.items, responses) |exchange, *r| r.* = exchange.object.get("response").?;
+        return .{ .arena = arena, .responses = responses, .step = step };
+    }
+
+    fn transport(self: *Bridge) zeptos.Transport {
+        return .{ .ctx = self, .request = request };
+    }
+
+    fn request(
+        ctx: ?*anyopaque,
+        sent: zeptos.Transport.Request,
+    ) zeptos.Transport.Error!zeptos.Transport.Response {
+        const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        const n = self.calls;
+        if (n == self.seen.len) return error.RequestFailed;
+        self.calls += 1;
+        // The request's slices live only until this call returns.
+        self.seen[n] = keep(self.arena, sent) catch return error.RequestFailed;
+        if (n < self.hangs) {
+            io.sleep(.fromSeconds(60), .awake) catch |err| {
+                self.canceled += 1;
+                return err;
+            };
+            return error.RequestFailed;
+        }
+        const response = self.responses[n - self.hangs].object;
+        const fields = response.get("headers").?.object;
+        const headers = self.arena.alloc(std.http.Header, fields.count()) catch
+            return error.RequestFailed;
+        for (fields.keys(), fields.values(), headers) |name, value, *h|
+            h.* = .{ .name = name, .value = value.string };
+        self.drips[n] = .{ .bytes = response.get("body").?.string, .step = self.step };
+        return .{
+            .status = @intCast(response.get("status").?.integer),
+            .headers = headers,
+            .body = &self.drips[n].interface,
+            .ctx = self,
+            .close = close,
+        };
+    }
+
+    fn keep(arena: std.mem.Allocator, sent: zeptos.Transport.Request) !Seen {
+        const headers = try arena.alloc(std.http.Header, sent.headers.len);
+        for (sent.headers, headers) |h, *copy| copy.* = .{
+            .name = try arena.dupe(u8, h.name),
+            .value = try arena.dupe(u8, h.value),
+        };
+        return .{
+            .method = sent.method,
+            .url = try arena.dupe(u8, sent.url),
+            .headers = headers,
+            .body = try arena.dupe(u8, sent.body),
+            .session = try arena.dupe(u8, sent.session),
+        };
+    }
+
+    fn close(ctx: ?*anyopaque) void {
+        const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        self.closed += 1;
+    }
+
+    fn header(seen: Seen, name: []const u8) ?[]const u8 {
+        for (seen.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+        return null;
+    }
+};
+
+test "a provider's transport answers its requests in process, the reply streamed in pieces" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // `anthropic/hello.json`'s recorded reply, five bytes per read. No socket opens: the base URL
+    // names no server.
+    var bridge: Bridge = try .load(arena, "anthropic/hello.json", 5);
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{
+            .api_key = "key-1",
+            .base_url = "bridge://local",
+            .transport = bridge.transport(),
+        })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .id = "s1", .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    while (try session.next()) |event| if (event.payload == .assistant_delta) try text.appendSlice(
+        testing.allocator,
+        event.payload.assistant_delta.text,
+    );
+    // The fixture's two text deltas, and the stream closed once.
+    try testing.expectEqualStrings("Hello from zeptos.", text.items);
+    try testing.expectEqualStrings("Hello from zeptos.", session.get("r1").?.result.?.ok.message);
+    try testing.expectEqual(@as(u32, 1), bridge.calls);
+    try testing.expectEqual(@as(u32, 1), bridge.closed);
+
+    // The request carries the base URL, the key, and the session, as `std.http` would send them.
+    const seen = bridge.seen[0];
+    try testing.expectEqual(std.http.Method.POST, seen.method);
+    try testing.expectEqualStrings("bridge://local/v1/messages", seen.url);
+    try testing.expectEqualStrings("s1", seen.session);
+    try testing.expectEqualStrings("content-type", seen.headers[0].name);
+    try testing.expectEqualStrings("application/json", seen.headers[0].value);
+    try testing.expectEqualStrings("key-1", Bridge.header(seen, "x-api-key").?);
+    try testing.expectEqual(null, Bridge.header(seen, "authorization"));
+    try testing.expect(Bridge.header(seen, "anthropic-version") != null);
+    const body = try std.json.parseFromSliceLeaky(std.json.Value, arena, seen.body, .{});
+    try testing.expectEqualStrings("claude-opus-5-5", body.object.get("model").?.string);
+    try testing.expectEqual(true, body.object.get("stream").?.bool);
+}
+
+test "a transport's late head is canceled and retried, and its 429 holds for its retry-after-ms" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    // A call that never answers, then `zeptos/retry-429.json`: a 429 with `retry-after-ms: 1200`,
+    // then `Done.`.
+    var bridge: Bridge = try .load(arena_state.allocator(), "zeptos/retry-429.json", 3);
+    bridge.hangs = 1;
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{
+            .base_url = "bridge://local",
+            .transport = bridge.transport(),
+        })},
+        .deadlines = .{ .first_byte_ms = 200 },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var classes: std.ArrayList([]const u8) = .empty;
+    defer classes.deinit(testing.allocator);
+    var throttle_ns: ?u64 = null;
+    while (try session.next()) |event| switch (event.payload) {
+        .model_attempt_retrying => |p| {
+            try classes.append(testing.allocator, try arena_state.allocator().dupe(
+                u8,
+                p.error_class,
+            ));
+            if (p.throttled) {
+                try testing.expect(p.server_requested_delay);
+                throttle_ns = p.delay_ns;
+            }
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(usize, 2), classes.items.len);
+    try testing.expectEqualStrings("transport_timeout", classes.items[0]);
+    // The 429's own `retry-after-ms`, read from the transport's headers, bounds the wait from
+    // below. The second attempt's backoff may be longer (`src/core/retry.zig`, `@max`).
+    try testing.expect(throttle_ns.? >= 1200 * std.time.ns_per_ms);
+    try testing.expectEqualStrings("Done.", session.get("r1").?.result.?.ok.message);
+    // The hung call was canceled, and each answered response closed.
+    try testing.expectEqual(@as(u32, 3), bridge.calls);
+    try testing.expectEqual(@as(u32, 1), bridge.canceled);
+    try testing.expectEqual(@as(u32, 2), bridge.closed);
+}
+
+/// Claude Code's processes in a test: `zeptos-mock claude` replays `recording`, a file in
+/// `tests/fixtures/claude-code`, as the `claude` program, with an environment of its own. With
+/// `-Dclaude-code=PATH` the test runs that `claude` instead, signed in with a stand-in key to
+/// `zeptos-mock script` answering from `answers/` with the recording's name, so the nightly contract
+/// check holds the latest Claude Code to the same outcomes at no cost.
+const ClaudeRecording = struct {
+    environ: std.process.Environ.Map,
+    path: []u8,
+    args: [2][]const u8,
+    mock: ?Mock = null,
+    home: ?std.testing.TmpDir = null,
+    /// Variables a live `claude` gets over `bridge.unset`, which drops a key it inherits.
+    env: [3][2][]const u8 = undefined,
+    env_len: u8 = 0,
+    /// The mock's URL, owned: `ClaudeRecording` moves, so it cannot point into `mock`.
+    base_url: []u8 = &.{},
+
+    fn init(recording: []const u8) !ClaudeRecording {
+        return initWith(recording, true);
+    }
+
+    /// `signed_in` false gives a live `claude` no key, for the signed-out probe.
+    fn initWith(recording: []const u8, signed_in: bool) !ClaudeRecording {
+        var r: ClaudeRecording = .{
+            .environ = .init(testing.allocator),
+            .path = try std.fs.path.join(
+                testing.allocator,
+                &.{ options.fixtures, "claude-code", recording },
+            ),
+            .args = undefined,
+        };
+        r.args = .{ "claude", r.path };
+        if (options.claude_code.len == 0) return r;
+        errdefer r.deinit();
+        std.debug.assert(std.mem.endsWith(u8, recording, ".jsonl"));
+        r.home = testing.tmpDir(.{});
+        var home_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const home = home_buffer[0..try r.home.?.dir.realPath(io, &home_buffer)];
+        try r.environ.put("HOME", home);
+        try r.environ.put("PATH", "/usr/bin:/bin");
+        if (!signed_in) return r;
+        r.env[0] = .{ "ANTHROPIC_API_KEY", "test" };
+        // Claude Code reports a failure at once, as the recordings did, with no retries of its own.
+        r.env[1] = .{ "CLAUDE_CODE_MAX_RETRIES", "0" };
+        r.env_len = 2;
+        const base = recording[0 .. recording.len - ".jsonl".len];
+        const answers = try testing.allocator.print(
+            "claude-code/answers/{s}.json",
+            .{base},
+        );
+        defer testing.allocator.free(answers);
+        // A probe sends only `initialize`, so it needs no answers.
+        if (std.mem.startsWith(u8, base, "probe")) return r;
+        r.mock = try .startLive(answers);
+        r.base_url = try testing.allocator.dupe(u8, r.mock.?.url());
+        r.env[2] = .{ "ANTHROPIC_BASE_URL", r.base_url };
+        r.env_len = 3;
+        return r;
+    }
+
+    fn deinit(r: *ClaudeRecording) void {
+        if (r.mock) |*m| m.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        if (r.home) |*h| h.cleanup();
+        testing.allocator.free(r.base_url);
+        r.environ.deinit();
+        testing.allocator.free(r.path);
+    }
+
+    fn hostOptions(r: *const ClaudeRecording) zeptos.claude_code.Options {
+        if (options.claude_code.len > 0)
+            return .{
+                .path = options.claude_code,
+                .environ_map = &r.environ,
+                .env = r.env[0..r.env_len],
+            };
+        return .{ .path = options.zeptos_mock, .args = &r.args, .environ_map = &r.environ };
+    }
+};
+
+/// Runs `prompt` to its end and returns the request, canceling it at its first tool call when
+/// `cancel` is set. A retry fails the test at once: Claude Code retried the call already, and a
+/// retry's backoff would hold the test past its time.
+fn claudeTurn(
+    session: *zeptos.Session,
+    prompt: []const u8,
+    id: []const u8,
+    cancel: bool,
+) !zeptos.Session.Request {
+    _ = try session.send(.{ .prompt = prompt, .request_id = id });
+    while (try session.next()) |event| {
+        if (event.payload == .model_attempt_retrying) return error.TestUnexpectedRetry;
+        if (cancel and event.payload == .tool_call) _ = try session.cancel(.{});
+        const request = session.get(id).?;
+        if (request.status != .queued and request.status != .running) break;
+    }
+    return session.wait(id);
+}
+
+test "a Claude Code session holds each tool call until the session runs it, and continues" {
+    var recording: ClaudeRecording = try .init("turns.jsonl");
+    defer recording.deinit();
+    var claude: zeptos.ClaudeCode = .init(testing.allocator, io, recording.hostOptions());
+    defer claude.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.claudeCode(.{ .host = &claude })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .orchestration = .direct, .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    // Claude Code asks for `echo hi` and waits for the session's Bash to run it. The recording
+    // compares every line the provider writes, so a result written in another shape fails here.
+    const one = try claudeTurn(session, "one", "r1", false);
+    try testing.expectEqualStrings("Done.", one.result.?.ok.message);
+    // The same process continues: a fresh transcript would send a checkpoint the recording lacks.
+    const two = try claudeTurn(session, "two", "r2", false);
+    try testing.expectEqualStrings("Second.", two.result.?.ok.message);
+    // A cancel during `sleep 5` ends the turn, and Claude Code's held call waits for the next.
+    const three = try claudeTurn(session, "three", "r3", true);
+    try testing.expectEqual(.cancelled, three.status);
+    const four = try claudeTurn(session, "four", "r4", false);
+    try testing.expectEqualStrings("After stop.", four.result.?.ok.message);
+}
+
+test "a Claude Code session whose process stopped resumes its transcript" {
+    var recording: ClaudeRecording = try .init("resume.jsonl");
+    defer recording.deinit();
+    var claude: zeptos.ClaudeCode = .init(testing.allocator, io, recording.hostOptions());
+    defer claude.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.claudeCode(.{ .host = &claude })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .orchestration = .direct,
+        .id = "sdk-claude-resume",
+        .model = "claude-opus-5-5",
+    });
+    defer session.deinit();
+
+    const one = try claudeTurn(session, "one", "r1", false);
+    try testing.expectEqualStrings("First.", one.result.?.ok.message);
+    // A host that closes idle sessions stops the process. The next turn starts `claude` with
+    // `--resume` and only the new message: a fresh transcript would send a checkpoint instead,
+    // which the recording lacks.
+    claude.stop("sdk-claude-resume");
+    const two = try claudeTurn(session, "two", "r2", false);
+    try testing.expectEqualStrings("Second.", two.result.?.ok.message);
+}
+
+test "a failed Claude Code model call fails the turn with its status, and is not retried" {
+    var recording: ClaudeRecording = try .init("api-error.jsonl");
+    defer recording.deinit();
+    var claude: zeptos.ClaudeCode = .init(testing.allocator, io, recording.hostOptions());
+    defer claude.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.claudeCode(.{ .host = &claude })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .orchestration = .direct, .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    const one = try claudeTurn(session, "one", "r1", false);
+    try testing.expectEqual(.failed, one.status);
+    // Claude Code's own text for the provider's 400, which it already retried as it chose.
+    try testing.expectEqualStrings(
+        "Messages HTTP 400: {\"type\":\"error\",\"error\":{\"type\":" ++
+            "\"invalid_request_error\",\"message\":\"Prompt is too long\"}}",
+        one.result.?.err,
+    );
+    // A 529, which the engine retries from the API, fails at once: Claude Code retried it already,
+    // and the recording ends after one turn, so a second attempt would find no answer.
+    var busy: ClaudeRecording = try .init("overloaded.jsonl");
+    defer busy.deinit();
+    var busy_claude: zeptos.ClaudeCode = .init(testing.allocator, io, busy.hostOptions());
+    defer busy_claude.deinit();
+    var busy_client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.claudeCode(.{ .host = &busy_claude })},
+    });
+    defer busy_client.deinit();
+    const busy_session = try busy_client.session(.{
+        .orchestration = .direct,
+        .model = "claude-opus-5-5",
+    });
+    defer busy_session.deinit();
+    const two = try claudeTurn(busy_session, "one", "r1", false);
+    try testing.expectEqual(.failed, two.status);
+    try testing.expect(std.mem.startsWith(u8, two.result.?.err, "Messages HTTP 529: "));
+}
+
+test "a Claude Code tool result with text and an image reaches Claude Code as MCP content" {
+    const CodeBridge = zeptos.claude_code.bridge.Bridge;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var b: CodeBridge = .init(testing.allocator);
+    defer b.deinit();
+    var stdin: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer stdin.deinit();
+    var sse: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer sse.deinit();
+    const fresh: [2][36]u8 = .{ @splat('a'), @splat('b') };
+    const tools =
+        \\"tools":[{"name":"Read","description":"Reads.","input_schema":{"type":"object"}}]
+    ;
+
+    // The model asks for Read, and Claude Code holds the call for the session to run.
+    _ = try b.request(arena, "{\"model\":\"m\"," ++ tools ++
+        ",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", fresh, &stdin.writer);
+    const lines = [_][]const u8{
+        \\{"type":"stream_event","event":{"type":"message_start","message":{}}}
+        ,
+        \\{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"mcp__zeptos__Read","input":{}}}}
+        ,
+        \\{"type":"stream_event","event":{"type":"content_block_stop","index":0}}
+        ,
+        \\{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}
+        ,
+        \\{"type":"stream_event","event":{"type":"message_stop"}}
+        ,
+    };
+    for (lines) |line| _ = try b.line(arena, line, &stdin.writer, &sse.writer);
+    try b.close(&stdin.writer);
+    _ = try b.line(arena,
+        \\{"type":"control_request","request_id":"req-1","request":{"subtype":"mcp_message","server_name":"zeptos","message":{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"Read","arguments":{},"_meta":{"claudecode/toolUseId":"toolu_1"}}}}}
+    , &stdin.writer, &sse.writer);
+    stdin.clearRetainingCapacity();
+
+    // The result's blocks keep their order and kinds: an empty text block stays one.
+    _ = try b.request(arena, "{\"model\":\"m\"," ++ tools ++ ",\"messages\":[" ++
+        "{\"role\":\"user\",\"content\":\"hi\"}," ++
+        "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\"," ++
+        "\"name\":\"Read\",\"input\":{}}]}," ++
+        "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\"," ++
+        "\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"line\"}," ++
+        "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\"," ++
+        "\"data\":\"AAA\"}}]}]}]}", fresh, &stdin.writer);
+    try testing.expectEqualStrings(
+        \\{"type":"control_response","response":{"subtype":"success","request_id":"req-1","response":{"mcp_response":{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":""},{"type":"text","text":"line"},{"type":"image","data":"AAA","mimeType":"image/jpeg"}],"isError":false}}}}}
+    ++ "\n",
+        stdin.written(),
+    );
+}
+
+test "a prompt's image and PDF reach Claude Code before its text, as the engine sends them" {
+    const CodeBridge = zeptos.claude_code.bridge.Bridge;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var b: CodeBridge = .init(testing.allocator);
+    defer b.deinit();
+    var stdin: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer stdin.deinit();
+    const fresh: [2][36]u8 = .{ @splat('a'), @splat('b') };
+    // The user message the claude harness writes for a prompt with files (the `attachments`
+    // scenario's golden), with a cache mark the bridge drops.
+    _ = try b.request(arena_state.allocator(), "{\"model\":\"m\",\"messages\":[{\"role\":\"user\"," ++
+        "\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\"," ++
+        "\"media_type\":\"image/png\",\"data\":\"iVBORw==\"}},{\"type\":\"document\"," ++
+        "\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"JVBERi0=\"}}," ++
+        "{\"type\":\"text\",\"text\":\"what is in these?\",\"cache_control\":{\"type\":\"ephemeral\"}}]}]}", fresh, &stdin.writer);
+    const user = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[" ++
+        "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\"," ++
+        "\"data\":\"iVBORw==\"}},{\"type\":\"document\",\"source\":{\"type\":\"base64\"," ++
+        "\"media_type\":\"application/pdf\",\"data\":\"JVBERi0=\"}}," ++
+        "{\"type\":\"text\",\"text\":\"what is in these?\"}]}";
+    try testing.expect(std.mem.indexOf(u8, stdin.written(), user) != null);
+}
+
+test "closing a Claude Code response before its end interrupts the turn" {
+    const CodeBridge = zeptos.claude_code.bridge.Bridge;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var b: CodeBridge = .init(testing.allocator);
+    defer b.deinit();
+    var stdin: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer stdin.deinit();
+    var sse: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer sse.deinit();
+    const fresh: [2][36]u8 = .{ @splat('a'), @splat('b') };
+
+    _ = try b.request(
+        arena,
+        "{\"model\":\"m\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+        fresh,
+        &stdin.writer,
+    );
+    const opened = try b.line(arena,
+        \\{"type":"stream_event","event":{"type":"message_start","message":{}}}
+    , &stdin.writer, &sse.writer);
+    try testing.expectEqual(.head, opened);
+    stdin.clearRetainingCapacity();
+
+    // The engine stops reading mid-response, as a cancel does: Claude Code is told to stop.
+    try b.close(&stdin.writer);
+    try testing.expectEqualStrings(
+        \\{"type":"control_request","request_id":"zc-2","request":{"subtype":"interrupt"}}
+    ++ "\n",
+        stdin.written(),
+    );
+    // Events of the interrupted turn reach no response.
+    sse.clearRetainingCapacity();
+    const late = try b.line(arena,
+        \\{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"late"}}}
+    , &stdin.writer, &sse.writer);
+    try testing.expectEqual(.none, late);
+    try testing.expectEqual(0, sse.written().len);
+}
+
+test "a cancel through the inbox ends a Claude Code request that holds for a background task" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    // The recording names the session's task directory, so the id is the recording's.
+    const session_id = "sdk-claude-hold";
+    defer std.Io.Dir.cwd().deleteTree(io, "/tmp/zeptos/" ++ session_id) catch {};
+
+    // Claude Code asks for `sleep 30; echo late` in the background and answers `Waiting.`, so
+    // the request holds in the engine until the task ends, with no Claude Code turn open.
+    var recording: ClaudeRecording = try .init("background-hold.jsonl");
+    defer recording.deinit();
+    var claude: zeptos.ClaudeCode = .init(testing.allocator, io, recording.hostOptions());
+    defer claude.deinit();
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.claudeCode(.{ .host = &claude })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .orchestration = .direct,
+        .id = session_id,
+        .model = "claude-opus-5-5",
+        .inbox = true,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    var cancel: HeldCancel = .{ .client = &client, .session_id = session_id };
+    var sender = try io.concurrent(HeldCancel.run, .{&cancel});
+    const finished = try session.wait("r1");
+    sender.await(io);
+    try testing.expectEqual(.cancelled, cancel.answer.?);
+    try testing.expectEqual(.cancelled, finished.status);
+    // Well before the task's 30 s, which a hold that blocked the inbox would wait out.
+    const elapsed = started.durationTo(.now(io, .awake)).raw.toMilliseconds();
+    try testing.expect(elapsed < 10_000);
+}
+
+/// The recordings' version, or any version the bridge drives on a live `claude`.
+fn expectClaudeVersion(version: []const u8) !void {
+    if (options.claude_code.len == 0) return testing.expectEqualStrings("2.1.337", version);
+    const parsed = zeptos.claude_code.bridge.Version.parse(version) orelse
+        return error.TestUnexpectedVersion;
+    try testing.expect(parsed.atLeast(zeptos.claude_code.bridge.min_version));
+}
+
+test "a Claude Code probe reads the version and the login with no model call" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var ready: ClaudeRecording = try .init("probe-ready.jsonl");
+    defer ready.deinit();
+    const a = try zeptos.claude_code.probe(arena, io, ready.hostOptions());
+    try testing.expectEqual(.ready, a.state);
+    try expectClaudeVersion(a.version.?);
+
+    var out: ClaudeRecording = try .initWith("probe-signed-out.jsonl", false);
+    defer out.deinit();
+    const b = try zeptos.claude_code.probe(arena, io, out.hostOptions());
+    try testing.expectEqual(.signed_out, b.state);
+    try expectClaudeVersion(b.version.?);
+
+    // A name on no `PATH` entry is missing, never started.
+    var none: ClaudeRecording = try .init("probe-ready.jsonl");
+    defer none.deinit();
+    try none.environ.put("PATH", "/nonexistent");
+    const c = try zeptos.claude_code.probe(arena, io, .{
+        .path = "claude",
+        .environ_map = &none.environ,
+    });
+    try testing.expectEqual(.missing, c.state);
+}
+
+test "cancel ends the running request as cancelled" {
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{ .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })} },
+    );
+    defer client.deinit();
+    const session = try client.session(.{});
+    defer session.deinit();
+
+    try testing.expectEqual(null, try session.cancel(.{}));
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    while (try session.next()) |event| if (event.payload == .run_started) break;
+    try testing.expectEqualStrings("r1", (try session.cancel(.{})).?.id);
+    var last: ?zeptos.event.Status = null;
+    while (try session.next()) |event| if (event.payload == .run_failed) {
+        last = event.payload.run_failed.status;
+    };
+    try testing.expectEqual(.cancelled, last.?);
+    const finished = session.get("r1").?;
+    try testing.expectEqual(.cancelled, finished.status);
+    try testing.expectEqualStrings("cancelled", finished.result.?.err);
+}
+
+/// Sends the signal that `std.Io.Threaded` cancels a call with to every other thread, as one that
+/// arrives after its call ended.
+const LateSignals = struct {
+    extern "c" fn pthread_from_mach_thread_np(thread: std.c.mach_port_t) ?std.c.pthread_t;
+
+    fn send() void {
+        while (true) {
+            io.sleep(.fromMicroseconds(200), .awake) catch return;
+            var threads: std.c.mach_port_array_t = undefined;
+            var count: std.c.mach_msg_type_number_t = 0;
+            if (std.c.task_threads(std.c.mach_task_self(), &threads, &count) != 0) return;
+            for (threads[0..count]) |port| {
+                const thread = pthread_from_mach_thread_np(port) orelse continue;
+                if (thread != std.c.pthread_self()) _ = std.c.pthread_kill(thread, .IO);
+                _ = std.c.mach_port_deallocate(std.c.mach_task_self(), port);
+            }
+            const bytes = count * @sizeOf(std.c.mach_port_t);
+            _ = std.c.vm_deallocate(std.c.mach_task_self(), @intFromPtr(threads), bytes);
+        }
+    }
+};
+
+test "a session connects while late cancel signals interrupt its threads" {
+    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    var mock: Mock = try .startIn("script", "anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var signals = try io.concurrent(LateSignals.send, .{});
+    defer signals.cancel(io);
+    // Each client opens a connection of its own.
+    for (0..200) |_| {
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{});
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        while (try session.next()) |event|
+            try testing.expect(event.payload != .model_attempt_retrying);
+        try testing.expectEqual(.completed, session.get("r1").?.status);
+    }
+}
+
+test "the sessions of a provider wait for the Retry-After of one session's 429" {
+    // A 429 with `retry-after-ms: 1200`, then `Done.` twice.
+    var mock: Mock = try .start("zeptos/retry-429.json", null);
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{ .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })} },
+    );
+    defer client.deinit();
+    const first = try client.session(.{ .id = "a" });
+    defer first.deinit();
+    const second = try client.session(.{ .id = "b" });
+    defer second.deinit();
+
+    _ = try first.send(.{ .prompt = "ping", .request_id = "r1" });
+    const at: std.Io.Timestamp = while (try first.next()) |event| {
+        if (event.payload == .model_attempt_retrying) break .now(io, .awake);
+    } else return error.NoRetry;
+    // The second session's call waits for the hold the first one's 429 set.
+    _ = try second.send(.{ .prompt = "ping", .request_id = "r2" });
+    while (try second.next()) |_| {}
+    const held = at.untilNow(io, .awake).toMilliseconds();
+    while (try first.next()) |_| {}
+    try mock.stop();
+    try testing.expectEqual(.completed, second.get("r2").?.status);
+    try testing.expectEqual(.completed, first.get("r1").?.status);
+    try testing.expect(held >= 1200);
+}
+
+test "a failed model call is sent again after the retry wait, within one request" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(record);
+    // HTTP 500, then the hello reply.
+    var mock: Mock = try .start("anthropic/server-error.json", record);
+    // Seed 0 pins the jitter, so the wait is 585 ms.
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .retry_seed = 0,
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var kinds: std.ArrayList(std.meta.Tag(zeptos.event.Payload)) = .empty;
+    defer kinds.deinit(testing.allocator);
+    var retried: ?std.Io.Timestamp = null;
+    var waited: i64 = 0;
+    while (try session.next()) |event| {
+        const kind = std.meta.activeTag(event.payload);
+        if (kinds.items.len == 0 or kinds.items[kinds.items.len - 1] != kind) try kinds.append(
+            testing.allocator,
+            kind,
+        );
+        switch (event.payload) {
+            .model_attempt_retrying => |p| {
+                // Attempt 1 of call 0: 500 ms * 117 / 100, 11 attempts.
+                try testing.expectEqual(@as(u32, 0), p.model_call_index);
+                try testing.expectEqualStrings("http_server", p.error_class);
+                try testing.expectEqual(@as(u32, 1), p.attempt);
+                try testing.expectEqual(@as(u32, 2), p.next_attempt);
+                try testing.expectEqual(@as(u32, 11), p.max_attempts);
+                try testing.expectEqual(@as(u64, 585_000_000), p.delay_ns);
+                try testing.expect(!p.server_requested_delay and !p.throttled);
+                try testing.expect(
+                    std.mem.startsWith(u8, p.message, "Messages HTTP 500: {\"type\":\"error\""),
+                );
+                retried = .now(io, .awake);
+            },
+            .assistant_delta => if (retried) |at| {
+                waited = at.untilNow(io, .awake).toMilliseconds();
+            },
+            else => {},
+        }
+    }
+    try mock.stop();
+    try testing.expectEqualSlices(
+        std.meta.Tag(zeptos.event.Payload),
+        &.{
+            .input_accepted,
+            .run_started,
+            .model_attempt_retrying,
+            .assistant_delta,
+            .assistant_message,
+            .run_completed,
+        },
+        kinds.items,
+    );
+    // `next` slept the delay before the second attempt.
+    try testing.expect(waited >= 585);
+    const finished = session.get("r1").?;
+    try testing.expectEqual(.completed, finished.status);
+    try testing.expectEqualStrings("Hello from zeptos.", finished.result.?.ok.message);
+    // Both attempts sent the same request.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const first = try std.json.Stringify.valueAlloc(
+        arena.allocator(),
+        try recorded(arena.allocator(), record, 0),
+        .{},
+    );
+    const second = try std.json.Stringify.valueAlloc(
+        arena.allocator(),
+        try recorded(arena.allocator(), record, 1),
+        .{},
+    );
+    try testing.expectEqualStrings(first, second);
+}
+
+test "a stream that stalls past the stall deadline is retried, then fails with the stall text" {
+    // The stall.json exchange twice: "Hello", then a pause longer than the deadline.
+    var mock: Mock = try .start("zeptos/stall-twice.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .deadlines = .{ .stall_ms = 200 },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    const started: std.Io.Timestamp = .now(io, .awake);
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var retries: u32 = 0;
+    while (try session.next()) |event| switch (event.payload) {
+        .model_attempt_retrying => |p| {
+            try testing.expectEqualStrings("transport_timeout", p.error_class);
+            retries += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(u32, 1), retries);
+    // Two stalls of 200 ms and the retry's 585 ms wait, well under the mock's endless hold.
+    try testing.expect(started.untilNow(io, .awake).toMilliseconds() < 5_000);
+    const finished = session.get("r1").?;
+    try testing.expectEqual(.failed, finished.status);
+    // The text names a repeated stall, and the deadline in whole seconds is 0.
+    try testing.expectEqualStrings(
+        "Messages transport: the Messages stream sent no data for 0 s; the stream stalled, " ++
+            "twice in a row",
+        finished.result.?.err,
+    );
+}
+
+test "a request that cannot connect names the error behind RequestFailed" {
+    // Port 1 on loopback refuses the connection.
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = "http://127.0.0.1:1" })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    while (try session.next()) |event| switch (event.payload) {
+        .model_attempt_retrying => |p| {
+            try testing.expectEqualStrings("transport", p.error_class);
+            try testing.expectEqualStrings(
+                "Messages transport: RequestFailed: ConnectionRefused",
+                p.message,
+            );
+            _ = try session.cancel(.{ .request_id = "r1" });
+        },
+        else => {},
+    };
+    try testing.expectEqual(.cancelled, session.get("r1").?.status);
+}
+
+test "a response head later than the first byte deadline is a timeout that is retried" {
+    // A held connection, then the hello reply.
+    var mock: Mock = try .start("anthropic/restart.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .deadlines = .{ .first_byte_ms = 200 },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var retries: u32 = 0;
+    while (try session.next()) |event| switch (event.payload) {
+        .model_attempt_retrying => |p| {
+            try testing.expectEqualStrings("transport_timeout", p.error_class);
+            try testing.expectEqualStrings(
+                "Messages transport: no response head after 0 s",
+                p.message,
+            );
+            retries += 1;
+        },
+        else => {},
+    };
+    try testing.expectEqual(@as(u32, 1), retries);
+    try testing.expectEqualStrings(
+        "Hello from zeptos.",
+        session.get("r1").?.result.?.ok.message,
+    );
+}
+
+test "cancel after the retrying event ends the request without the wait or another attempt" {
+    var mock: Mock = try .start("anthropic/server-error.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{ .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })} },
+    );
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    while (try session.next()) |event| if (event.payload == .model_attempt_retrying) break;
+    const cancelled: std.Io.Timestamp = .now(io, .awake);
+    _ = try session.cancel(.{});
+    while (try session.next()) |_| {}
+    // The queued wait saw its cancel and did not sleep its 585 ms.
+    try testing.expect(cancelled.untilNow(io, .awake).toMilliseconds() < 400);
+    const finished = session.get("r1").?;
+    try testing.expectEqual(.cancelled, finished.status);
+    try testing.expectEqualStrings("cancelled", finished.result.?.err);
+}
+
+/// What the weather tool saw, and what it returns.
+const Weather = struct {
+    answer: anyerror!zeptos.plugin.Result,
+    calls: u32 = 0,
+    input: [64]u8 = undefined,
+    input_len: u32 = 0,
+    call_id: [32]u8 = undefined,
+    request_id: [8]u8 = undefined,
+
+    const definition: zeptos.plugin.Tool = .{
+        .name = "weather",
+        .description = "Returns the weather in a city.",
+        .input_schema = "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
+        .effect = .external,
+    };
+
+    fn run(
+        ctx: ?*anyopaque,
+        call: zeptos.plugin.ToolCall,
+    ) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *Weather = @ptrCast(@alignCast(ctx.?));
+        self.calls += 1;
+        // The weather fixture's input fits `input`, 64 bytes, or the slice below fails.
+        std.debug.assert(call.input.len <= self.input.len);
+        @memcpy(self.input[0..call.input.len], call.input);
+        self.input_len = @intCast(call.input.len);
+        @memcpy(self.call_id[0..call.call_id.len], call.call_id);
+        @memcpy(self.request_id[0..call.request_id.len], call.request_id);
+        return self.answer;
+    }
+
+    fn plugin(self: *Weather) zeptos.Plugin {
+        return .{ .id = "tools", .tools = &.{definition}, .run = .{ .ctx = self, .call = run } };
+    }
+};
+
+/// The weather exchange: the model calls `weather`, then answers from its result.
+const Outcome = struct {
+    arena: std.heap.ArenaAllocator,
+    /// The last tool the first request offered.
+    offered: []const u8,
+    /// The tool result the second request sent.
+    result: std.json.Value,
+    message: []const u8,
+    events: []const []const u8,
+
+    fn deinit(self: *Outcome) void {
+        self.arena.deinit();
+    }
+};
+
+fn weatherExchange(
+    plugins: []const zeptos.Plugin,
+    permission_mode: zeptos.Client.PermissionMode,
+    permit: ?zeptos.Client.Permit,
+) !Outcome {
+    var outcome: Outcome = .{
+        .arena = .init(testing.allocator),
+        .offered = "",
+        .result = .null,
+        .message = "",
+        .events = &.{},
+    };
+    errdefer outcome.arena.deinit();
+    const arena = outcome.arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    var mock: Mock = try .start("anthropic/tool.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = plugins,
+            // No workspace, so a tool no plugin declares gets the session's text, not the
+            // workspace's.
+            .defaults = &.{},
+            .permission_mode = permission_mode,
+            .permit = permit,
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .model = "claude-opus-5-5" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        var events: std.ArrayList([]const u8) = .empty;
+        while (try session.next()) |event| switch (event.payload) {
+            .tool_call => |p| try events.append(
+                arena,
+                try arena.print("call {s} {s}", .{ p.call_id, p.tool }),
+            ),
+            .tool_result => |p| try events.append(
+                arena,
+                try arena.print("result {s} {t} {s}", .{ p.call_id, p.status, p.result }),
+            ),
+            else => {},
+        };
+        outcome.events = events.items;
+        outcome.message = try arena.dupe(u8, (try session.wait("r1")).result.?.ok.message);
+    }
+
+    const first = try recorded(arena, record, 0);
+    const offered = first.object.get("tools").?.array.items;
+    // A session without a workspace or a tool plugin offers no tools at all.
+    outcome.offered = if (offered.len == 0)
+        ""
+    else
+        offered[offered.len - 1].object.get("name").?.string;
+    const second = try recorded(arena, record, 1);
+    const messages = second.object.get("messages").?.array.items;
+    outcome.result = messages[messages.len - 1].object.get("content").?.array.items[0];
+    return outcome;
+}
+
+fn expectResult(result: std.json.Value, content: []const u8, is_error: bool) !void {
+    try testing.expectEqualStrings("tool_result", result.object.get("type").?.string);
+    try testing.expectEqualStrings("toolu_01Weather", result.object.get("tool_use_id").?.string);
+    try testing.expectEqualStrings(content, result.object.get("content").?.string);
+    // `is_error` is written on errors and on Bash results only, so a success has none.
+    if (is_error) try testing.expect(
+        result.object.get("is_error").?.bool,
+    ) else try testing.expect(result.object.get("is_error") == null);
+}
+
+test "a host tool runs and its result goes into the next model call" {
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var outcome = try weatherExchange(&.{weather.plugin()}, .bypass, null);
+    defer outcome.deinit();
+
+    try testing.expectEqual(1, weather.calls);
+    // The input reaches the tool compact: the fixture's JSON without the spaces
+    // the model streamed between tokens.
+    try testing.expectEqualStrings("{\"city\":\"Paris\"}", weather.input[0..weather.input_len]);
+    try testing.expectEqualStrings("toolu_01Weather", weather.call_id[0.."toolu_01Weather".len]);
+    try testing.expectEqualStrings("r1", weather.request_id[0..2]);
+    try testing.expectEqualStrings("weather", outcome.offered);
+    try expectResult(outcome.result, "Sunny, 21C", false);
+    try testing.expectEqualStrings("It is sunny in Paris.", outcome.message);
+    try testing.expectEqual(2, outcome.events.len);
+    try testing.expectEqualStrings("call toolu_01Weather weather", outcome.events[0]);
+    try testing.expectEqualStrings(
+        "result toolu_01Weather completed Sunny, 21C",
+        outcome.events[1],
+    );
+}
+
+test "the stream plugin returns deltas live with seq 0, and the other events keep gapless seqs" {
+    // Each line is an event's seq, whether it is live, and its type, with a delta's text, written
+    // by hand from tests/fixtures/anthropic/tool.json, whose tool input streams in two pieces.
+    const cases = [_]struct { plugins: []const zeptos.Plugin, events: []const u8 }{
+        .{
+            .plugins = &.{zeptos.plugins.stream(.{ .tool_input = true })},
+            .events = "0 input.accepted\n1 run.started\n0 live tool.input.delta {\"city\": \n0 " ++
+                "live tool.input.delta \"Paris\"}\n2 tool.call\n3 tool.result\n0 live " ++
+                "assistant.delta It is sunny in Paris.\n4 assistant.message\n5 run.completed\n",
+        },
+        .{
+            .plugins = &.{zeptos.plugins.stream(.{})},
+            .events = "0 input.accepted\n1 run.started\n2 tool.call\n3 tool.result\n0 live " ++
+                "assistant.delta It is sunny in Paris.\n4 assistant.message\n5 run.completed\n",
+        },
+        .{
+            .plugins = &.{},
+            .events = "0 input.accepted\n1 run.started\n2 tool.call\n3 tool.result\n4 " ++
+                "assistant.delta It is sunny in Paris.\n5 assistant.message\n6 run.completed\n",
+        },
+    };
+    for (cases) |case| {
+        var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+        var plugins: [2]zeptos.Plugin = undefined;
+        plugins[0] = weather.plugin();
+        for (case.plugins) |p| plugins[1] = p;
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const record = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+        defer testing.allocator.free(record);
+        var mock: Mock = try .start("anthropic/tool.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = plugins[0 .. 1 + case.plugins.len],
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .model = "claude-opus-5-5" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        var lines: std.ArrayList(u8) = .empty;
+        defer lines.deinit(testing.allocator);
+        while (try session.next()) |event| {
+            try lines.print(
+                testing.allocator,
+                "{d} {s}",
+                .{ event.seq, if (event.live) "live " else "" },
+            );
+            // The tag names here are the wire names with `_` for `.`.
+            for (@tagName(event.payload)) |c| try lines.append(
+                testing.allocator,
+                if (c == '_') '.' else c,
+            );
+            switch (event.payload) {
+                .assistant_delta => |d| try lines.print(testing.allocator, " {s}", .{d.text}),
+                .tool_input_delta => |d| try lines.print(testing.allocator, " {s}", .{d.text}),
+                else => {},
+            }
+            try lines.append(testing.allocator, '\n');
+        }
+        try testing.expectEqualStrings(case.events, lines.items);
+    }
+}
+
+test "a tool's error reaches the model as an error result, and an undeclared tool gets one too" {
+    var weather: Weather = .{ .answer = error.WeatherServiceDown };
+    var thrown = try weatherExchange(&.{weather.plugin()}, .bypass, null);
+    defer thrown.deinit();
+    try expectResult(thrown.result, "WeatherServiceDown", true);
+
+    var missing = try weatherExchange(&.{}, .bypass, null);
+    defer missing.deinit();
+    try testing.expect(!std.mem.eql(u8, "weather", missing.offered));
+    try expectResult(missing.result, "No tool named weather is available.", true);
+}
+
+test "in ask mode, the permit decides whether a tool runs" {
+    const Deny = struct {
+        fn call(_: ?*anyopaque, tool: zeptos.plugin.ToolCall) ?[]const u8 {
+            return if (std.mem.eql(u8, tool.name, "weather")) "Not in Paris." else null;
+        }
+    };
+    const Allow = struct {
+        fn call(_: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
+            return null;
+        }
+    };
+
+    var denied: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var deny = try weatherExchange(&.{denied.plugin()}, .ask, .{ .call = Deny.call });
+    defer deny.deinit();
+    try testing.expectEqual(0, denied.calls);
+    try expectResult(deny.result, "Not in Paris.", true);
+
+    var unasked: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var none = try weatherExchange(&.{unasked.plugin()}, .ask, null);
+    defer none.deinit();
+    try testing.expectEqual(0, unasked.calls);
+    try expectResult(
+        none.result,
+        "No permit handler is configured, so this call was denied.",
+        true,
+    );
+
+    var allowed: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var allow = try weatherExchange(&.{allowed.plugin()}, .ask, .{ .call = Allow.call });
+    defer allow.deinit();
+    try testing.expectEqual(1, allowed.calls);
+    try expectResult(allow.result, "Sunny, 21C", false);
+}
+
+/// Runs the model's `echo hi` Bash call on a client with `plugins`, and `defaults` unless null,
+/// and returns the result the model read and the working directory the harness named.
+fn bashEcho(
+    arena: std.mem.Allocator,
+    plugins: []const zeptos.Plugin,
+    defaults: ?[]const zeptos.Plugin,
+) !struct { result: []const u8, workdir: []const u8 } {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var result: []const u8 = "";
+    var mock: Mock = try .start("zeptos/bash-echo.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client_options: zeptos.Client.Options = .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = plugins,
+        };
+        if (defaults) |d| client_options.defaults = d;
+        var client: zeptos.Client = try .init(testing.allocator, io, client_options);
+        defer client.deinit();
+        const session = try client.session(.{ .orchestration = .direct, .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+        while (try session.next()) |event| if (event.payload == .tool_result) {
+            result = try arena.dupe(u8, event.payload.tool_result.result);
+        };
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    }
+    const first = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 0), .{});
+    const marker = "Primary working directory: ";
+    // A session without a workspace describes no machine.
+    const at = std.mem.indexOf(u8, first, marker) orelse
+        return .{ .result = result, .workdir = "" };
+    const rest = first[at + marker.len ..];
+    return .{ .result = result, .workdir = rest[0..std.mem.indexOf(u8, rest, "\\n").?] };
+}
+
+test "a client gives each session the default workspace unless a plugin replaces it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "a", .default_dir);
+    try tmp.dir.createDir(io, "b", .default_dir);
+    const a = try tmp.dir.realPathFileAlloc(io, "a", arena);
+    const b = try tmp.dir.realPathFileAlloc(io, "b", arena);
+    const cwd = try std.Io.Dir.cwd().realPathFileAlloc(io, ".", arena);
+    var weather: Weather = .{ .answer = .{ .text = "" } };
+
+    // The default workspace runs the call in the current directory, beside other plugins.
+    const default = try bashEcho(arena, &.{}, null);
+    try testing.expectEqualStrings("hi", default.result);
+    try testing.expectEqualStrings(cwd, default.workdir);
+    try testing.expectEqualStrings("hi", (try bashEcho(arena, &.{weather.plugin()}, null)).result);
+    // A plugin's workspace replaces the default's, and a plugin with its id replaces it.
+    const replaced = try bashEcho(
+        arena,
+        &.{.{ .id = "sandbox", .workspace = .{ .root = b } }},
+        &.{zeptos.plugins.workspace(.{ .root = a })},
+    );
+    try testing.expectEqualStrings("hi", replaced.result);
+    try testing.expectEqualStrings(b, replaced.workdir);
+    const removed = try bashEcho(arena, &.{.{ .id = "workspace" }}, null);
+    try testing.expectEqualStrings("No tool named Bash is available.", removed.result);
+    try testing.expectEqualStrings("", removed.workdir);
+    // No defaults, as TypeScript's `zeptos/lite`.
+    const lite = try bashEcho(arena, &.{}, &.{});
+    try testing.expectEqualStrings("No tool named Bash is available.", lite.result);
+    try testing.expectEqualStrings("", lite.workdir);
+}
+
+test "a client refuses plugins that conflict" {
+    var weather: Weather = .{ .answer = .{ .text = "" } };
+    const providers = &.{zeptos.providers.anthropic(.{})};
+    try testing.expectError(
+        error.ToolConflict,
+        zeptos.Client.init(
+            testing.allocator,
+            io,
+            .{
+                .providers = providers,
+                .plugins = &.{
+                    weather.plugin(),
+                    .{
+                        .id = "more",
+                        .tools = &.{Weather.definition},
+                        .run = .{ .call = Weather.run },
+                    },
+                },
+            },
+        ),
+    );
+    try testing.expectError(
+        error.PluginConflict,
+        zeptos.Client.init(
+            testing.allocator,
+            io,
+            .{ .providers = providers, .plugins = &.{ weather.plugin(), weather.plugin() } },
+        ),
+    );
+    try testing.expectError(
+        error.WorkspaceConflict,
+        zeptos.Client.init(
+            testing.allocator,
+            io,
+            .{
+                .providers = providers,
+                .plugins = &.{
+                    zeptos.plugins.workspace(.{ .root = "." }),
+                    .{ .id = "other", .workspace = .{ .root = "." } },
+                },
+            },
+        ),
+    );
+    try testing.expectError(
+        error.StreamConflict,
+        zeptos.Client.init(
+            testing.allocator,
+            io,
+            .{
+                .providers = providers,
+                .plugins = &.{
+                    zeptos.plugins.stream(.{}),
+                    .{ .id = "other", .stream = .{ .tool_input = true } },
+                },
+            },
+        ),
+    );
+    try testing.expectError(
+        error.SandboxConflict,
+        zeptos.Client.init(
+            testing.allocator,
+            io,
+            .{
+                .providers = providers,
+                .plugins = &.{
+                    zeptos.plugins.sandbox(.{}),
+                    .{ .id = "other", .sandbox = .{ .interrupt_checks = 0 } },
+                },
+            },
+        ),
+    );
+    try testing.expectError(
+        error.MissingRun,
+        zeptos.Client.init(
+            testing.allocator,
+            io,
+            .{
+                .providers = providers,
+                .plugins = &.{.{ .id = "bare", .tools = &.{Weather.definition} }},
+            },
+        ),
+    );
+    try testing.expectError(
+        error.PluginConflict,
+        zeptos.Client.init(
+            testing.allocator,
+            io,
+            .{ .providers = providers, .defaults = &.{ weather.plugin(), weather.plugin() } },
+        ),
+    );
+    var empty: zeptos.Client = try .init(testing.allocator, io, .{ .providers = &.{} });
+    defer empty.deinit();
+    try testing.expectError(error.NoProvider, empty.session(.{}));
+    var one: zeptos.Client = try .init(testing.allocator, io, .{ .providers = providers });
+    defer one.deinit();
+    try testing.expectError(error.UnknownProvider, one.session(.{ .provider = "openai" }));
+}
+
+test "a command moved to the background holds the request until its notice reaches the model" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    // The workspace writes task files under `/tmp/zeptos/<session>` without a `TMPDIR`.
+    var id_bytes: [8]u8 = undefined;
+    io.random(&id_bytes);
+    const session_id = try arena.print("sdk-{x}", .{&id_bytes});
+    const tasks_dir = try arena.print("/tmp/zeptos/{s}", .{session_id});
+    defer std.Io.Dir.cwd().deleteTree(io, tasks_dir) catch {};
+
+    // `echo start; sleep 2; echo end` with a 1,000 ms timeout moves to the background, the model
+    // answers `Waiting.`, and the hold waits for the end, whose notice continues the turn.
+    var mock: Mock = try .start("zeptos/bash-moved.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .id = session_id,
+            .model = "claude-opus-5-5",
+        });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqual(.completed, finished.status);
+        try testing.expectEqualStrings("Done.", finished.result.?.ok.message);
+    }
+
+    // The request after `Waiting.` ends with one user message per notice, the held shape.
+    const third = try recorded(arena, record, 2);
+    const messages = third.object.get("messages").?.array.items;
+    const last = messages[messages.len - 1].object;
+    try testing.expectEqualStrings("user", last.get("role").?.string);
+    const text = last.get("content").?.array.items[0].object.get("text").?.string;
+    try testing.expect(
+        std.mem.startsWith(u8, text, "<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\n"),
+    );
+    try testing.expect(
+        std.mem.indexOf(u8, text, "<tool-use-id>toolu_01Move</tool-use-id>\n") != null,
+    );
+    try testing.expect(std.mem.indexOf(u8, text, "<status>completed</status>\n") != null);
+    try testing.expect(
+        std.mem.endsWith(
+            u8,
+            text,
+            "completed (exit code " ++
+                "0)</summary>\n</task-notification>\nOutput:\nstart\nend\n</system-reminder>",
+        ),
+    );
+
+    // The task file keeps the output and ends with the exit line.
+    const from = std.mem.indexOf(u8, text, "<output-file>").? + "<output-file>".len;
+    const path = text[from..][0..std.mem.indexOf(u8, text[from..], "</output-file>").?];
+    try testing.expect(std.mem.startsWith(u8, path, tasks_dir));
+    const file = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 16));
+    try testing.expectEqualStrings("start\nend\n\n[exited with code 0]\n", file);
+}
+
+test "a request sent while another runs waits, can be replaced, then starts after it with the whole conversation" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    var mock: Mock = try .start("anthropic/two-turns.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(
+            testing.allocator,
+            io,
+            .{ .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })} },
+        );
+        defer client.deinit();
+        const session = try client.session(.{ .model = "claude-opus-5-5", .harness = .plain });
+        defer session.deinit();
+
+        try testing.expectEqual(
+            .running,
+            (try session.send(.{ .prompt = "ping", .request_id = "r1" })).status,
+        );
+        try testing.expectEqual(
+            .queued,
+            (try session.send(.{ .prompt = "again", .request_id = "r2" })).status,
+        );
+        // A resend of the queued id returns it as it is.
+        try testing.expectEqual(
+            .queued,
+            (try session.send(.{ .prompt = "again", .request_id = "r2" })).status,
+        );
+        // An edit of the queued request applies once per edit id, and a running one is not queued.
+        try testing.expectEqual(
+            .replaced,
+            try session.replace(.{ .edit_id = "e1", .prompt = "once more", .request_id = "r2" }),
+        );
+        try testing.expectEqual(
+            .replaced,
+            try session.replace(.{ .edit_id = "e1", .prompt = "once more", .request_id = "r2" }),
+        );
+        try testing.expectEqual(
+            .conflict,
+            try session.replace(.{ .edit_id = "e1", .prompt = "other", .request_id = "r2" }),
+        );
+        try testing.expectEqual(
+            .not_queued,
+            try session.replace(.{ .edit_id = "e2", .prompt = "hi", .request_id = "r1" }),
+        );
+
+        // `r2` waits until r1 ends: its first event after `queued` is `running`, after r1's end.
+        // Each command polls the engine, so r1 starts before r2 is sent, as in TypeScript.
+        var order: std.ArrayList(u8) = .empty;
+        while (try session.next()) |event| {
+            const tag = std.meta.activeTag(event.payload);
+            if (tag == .assistant_delta or tag == .assistant_message) continue;
+            try order.print(arena, "{s}@{s} ", .{ @tagName(tag), event.request_id });
+        }
+        try testing.expectEqualStrings(
+            "input_accepted@r1 run_started@r1 queued@r2 run_completed@r1 running@r2 " ++
+                "input_accepted@r2 run_started@r2 run_completed@r2 ",
+            order.items,
+        );
+        try testing.expectEqualStrings(
+            "Hello from zeptos.",
+            session.get("r1").?.result.?.ok.message,
+        );
+        try testing.expectEqualStrings("Hello again.", session.get("r2").?.result.?.ok.message);
+    }
+
+    // The second request holds the first turn, then the queued prompt as replaced.
+    const second = try recorded(arena, record, 1);
+    const messages = second.object.get("messages").?.array.items;
+    try testing.expectEqual(3, messages.len);
+    try testing.expectEqualStrings(
+        "once more",
+        messages[2].object.get("content").?.array.items[0].object.get("text").?.string,
+    );
+}
+
+test "a model set while a request runs a tool starts with the next request, and the running one keeps its own" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+
+    // A Bash call, then `First done.`, then `Second done.` for the queued request.
+    var mock: Mock = try .start("zeptos/queue-follow.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .model = "claude-opus-5-5",
+        });
+        defer session.deinit();
+
+        _ = try session.send(.{ .prompt = "Run the slow check", .request_id = "first" });
+        while (try session.next()) |event| if (event.payload == .tool_call) break;
+        try session.settings(.{ .model = "claude-sonnet-5-5" });
+        try testing.expectError(error.InvalidCommand, session.settings(.{ .model = "" }));
+        try testing.expectEqual(
+            .queued,
+            (try session.send(.{ .prompt = "Then summarize it", .request_id = "second" })).status,
+        );
+        _ = try session.wait("second");
+        try testing.expectEqualStrings("claude-opus-5-5", session.get("first").?.result.?.ok.model);
+        try testing.expectEqualStrings(
+            "claude-sonnet-5-5",
+            session.get("second").?.result.?.ok.model,
+        );
+    }
+
+    // The first request's tool round keeps its model, and only the second request's call changes.
+    for ([_][]const u8{ "claude-opus-5-5", "claude-opus-5-5", "claude-sonnet-5-5" }, 0..) |want, i|
+        try testing.expectEqualStrings(
+            want,
+            (try recorded(arena, record, @intCast(i))).object.get("model").?.string,
+        );
+    // The second call carries the first request's turn in full: its prompt and the environment,
+    // the Bash call and its result, `First done.`, then the second prompt and the environment
+    // again, which names the new model.
+    const messages = (try recorded(arena, record, 2)).object.get("messages").?.array.items;
+    try testing.expectEqual(7, messages.len);
+    try testing.expectEqualStrings(
+        "Then summarize it",
+        messages[5].object.get("content").?.array.items[0].object.get("text").?.string,
+    );
+    try testing.expectEqualStrings("system", messages[6].object.get("role").?.string);
+    try testing.expect(
+        std.mem.indexOf(
+            u8,
+            messages[6].object.get("content").?.array.items[0].object.get("text").?.string,
+            "You are powered by the model claude-sonnet-5-5.",
+        ) != null,
+    );
+}
+
+test "only the first prompt after a switch names the new model" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    var mock: Mock = try .start("anthropic/three-turns.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(
+            testing.allocator,
+            io,
+            .{ .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })} },
+        );
+        defer client.deinit();
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .model = "claude-opus-5-5",
+        });
+        defer session.deinit();
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try session.settings(.{ .model = "claude-sonnet-5-5" });
+        _ = try session.wait((try session.send(.{ .prompt = "again" })).id);
+        _ = try session.wait((try session.send(.{ .prompt = "and once more" })).id);
+    }
+
+    // The third call's roles: the first prompt and its environment, a reply, the second prompt
+    // and the environment of the new model, a reply, and the third prompt alone.
+    const messages = (try recorded(arena, record, 2)).object.get("messages").?.array.items;
+    var roles: std.ArrayList(u8) = .empty;
+    for (messages) |message| try roles.print(arena, "{s} ", .{message.object.get("role").?.string});
+    try testing.expectEqualStrings(
+        "user system assistant user system assistant user ",
+        roles.items,
+    );
+    try testing.expect(
+        std.mem.indexOf(
+            u8,
+            messages[1].object.get("content").?.array.items[0].object.get("text").?.string,
+            "You are powered by the model claude-opus-5-5.",
+        ) != null,
+    );
+    try testing.expect(
+        std.mem.indexOf(
+            u8,
+            messages[4].object.get("content").?.array.items[0].object.get("text").?.string,
+            "You are powered by the model claude-sonnet-5-5.",
+        ) != null,
+    );
+}
+
+test "a request steered during a tool round goes into the next model call and ends steered" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+
+    var mock: Mock = try .start("zeptos/bash-echo.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+        // An id the session never sent is not queued.
+        try testing.expectEqual(.not_queued, try session.steer("r9"));
+
+        // The tool call is announced before it runs, so a steer sent then lands in its round.
+        while (try session.next()) |event| if (event.payload == .tool_call) break;
+        try testing.expectEqual(
+            .queued,
+            (try session.send(
+                .{ .prompt = "also say bye", .request_id = "r2", .steer = true },
+            )).status,
+        );
+        try testing.expectEqual(.steered, try session.steer("r2"));
+        var steered_index: ?u32 = null;
+        while (try session.next()) |event| if (event.payload == .run_steered) {
+            try testing.expectEqualStrings("r1", event.request_id);
+            try testing.expectEqualStrings("r2", event.payload.run_steered.message_id);
+            try testing.expectEqual(@as(u64, 12), event.payload.run_steered.instruction_bytes);
+            steered_index = event.payload.run_steered.steer_index;
+        };
+        try testing.expectEqual(@as(?u32, 1), steered_index);
+        try testing.expectEqual(.completed, session.get("r1").?.status);
+        const r2 = session.get("r2").?;
+        try testing.expectEqual(.cancelled, r2.status);
+        try testing.expect(r2.steered);
+        session.close();
+
+        // A session opened again on the store takes both requests back from the log: a resend
+        // returns each as it ended and runs nothing, which the scripted mock would refuse.
+        const again = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer again.deinit();
+        const resent = try again.send(.{ .prompt = "also say bye", .request_id = "r2" });
+        try testing.expectEqual(.cancelled, resent.status);
+        try testing.expect(resent.steered);
+        try testing.expectEqualStrings("cancelled", resent.result.?.err);
+        const first = try again.send(.{ .prompt = "say hi", .request_id = "r1" });
+        try testing.expectEqual(.completed, first.status);
+        try testing.expectEqualStrings(
+            session.get("r1").?.result.?.ok.message,
+            first.result.?.ok.message,
+        );
+        try testing.expectEqual(@as(?zeptos.Event, null), try again.next());
+    }
+
+    // The steer follows the tool result as its own user message, as in
+    // `tests/golden/claude-tui-steer/req-1.json`. Only two model calls ran.
+    const second = try recorded(arena, record, 1);
+    const messages = second.object.get("messages").?.array.items;
+    const result = messages[messages.len - 2].object.get("content").?.array.items[0].object;
+    try testing.expectEqualStrings("tool_result", result.get("type").?.string);
+    const last = messages[messages.len - 1].object;
+    try testing.expectEqualStrings("user", last.get("role").?.string);
+    const blocks = last.get("content").?.array.items;
+    try testing.expectEqual(1, blocks.len);
+    try testing.expectEqualStrings("also say bye", blocks[0].object.get("text").?.string);
+    try testing.expectError(
+        error.FileNotFound,
+        std.Io.Dir.cwd().access(io, try arena.print("{s}/req-2.json", .{record}), .{}),
+    );
+}
+
+test "a session past custom-claude's threshold compacts before the next model call" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("TMPDIR", try tmp.dir.realPathFileAlloc(io, ".", arena));
+
+    // The Bash reply reports 170,000 input tokens, past 167,000 of custom-claude's 200,000.
+    var mock: Mock = try .start("zeptos/compact-auto.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .environ_map = &environ,
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .orchestration = .direct, .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        var started: ?@FieldType(zeptos.event.Payload, "model_compaction_started") = null;
+        var completed: ?@FieldType(zeptos.event.Payload, "model_compaction_completed") = null;
+        while (try session.next()) |event| switch (event.payload) {
+            .model_compaction_started => |p| started = p,
+            .model_compaction_completed => |p| completed = p,
+            else => {},
+        };
+        try testing.expectEqual(@as(u32, 1), started.?.after_model_call_index);
+        try testing.expectEqual(@as(u64, 167_000), started.?.auto_compact_token_limit);
+        try testing.expectEqual(@as(u32, 1), completed.?.after_model_call_index);
+        try testing.expectEqual(
+            zeptos.event.CompactionUsage{
+                .input_tokens = 170_000,
+                .cache_creation_input_tokens = 0,
+                .cache_read_input_tokens = 0,
+                .output_tokens = 40,
+            },
+            completed.?.usage,
+        );
+        const finished = try session.wait("r1");
+        try testing.expectEqual(.completed, finished.status);
+        try testing.expectEqualStrings("Done.", finished.result.?.ok.message);
+    }
+    // The model call after the summary starts with it, and the round follows.
+    const third = try recorded(arena, record, 2);
+    const messages = third.object.get("messages").?.array.items;
+    try testing.expectEqual(3, messages.len);
+    try testing.expect(
+        std.mem.startsWith(
+            u8,
+            messages[0].object.get("content").?.array.items[0].object.get("text").?.string,
+            "This session is being continued",
+        ),
+    );
+    try testing.expectEqualStrings(
+        "tool_use",
+        messages[1].object.get("content").?.array.items[0].object.get("type").?.string,
+    );
+}
+
+test "compact summarizes a quiet session and refuses while a request runs, and a session window replaces the client window" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+
+    var mock: Mock = try .start("anthropic/compact.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .compaction = .{ .window_tokens = 400_000 },
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .compaction = .{ .window_tokens = 100_000 } });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Say hello", .request_id = "r1" });
+        try testing.expectEqual(.busy, try session.compact());
+        _ = try session.wait("r1");
+        try testing.expectEqual(.compacted, try session.compact());
+    }
+    // The opus model asks the API to summarize.
+    const second = try recorded(arena, record, 1);
+    try testing.expectEqualStrings(
+        "summarize",
+        second.object.get("compaction").?.object.get("type").?.string,
+    );
+    try testing.expectError(
+        error.FileNotFound,
+        std.Io.Dir.cwd().access(io, try arena.print("{s}/req-2.json", .{record}), .{}),
+    );
+
+    // A window of 1,000,000 tokens, the session's over the client's, puts the Bash reply's
+    // 170,000 under the limit, so its result goes to the model with no summary call before it.
+    try tmp.dir.createDir(io, "wide", .default_dir);
+    const wide = try tmp.dir.realPathFileAlloc(io, "wide", arena);
+    var auto: Mock = try .start("zeptos/compact-auto.json", wide);
+    {
+        defer auto.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = auto.url() })},
+            .compaction = .{ .window_tokens = 100_000 },
+        });
+        defer client.deinit();
+        const session = try client.session(
+            .{ .model = "custom-claude", .compaction = .{ .window_tokens = 1_000_000 } },
+        );
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        while (try session.next()) |event| try testing.expect(
+            event.payload != .model_compaction_started,
+        );
+    }
+    const after = (try recorded(arena, wide, 1)).object.get("messages").?.array.items;
+    try testing.expectEqualStrings(
+        "tool_result",
+        after[after.len - 1].object.get("content").?.array.items[0].object.get("type").?.string,
+    );
+}
+
+test "a session runs the workspace's Bash calls of one batch together, with a store too" {
+    // With a store the engine journals the batch: both intents in one append, and each call once
+    // its own intent is stored.
+    for ([_]bool{ false, true }) |journaled| {
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.createDir(io, "work", .default_dir);
+        try tmp.dir.createDir(io, "record", .default_dir);
+        const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+        const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+        // Task files go to the test's own directory.
+        var environ: std.process.Environ.Map = .init(testing.allocator);
+        defer environ.deinit();
+        try environ.put("TMPDIR", try tmp.dir.realPathFileAlloc(io, ".", arena));
+        var memory: zeptos.store.Memory = .init(testing.allocator);
+        defer memory.deinit();
+
+        var mock: Mock = try .start("zeptos/bash-parallel.json", record);
+        {
+            defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+            var client: zeptos.Client = try .init(testing.allocator, io, .{
+                .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+                .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+                .parallel_tools = true,
+                .environ_map = &environ,
+                .store = if (journaled) memory.store() else null,
+            });
+            defer client.deinit();
+            const session = try client.session(.{
+                .orchestration = .direct,
+                .model = "claude-opus-5-5",
+            });
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+            // Two `sleep 0.5` commands take at least 1,000 ms one after another.
+            const started: std.Io.Timestamp = .now(io, .awake);
+            const finished = try session.wait("r1");
+            try testing.expect(started.untilNow(io, .awake).toMilliseconds() < 900);
+            try testing.expectEqual(.completed, finished.status);
+        }
+        try testing.expectEqual(journaled, memory.scopes.count() > 0);
+
+        const second = try recorded(arena, record, 1);
+        const messages = second.object.get("messages").?.array.items;
+        const results = messages[messages.len - 1].object.get("content").?.array.items;
+        try testing.expectEqualStrings("one", results[0].object.get("content").?.string);
+        try testing.expectEqualStrings("two", results[1].object.get("content").?.string);
+    }
+}
+
+test "cancel during a batch stops the workspace command still running" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("TMPDIR", try tmp.dir.realPathFileAlloc(io, ".", arena));
+
+    var mock: Mock = try .start("zeptos/bash-parallel-order.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .parallel_tools = true,
+        .environ_map = &environ,
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .orchestration = .direct, .model = "claude-opus-5-5" });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+
+    // `echo fast` ends first, while `sleep 1; echo slow` runs.
+    while (try session.next()) |event| if (event.payload == .tool_result) {
+        try testing.expectEqualStrings("toolu_02Fast", event.payload.tool_result.call_id);
+        break;
+    };
+    const cancelled: std.Io.Timestamp = .now(io, .awake);
+    _ = try session.cancel(.{});
+    var slow: ?zeptos.event.Status = null;
+    while (try session.next()) |event| if (event.payload == .tool_result) {
+        slow = event.payload.tool_result.status;
+    };
+    // The engine's `cancel` op kills the command instead of waiting out its sleep.
+    try testing.expect(cancelled.untilNow(io, .awake).toMilliseconds() < 500);
+    try testing.expectEqual(.cancelled, slow.?);
+    try testing.expectEqual(.cancelled, session.get("r1").?.status);
+    const tasks = try tmp.dir.openDir(
+        io,
+        try arena.print("zeptos/{s}/tasks", .{session.id}),
+        .{ .iterate = true },
+    );
+    defer tasks.close(io);
+    var it = tasks.iterate();
+    try testing.expectEqual(null, try it.next(io));
+}
+
+test "a session opened again on its store resumes, and a tool call a crash cut off ends interrupted" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+
+    var mock: Mock = try .start("zeptos/crash-sleep.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        {
+            const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+            // The call is announced once its intent is stored. The session stops before the
+            // `sleep 30` runs, as a process killed then does.
+            while (try session.next()) |event| if (event.payload == .tool_call) break;
+            _ = try session.send(.{ .prompt = "again", .request_id = "r2" });
+            // A crash here loses the queued event, but not the admission that send returned.
+            try testing.expectEqual(4, memory.scopes.get("journal/s1").?.items.len);
+        }
+
+        // Inspecting the restored requests must not advance replay past the caller's first
+        // chance to yield. Only a drive or a command can settle the interrupted call.
+        {
+            const inspect = try client.session(.{ .id = "s1", .model = "custom-claude" });
+            defer inspect.deinit();
+            try testing.expectEqual(.running, inspect.get("r1").?.status);
+        }
+        try testing.expectEqual(4, memory.scopes.get("journal/s1").?.items.len);
+
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        try testing.expectEqual(.running, session.get("r1").?.status);
+        try testing.expectEqual(.queued, session.get("r2").?.status);
+        _ = try session.cancel(.{ .request_id = "r2" });
+        // At return, the withdrawal must survive even without the result event in the log.
+        var recovered: zeptos.store.Memory = .init(testing.allocator);
+        defer recovered.deinit();
+        const disk = recovered.store();
+        const prefix = memory.scopes.get("journal/s1").?.items;
+        try disk.append(disk.ctx, "journal/s1", 0, prefix);
+        var next: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = disk,
+        });
+        defer next.deinit();
+        const reopened = try next.session(.{ .id = "s1", .model = "custom-claude" });
+        defer reopened.deinit();
+        try testing.expectEqual(.cancelled, reopened.get("r2").?.status);
+        // Cancel before the first next. A second restart must not finish the interrupted turn.
+        _ = try reopened.cancel(.{ .request_id = "r1" });
+        reopened.close();
+        const again = try next.session(.{ .id = "s1", .model = "custom-claude" });
+        defer again.deinit();
+        while (try again.next()) |event| if (event.payload == .tool_call)
+            return error.TestToolRanAgain;
+        try testing.expectEqual(.cancelled, again.get("r1").?.status);
+        var results: std.ArrayList([]const u8) = .empty;
+        while (try session.next()) |event| switch (event.payload) {
+            .tool_call => return error.TestToolRanAgain,
+            .tool_result => |p| try results.append(
+                arena,
+                try arena.print("{t} {s}", .{ p.status, p.result }),
+            ),
+            else => {},
+        };
+        const resumed = session.get("r1").?;
+        try testing.expectEqual(.completed, resumed.status);
+        try testing.expectEqualStrings("Done.", resumed.result.?.ok.message);
+        try testing.expectEqual(1, results.items.len);
+        try testing.expectEqualStrings(
+            "failed The host crashed while this tool call ran, so its outcome is unknown. Check " ++
+                "what it did before you run it again.",
+            results.items[0],
+        );
+        try testing.expectEqual(.cancelled, session.get("r2").?.status);
+        // The withdrawal, interruption, next model intent and reply, and finished record.
+        try testing.expectEqual(9, memory.scopes.get("journal/s1").?.items.len);
+    }
+
+    // The second model call carries the crash text, as in
+    // `tests/golden/claude-direct-crash-resume/req-1.json`.
+    const second = try recorded(arena, record, 1);
+    const messages = second.object.get("messages").?.array.items;
+    const result = messages[messages.len - 1].object.get("content").?.array.items[0].object;
+    try testing.expectEqualStrings("toolu_01Sleep", result.get("tool_use_id").?.string);
+    try testing.expect(result.get("is_error").?.bool);
+    try testing.expectError(
+        error.FileNotFound,
+        std.Io.Dir.cwd().access(io, try arena.print("{s}/req-2.json", .{record}), .{}),
+    );
+}
+
+test "a session past its deadline yields before its next call, and one opened again sends it once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+
+    var mock: Mock = try .start("zeptos/bash-parallel.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = memory.store(),
+    });
+    defer client.deinit();
+    {
+        // The deadline passes while the two `sleep 0.5` calls run, after the first call replied,
+        // so the turn stops once their results are stored, before the second model call.
+        const deadline = std.Io.Timestamp.now(io, .real).toMilliseconds() + 200;
+        const session = try client.session(.{
+            .id = "s1",
+            .model = "custom-claude",
+            .orchestration = .direct,
+            .deadline_ms = deadline,
+        });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        var yielded: ?u32 = null;
+        var results: u32 = 0;
+        while (try session.next()) |event| switch (event.payload) {
+            .run_yielded => |p| yielded = p.model_call_index,
+            .tool_result => results += 1,
+            else => {},
+        };
+        try testing.expectEqual(@as(?u32, 1), yielded);
+        try testing.expectEqual(2, results);
+        try testing.expectEqual(.closed, session.status);
+        try testing.expectEqual(.running, session.get("r1").?.status);
+        try testing.expectError(error.Closed, session.next());
+    }
+    const second = try arena.print("{s}/req-1.json", .{record});
+    const third = try arena.print("{s}/req-2.json", .{record});
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, second, .{}));
+
+    // The next session sends the second model call once, and runs no tool call again.
+    const session = try client.session(.{
+        .id = "s1",
+        .model = "custom-claude",
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    const resumed = try session.wait("r1");
+    try testing.expectEqual(.completed, resumed.status);
+    try testing.expectEqualStrings("Done.", resumed.result.?.ok.message);
+    try std.Io.Dir.cwd().access(io, second, .{});
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, third, .{}));
+}
+
+test "a session in a SQLite file resumes on a new connection, and a writer with a stale length conflicts" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const path = try arena.printSentinel(
+        "{s}/agent.db",
+        .{try tmp.dir.realPathFileAlloc(io, ".", arena)},
+        0,
+    );
+
+    var mock: Mock = try .start("zeptos/crash-sleep.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    {
+        var database: sqlite3.Database = try .open(path);
+        defer database.close();
+        var sqlite: zeptos.store.Sqlite = try .init(database.sql());
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = sqlite.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        // Stop once the call's intent is stored, as a process killed during `sleep 30` does.
+        while (try session.next()) |event| if (event.payload == .tool_call) break;
+    }
+
+    var database: sqlite3.Database = try .open(path);
+    defer database.close();
+    var sqlite: zeptos.store.Sqlite = try .init(database.sql());
+    const store = sqlite.store();
+    // Each journal row is a record in base64, the string the TypeScript package stores.
+    const rows = try store.read(store.ctx, "journal/s1", 0, 100, arena);
+    try testing.expectEqual(3, rows.len);
+    const decoder = std.base64.standard.Decoder;
+    for (rows) |row| try decoder.decode(
+        try arena.alloc(u8, try decoder.calcSizeForSlice(row)),
+        row,
+    );
+    // The store left the file in WAL mode, so a reader runs while another process commits.
+    const connection = database.sql();
+    const mode = try connection.query(connection.ctx, "PRAGMA journal_mode", &.{}, arena);
+    try testing.expectEqual(1, mode.len);
+    try testing.expectEqualStrings("wal", mode[0]);
+
+    // A second connection on the same file conflicts when it expects a row fewer or a row more.
+    // Only the length check refuses the second, which leaves no row at position 3.
+    var other: sqlite3.Database = try .open(path);
+    defer other.close();
+    var wrong: zeptos.store.Sqlite = try .init(other.sql());
+    try testing.expectError(
+        error.Conflict,
+        wrong.store().append(wrong.store().ctx, "journal/s1", 2, &.{"eA=="}),
+    );
+    try testing.expectError(
+        error.Conflict,
+        wrong.store().append(wrong.store().ctx, "journal/s1", 4, &.{"eA=="}),
+    );
+    try testing.expectEqual(
+        3,
+        (try store.read(store.ctx, "journal/s1", 0, 100, arena)).len,
+    );
+
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = store,
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+    defer session.deinit();
+    var results: std.ArrayList([]const u8) = .empty;
+    while (try session.next()) |event| switch (event.payload) {
+        .tool_call => return error.TestToolRanAgain,
+        .tool_result => |p| try results.append(
+            arena,
+            try arena.print("{t} {s}", .{ p.status, p.result }),
+        ),
+        else => {},
+    };
+    const resumed = session.get("r1").?;
+    try testing.expectEqual(.completed, resumed.status);
+    try testing.expectEqualStrings("Done.", resumed.result.?.ok.message);
+    try testing.expectEqual(1, results.items.len);
+    try testing.expectEqualStrings(
+        "failed The host crashed while this tool call ran, so its outcome is unknown. Check " ++
+            "what it did before you run it again.",
+        results.items[0],
+    );
+    try testing.expectEqual(
+        7,
+        (try store.read(store.ctx, "journal/s1", 0, 100, arena)).len,
+    );
+}
+
+test "an agent messages the root, which reads it as a turn of its own" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // The greeter sends `hi root` to agent 0, then submits. The root answers `Waiting.`, then
+    // `Heard.` to the message, under request id `agent-message-1`, then `Done.` to the completion.
+    var mock: Mock = try .startIn("script", "zeptos/agents-root-message.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .orchestration = .direct,
+        .model = "custom-claude",
+        .max_depth = 1,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var ids: std.ArrayList([]const u8) = .empty;
+    while (try session.next()) |event| if (event.payload == .run_completed) try ids.append(
+        arena,
+        try arena.dupe(u8, event.request_id),
+    );
+    try testing.expectEqual(3, ids.items.len);
+    try testing.expectEqualStrings("agent-message-1", ids.items[1]);
+    for (ids.items, [_][]const u8{
+        "Waiting.",
+        "Heard.",
+        "Done.",
+    }) |id, message| try testing.expectEqualStrings(message, session.get(id).?.result.?.ok.message);
+}
+
+test "a session's model starts an agent whose completion starts the next turn, and the host lists and closes it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // The root spawns a greeter and answers `Waiting.`, the greeter submits `hello`, and its
+    // completion starts the root's turn that answers `Done.`.
+    var mock: Mock = try .startIn("script", "zeptos/agents-spawn.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+    });
+    defer client.deinit();
+    // Without the workspace's tools, an agent would have none to run.
+    var bare: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .defaults = &.{},
+        },
+    );
+    defer bare.deinit();
+    try testing.expectError(error.AgentsUnavailable, bare.session(.{ .max_depth = 1 }));
+    // The generic harness offers no agent tools. The codex harness does (`codex-cell-agents`).
+    try testing.expectError(
+        error.AgentsUnavailable,
+        client.session(.{ .model = "custom-chat", .harness = .generic, .max_depth = 1 }),
+    );
+
+    const session = try client.session(.{
+        .orchestration = .direct,
+        .model = "custom-claude",
+        .max_depth = 1,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    // `next` runs until no agent runs, so the completion's turn comes before it returns null.
+    var ids: std.ArrayList([]const u8) = .empty;
+    while (try session.next()) |event| if (event.payload == .run_completed) try ids.append(
+        arena,
+        try arena.dupe(u8, event.request_id),
+    );
+    try testing.expectEqual(2, ids.items.len);
+    try testing.expectEqualStrings("r1", ids.items[0]);
+    try testing.expectEqualStrings("Waiting.", session.get("r1").?.result.?.ok.message);
+    try testing.expectEqualStrings("Done.", session.get(ids.items[1]).?.result.?.ok.message);
+
+    const children = try session.child().list(arena, .{});
+    try testing.expectEqual(1, children.len);
+    try testing.expectEqual(
+        zeptos.Tree.Node{
+            .id = 1,
+            .session_id = children[0].session_id,
+            .parent_id = 0,
+            .depth = 1,
+            .status = .completed,
+            .mode = .background,
+            .prompt = children[0].prompt,
+        },
+        children[0],
+    );
+    try testing.expectEqualStrings("Say hello.", children[0].prompt);
+    try testing.expectEqual(0, (try session.child().list(arena, .{ .depth = 0 })).len);
+
+    try session.child().close(1);
+    try session.child().close(1);
+    try testing.expectError(error.UnknownChild, session.child().close(2));
+    try testing.expectError(error.UnknownChild, session.child().close(0));
+
+    var tree = try session.tree(testing.allocator);
+    defer tree.deinit();
+    try testing.expectEqual(2, tree.nodes.len);
+    try testing.expectEqual(.closed, tree.nodes[1].status);
+    try testing.expectEqual(zeptos.Tree.Relation{ .up = 1, .down = 0 }, tree.relation(1, 0).?);
+    try testing.expectEqual(zeptos.Tree.Relation{ .up = 0, .down = 1 }, tree.relation(0, 1).?);
+    try testing.expectEqual(null, tree.relation(0, 2));
+    const below = try tree.relatives(testing.allocator, 0, 0, 1);
+    defer testing.allocator.free(below);
+    try testing.expectEqualSlices(u32, &.{1}, below);
+}
+
+/// A transport that sends each request on to `zeptos-mock` and keeps the session ids it saw, as
+/// Claude Code's transport keys its processes by them. The provider's base URL, `forward://`,
+/// names no server, so a request that skips the transport fails. Agents call it from their own
+/// threads.
+const Forward = struct {
+    arena: std.mem.Allocator,
+    mock: []const u8,
+    client: std.http.Client,
+    mutex: std.Io.Mutex = .init,
+    sessions: std.ArrayList([]const u8) = .empty,
+
+    fn transport(self: *Forward) zeptos.Transport {
+        return .{ .ctx = self, .request = request };
+    }
+
+    fn request(
+        ctx: ?*anyopaque,
+        sent: zeptos.Transport.Request,
+    ) zeptos.Transport.Error!zeptos.Transport.Response {
+        const self: *Forward = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const a = self.arena;
+        self.sessions.append(a, a.dupe(u8, sent.session) catch return error.RequestFailed) catch
+            return error.RequestFailed;
+        var headers: std.ArrayList(std.http.Header) = .empty;
+        for (sent.headers) |h| if (!std.ascii.eqlIgnoreCase(h.name, "content-type"))
+            headers.append(a, h) catch return error.RequestFailed;
+        var body: std.Io.Writer.Allocating = .init(a);
+        const result = self.client.fetch(.{
+            .location = .{ .url = a.print("{s}{s}", .{ self.mock, sent.url["forward://".len..] }) catch
+                return error.RequestFailed },
+            .method = sent.method,
+            .payload = sent.body,
+            .headers = .{ .content_type = .{ .override = "application/json" } },
+            .extra_headers = headers.items,
+            .response_writer = &body.writer,
+        }) catch return error.RequestFailed;
+        const reader = a.create(std.Io.Reader) catch return error.RequestFailed;
+        reader.* = .fixed(body.written());
+        return .{ .status = @backingInt(result.status), .body = reader };
+    }
+};
+
+test "an agent of a session on a transport sends its requests through it, as its own session" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // The root spawns a greeter and answers `Waiting.`, the greeter submits `hello`, and the
+    // root answers `Done.`. Every request goes through the transport, as on Claude Code.
+    var mock: Mock = try .startIn("script", "zeptos/agents-spawn.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var forward: Forward = .{
+        .arena = arena,
+        .mock = mock.url(),
+        .client = .{ .allocator = testing.allocator, .io = io },
+    };
+    defer forward.client.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{
+            .base_url = "forward://",
+            .transport = forward.transport(),
+        })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .orchestration = .direct,
+        .id = "root",
+        .model = "custom-claude",
+        .max_depth = 1,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var ids: std.ArrayList([]const u8) = .empty;
+    while (try session.next()) |event| if (event.payload == .run_completed) try ids.append(
+        arena,
+        try arena.dupe(u8, event.request_id),
+    );
+    try testing.expectEqual(2, ids.items.len);
+    try testing.expectEqualStrings("Done.", session.get(ids.items[1]).?.result.?.ok.message);
+
+    // The greeter's requests came through the transport under its own id, never the root's or
+    // none, so a transport that keeps one conversation per session keeps the greeter's apart.
+    const children = try session.child().list(arena, .{});
+    try testing.expectEqual(1, children.len);
+    try testing.expectEqual(.completed, children[0].status);
+    var root: u32 = 0;
+    var child: u32 = 0;
+    for (forward.sessions.items) |id| {
+        if (std.mem.eql(u8, id, "root")) root += 1 else if (std.mem.eql(u8, id, children[0].session_id))
+            child += 1
+        else
+            return error.TestUnexpectedSession;
+    }
+    try testing.expect(root >= 2);
+    try testing.expect(child >= 1);
+}
+
+test "a model set between requests reaches the agents the next request starts" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+
+    // The root spawns a greeter without naming a model, so the greeter runs the root's.
+    var mock: Mock = try .startIn("script", "zeptos/agents-spawn.json", record);
+    {
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .model = "custom-claude",
+            .max_depth = 1,
+        });
+        defer session.deinit();
+        try session.settings(.{ .model = "other-claude" });
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        while (try session.next()) |_| {}
+    }
+
+    // The root's and the greeter's requests all run the new model.
+    var greeter = false;
+    var i: u32 = 0;
+    while (recorded(arena, record, i)) |body| : (i += 1) {
+        try testing.expectEqualStrings("other-claude", body.object.get("model").?.string);
+        const first = body.object.get(
+            "messages",
+        ).?.array.items[0].object.get("content").?.array.items;
+        for (first) |block| if (std.mem.indexOf(
+            u8,
+            block.object.get("text").?.string,
+            "Delegated task:",
+        ) != null) {
+            greeter = true;
+        };
+    } else |err| try testing.expectEqual(error.FileNotFound, err);
+    try testing.expect(greeter);
+}
+
+test "an agent that ends its turn gives up its drive, so one drive runs the whole tree" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // The lead spawns a greeter and ends its turn. With one drive, the greeter runs only once the
+    // lead's turn hands the drive over, and its completion starts the lead's next turn, which
+    // submits `lead done`. The root answers `Done.` only to a request that holds it.
+    var mock: Mock = try .startIn("script", "zeptos/agents-drives.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+    });
+    defer client.deinit();
+    try testing.expectError(
+        error.InvalidCommand,
+        client.session(.{ .orchestration = .direct, .max_depth = 2, .max_drives = 0 }),
+    );
+
+    const session = try client.session(
+        .{ .orchestration = .direct, .model = "custom-claude", .max_depth = 2, .max_drives = 1 },
+    );
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var last: []const u8 = "";
+    while (try session.next()) |event| if (event.payload == .run_completed) {
+        last = try arena.dupe(u8, session.get(event.request_id).?.result.?.ok.message);
+    };
+    try testing.expectEqualStrings("Done.", last);
+    const children = try session.child().list(arena, .{ .depth = 2 });
+    try testing.expectEqual(2, children.len);
+    for (children) |child| try testing.expectEqual(.completed, child.status);
+}
+
+test "max_drives 1 runs the second agent after the first, and the default runs both at once" {
+    // `agents-drives-bound.json`: agent 1 holds the file `a-busy` for 2 s, and agent 2 submits
+    // `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The answers are zeptos's in replay.
+    for ([_]struct { drives: u32, last: []const u8 }{ .{
+        .drives = 1,
+        .last = "Serial.",
+    }, .{ .drives = 64, .last = "Got A." } }) |case| {
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        var mock: Mock = try .startIn("script", "zeptos/agents-drives-bound.json", null);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .model = "custom-claude",
+            .max_depth = 1,
+            .max_drives = case.drives,
+            .child_events = true,
+        });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        var last: []const u8 = "";
+        var withdrawn = false;
+        while (try session.next()) |event| {
+            if (event.agent == 0 and event.payload == .run_completed)
+                last = try arena.dupe(u8, session.get(event.request_id).?.result.?.ok.message);
+            if (event.agent != 1 or event.payload != .tool_call or withdrawn) continue;
+            // The assigned turn waits on Bash. A targeted withdrawal must leave it running.
+            const queued = try session.child().send(.{
+                .id = 1,
+                .prompt = "Withdraw this prompt.",
+                .request_id = "withdraw",
+            });
+            const result = try session.child().cancel(.{ .id = 1, .request_id = queued.id });
+            try testing.expectEqual(.cancelled, result.?.status);
+            withdrawn = true;
+        }
+        try testing.expect(withdrawn);
+        try testing.expectEqualStrings(case.last, last);
+    }
+}
+
+test "a host policy lets an agent close its sibling, which the default refuses" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // Agent 1 closes agent 2 and submits whether the close was refused. The root answers its
+    // completion by that result in the run that ends last.
+    const sibling_close: zeptos.Tree.Rule = .{ .max_up = 1 };
+    for ([_]struct { zeptos.Tree.Policy, []const u8 }{
+        .{ .{}, "Siblings refused." },
+        .{ .{ .close = sibling_close }, "Siblings closed." },
+    }) |case| {
+        var mock: Mock = try .startIn("script", "zeptos/agents-siblings-close.json", null);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        });
+        defer client.deinit();
+        const session = try client.session(
+            .{
+                .orchestration = .direct,
+                .model = "custom-claude",
+                .max_depth = 2,
+                .policy = case[0],
+            },
+        );
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        var last: []const u8 = "";
+        while (try session.next()) |event| if (event.payload == .run_completed) {
+            last = try arena.dupe(u8, session.get(event.request_id).?.result.?.ok.message);
+        };
+        try testing.expectEqualStrings(case[1], last);
+    }
+}
+
+test "relative addressing lets an agent list its siblings and message its parent" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // The root starts a lead, which starts a worker at depth 2. The worker lists its siblings,
+    // relation (1, 1), which it has none of, and its parent, (1, 0), which is the lead, then
+    // sends an urgent message to "parent", agent 1.
+    for ([_]bool{ true, false }, 0..) |relative, n| {
+        const record = try arena.print("{s}/record-{d}", .{ work, n });
+        var mock: Mock = try .startIn("script", "zeptos/agents-relative.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        });
+        defer client.deinit();
+        const session = try client.session(
+            .{
+                .orchestration = .direct,
+                .model = "custom-claude",
+                .max_depth = 2,
+                .relative_addressing = relative,
+            },
+        );
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        while (try session.next()) |_| {}
+        // The lead's completion starts a later turn of the root, which answers `Done.`.
+        try testing.expectEqualStrings("Waiting.", session.get("r1").?.result.?.ok.message);
+
+        // The raw request bodies, where tool results are JSON strings, so their quotes are escaped.
+        var bodies: std.ArrayList(u8) = .empty;
+        var i: u32 = 0;
+        while (true) : (i += 1) {
+            const path = try arena.print("{s}/req-{d}.json", .{ record, i });
+            const text = std.Io.Dir.cwd().readFileAlloc(
+                io,
+                path,
+                arena,
+                .limited(1 << 22),
+            ) catch |err| switch (err) {
+                error.FileNotFound => break,
+                else => return err,
+            };
+            const entry = try std.json.parseFromSliceLeaky(
+                struct { body: []const u8 },
+                arena,
+                text,
+                .{ .ignore_unknown_fields = true },
+            );
+            try bodies.appendSlice(arena, entry.body);
+        }
+        const seen = struct {
+            fn in(all: []const u8, needle: []const u8) bool {
+                return std.mem.indexOf(u8, all, needle) != null;
+            }
+        }.in;
+        try testing.expectEqual(relative, seen(bodies.items, "\"relation\":{\"type\":\"object\""));
+        try testing.expectEqual(
+            relative,
+            seen(bodies.items, "{\"type\":\"string\",\"enum\":[\"parent\"]}"),
+        );
+        // Off, the filter is ignored, so both lists hold the root, then the lead, and "parent" is
+        // no agent id. On, up 1 down 0 holds the lead alone.
+        try testing.expectEqual(relative, seen(bodies.items, "{\\\"agents\\\":[]}"));
+        try testing.expectEqual(
+            relative,
+            seen(bodies.items, "{\\\"agents\\\":[{\\\"agent_id\\\":1,"),
+        );
+        try testing.expectEqual(
+            !relative,
+            seen(bodies.items, "{\\\"agents\\\":[{\\\"agent_id\\\":0,\\\"mode\\\":\\\"foreground\\\","),
+        );
+        try testing.expectEqual(relative, seen(bodies.items, "\\\"to_agent_id\\\":1,"));
+        try testing.expectEqual(relative, seen(bodies.items, "A directed message from agent 2"));
+        try testing.expectEqual(!relative, seen(bodies.items, "send_agent_message needs agent_id"));
+    }
+}
+
+/// Every request `dir` recorded, with the session id of each named.
+fn bodiesNamed(arena: std.mem.Allocator, dir: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        const path = try arena.print("{s}/req-{d}.json", .{ dir, i });
+        const text = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 22)) catch break;
+        const entry = try std.json.parseFromSliceLeaky(
+            struct { body: []const u8 },
+            arena,
+            text,
+            .{ .ignore_unknown_fields = true },
+        );
+        // A Responses body names the session in its cache key, and a Messages body names it and
+        // the device in `metadata.user_id`.
+        const named = try std.json.parseFromSliceLeaky(
+            struct { prompt_cache_key: ?[]const u8 =
+                null,
+            metadata: ?struct { user_id: []const u8 } = null },
+            arena,
+            entry.body,
+            .{ .ignore_unknown_fields = true },
+        );
+        var body = entry.body;
+        if (named.prompt_cache_key) |key| body = try std.mem.replaceOwned(
+            u8,
+            arena,
+            body,
+            key,
+            "<session>",
+        );
+        if (named.metadata) |m| {
+            const ids = try std.json.parseFromSliceLeaky(
+                struct { device_id: []const u8, session_id: []const u8 },
+                arena,
+                m.user_id,
+                .{ .ignore_unknown_fields = true },
+            );
+            body = try std.mem.replaceOwned(u8, arena, body, ids.session_id, "<session>");
+            if (ids.device_id.len != 0) body = try std.mem.replaceOwned(
+                u8,
+                arena,
+                body,
+                ids.device_id,
+                "<device>",
+            );
+        }
+        // The hand's chunk id and wall time, and a Code Mode cell's, differ between runs.
+        for ([_][]const u8{ "Chunk ID: ", "Wall time: ", "nWall time " }) |label| {
+            const at = std.mem.indexOf(u8, body, label) orelse continue;
+            const end = std.mem.indexOfScalarPos(u8, body, at, '\\') orelse continue;
+            body = try std.mem.concat(
+                arena,
+                u8,
+                &.{ body[0 .. at + label.len], "<x>", body[end..] },
+            );
+        }
+        try out.append(arena, body);
+    }
+    return out.items;
+}
+
+test "the codeMode plugin runs an exec cell in a sandbox and sends what zeptos exec --orchestration code-mode sends" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "sdk", "native" }) |name| try tmp.dir.createDir(
+        io,
+        name,
+        .default_dir,
+    );
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+
+    // The cell awaits `tools.exec_command({ cmd: "echo hi" })` and passes its output to `text`.
+    const sdk_record = try tmp.dir.realPathFileAlloc(io, "sdk", arena);
+    {
+        var mock: Mock = try .startIn("script", "zeptos/codex-cell.json", sdk_record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{
+                zeptos.providers.openai(
+                    .{ .api_key = "[REDACTED:api-key]", .base_url = mock.url() },
+                ),
+            },
+            .plugins = &.{
+                zeptos.plugins.workspace(.{ .root = work }),
+                zeptos.plugins.codeMode(),
+            },
+        });
+        defer client.deinit();
+        // Code Mode runs on the codex and claude harnesses only.
+        try testing.expectError(
+            error.CodeModeUnavailable,
+            client.session(.{ .model = "custom-gpt", .harness = .plain }),
+        );
+        const session = try client.session(.{ .model = "custom-gpt", .harness = .codex });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqual(.completed, finished.status);
+        try testing.expectEqualStrings("Done.", finished.result.?.ok.message);
+    }
+
+    const native_record = try tmp.dir.realPathFileAlloc(io, "native", arena);
+    {
+        var mock: Mock = try .startIn("script", "zeptos/codex-cell.json", native_record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var env: std.process.Environ.Map = .init(arena);
+        try env.put("PATH", "/usr/bin:/bin");
+        try env.put("HOME", work);
+        try env.put("ZEPTOS_OPENAI_API_KEY", "sk-test");
+        try env.put("ZEPTOS_OPENAI_BASE_URL", mock.url());
+        const result = try std.process.run(
+            arena,
+            io,
+            .{
+                .argv = &.{
+                    zeptos_bin,
+                    "exec",
+                    "--ephemeral",
+                    "--orchestration",
+                    "code-mode",
+                    "-m",
+                    "custom-gpt",
+                    "say hi",
+                },
+                .cwd = .{ .path = work },
+                .environ_map = &env,
+            },
+        );
+        try testing.expect(result.term.success());
+        try testing.expectEqualStrings("Done.\n", result.stdout);
+    }
+
+    const sdk = try bodiesNamed(arena, sdk_record);
+    const native = try bodiesNamed(arena, native_record);
+    try testing.expectEqual(2, sdk.len);
+    try testing.expectEqual(native.len, sdk.len);
+    for (native, sdk) |want, got| try testing.expectEqualStrings(want, got);
+    // The cell's text item is the command's output (tests/golden/codex-code-cell).
+    try testing.expect(
+        std.mem.indexOf(
+            u8,
+            sdk[1],
+            "Wall time <x>\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"hi\\n\"}]",
+        ) != null,
+    );
+}
+
+test "a cell that prints past the output cap ends its exec result with the dropped byte count" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "sdk" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "sdk", arena);
+    {
+        var mock: Mock = try .startIn("script", "zeptos/codex-cell-flood.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{
+                zeptos.providers.openai(.{ .api_key = "sk-test", .base_url = mock.url() }),
+            },
+            .plugins = &.{
+                zeptos.plugins.workspace(.{ .root = work }),
+                zeptos.plugins.codeMode(),
+            },
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .model = "custom-gpt", .harness = .codex });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    }
+    const bodies = try bodiesNamed(arena, record);
+    try testing.expectEqual(@as(u64, 2), bodies.len);
+    // Each item counts its 65,536 bytes and a newline, so 15 fit in 1,048,576 and the other 5
+    // drop: 5 * 65,537 = 327,685 bytes, computed by hand.
+    const tail = "{\"type\":\"input_text\",\"text\":\"Output truncated: the script printed " ++
+        "327685 more bytes past the 1024 KiB cap.\"}]";
+    try testing.expect(std.mem.indexOf(u8, bodies[1], tail) != null);
+    const item: [65536]u8 = @splat('x');
+    try testing.expectEqual(@as(u64, 15), std.mem.count(u8, bodies[1], &item));
+}
+
+test "the codeMode plugin runs a claude cell's nested Claude tools as zeptos exec --orchestration code-mode does" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    var records: [2][]const u8 = undefined;
+    // The cell runs Bash, Write, Edit, Read, and a failing Bash in its working directory, so each
+    // run gets one of the same name, and the bodies name the same paths.
+    for (0..2) |run| {
+        const name = if (run == 0) "sdk" else "native";
+        try tmp.dir.createDir(io, name, .default_dir);
+        records[run] = try tmp.dir.realPathFileAlloc(io, name, arena);
+        try tmp.dir.deleteTree(io, "work");
+        try tmp.dir.createDir(io, "work", .default_dir);
+        const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+        var mock: Mock = try .startIn("script", "zeptos/claude-cell.json", records[run]);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        if (run == 0) {
+            var client: zeptos.Client = try .init(testing.allocator, io, .{
+                .providers = &.{
+                    zeptos.providers.anthropic(
+                        .{ .api_key = "sk-test", .base_url = mock.url() },
+                    ),
+                },
+                .plugins = &.{
+                    zeptos.plugins.workspace(.{ .root = work }),
+                    zeptos.plugins.codeMode(),
+                },
+            });
+            defer client.deinit();
+            const session = try client.session(.{ .model = "custom-claude" });
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "run it", .request_id = "r1" });
+            const finished = try session.wait("r1");
+            try testing.expectEqual(.completed, finished.status);
+            try testing.expectEqualStrings("Done.", finished.result.?.ok.message);
+        } else {
+            var env: std.process.Environ.Map = .init(arena);
+            try env.put("PATH", "/usr/bin:/bin");
+            try env.put("HOME", work);
+            try env.put("ZEPTOS_ANTHROPIC_API_KEY", "sk-test");
+            try env.put("ZEPTOS_ANTHROPIC_BASE_URL", mock.url());
+            const result = try std.process.run(
+                arena,
+                io,
+                .{
+                    .argv = &.{
+                        zeptos_bin,
+                        "exec",
+                        "--ephemeral",
+                        "--orchestration",
+                        "code-mode",
+                        "-m",
+                        "custom-claude",
+                        "run it",
+                    },
+                    .cwd = .{ .path = work },
+                    .environ_map = &env,
+                },
+            );
+            try testing.expect(result.term.success());
+            try testing.expectEqualStrings("Done.\n", result.stdout);
+        }
+    }
+
+    const sdk = try bodiesNamed(arena, records[0]);
+    const native = try bodiesNamed(arena, records[1]);
+    try testing.expectEqual(3, sdk.len);
+    try testing.expectEqual(native.len, sdk.len);
+    for (native, sdk) |want, got| try testing.expectEqualStrings(want, got);
+    // The failing Bash call's JSON value (tests/golden/claude-code-cell).
+    try testing.expect(
+        std.mem.indexOf(
+            u8,
+            sdk[1],
+            "\\\"failed\\\":{\\\"stdout\\\":\\\"\\\",\\\"stderr\\\":\\\"oops\\\\n\\\",\\\"exit_c" ++
+                "ode\\\":3,",
+        ) != null,
+    );
+}
+
+test "Code Mode refuses a plugin tool whose global name a nested tool or another plugin tool has, as TypeScript does" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(work);
+    const Refused = struct {
+        fn run(
+            _: ?*anyopaque,
+            _: zeptos.plugin.ToolCall,
+        ) anyerror!zeptos.plugin.Result { // tidy: vtable
+            return .{ .text = "x" };
+        }
+    };
+    // `a-b` and `a_b` are both `tools.a_b` in a cell. Every nested tool of the claude harness is
+    // a top-level tool too, so a plugin tool with its name is refused in both modes.
+    const pairs = [_][]const zeptos.plugin.Tool{
+        &.{
+            .{ .name = "a-b", .description = "d", .input_schema = "{\"type\":\"object\"}" },
+            .{ .name = "a_b", .description = "d", .input_schema = "{\"type\":\"object\"}" },
+        },
+    };
+    for (pairs) |definitions| {
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{
+                zeptos.providers.anthropic(
+                    .{ .api_key = "sk-test", .base_url = "http://127.0.0.1:9" },
+                ),
+            },
+            .plugins = &.{
+                zeptos.plugins.workspace(.{ .root = work }),
+                zeptos.plugins.codeMode(),
+                .{ .id = "tools", .tools = definitions, .run = .{ .call = Refused.run } },
+            },
+        });
+        defer client.deinit();
+        try testing.expectError(
+            error.InvalidCommand,
+            client.session(.{ .model = "custom-claude" }),
+        );
+        // Direct calls name each tool as the host does, so the names do not meet.
+        const direct = try client.session(.{ .model = "custom-claude", .orchestration = .direct });
+        direct.deinit();
+    }
+}
+
+test "the hand plugin runs a tree's cells here and every agent's calls on the hand, as zeptos does" {
+    try treeOnHand(false);
+    try treeOnHand(true);
+}
+
+fn treeOnHand(named: bool) !void {
+    // `cell-agents-drives-bound.json`: two agents' cells run Bash. Agent 1 holds the file `a-busy`
+    // for 2 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The hand
+    // runs one call at a time, so agent 2's check waits for agent 1's sleep. The answers are zeptos's
+    // in replay and TypeScript's in hand.test.ts.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "brain", "hand" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const brain = try tmp.dir.realPathFileAlloc(io, "brain", arena);
+    const hand_dir = try tmp.dir.realPathFileAlloc(io, "hand", arena);
+    const frames = try std.fs.path.join(arena, &.{ hand_dir, "..", "frames" });
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    // The hand notes the brain's close on stderr, which the test runner reads as a failure.
+    const command = try arena.print(
+        "tee -a {s} | {s} hand --stdio --name h1 -C {s} 2>/dev/null",
+        .{ frames, zeptos_bin, hand_dir },
+    );
+    var mock: Mock = try .startIn("script", "zeptos/cell-agents-drives-bound.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const local = if (named) @as(?[]const u8, "local") else null;
+    const plugins = [_]zeptos.Plugin{
+        zeptos.plugins.hand(.{ .id = "cloud", .command = try arena.print(
+            "{s} hand --stdio -C {s} 2>/dev/null",
+            .{ zeptos_bin, brain },
+        ) }),
+        zeptos.plugins.hand(.{ .id = local, .command = command, .root = brain }),
+        zeptos.plugins.codeMode(),
+    };
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = if (named) &plugins else plugins[1..],
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .model = "custom-claude",
+        .max_depth = 2,
+        .hand = if (named) "cloud" else null,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1", .hand = local });
+    var messages: std.ArrayList([]const u8) = .empty;
+    while (try session.next()) |event| if (event.payload == .run_completed) {
+        try messages.append(
+            arena,
+            try arena.dupe(u8, session.get(event.request_id).?.result.?.ok.message),
+        );
+    };
+    // The completions arrive in either order.
+    std.mem.sort([]const u8, messages.items, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.less);
+    try testing.expectEqualStrings(
+        "Got A.,Serial.,Waiting.",
+        try std.mem.join(arena, ",", messages.items),
+    );
+    // The cells call the agent tools, which only the brain serves, so none ran on the hand.
+    const sent = try std.Io.Dir.cwd().readFileAlloc(io, frames, arena, .limited(1 << 20));
+    try testing.expectEqual(2, std.mem.count(u8, sent, "{\"Call\":{\"name\":\"Bash\""));
+    try testing.expect(std.mem.indexOf(u8, sent, "{\"Execute\":{") == null);
+    var tree = try session.tree(testing.allocator);
+    defer tree.deinit();
+    try testing.expectEqual(3, tree.nodes.len);
+    for (tree.nodes[1..], [_][]const u8{ "Task A.", "Task B." }) |node, prompt| {
+        try testing.expectEqualStrings(prompt, node.prompt);
+        try testing.expectEqual(.completed, node.status);
+    }
+}
+
+test "queued turns select named hands at dispatch and reuse each attachment" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    var commands: [2][]const u8 = undefined;
+    for ([_][]const u8{ "local", "cloud" }, &commands) |name, *command| {
+        try tmp.dir.createDir(io, name, .default_dir);
+        const root = try tmp.dir.realPathFileAlloc(io, name, arena);
+        command.* = try arena.print(
+            "echo {s} >> {s}/../starts && exec {s} hand --stdio --name {s} -C {s} 2>/dev/null",
+            .{ name, root, zeptos_bin, name, root },
+        );
+    }
+    var mock: Mock = try .start("zeptos/hand-turns.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.openai(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{
+                .id = "local",
+                .command = commands[0],
+                .allowed_tools = &.{"exec"},
+            }),
+            zeptos.plugins.hand(.{
+                .id = "cloud",
+                .command = commands[1],
+                .allowed_tools = &.{"exec_command"},
+            }),
+            zeptos.plugins.hand(.{ .id = "offline", .command = "exit 1" }),
+        },
+    });
+    defer client.deinit();
+    try testing.expectError(error.HandUnavailable, client.session(.{ .harness = .codex }));
+    const session = try client.session(.{
+        .harness = .codex,
+        .model = "custom-gpt",
+        .hand = "cloud",
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    try testing.expectError(error.HandUnavailable, session.send(.{ .prompt = "x", .hand = "bad" }));
+    const cut = try session.send(.{ .prompt = "cut", .hand = "local" });
+    _ = try session.cancel(.{ .request_id = cut.id });
+    try testing.expectEqual(.cancelled, (try session.wait(cut.id)).status);
+    const first = try session.send(.{ .prompt = "first" });
+    const second = try session.send(.{ .prompt = "second", .hand = "local" });
+    const third = try session.send(.{ .prompt = "third" });
+    try testing.expectEqual(.queued, second.status);
+    try testing.expectEqual(.queued, third.status);
+    try testing.expectEqual(.completed, (try session.wait(first.id)).status);
+    try testing.expectEqualStrings(
+        "cloud\n",
+        try tmp.dir.readFileAlloc(io, "starts", arena, .limited(128)),
+    );
+    try testing.expectEqual(.completed, (try session.wait(second.id)).status);
+    // The same exec_command reaches only the hand whose list contains the exact name.
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "local/visits", .{}));
+    try testing.expectEqual(.completed, (try session.wait(third.id)).status);
+    try testing.expectEqualStrings(
+        "visit\nvisit\n",
+        try tmp.dir.readFileAlloc(io, "cloud/visits", arena, .limited(128)),
+    );
+    try testing.expectEqualStrings(
+        "cloud\nlocal\n",
+        try tmp.dir.readFileAlloc(io, "starts", arena, .limited(128)),
+    );
+    const failed = try session.send(.{ .prompt = "fourth", .hand = "offline" });
+    try testing.expectEqual(.failed, (try session.wait(failed.id)).status);
+}
+
+test "the hand plugin runs a codex call on zeptos hand and sends what zeptos exec --hand sends" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "brain", "hand", "sdk", "native", "code" }) |name| try tmp.dir.createDir(
+        io,
+        name,
+        .default_dir,
+    );
+    const brain = try tmp.dir.realPathFileAlloc(io, "brain", arena);
+    const hand_dir = try tmp.dir.realPathFileAlloc(io, "hand", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    const command = try arena.print("{s} hand --stdio --name h1 -C {s}", .{ zeptos_bin, hand_dir });
+
+    const sdk_record = try tmp.dir.realPathFileAlloc(io, "sdk", arena);
+    {
+        var mock: Mock = try .start("zeptos/codex-exec-echo.json", sdk_record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{
+                zeptos.providers.openai(.{ .api_key = "sk-test", .base_url = mock.url() }),
+            },
+            .plugins = &.{zeptos.plugins.hand(.{ .command = command, .root = brain })},
+        });
+        defer client.deinit();
+        // A hand's catalog holds the codex and claude tools.
+        try testing.expectError(
+            error.HandUnavailable,
+            client.session(.{ .model = "custom-gpt", .harness = .generic }),
+        );
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .model = "custom-gpt",
+            .harness = .codex,
+        });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqual(.completed, finished.status);
+        try testing.expectEqualStrings("Done.", finished.result.?.ok.message);
+    }
+
+    const native_record = try tmp.dir.realPathFileAlloc(io, "native", arena);
+    {
+        var mock: Mock = try .start("zeptos/codex-exec-echo.json", native_record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var env: std.process.Environ.Map = .init(arena);
+        try env.put("PATH", "/usr/bin:/bin");
+        try env.put("HOME", brain);
+        try env.put("ZEPTOS_OPENAI_API_KEY", "sk-test");
+        try env.put("ZEPTOS_OPENAI_BASE_URL", mock.url());
+        const result = try std.process.run(
+            arena,
+            io,
+            .{
+                .argv = &.{
+                    zeptos_bin,
+                    "exec",
+                    "--orchestration",
+                    "direct",
+                    "--ephemeral",
+                    "-m",
+                    "custom-gpt",
+                    "--hand",
+                    command,
+                    "say hi",
+                },
+                .cwd = .{ .path = brain },
+                .environ_map = &env,
+            },
+        );
+        try testing.expect(result.term.success());
+        try testing.expectEqualStrings("Done.\n", result.stdout);
+    }
+
+    const sdk = try bodiesNamed(arena, sdk_record);
+    const native = try bodiesNamed(arena, native_record);
+    try testing.expectEqual(2, sdk.len);
+    try testing.expectEqual(native.len, sdk.len);
+    for (native, sdk) |want, got| try testing.expectEqualStrings(want, got);
+    try testing.expect(std.mem.indexOf(u8, sdk[0], "Hands ready for this session: h1") != null);
+
+    // Without `--orchestration`, `zeptos exec --hand` runs Code Mode: the cell runs beside `zeptos`, and
+    // its nested `pwd` runs in the hand's directory.
+    const code_record = try tmp.dir.realPathFileAlloc(io, "code", arena);
+    {
+        var mock: Mock = try .start("zeptos/codex-cell-pwd.json", code_record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var env: std.process.Environ.Map = .init(arena);
+        try env.put("PATH", "/usr/bin:/bin");
+        try env.put("HOME", brain);
+        try env.put("ZEPTOS_OPENAI_API_KEY", "sk-test");
+        try env.put("ZEPTOS_OPENAI_BASE_URL", mock.url());
+        const result = try std.process.run(
+            arena,
+            io,
+            .{
+                .argv = &.{
+                    zeptos_bin,
+                    "exec",
+                    "--ephemeral",
+                    "-m",
+                    "custom-gpt",
+                    "--hand",
+                    command,
+                    "say hi",
+                },
+                .cwd = .{ .path = brain },
+                .environ_map = &env,
+            },
+        );
+        try testing.expect(result.term.success());
+        try testing.expectEqualStrings("Done.\n", result.stdout);
+    }
+    const code = try bodiesNamed(arena, code_record);
+    const output = try arena.print("{{\"type\":\"input_text\",\"text\":\"{s}\\n\"}}]", .{hand_dir});
+    try testing.expect(std.mem.indexOf(u8, code[code.len - 1], output) != null);
+}
+
+test "the host sends one agent a prompt, and next returns each agent's events with child_events" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    // The root spawns a greeter, which submits `hello`. The host then sends the greeter `Now say
+    // bye.`, which it answers `Said bye.` to the host alone: the root runs no turn on it.
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-message.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+    });
+    defer client.deinit();
+    const session = try client.session(
+        .{
+            .orchestration = .direct,
+            .model = "custom-claude",
+            .max_depth = 2,
+            .child_events = true,
+        },
+    );
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+
+    var root: std.ArrayList([]const u8) = .empty;
+    var child: std.ArrayList([]const u8) = .empty;
+    var tools: std.ArrayList([]const u8) = .empty;
+    const drain = struct {
+        fn run(
+            s: *zeptos.Session,
+            a: std.mem.Allocator,
+            r: *std.ArrayList([]const u8),
+            c: *std.ArrayList([]const u8),
+            t: *std.ArrayList([]const u8),
+        ) !void {
+            while (try s.next()) |event| switch (event.payload) {
+                .assistant_message => |m| if (m.text.len > 0) try (if (event.agent == 0) r else c).append(a, try a.dupe(u8, m.text)),
+                .tool_call => |call| if (event.agent == 0) try t.append(
+                    a,
+                    try a.dupe(u8, call.tool),
+                ),
+                .run_completed => if (event.agent == 1) try c.append(a, "completed"),
+                else => {},
+            };
+        }
+    }.run;
+    try drain(session, arena, &root, &child, &tools);
+    try testing.expectEqual(2, root.items.len);
+    try testing.expectEqualStrings("Done.", root.items[1]);
+    // The root's own spawn_agent call is one of its events.
+    try testing.expectEqual(1, tools.items.len);
+    try testing.expectEqualStrings("spawn_agent", tools.items[0]);
+    try testing.expectEqualStrings("Submitted.", child.items[0]);
+    try testing.expectEqualStrings("completed", child.items[child.items.len - 1]);
+
+    try session.child().retain(1);
+    try session.child().retain(1);
+    child.clearRetainingCapacity();
+    const farewell = try session.child().send(.{ .id = 1, .prompt = "Now say bye." });
+    try testing.expectEqual(36, farewell.id.len);
+    try drain(session, arena, &root, &child, &tools);
+    try testing.expectEqual(2, root.items.len);
+    try testing.expectEqual(2, child.items.len);
+    try testing.expectEqualStrings("Said bye.", child.items[0]);
+    try testing.expectEqualStrings("completed", child.items[1]);
+
+    // D-10: the greeter spawns a helper in a conversation, and the helper's result comes back to
+    // the greeter in another conversation, not to the root, which the script has no answer for.
+    child.clearRetainingCapacity();
+    _ = try session.child().send(.{
+        .id = 1,
+        .prompt = "Now spawn a helper.",
+        .request_id = "delegate",
+    });
+    try drain(session, arena, &root, &child, &tools);
+    try testing.expectEqual(2, root.items.len);
+    try testing.expectEqualStrings("Helper said hi.", child.items[child.items.len - 2]);
+    try testing.expectEqualStrings("completed", child.items[child.items.len - 1]);
+    const children = try session.child().list(arena, .{});
+    try testing.expectEqual(2, children.len);
+    try testing.expectEqual(.foreground, children[0].mode);
+    try testing.expectEqualStrings("Say hi.", children[1].prompt);
+    try testing.expectEqual(@as(?u32, 1), children[1].parent_id);
+
+    try testing.expectError(error.UnknownChild, session.child().send(.{ .id = 0, .prompt = "x" }));
+    try testing.expectError(error.UnknownChild, session.child().send(.{ .id = 7, .prompt = "x" }));
+    try session.child().close(1);
+    try testing.expectError(error.ChildRefused, session.child().send(.{ .id = 1, .prompt = "x" }));
+}
+
+test "indexed conversations wake after restart and a stale owner cannot extend their tree" {
+    var scratch = std.heap.ArenaAllocator.init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var database: sqlite3.Database = try .open(try arena.printSentinel("{s}/test.db", .{work}, 0));
+    defer database.close();
+    var sqlite = try zeptos.store.Sqlite.init(database.sql());
+    var memory = zeptos.store.Memory.init(testing.allocator);
+    defer memory.deinit();
+    var mock: Mock = try .startIn("script", "anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    for ([_]zeptos.Store{ memory.store(), sqlite.store() }) |store| {
+        var client = try zeptos.Client.init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = store,
+        });
+        defer client.deinit();
+        const config: zeptos.Session.Options = .{ .id = "chat", .max_depth = 1 };
+        const input: zeptos.Session.Children.CreateOptions = .{
+            .request_id = "empty",
+            .mode = .foreground,
+        };
+        const first = try client.session(config);
+        defer first.deinit();
+        try testing.expectError(error.InvalidCommand, first.child().create(arena, .{}));
+        const node = try first.child().create(arena, input);
+        try testing.expectEqual(.foreground, node.mode);
+        try testing.expectEqualStrings("", node.prompt);
+        const page = try store.history(arena, .{ .session_id = node.session_id });
+        try testing.expectEqual(0, page.events.len);
+        first.close();
+        const second = try client.session(config);
+        defer second.deinit();
+        const child = second.child();
+        const retry = try child.create(arena, input);
+        try testing.expectEqualStrings(node.session_id, retry.session_id);
+        _ = try child.send(.{ .id = node.id, .prompt = "Hello", .request_id = "hi" });
+        const result = try child.wait(.{ .id = node.id, .request_id = "hi" });
+        try testing.expectEqualStrings("Hello from zeptos.", result.result.?.ok.message);
+        while (try second.next()) |_| {}
+        const snapshot = (try store.tree_snapshot.?(store.ctx, "tree/chat", arena)).?;
+        try testing.expectEqual(1, snapshot.rows.len);
+        try testing.expect(snapshot.count > 1);
+        // End the lease without a clock race. The replacement has made no tree write yet.
+        second.owner.?.release(second.io, .{});
+        const third = try client.session(config);
+        defer third.deinit();
+        var extra = input;
+        extra.request_id = "second";
+        try testing.expectError(error.Closed, child.create(arena, extra));
+        try testing.expectEqual(2, (try third.child().create(arena, extra)).id);
+        const after = (try store.tree_snapshot.?(store.ctx, "tree/chat", arena)).?;
+        try testing.expectEqual(snapshot.count + 1, after.count);
+        extra.request_id = "prompted";
+        extra.completion = .parent;
+        try testing.expectError(error.InvalidCommand, third.child().create(arena, extra));
+        extra.prompt = "Say hello.";
+        extra.completion = .host;
+        const chat = try third.child().create(arena, extra);
+        while (try third.next()) |_| {}
+        const reply = try third.child().wait(.{ .id = chat.id, .request_id = "agent-task" });
+        try testing.expectEqualStrings("Hello from zeptos.", reply.result.?.ok.message);
+        try testing.expectEqual(0, (try third.history(arena, .{})).events.len);
+        try checkChildRoute(third, arena, chat.id);
+    }
+}
+
+fn checkChildRoute(session: *zeptos.Session, arena: std.mem.Allocator, id: u32) !void {
+    const child = session.child();
+    const receiver = try child.create(arena, .{ .mode = .foreground });
+    var input: zeptos.Session.Children.ChildSendOptions = .{
+        .id = id,
+        .prompt = "Again.",
+        .request_id = "route",
+        .completion = .{ .many = &.{ .host, .parent, .{ .node = receiver.id } } },
+    };
+    _ = try child.send(input);
+    while (try session.next()) |_| {}
+    const root = try session.history(arena, .{});
+    const other = try child.history(arena, .{ .id = receiver.id });
+    try testing.expect(root.events.len > 0);
+    try testing.expect(other.events.len > 0);
+    session.close();
+
+    const resumed = try session.client.session(.{ .id = session.id, .max_depth = 1 });
+    defer resumed.deinit();
+    try testing.expectEqual(.completed, (try resumed.child().send(input)).status);
+    input.completion = .parent;
+    try testing.expectError(error.Conflict, resumed.child().send(input));
+    while (try resumed.next()) |_| {}
+    try testing.expectEqual(root.next, (try resumed.history(arena, .{})).next);
+    const replay = try resumed.child().history(arena, .{ .id = receiver.id });
+    try testing.expectEqual(other.next, replay.next);
+}
+
+test "child create keys survive restart, belong to one parent and respect tree limits" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var mock: Mock = try .startIn("script", "anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = memory.store(),
+    });
+    defer client.deinit();
+    const config: zeptos.Session.Options = .{ .id = "host-create", .max_depth = 2 };
+    const input: zeptos.Session.Children.CreateOptions = .{
+        .request_id = "greeting",
+        .prompt = "Say hello.",
+    };
+    const first = original: {
+        const session = try client.session(config);
+        defer session.deinit();
+        const node = try session.child().create(arena, input);
+        try testing.expectEqual(1, node.id);
+        try testing.expectEqual(0, node.parent_id.?);
+        try testing.expectEqual(.background, node.mode);
+        try testing.expectEqualStrings(input.prompt, node.prompt);
+        const retry = try session.child().create(arena, input);
+        try testing.expectEqualStrings(node.session_id, retry.session_id);
+        while (try session.next()) |_| {}
+        break :original node;
+    };
+    const session = try client.session(config);
+    defer session.deinit();
+    const child = session.child();
+    const retry = try child.create(arena, input);
+    try testing.expectEqual(first.id, retry.id);
+    try testing.expectEqualStrings(first.session_id, retry.session_id);
+    try testing.expectEqual(1, (try child.list(arena, .{})).len);
+    var other = input;
+    other.prompt = "Another task.";
+    try testing.expectError(error.Conflict, child.create(arena, other));
+    other.parent_id = 1000;
+    try testing.expectError(error.UnknownChild, child.create(arena, other));
+    other.parent_id = first.id;
+    const nested = try child.create(arena, other);
+    try testing.expectEqual(first.id, nested.parent_id.?);
+    try testing.expectEqual(2, nested.depth);
+    other.parent_id = nested.id;
+    try testing.expectError(error.ChildRefused, child.create(arena, other));
+    while (try session.next()) |_| {}
+    try child.close(first.id);
+    const nodes = try child.list(arena, .{});
+    try testing.expectEqual(2, nodes.len);
+    for (nodes) |node| try testing.expectEqual(.closed, node.status);
+    try testing.expectEqual(.closed, (try child.create(arena, input)).status);
+    other.parent_id = first.id;
+    other.request_id = "new";
+    try testing.expectError(error.ChildRefused, child.create(arena, other));
+}
+
+test "child create pages retained threads and wakes the first after restart" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var mock: Mock = try .startIn("script", "anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const config: zeptos.Session.Options = .{ .id = "retained", .max_depth = 1 };
+    const input: zeptos.Session.Children.CreateOptions = .{
+        .request_id = "first",
+        .prompt = "Say hello.",
+    };
+    const first = original: {
+        const session = try client.session(config);
+        defer session.deinit();
+        const node = try session.child().create(arena, input);
+        while (try session.next()) |_| {}
+        for (2..258) |id| {
+            var next = input;
+            next.request_id = try arena.print("thread-{d}", .{id});
+            try testing.expectEqual(id, (try session.child().create(arena, next)).id);
+            while (try session.next()) |_| {}
+        }
+        break :original node;
+    };
+    shared.child_reads = 0;
+    var restart = config;
+    restart.child_events = true;
+    const session = try client.session(restart);
+    defer session.deinit();
+    const child = session.child();
+    const retry = try child.create(arena, input);
+    try testing.expectEqualStrings(first.session_id, retry.session_id);
+    try testing.expectEqual(257, (try child.list(arena, .{})).len);
+    try testing.expectError(error.InvalidCommand, child.list(arena, .{ .limit = 0 }));
+    try testing.expectError(error.InvalidCommand, child.list(arena, .{ .limit = 501 }));
+    const page = try child.list(arena, .{ .after = 254, .limit = 2 });
+    try testing.expectEqual(2, page.len);
+    try testing.expectEqual(255, page[0].id);
+    const tail = try child.list(arena, .{ .after = page[1].id, .limit = 500 });
+    try testing.expectEqual(1, tail.len);
+    try testing.expectEqual(257, tail[0].id);
+    try testing.expectEqual(0, shared.child_reads);
+    const history = try child.history(arena, .{ .id = first.id, .limit = 1 });
+    try testing.expect(history.has_more);
+    try testing.expectEqual(1, shared.child_reads);
+    try testing.expectEqual(2, shared.last_limit);
+    const task = try child.wait(.{ .id = first.id, .request_id = "agent-task" });
+    try testing.expectEqualStrings("Hello from zeptos.", task.result.?.ok.message);
+    _ = try child.send(.{ .id = first.id, .request_id = "wake", .prompt = "Again." });
+    const answer = try child.wait(.{ .id = first.id, .request_id = "wake" });
+    try testing.expectEqualStrings("Hello from zeptos.", answer.result.?.ok.message);
+    while (try session.next()) |_| {}
+    const log = try child.history(arena, .{ .id = first.id });
+    for (log.events, 0..) |event, seq| try testing.expectEqual(seq, event.seq);
+    try testing.expectEqualStrings("wake", log.events[log.events.len - 1].request_id);
+    try checkWakeReplay(session, arena);
+}
+
+fn checkWakeReplay(session: *zeptos.Session, arena: std.mem.Allocator) !void {
+    // Like a model wake, untracked inbox mail bypasses the request index.
+    const child = session.child();
+    const before = try child.history(arena, .{ .id = 2 });
+    try testing.expectEqual(null, try session.agents.?.message(2, "Again.", false));
+    const deadline = std.Io.Timestamp.now(io, .awake).toMilliseconds() + 5000;
+    var after = before.next;
+    const id = completed: while (std.Io.Timestamp.now(io, .awake).toMilliseconds() < deadline) {
+        const page = try child.history(arena, .{ .id = 2, .after = after });
+        for (page.events) |event| {
+            if (event.payload == .run_completed) break :completed event.request_id;
+        }
+        after = page.next;
+        if (!page.has_more) try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.MissingWake;
+
+    // Replay now includes the whole turn. The queued callbacks must not reopen it.
+    const target: zeptos.Session.Children.RequestOptions = .{ .id = 2, .request_id = id };
+    try testing.expectEqual(.completed, (try child.get(target)).?.status);
+    var published = false;
+    while (try session.next()) |event| {
+        if (event.agent != 2) continue;
+        published = true;
+        try testing.expectEqual(.completed, (try child.get(target)).?.status);
+    }
+    try testing.expect(published);
+}
+
+test "child create closes on a tree append conflict before dispatch" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const store = memory.store();
+    var mock: Mock = try .startIn("script", "anthropic/hello.json", work);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = store,
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .id = "conflict", .max_depth = 1 });
+    defer session.deinit();
+    try store.append(store.ctx, "tree/conflict", 0, &.{"{}"});
+    try testing.expectError(error.Closed, session.child().create(arena, .{
+        .request_id = "first",
+        .prompt = "Say hello.",
+    }));
+    try testing.expectEqual(.closed, session.status);
+    try testing.expectError(error.FileNotFound, recorded(arena, work, 0));
+}
+
+test "child create retains the child when the model tries to close it" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var mock: Mock = try .startIn("script", "zeptos/agents-close.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+    });
+    defer client.deinit();
+    // Only the host's sleeper fits. The model waits for its file before it closes node 1.
+    const session = try client.session(.{
+        .model = "custom-claude",
+        .max_depth = 1,
+        .max_agents = 1,
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    const child = session.child();
+    const sleeper = try child.create(arena, .{
+        .request_id = "sleeper",
+        .prompt = "Sleep.",
+    });
+    _ = try session.send(.{ .prompt = "ping" });
+    while (try session.next()) |event| {
+        if (event.payload != .tool_result) continue;
+        const result = event.payload.tool_result;
+        if (!std.mem.eql(u8, result.tool, "close_agent")) continue;
+        try testing.expectEqual(.failed, result.status);
+        try testing.expectEqual(.running, (try child.list(arena, .{}))[0].status);
+        try child.close(sleeper.id);
+        try testing.expectEqual(.closed, (try child.list(arena, .{}))[0].status);
+        return;
+    }
+    return error.MissingClose;
+}
+
+const HistoryNotices = struct {
+    through: [2]u32 = .{ 0, 0 },
+
+    fn record(ctx: ?*anyopaque, notice: zeptos.Session.HistoryNotice) void {
+        const self: *@This() = @ptrCast(@alignCast(ctx.?));
+        std.debug.assert(notice.session_id.len != 0);
+        std.debug.assert(self.through[notice.id] + 1 == notice.through);
+        self.through[notice.id] = notice.through;
+    }
+};
+
+test "child history and private requests survive restart without child_events" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-message.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = memory.store(),
+    });
+    defer client.deinit();
+    var notices: HistoryNotices = .{};
+    const config: zeptos.Session.Options = .{
+        .id = "parent",
+        .orchestration = .direct,
+        .model = "custom-claude",
+        .max_depth = 1,
+        .on_history = .{ .ctx = &notices, .call = HistoryNotices.record },
+    };
+    const target: zeptos.Session.Children.RequestOptions = .{ .id = 1, .request_id = "bye" };
+    const input: zeptos.Session.Children.ChildSendOptions = .{
+        .id = 1,
+        .prompt = "Now say bye.",
+        .request_id = "bye",
+    };
+    const scope = first: {
+        const session = try client.session(config);
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping" });
+        while (try session.next()) |event| try testing.expectEqual(0, event.agent);
+        const root = try session.history(arena, .{});
+        try testing.expectEqual(notices.through[0], root.next);
+        try testing.expectError(error.InvalidCommand, session.history(arena, .{ .limit = 501 }));
+        try checkChildHistory(session, arena);
+        try testing.expectEqual(.queued, (try session.child().send(input)).status);
+        _ = try session.child().send(input);
+        const answer = try session.child().wait(target);
+        try testing.expectEqualStrings("Said bye.", answer.result.?.ok.message);
+        try testing.expectEqual(.completed, (try session.child().cancel(target)).?.status);
+        try testing.expectEqual(root.next, (try session.history(arena, .{})).next);
+        const node = (try session.child().list(arena, .{}))[0];
+        break :first try arena.print("child/{s}", .{node.session_id});
+    };
+    // A crash after admission leaves a row without a corresponding engine event.
+    const store = memory.store();
+    try store.append(store.ctx, scope, 1, &.{
+        \\{"request_id":"cut","prompt":"Again.","steer":false}
+    });
+    const session = try client.session(config);
+    defer session.deinit();
+    const page = try session.child().history(arena, .{ .id = 1 });
+    try testing.expectEqual(notices.through[1], page.next);
+    try testing.expectEqualStrings("bye", page.events[page.events.len - 1].request_id);
+    try testing.expectEqual(.completed, (try session.child().send(input)).status);
+    const prior = (try session.child().get(target)).?;
+    try testing.expectEqualStrings("Said bye.", prior.result.?.ok.message);
+    var conflict = input;
+    conflict.steer = true;
+    try testing.expectError(error.Conflict, session.child().send(conflict));
+    conflict.completion = .parent;
+    try testing.expectError(error.InvalidCommand, session.child().send(conflict));
+    conflict.steer = false;
+    try testing.expectError(error.Conflict, session.child().send(conflict));
+    conflict.completion = .{ .many = &.{} };
+    try testing.expectError(error.InvalidCommand, session.child().send(conflict));
+    const cut = try session.child().send(.{ .id = 1, .prompt = "Again.", .request_id = "cut" });
+    try testing.expectEqual(.failed, cut.status);
+    try testing.expectEqual(null, try session.next());
+}
+
+fn checkChildHistory(session: *zeptos.Session, arena: std.mem.Allocator) !void {
+    var tree = try session.tree(testing.allocator);
+    defer tree.deinit();
+    try testing.expectEqualStrings(session.id, tree.nodes[0].session_id);
+    const node = (try session.child().list(arena, .{}))[0];
+    try testing.expectEqualStrings(tree.nodes[1].session_id, node.session_id);
+    try testing.expectError(error.LeaseHeld, session.client.session(.{ .id = node.session_id }));
+    const page = try session.child().history(arena, .{ .id = 1, .limit = 1 });
+    try testing.expect(page.has_more);
+    try testing.expect(!page.partial);
+    try testing.expectEqual(1, page.next);
+    try testing.expectEqualStrings("agent-task", page.events[0].request_id);
+    const tail = try session.child().history(arena, .{ .id = 1, .after = page.next });
+    try testing.expectEqual(1, tail.events[0].seq);
+    try testing.expect(!tail.has_more);
+    const task = try session.child().wait(.{ .id = 1, .request_id = "agent-task" });
+    try testing.expectEqualStrings("Submitted.", task.result.?.ok.message);
+    try testing.expectError(error.InvalidCommand, session.child().send(.{
+        .id = 1,
+        .prompt = "again",
+        .request_id = task.id,
+    }));
+}
+
+/// `store.Memory` behind a lock, so a sender on another thread shares it with the owner, as
+/// processes share a database.
+const Shared = struct {
+    memory: zeptos.store.Memory,
+    mutex: std.Io.Mutex = .init,
+    child_reads: u32 = 0,
+    last_limit: u32 = 0,
+
+    fn store(self: *Shared) zeptos.Store {
+        return .{ .ctx = self, .append = append, .read = read };
+    }
+
+    fn append(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+    ) zeptos.Store.Error!void {
+        const self: *Shared = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const inner = self.memory.store();
+        return inner.append(inner.ctx, scope, expected, rows);
+    }
+
+    fn read(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        from: u32,
+        limit: u32,
+        arena: std.mem.Allocator,
+    ) zeptos.Store.Error![]const []const u8 {
+        const self: *Shared = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        const inner = self.memory.store();
+        const rows = try inner.read(inner.ctx, scope, from, limit, arena);
+        if (std.mem.startsWith(u8, scope, "child/") or
+            (std.mem.startsWith(u8, scope, "log/") and scope.len == "log/".len + 32))
+        {
+            self.child_reads += 1;
+            self.last_limit = limit;
+        }
+        // The rows stay the memory store's, so they are copied before the lock goes.
+        const copies = try arena.alloc([]const u8, rows.len);
+        for (rows, copies) |row, *copy| copy.* = try arena.dupe(u8, row);
+        return copies;
+    }
+
+    /// The rows of `scope`.
+    fn length(self: *Shared, scope: []const u8) u32 {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        // A test's scope holds a few rows.
+        return if (self.memory.scopes.get(scope)) |rows| @intCast(rows.items.len) else 0;
+    }
+};
+
+const Sent = struct {
+    client: *const zeptos.Client,
+    answer: ?zeptos.inbox.Answer = null,
+
+    fn run(self: *Sent) void {
+        self.answer = zeptos.inbox.send(
+            self.client,
+            .{ .session_id = "s1", .prompt = "ping", .request_id = "r2" },
+        ) catch null;
+    }
+};
+
+test "a prompt sent through the inbox runs on the session that holds the lease, and a free lease is unowned" {
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            zeptos.providers.anthropic(
+                .{ .api_key = "[REDACTED:api-key]", .base_url = mock.url() },
+            ),
+        },
+        .store = shared.store(),
+    });
+    defer client.deinit();
+
+    // Before an owner, nothing is queued.
+    try testing.expectEqual(
+        .unowned,
+        try zeptos.inbox.send(&client, .{ .session_id = "s1", .prompt = "ping" }),
+    );
+    const session = try client.session(.{ .id = "s1", .model = "claude-opus-5-5", .inbox = true });
+    // X1: one holder at a time, and a session on a store takes the lease without `inbox`.
+    try testing.expectError(error.LeaseHeld, client.session(.{ .id = "s1" }));
+
+    var sent: Sent = .{ .client = &client };
+    var sender = try io.concurrent(Sent.run, .{&sent});
+    // The lease row, then the sender's message.
+    while (shared.length("inbox/s1") < 2) try io.sleep(.fromMilliseconds(10), .awake);
+    while (try session.next()) |_| {}
+    sender.await(io);
+    try testing.expectEqual(.queued, sent.answer.?);
+    const request = session.get("r2").?;
+    try testing.expectEqual(.completed, request.status);
+    try testing.expectEqualStrings("Hello from zeptos.", request.result.?.ok.message);
+
+    // X4: a quiet owner releases the lease when it closes, so the next send is unowned.
+    session.deinit();
+    try testing.expectEqual(
+        .unowned,
+        try zeptos.inbox.send(&client, .{ .session_id = "s1", .prompt = "ping" }),
+    );
+}
+
+/// Sends ten cancels one after another and keeps the shortest wait.
+const Brisk = struct {
+    client: *const zeptos.Client,
+    best_ms: i64 = std.math.maxInt(i64),
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *Brisk) !void {
+        defer self.done.store(true, .release);
+        for (0..10) |_| {
+            const started: std.Io.Timestamp = .now(io, .awake);
+            const answer = try self.client.inbox().cancel(.{ .session_id = "s1", .request_id = "r0" });
+            try testing.expectEqual(.not_queued, answer);
+            self.best_ms = @min(self.best_ms, started.untilNow(io, .awake).toMilliseconds());
+        }
+    }
+};
+
+test "a sender reads an owner's answer within milliseconds of it" {
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .api_key = "[REDACTED:api-key]" })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .id = "s1", .inbox = true });
+    defer session.deinit();
+    var brisk: Brisk = .{ .client = &client };
+    var sender = try io.concurrent(Brisk.run, .{&brisk});
+    // An idle owner reads its inbox each time it runs, as a server does that hears of each row.
+    while (!brisk.done.load(.acquire)) {
+        std.debug.assert(try session.next() == null);
+        try io.sleep(.fromMilliseconds(1), .awake);
+    }
+    try sender.await(io);
+    // The best of ten, since another test may take the processor. The sender once waited 100 ms.
+    try testing.expect(brisk.best_ms < 60);
+}
+
+const Cancelled = struct {
+    client: *const zeptos.Client,
+    id: []const u8,
+    answer: ?zeptos.inbox.Answer = null,
+
+    fn run(self: *Cancelled) void {
+        self.answer = self.client.inbox().cancel(.{
+            .session_id = "s1",
+            .request_id = self.id,
+        }) catch null;
+    }
+};
+
+test "a cancel sent through the inbox stops a queued request or a restored turn" {
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            zeptos.providers.anthropic(
+                .{ .api_key = "[REDACTED:api-key]", .base_url = mock.url() },
+            ),
+        },
+        .store = shared.store(),
+    });
+    defer client.deinit();
+
+    // Before an owner, nothing is queued.
+    try testing.expectEqual(
+        .unowned,
+        try zeptos.inbox.cancel(&client, .{ .session_id = "s1", .request_id = "r2" }),
+    );
+    const session = try client.session(.{ .id = "s1", .model = "claude-opus-5-5", .inbox = true });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    _ = try session.send(.{ .prompt = "pong", .request_id = "r2" });
+
+    var cancelled: Cancelled = .{ .client = &client, .id = "r2" };
+    var sender = try io.concurrent(Cancelled.run, .{&cancelled});
+    // The lease row, then the sender's message.
+    while (shared.length("inbox/s1") < 2) try io.sleep(.fromMilliseconds(10), .awake);
+    while (try session.next()) |_| {}
+    sender.await(io);
+    try testing.expectEqual(.cancelled, cancelled.answer.?);
+    try testing.expectEqual(.completed, session.get("r1").?.status);
+    try testing.expectEqual(.cancelled, session.get("r2").?.status);
+
+    // The owner's refusals come back as its answers: nothing is queued or running now.
+    var steered: ?zeptos.inbox.Answer = null;
+    const Steer = struct {
+        fn run(c: *const zeptos.Client, out: *?zeptos.inbox.Answer) void {
+            out.* = c.inbox().steer(.{ .session_id = "s1", .request_id = "r3" }) catch null;
+        }
+    };
+    var steering = try io.concurrent(Steer.run, .{ &client, &steered });
+    while (shared.length("inbox/s1") < 5) try io.sleep(.fromMilliseconds(10), .awake);
+    while (try session.next()) |_| {}
+    steering.await(io);
+    try testing.expect(steered.? == .not_queued or steered.? == .not_running);
+
+    // The new owner reads the stop before its first poll of the interrupted turn.
+    _ = try session.send(.{ .prompt = "again", .request_id = "r3" });
+    session.close();
+    const resumed = try client.session(.{ .id = "s1", .model = "claude-opus-5-5", .inbox = true });
+    defer resumed.deinit();
+    const before = shared.length("inbox/s1");
+    var stop: Cancelled = .{ .client = &client, .id = "r3" };
+    var stopping = try io.concurrent(Cancelled.run, .{&stop});
+    defer stopping.cancel(io);
+    for (0..500) |_| {
+        if (shared.length("inbox/s1") > before) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.Timeout;
+    while (try resumed.next()) |event| if (event.payload == .run_started) break;
+    stopping.await(io);
+    try testing.expectEqual(.cancelled, stop.answer.?);
+    try testing.expectEqual(.cancelled, (try resumed.wait("r3")).status);
+}
+
+const HeldCancel = struct {
+    client: *const zeptos.Client,
+    session_id: []const u8,
+    answer: ?zeptos.inbox.Answer = null,
+    // The model has started the background task and answered by then, so the request holds.
+    after_ms: u32 = 1500,
+
+    fn run(self: *HeldCancel) void {
+        io.sleep(.fromMilliseconds(self.after_ms), .awake) catch return;
+        self.answer = self.client.inbox().cancel(
+            .{ .session_id = self.session_id, .request_id = "r1" },
+        ) catch null;
+    }
+};
+
+test "a cancel sent through the inbox ends a request whose model is silent" {
+    // The model sends no response head, or stalls after its first word. Either would hold up a
+    // session that waited for it, for the minutes of the model's deadline.
+    for ([_][]const u8{ "anthropic/restart.json", "anthropic/stall.json" }) |fixture| {
+        for ([_]bool{ false, true }) |eager| {
+            var mock: Mock = try .start(fixture, null);
+            defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+            var shared: Shared = .{ .memory = .init(testing.allocator) };
+            defer shared.memory.deinit();
+            var client: zeptos.Client = try .init(testing.allocator, io, .{
+                .eager_calls = eager,
+                .providers = &.{zeptos.providers.anthropic(.{
+                    .api_key = "fixture",
+                    .base_url = mock.url(),
+                })},
+                .store = shared.store(),
+            });
+            defer client.deinit();
+            const session = try client.session(.{ .id = "s1", .inbox = true });
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+            const started: std.Io.Clock.Timestamp = .now(io, .awake);
+            var cancel: HeldCancel = .{ .client = &client, .session_id = "s1", .after_ms = 300 };
+            var sender = try io.concurrent(HeldCancel.run, .{&cancel});
+            const finished = try session.wait("r1");
+            sender.await(io);
+            try testing.expectEqual(.cancelled, cancel.answer.?);
+            try testing.expectEqual(.cancelled, finished.status);
+            const elapsed = started.durationTo(.now(io, .awake)).raw.toMilliseconds();
+            try testing.expect(elapsed < 10_000);
+        }
+    }
+}
+
+test "a cancel sent through the inbox ends a request that holds for a background task" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    var id_bytes: [8]u8 = undefined;
+    io.random(&id_bytes);
+    const session_id = try arena.print("sdk-{x}", .{&id_bytes});
+    const tasks_dir = try arena.print("/tmp/zeptos/{s}", .{session_id});
+    defer std.Io.Dir.cwd().deleteTree(io, tasks_dir) catch {};
+
+    // `sleep 30; echo late` runs in the background and the model answers `Waiting.`, so the
+    // request holds until the task ends, and `next` serves the inbox meanwhile.
+    var mock: Mock = try .start("zeptos/bash-background-hold.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .orchestration = .direct,
+        .id = session_id,
+        .model = "claude-opus-5-5",
+        .inbox = true,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    var cancel: HeldCancel = .{ .client = &client, .session_id = session_id };
+    var sender = try io.concurrent(HeldCancel.run, .{&cancel});
+    const finished = try session.wait("r1");
+    sender.await(io);
+    try testing.expectEqual(.cancelled, cancel.answer.?);
+    try testing.expectEqual(.cancelled, finished.status);
+    // Well before the task's 30 s, which a hold that blocked the inbox would wait out.
+    const elapsed = started.durationTo(.now(io, .awake)).raw.toMilliseconds();
+    try testing.expect(elapsed < 10_000);
+}
+
+const HeldSteer = struct {
+    client: *const zeptos.Client,
+    session_id: []const u8,
+    answer: ?zeptos.inbox.Answer = null,
+
+    fn run(self: *HeldSteer) void {
+        // The model has started the background task and answered by then, so the request holds.
+        io.sleep(.fromMilliseconds(1500), .awake) catch return;
+        self.answer = zeptos.inbox.send(
+            self.client,
+            .{ .session_id = self.session_id, .prompt = "Stop waiting", .request_id = "r2", .steer = true },
+        ) catch null;
+    }
+};
+
+test "a steer sent through the inbox ends a hold for a background task at once" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    var id_bytes: [8]u8 = undefined;
+    io.random(&id_bytes);
+    const session_id = try arena.print("sdk-{x}", .{&id_bytes});
+    const tasks_dir = try arena.print("/tmp/zeptos/{s}", .{session_id});
+    defer std.Io.Dir.cwd().deleteTree(io, tasks_dir) catch {};
+
+    // As the cancel above, the request holds for `sleep 30; echo late`. The steer goes into the
+    // next model call, which answers `Steered.`, well before the task ends.
+    var mock: Mock = try .start("zeptos/bash-background-steer.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .orchestration = .direct,
+        .id = session_id,
+        .model = "claude-opus-5-5",
+        .inbox = true,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    var steer: HeldSteer = .{ .client = &client, .session_id = session_id };
+    var sender = try io.concurrent(HeldSteer.run, .{&steer});
+    var steered = false;
+    while (try session.next()) |event| switch (event.payload) {
+        .assistant_message => |m| if (std.mem.eql(u8, m.text, "Steered.")) {
+            steered = true;
+            break;
+        },
+        else => {},
+    };
+    sender.await(io);
+    try testing.expect(steered);
+    try testing.expectEqual(.steered, steer.answer.?);
+    // Well before the task's 30 s, which a hold that waited for the task would take.
+    const elapsed = started.durationTo(.now(io, .awake)).raw.toMilliseconds();
+    try testing.expect(elapsed < 10_000);
+    // The turn still holds for the task until it is stopped.
+    _ = try session.cancel(.{ .request_id = "r1" });
+    try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+}
+
+const QueuedMove = struct {
+    client: *const zeptos.Client,
+    session_id: []const u8,
+    answer: ?zeptos.inbox.Answer = null,
+
+    fn run(self: *QueuedMove) void {
+        // Each model call answers after 1 s, so r2 to r4 wait in the queue meanwhile.
+        io.sleep(.fromMilliseconds(300), .awake) catch return;
+        self.answer = zeptos.inbox.move(
+            self.client,
+            .{ .session_id = self.session_id, .request_id = "r4", .before = "r2" },
+        ) catch null;
+    }
+};
+
+test "a move sent through the inbox reorders the queue, and requests start in the new order" {
+    var mock: Mock = try .start("zeptos/hello-slow-four.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .id = "s1", .model = "claude-opus-5-5", .inbox = true });
+    defer session.deinit();
+    for ([_][]const u8{ "r1", "r2", "r3", "r4" }) |id| _ = try session.send(.{ .prompt = id, .request_id = id });
+
+    var mover: QueuedMove = .{ .client = &client, .session_id = "s1" };
+    var sender = try io.concurrent(QueuedMove.run, .{&mover});
+    var started: [4][]const u8 = undefined;
+    var n: u32 = 0;
+    while (try session.next()) |event| {
+        if (event.payload == .run_started) {
+            started[n] = try testing.allocator.dupe(u8, event.request_id);
+            n += 1;
+        }
+        // On the owner, once r4 runs in the place the inbox's move gave it, r2 goes to the
+        // back. A request that is not queued, or a move before one, is refused.
+        if (n == 2 and event.payload == .run_started) {
+            if (try session.move(.{ .request_id = "r2" }) != .moved) return error.TestUnexpectedResult;
+            try testing.expectEqual(.not_queued, try session.move(.{ .request_id = "r1" }));
+            try testing.expectEqual(.not_queued, try session.move(.{ .request_id = "r3", .before = "r9" }));
+        }
+        if (n == 4 and event.payload == .run_completed and std.mem.eql(u8, event.request_id, started[3])) break;
+    }
+    sender.await(io);
+    defer for (started[0..n]) |id| testing.allocator.free(id);
+    try testing.expectEqual(.moved, mover.answer.?);
+    try testing.expectEqual(4, n);
+    for ([_][]const u8{ "r1", "r4", "r3", "r2" }, started) |want, got| try testing.expectEqualStrings(want, got);
+}
+
+const Ping = struct {
+    client: *const zeptos.Client,
+    answer: ?zeptos.inbox.Answer = null,
+
+    fn run(self: *Ping) void {
+        self.answer = zeptos.inbox.send(
+            self.client,
+            .{ .session_id = "s1", .prompt = "Ping", .request_id = "r2" },
+        ) catch null;
+    }
+};
+
+test "a prompt sent through the inbox runs while a background agent waits on its model" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena_state.allocator());
+
+    // The agent's only model call answers after 8 s, so the root's turn has ended and `next`
+    // waits on the tree. Script mode routes the root's `Ping` past it.
+    var mock: Mock = try .startIn("script", "zeptos/agents-inbox.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .id = "s1",
+        .model = "claude-opus-5-5",
+        .orchestration = .direct,
+        .max_depth = 1,
+        .inbox = true,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "Start one", .request_id = "r1" });
+    try testing.expectEqual(.completed, (try session.wait("r1")).status);
+
+    const started: std.Io.Clock.Timestamp = .now(io, .awake);
+    var ping: Ping = .{ .client = &client };
+    var sender = try io.concurrent(Ping.run, .{&ping});
+    while (try session.next()) |event| {
+        if (std.mem.eql(u8, event.request_id, "r2") and event.payload == .run_completed) break;
+    }
+    sender.await(io);
+    try testing.expectEqual(.queued, ping.answer.?);
+    try testing.expectEqual(.completed, session.get("r2").?.status);
+    // Well before the agent's 8 s, which a wait on the tree without a deadline would take.
+    const elapsed = started.durationTo(.now(io, .awake)).raw.toMilliseconds();
+    try testing.expect(elapsed < 4_000);
+}
+
+test "a message is withdrawn once an idle owner's lease ends, and that owner then closes" {
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            zeptos.providers.anthropic(
+                .{ .api_key = "[REDACTED:api-key]", .base_url = "http://127.0.0.1:9" },
+            ),
+        },
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const owner = try client.session(.{ .id = "s1", .inbox = true, .lease_ms = 300 });
+    defer owner.deinit();
+
+    // The owner never runs `next`, so it never renews, and the sender waits out the lease.
+    var sent: Sent = .{ .client = &client };
+    var sender = try io.concurrent(Sent.run, .{&sent});
+    sender.await(io);
+    try testing.expectEqual(.withdrawn, sent.answer.?);
+    // The lease is free, so another session takes it, and the first one's renewal finds it gone.
+    // X1: the first session closes before its next operation instead of acting on a session
+    // another process now runs.
+    const next = try client.session(.{ .id = "s1", .inbox = true });
+    defer next.deinit();
+    try testing.expectError(error.Closed, owner.next());
+    try testing.expect(owner.owner.?.lost);
+    try testing.expectError(error.Closed, owner.send(.{ .prompt = "ping" }));
+}
+
+test "a voice sends the thread so far once GPT-Live starts, and speaks the answer under its delegation" {
+    var mock: Mock = try .start("anthropic/two-turns.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{
+                zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+            },
+        },
+    );
+    defer client.deinit();
+    const session = try client.session(.{});
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    // The thread so far, as the host kept it.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var history: std.ArrayList(zeptos.Event) = .empty;
+    while (try session.next()) |event| {
+        var kept = event;
+        kept.request_id = try arena.allocator().dupe(u8, event.request_id);
+        switch (kept.payload) {
+            .input_accepted => |*p| p.input = try arena.allocator().dupe(u8, p.input),
+            .assistant_message => |*m| m.text = try arena.allocator().dupe(u8, m.text),
+            else => {},
+        }
+        try history.append(arena.allocator(), kept);
+    }
+
+    const voice = try zeptos.Voice.open(
+        testing.allocator,
+        session,
+        .{ .voice = "marin", .history = history.items },
+    );
+    defer voice.deinit();
+    try testing.expect(std.mem.indexOf(u8, voice.config, "\"model\":\"gpt-live-1.1\"") != null);
+    try testing.expect(
+        std.mem.indexOf(u8, voice.config, "\"audio\":{\"output\":{\"voice\":\"marin\"}}") != null,
+    );
+    // Without its own instructions the voice speaks for a coding agent.
+    try testing.expect(std.mem.indexOf(
+        u8,
+        voice.config,
+        "\"instructions\":\"You speak for a coding agent.",
+    ) != null);
+    const music = try session.voice(.{ .instructions = "You talk to a \"producer\"." });
+    defer music.deinit();
+    try testing.expect(std.mem.indexOf(
+        u8,
+        music.config,
+        "\"instructions\":\"You talk to a \\\"producer\\\".\",",
+    ) != null);
+    try testing.expect(std.mem.indexOf(u8, music.config, "coding agent") == null);
+    // GPT-Live takes its key from the client's openai provider, and this client has none.
+    try testing.expectError(error.NoProvider, voice.connect(.{ .sdp = "v=0\r\n" }));
+    // A voice's own provider sets the model and is used over the client's: nothing listens on
+    // port 9, so the request fails where the client's would refuse.
+    const own = try session.voice(.{
+        .provider = zeptos.voices.gptLive(.{
+            .api_key = "sk-test",
+            .base_url = "http://127.0.0.1:9/v1",
+            .model = "gpt-live-1",
+        }),
+    });
+    defer own.deinit();
+    try testing.expect(std.mem.indexOf(u8, own.config, "\"model\":\"gpt-live-1\"") != null);
+    try testing.expectError(error.RequestFailed, own.connect(.{ .sdp = "v=0\r\n" }));
+
+    var sent: std.ArrayList(u8) = .empty;
+    defer sent.deinit(testing.allocator);
+    var settled: ?[]u8 = null;
+    defer if (settled) |s| testing.allocator.free(s);
+    const Drain = struct {
+        fn run(v: *zeptos.Voice, out: *std.ArrayList(u8), answer: *?[]u8) !void {
+            while (v.next()) |action| switch (action) {
+                .send => |bytes| {
+                    try out.appendSlice(testing.allocator, bytes);
+                    try out.append(testing.allocator, '\n');
+                },
+                .settled => |s| answer.* = try testing.allocator.dupe(u8, s.outcome.answered),
+                else => {},
+            };
+        }
+    };
+
+    try voice.receive(
+        "{\"type\":\"session.input_transcript.delta\",\"delta\":\" say it again " ++
+            "\",\"start_ms\":10}",
+    );
+    try voice.receive(
+        "{\"type\":\"session.delegation.created\",\"offset_ms\":20,\"delegation\":{\"id\":\"item" ++
+            "_1\",\"target\":\"client\"}}",
+    );
+    var delegated = false;
+    while (voice.next()) |action| if (action == .delegated) {
+        try testing.expectEqualStrings("say it again", action.delegated.prompt.?);
+        delegated = true;
+    };
+    try testing.expect(delegated);
+    try voice.receive("{\"type\":\"session.started\"}");
+    try Drain.run(voice, &sent, &settled);
+    while (try session.next()) |event| {
+        try voice.observe(event);
+        try Drain.run(voice, &sent, &settled);
+    }
+    try testing.expectEqualStrings("Hello again.", settled.?);
+    // The thread so far went first, and the answer under the delegation's id.
+    try testing.expect(
+        std.mem.startsWith(
+            u8,
+            sent.items,
+            "{\"type\":\"session.thinking.append\",\"event_id\":\"zeptos-voice-1\",\"delegati" ++
+                "on_id\":null,\"content\":\"The thread so far, before this voice session " ++
+                "started:\\n\\nUser: ping\\n\\nAgent: Hello from zeptos.\"}\n",
+        ),
+    );
+    try testing.expect(
+        std.mem.indexOf(
+            u8,
+            sent.items,
+            "\"delegation_id\":\"item_1\",\"content\":\"Hello again.\"}",
+        ) != null,
+    );
+
+    try voice.close();
+    try testing.expectEqualStrings("{\"type\":\"session.close\"}", voice.next().?.send);
+    try voice.receive("{\"type\":\"session.closed\",\"reason\":\"close_requested\"}");
+    try testing.expectEqualStrings("close_requested", voice.next().?.ended);
+    try testing.expectEqualStrings("Hello again.", (try voice.wait(.{ .id = "item_1" })).answered);
+    // A delegation the voice never saw fails once the voice has ended.
+    try testing.expectError(error.Ended, voice.wait(.{ .id = "item_9" }));
+}
+
+test "a Gemini voice mints a locked token, answers a call with its response, and ends at close" {
+    var mock: Mock = try .start("zeptos/voice-gemini.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(
+        testing.allocator,
+        io,
+        .{
+            .providers = &.{
+                zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+            },
+        },
+    );
+    defer client.deinit();
+    const session = try client.session(.{});
+    defer session.deinit();
+    // Without its own key a Gemini voice needs the client's `google` provider.
+    const keyless = try session.voice(.{ .provider = zeptos.voices.gemini(.{}) });
+    defer keyless.deinit();
+    try testing.expectError(error.NoProvider, keyless.connect(.{}));
+
+    const base = try testing.allocator.print("{s}/v1beta", .{mock.url()});
+    defer testing.allocator.free(base);
+    const voice = try session.voice(.{
+        .provider = zeptos.voices.gemini(.{ .api_key = "gemini-test", .base_url = base }),
+        .voice = "Kore",
+        .instructions = "You talk to a producer.",
+    });
+    defer voice.deinit();
+    const setup = try std.json.parseFromSlice(std.json.Value, testing.allocator, voice.config, .{});
+    defer setup.deinit();
+    const config = setup.value.object;
+    try testing.expectEqualStrings("models/gemini-4-live", config.get("model").?.string);
+    // The host's instructions, then how the voice delegates, which Gemini always needs.
+    try testing.expectEqualStrings(
+        "You talk to a producer. To delegate, call the delegate function with the user's request " ++
+            "in their own words. Its result is the agent's reply, and an error is why there is none.",
+        config.get("systemInstruction").?.object.get("parts").?.array.items[0].object.get(
+            "text",
+        ).?.string,
+    );
+    const declaration = config.get("tools").?.array.items[0].object.get(
+        "functionDeclarations",
+    ).?.array.items[0].object;
+    try testing.expectEqualStrings("delegate", declaration.get("name").?.string);
+    try testing.expectEqualStrings("NON_BLOCKING", declaration.get("behavior").?.string);
+    try testing.expect(
+        std.mem.indexOf(u8, voice.config, "\"inputAudioTranscription\":{}") != null,
+    );
+
+    const connection = (try voice.connect(.{})).gemini;
+    try testing.expectEqualStrings("auth_tokens/fixture", connection.token);
+    // The socket is the base URL's origin on ws, and the token is percent-encoded.
+    const want_url = try testing.allocator.print(
+        "ws://{s}/ws/google.ai.generativelanguage.v1beta.GenerativeService." ++
+            "BidiGenerateContentConstrained?access_token=auth_tokens%2Ffixture",
+        .{mock.url()["http://".len..]},
+    );
+    defer testing.allocator.free(want_url);
+    try testing.expectEqualStrings(want_url, connection.url);
+    try testing.expect(std.mem.startsWith(u8, connection.setup, "{\"setup\":{\"model\":"));
+
+    // Nothing goes out before setupComplete, and a call without words takes its request.
+    try voice.receive(
+        "{\"toolCall\":{\"functionCalls\":[{\"id\":\"call_1\",\"name\":\"delegate\"," ++
+            "\"args\":{\"request\":\" say hello \"}}]}}",
+    );
+    var delegated = false;
+    while (voice.next()) |action| switch (action) {
+        .delegated => |d| {
+            try testing.expectEqualStrings("say hello", d.prompt.?);
+            delegated = true;
+        },
+        .send => return error.TestUnexpectedResult,
+        else => {},
+    };
+    try testing.expect(delegated);
+    try voice.receive("{\"setupComplete\":{}}");
+    var sent: std.ArrayList(u8) = .empty;
+    defer sent.deinit(testing.allocator);
+    while (true) {
+        while (voice.next()) |action| if (action == .send) {
+            try sent.appendSlice(testing.allocator, action.send);
+            try sent.append(testing.allocator, '\n');
+        };
+        const event = try session.next() orelse break;
+        try voice.observe(event);
+    }
+    const outcome = try voice.wait(.{ .id = "call_1" });
+    try testing.expectEqualStrings("Hello from zeptos.", outcome.answered);
+    // Context leaves the turn open, and the answer is the call's response, spoken when idle.
+    try testing.expect(
+        std.mem.startsWith(
+            u8,
+            sent.items,
+            "{\"clientContent\":{\"turns\":[{\"role\":\"user\",\"parts\":[{\"text\":" ++
+                "\"The agent started a turn.\"}]}],\"turnComplete\":false}}\n",
+        ),
+    );
+    try testing.expect(
+        std.mem.endsWith(
+            u8,
+            sent.items,
+            "{\"toolResponse\":{\"functionResponses\":[{\"id\":\"call_1\",\"name\":\"delegate\"," ++
+                "\"response\":{\"result\":\"Hello from zeptos.\",\"scheduling\":" ++
+                "\"WHEN_IDLE\"}}]}}\n",
+        ),
+    );
+
+    // Gemini has no close event: the voice ends at once and sends nothing.
+    try voice.close();
+    try testing.expectEqualStrings("client_closed", voice.next().?.ended);
+    try testing.expectEqual(null, voice.next());
+    // A socket that closes on another voice ends it with the close's reason.
+    try keyless.disconnected("1008 invalid token");
+    var ended: ?[]const u8 = null;
+    while (keyless.next()) |action| if (action == .ended) {
+        ended = action.ended;
+    };
+    try testing.expectEqualStrings("1008 invalid token", ended.?);
+}
+
+/// `doc` read and written again by `std.json`, with `session_id` and `version` replaced by `id`
+/// and `0.0.0`, so two trajectories compare whatever whitespace their tool arguments had.
+fn canonical(arena: std.mem.Allocator, doc: []const u8, id: []const u8) ![]const u8 {
+    const Head = struct { session_id: []const u8, agent: struct { version: []const u8 } };
+    const named_by = try std.json.parseFromSliceLeaky(
+        Head,
+        arena,
+        doc,
+        .{ .ignore_unknown_fields = true },
+    );
+    const named = try std.mem.replaceOwned(
+        u8,
+        arena,
+        doc,
+        try arena.print("\"{s}\"", .{named_by.session_id}),
+        try arena.print("\"{s}\"", .{id}),
+    );
+    const versioned = try std.mem.replaceOwned(
+        u8,
+        arena,
+        named,
+        try arena.print("\"version\":\"{s}\"", .{named_by.agent.version}),
+        "\"version\":\"0.0.0\"",
+    );
+    // The two hosts allocate independent sessions for the one spawn in this trajectory.
+    const prefix = "\\\"agent_id\\\":1,\\\"session_id\\\":\\\"";
+    if (std.mem.indexOf(u8, versioned, prefix)) |at| {
+        const child = versioned[at + prefix.len ..][0..32];
+        for (child) |c| try testing.expect(std.ascii.isHex(c));
+        try testing.expect(std.mem.startsWith(u8, versioned[at + prefix.len + 32 ..], "\\\""));
+        @memset(child, '0');
+    }
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, versioned, .{});
+    return std.json.Stringify.valueAlloc(arena, value, .{});
+}
+
+test "a session's trajectory plugin folds the one zeptos exec --trajectory writes" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    // Parallel calls in one reply, a compaction between replies, and an agent the root spawns,
+    // the scripts `zig build replay` checks `--trajectory` on.
+    const cases = [_]struct { fixture: []const u8, depth: u8 }{
+        .{ .fixture = "zeptos/bash-parallel.json", .depth = 0 },
+        .{ .fixture = "zeptos/compact-auto.json", .depth = 0 },
+        .{ .fixture = "zeptos/agents-spawn.json", .depth = 1 },
+    };
+    for (cases) |case| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        for ([_][]const u8{ "sdk", "native" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+        const sdk_dir = try tmp.dir.realPathFileAlloc(io, "sdk", arena);
+        const native_dir = try tmp.dir.realPathFileAlloc(io, "native", arena);
+
+        var written: std.Io.Writer.Allocating = .init(arena);
+        {
+            var mock: Mock = try .startIn("script", case.fixture, null);
+            defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+            var client: zeptos.Client = try .init(testing.allocator, io, .{
+                .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+                .plugins = &.{
+                    zeptos.plugins.trajectory(),
+                    zeptos.plugins.workspace(.{ .root = sdk_dir }),
+                },
+            });
+            defer client.deinit();
+            const session = try client.session(
+                .{
+                    .id = "s1",
+                    .model = "custom-claude",
+                    .orchestration = .direct,
+                    .max_depth = case.depth,
+                    .child_events = true,
+                },
+            );
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+            while (try session.next()) |_| {}
+            try session.trajectory().?.write(&written.writer, "s1", "0.0.0");
+        }
+
+        var mock: Mock = try .startIn("script", case.fixture, null);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var env: std.process.Environ.Map = .init(arena);
+        try env.put("PATH", "/usr/bin:/bin");
+        try env.put("HOME", native_dir);
+        try env.put("ZEPTOS_ANTHROPIC_API_KEY", "sk-test");
+        try env.put("ZEPTOS_ANTHROPIC_BASE_URL", mock.url());
+        const path = try arena.print("{s}/trajectory.json", .{native_dir});
+        const result = try std.process.run(
+            arena,
+            io,
+            .{
+                .argv = &.{
+                    zeptos_bin,
+                    "exec",
+                    "--orchestration",
+                    "direct",
+                    "--ephemeral",
+                    "-m",
+                    "custom-claude",
+                    "--max-depth",
+                    try arena.print("{d}", .{case.depth}),
+                    "--trajectory",
+                    path,
+                    "go",
+                },
+                .cwd = .{ .path = native_dir },
+                .environ_map = &env,
+            },
+        );
+        try testing.expect(result.term.success());
+        const native = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20));
+        try testing.expectEqualStrings(
+            try canonical(arena, native, "s1"),
+            try canonical(arena, written.written(), "s1"),
+        );
+    }
+}
+
+/// One kind of turn the allocation sweep runs through the SDK.
+const SweepTurn = struct {
+    fixture: []const u8,
+    mode: []const u8 = "replay",
+    openai: bool = false,
+    model: []const u8,
+    harness: zeptos.Session.Harness = .claude,
+    workspace: bool = false,
+    code_mode: bool = false,
+    store: bool = false,
+    prompt: []const u8,
+};
+
+/// Runs `turn` on a client that allocates from `gpa`, against a fresh `zeptos-mock`. Returns
+/// normally when the turn completed, failed with an out of memory text, or closed the session,
+/// as a journal record that cannot be staged closes it, and `error.OutOfMemory` when a call
+/// returned it.
+fn sweepRun(gpa: std.mem.Allocator, turn: SweepTurn, work: []const u8) !void {
+    var mock: Mock = try .startIn(turn.mode, turn.fixture, null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const provider = if (turn.openai)
+        zeptos.providers.openai(.{ .api_key = "sk-test", .base_url = mock.url() })
+    else
+        zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() });
+    var plugins_buffer: [2]zeptos.Plugin = undefined;
+    var plugins: std.ArrayList(zeptos.Plugin) = .initBuffer(&plugins_buffer);
+    if (turn.workspace) plugins.appendAssumeCapacity(
+        zeptos.plugins.workspace(.{ .root = work }),
+    );
+    if (turn.code_mode) plugins.appendAssumeCapacity(
+        zeptos.plugins.codeMode(),
+    );
+    var client: zeptos.Client = try .init(
+        gpa,
+        io,
+        .{
+            .providers = &.{provider},
+            .plugins = plugins.items,
+            .store = if (turn.store) memory.store() else null,
+        },
+    );
+    defer client.deinit();
+    const session = try client.session(
+        .{ .id = "s1", .model = turn.model, .harness = turn.harness },
+    );
+    defer session.deinit();
+    _ = session.send(.{ .prompt = turn.prompt, .request_id = "r1" }) catch |err| switch (err) {
+        error.Closed => return,
+        else => return err,
+    };
+    const finished = session.wait("r1") catch |err| switch (err) {
+        error.Closed => return,
+        else => return err,
+    };
+    switch (finished.status) {
+        .completed => {},
+        .failed => if (std.mem.indexOf(u8, finished.result.?.err, "out of memory") == null) {
+            std.debug.print("the turn failed with {s}\n", .{finished.result.?.err});
+            return error.UnexpectedFailure;
+        },
+        else => return error.UnexpectedStatus,
+    }
+}
+
+test "a failed allocation at any point of a turn through the SDK is reported or propagated, and frees all it took" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    // Every allocation of each kind of turn fails once in turn: text, a journaled Bash call, a
+    // journaled codex call, a Code Mode cell, and an automatic compaction.
+    const turns = [_]SweepTurn{
+        .{ .fixture = "anthropic/hello.json", .model = "claude-opus-5-5", .prompt = "ping" },
+        .{
+            .fixture = "zeptos/bash-echo.json",
+            .mode = "script",
+            .model = "claude-opus-5-5",
+            .workspace = true,
+            .store = true,
+            .prompt = "say hi",
+        },
+        .{
+            .fixture = "zeptos/codex-exec-echo.json",
+            .mode = "script",
+            .openai = true,
+            .model = "custom-gpt",
+            .harness = .codex,
+            .workspace = true,
+            .store = true,
+            .prompt = "say hi",
+        },
+        .{
+            .fixture = "zeptos/codex-cell.json",
+            .mode = "script",
+            .openai = true,
+            .model = "custom-gpt",
+            .harness = .codex,
+            .workspace = true,
+            .code_mode = true,
+            .prompt = "say hi",
+        },
+        .{
+            .fixture = "zeptos/compact-auto.json",
+            .mode = "script",
+            .model = "custom-claude",
+            .workspace = true,
+            .store = true,
+            .prompt = "go",
+        },
+    };
+    for (turns) |turn| {
+        var index: u32 = 0;
+        while (true) : (index += 1) {
+            var failing: std.testing.FailingAllocator = .init(
+                testing.allocator,
+                .{ .fail_index = index },
+            );
+            sweepRun(failing.allocator(), turn, work) catch |err| switch (err) {
+                error.OutOfMemory => continue,
+                else => {
+                    std.debug.print(
+                        "{s}: allocation {d} failing returned {t}\n",
+                        .{ turn.fixture, index, err },
+                    );
+                    std.debug.dumpStackTrace(&failing.getStackTrace());
+                    return err;
+                },
+            };
+            if (!failing.has_induced_failure) break;
+        }
+        // Each turn allocates more than a few times, so the sweep reached the engine.
+        try testing.expect(index > 50);
+    }
+}
+
+test "store history reads a private request after disposal without opening its session" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const store = memory.store();
+    const id = turn: {
+        var mock: Mock = try .startIn("script", "anthropic/hello.json", null);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = "." })},
+            .store = store,
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .max_depth = 1 });
+        defer session.deinit();
+        const child = try session.child().create(arena, .{
+            .parent_id = 0,
+            .request_id = "job",
+            .prompt = "Say hello.",
+        });
+        while (try session.next()) |_| {}
+        _ = try session.child().send(.{ .id = child.id, .prompt = "Again.", .request_id = "go" });
+        while (try session.next()) |_| {}
+        break :turn child.session_id;
+    };
+    const page = try store.history(arena, .{ .session_id = id, .limit = 1 });
+    try testing.expectEqual(1, page.next);
+    try testing.expect(page.has_more);
+    try testing.expect(!page.partial);
+    const tail = try store.history(arena, .{ .session_id = id, .after = page.next });
+    try testing.expectEqual(1, tail.events[0].seq);
+    try testing.expectEqualStrings("go", tail.events[tail.events.len - 1].request_id);
+    try testing.expect(!tail.has_more);
+    try store.append(store.ctx, try arena.print("partial/{s}", .{id}), 0, &.{"true"});
+    const end = try store.history(arena, .{ .session_id = id, .after = tail.next });
+    try testing.expect(end.partial);
+    try testing.expectEqual(tail.next, end.next);
+    try testing.expectEqual(0, end.events.len);
+    try testing.expectError(error.InvalidCommand, store.history(arena, .{
+        .session_id = id,
+        .limit = 0,
+    }));
+}
+
+/// A client with a `Server` on a free port, and the task that serves it. `authorization` names
+/// the caller and its namespace, as `ana/viem`, and `guest` is refused.
+const Brain = struct {
+    client: zeptos.Client,
+    server: zeptos.Server,
+    listener: std.Io.net.Server,
+    task: std.Io.Future(error{ Canceled, AcceptFailed }!void),
+    url_buffer: [64]u8,
+    url: []const u8,
+
+    const Start = struct {
+        brain: bool = true,
+        max_connections: u32 = 1024,
+        path: []const u8 = "",
+        plugins: []const zeptos.Plugin = &.{},
+        session: ?zeptos.server.Settings = null,
+    };
+
+    fn start(
+        b: *Brain,
+        store: zeptos.Store,
+        providers: []const zeptos.providers.Provider,
+        o: Start,
+    ) !void {
+        b.client = try .init(testing.allocator, io, .{
+            .providers = providers,
+            .plugins = o.plugins,
+            .defaults = &.{},
+            .store = store,
+        });
+        b.server = try .init(&b.client, .{
+            .authorize = .{ .call = admit },
+            .brain = o.brain,
+            .max_connections = o.max_connections,
+            .path = o.path,
+            .session = o.session,
+        });
+        const any: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        b.listener = try any.listen(io, .{ .reuse_address = true });
+        b.url = try std.fmt.bufPrint(&b.url_buffer, "http://127.0.0.1:{d}{s}", .{
+            b.listener.socket.address.getPort(), o.path,
+        });
+        b.task = try io.concurrent(zeptos.Server.serve, .{ &b.server, &b.listener });
+    }
+
+    fn stop(b: *Brain) void {
+        b.task.cancel(io) catch {};
+        b.listener.deinit(io);
+        b.server.deinit();
+        b.client.deinit();
+    }
+
+    fn admit(
+        _: ?*anyopaque,
+        headers: []const std.http.Header,
+        _: zeptos.server.Touched,
+        _: std.mem.Allocator,
+    ) zeptos.server.Grant {
+        const access = for (headers) |header| {
+            if (std.mem.eql(u8, header.name, "authorization")) break header.value;
+        } else return .unauthorized;
+        const slash = std.mem.indexOfScalar(u8, access, '/') orelse return .unauthorized;
+        if (std.mem.eql(u8, access[0..slash], "guest")) return .forbidden;
+        return .{ .allowed = .{
+            .caller = access[0..slash],
+            .namespace = access[slash + 1 ..],
+        } };
+    }
+
+    fn untilStreams(b: *Brain, count: u32) !void {
+        for (0..1000) |_| {
+            b.server.mutex.lockUncancelable(io);
+            const open = b.server.streams;
+            b.server.mutex.unlock(io);
+            if (open >= count) return;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+
+    fn remote(b: *const Brain, access: []const std.http.Header) zeptos.Remote {
+        return .init(testing.allocator, io, .{ .url = b.url, .headers = access });
+    }
+};
+
+fn asUser(comptime access: []const u8) []const std.http.Header {
+    return &.{.{ .name = "authorization", .value = access }};
+}
+
+fn expectRows(expected: []const []const u8, store: zeptos.Store, scope: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try store.read(store.ctx, scope, 0, 100, arena.allocator());
+    try testing.expectEqual(expected.len, rows.len);
+    for (expected, rows) |a, b| try testing.expectEqualStrings(a, b);
+}
+
+/// Turns off the stack traces of `testing.allocator`, before the test allocates. On macOS a trace
+/// waits for a lock and drops the cancelation it receives there, so a stream that a test ends
+/// waited for its next row for good.
+fn keepCancels() void {
+    if (comptime !builtin.os.tag.isDarwin()) return;
+    testing.allocator_instance.stack_trace_size = 0;
+}
+
+test "a store server keeps namespaces apart and takes a log's rows only under its session's lease" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .path = "/sync" });
+    defer brain.stop();
+    var ana_remote = brain.remote(asUser("ana/viem"));
+    defer ana_remote.deinit();
+    var ben_remote = brain.remote(asUser("ben/ox"));
+    defer ben_remote.deinit();
+    const ana = ana_remote.store();
+    const ben = ben_remote.store();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+
+    try ana.append(ana.ctx, "app/threads", 0, &.{ "a", "b" });
+    try ben.append(ben.ctx, "app/threads", 0, &.{"c"});
+    try expectRows(&.{ "a", "b" }, ana, "app/threads");
+    try expectRows(&.{"c"}, ben, "app/threads");
+    try testing.expectError(error.Conflict, ana.append(ana.ctx, "app/threads", 1, &.{"x"}));
+
+    var word: [32]u8 = undefined;
+    const fence: zeptos.Store.Fence = .{ .owner = "o", .scope = "inbox/s1" };
+    const other: zeptos.Store.Fence = .{ .owner = "o", .scope = "inbox/s2" };
+    const fenced = ana.append_fenced.?;
+    try testing.expectError(error.Unavailable, ana.append(ana.ctx, "log/s1", 0, &.{"x"}));
+    try testing.expectEqualStrings("forbidden", ana_remote.refusal(&word));
+    try testing.expectError(error.Unavailable, fenced(ana.ctx, "log/s1", 0, &.{"x"}, other));
+    try testing.expectError(error.Conflict, fenced(ana.ctx, "log/s1", 0, &.{"x"}, fence));
+    try testing.expectEqualStrings("fenced", ana_remote.refusal(&word));
+    const lease = "{\"lease\":\"o\",\"until\":99999999999999,\"open\":[]}";
+    try ana.append(ana.ctx, "inbox/s1", 0, &.{lease});
+    try fenced(ana.ctx, "log/s1", 0, &.{"x"}, fence);
+    try expectRows(&.{"x"}, ana, "log/s1");
+
+    // An agent's log belongs to the session that `owner/<agent>` names.
+    const s1 = try ana.session.?(ana.ctx, "s1", arena.allocator());
+    const s2 = try ana.session.?(ana.ctx, "s2", arena.allocator());
+    const mine = s1.append_fenced.?;
+    try testing.expectError(error.Unavailable, mine(s1.ctx, "log/agent", 0, &.{"x"}, fence));
+    try testing.expectError(
+        error.Unavailable,
+        mine(s1.ctx, "owner/agent", 0, &.{"\"s2\""}, fence),
+    );
+    try mine(s1.ctx, "owner/agent", 0, &.{"\"s1\""}, fence);
+    try mine(s1.ctx, "log/agent", 0, &.{"x"}, fence);
+    try expectRows(&.{"x"}, s1, "log/agent");
+    try testing.expectError(
+        error.Unavailable,
+        s2.read(s2.ctx, "log/agent", 0, 10, arena.allocator()),
+    );
+    try testing.expectEqualStrings("forbidden", ana_remote.refusal(&word));
+
+    var guest_remote = brain.remote(asUser("guest/viem"));
+    defer guest_remote.deinit();
+    const guest = guest_remote.store();
+    const refused = guest.read(guest.ctx, "app/threads", 0, 10, arena.allocator());
+    try testing.expectError(error.Unavailable, refused);
+    try testing.expectEqualStrings("forbidden", guest_remote.refusal(&word));
+
+    // A row larger than one answer still arrives.
+    const large = try arena.allocator().alloc(u8, 3 << 20);
+    @memset(large, 'y');
+    try ana.append(ana.ctx, "app/large", 0, &.{ large, "z" });
+    try expectRows(&.{ large, "z" }, ana, "app/large");
+}
+
+test "a prompt queues once when an attempt lands after its retry was answered" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = "{\"request_id\":\"r1\",\"steer\":false,\"text\":\"hi\",\"type\":\"send\"}";
+    try testing.expectEqual(0, (try ana.send.?(ana.ctx, "s1", prompt, 0, a)).queued);
+    try ana.append(ana.ctx, "inbox/s1", 1, &.{"{\"answer\":1,\"text\":\"queue-full\"}"});
+
+    // The first attempt reaches the server only now.
+    try testing.expectEqual(0, (try ana.send.?(ana.ctx, "s1", prompt, 0, a)).queued);
+    // A sender that read the refusal may send the prompt again.
+    try testing.expectEqual(2, (try ana.send.?(ana.ctx, "s1", prompt, 2, a)).queued);
+    // A cancel names the same request and always queues.
+    const cancel = "{\"request_id\":\"r1\",\"type\":\"cancel\"}";
+    try testing.expectEqual(3, (try ana.send.?(ana.ctx, "s1", cancel, 0, a)).queued);
+}
+
+fn add(store: zeptos.Store, scope: []const u8) zeptos.Store.Error!void {
+    return store.append(store.ctx, scope, 0, &.{"1"});
+}
+
+/// A store that counts what reaches it, and can hold an append until the test lets it go.
+const Watched = struct {
+    memory: zeptos.store.Memory,
+    concurrent: bool = true,
+    /// The first append of a row that holds this text stops until `go` is set, before or after
+    /// the row lands.
+    hold: []const u8 = "",
+    hold_before: bool = false,
+    /// How many appends each `app/` append waits for, so it ends only beside the others.
+    together: u32 = 1,
+    held: std.atomic.Value(bool) = .init(false),
+    go: std.atomic.Value(bool) = .init(false),
+    reads: std.atomic.Value(u32) = .init(0),
+    inside: std.atomic.Value(u32) = .init(0),
+    most: std.atomic.Value(u32) = .init(0),
+
+    fn init() Watched {
+        return .{ .memory = .init(testing.allocator) };
+    }
+
+    fn store(w: *Watched) zeptos.Store {
+        return .{
+            .ctx = w,
+            .concurrent = w.concurrent,
+            .append = append,
+            .append_fenced = fenced,
+            .read = read,
+        };
+    }
+
+    fn append(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+    ) zeptos.Store.Error!void {
+        const w: *Watched = @ptrCast(@alignCast(ctx.?));
+        _ = w.most.fetchMax(w.inside.fetchAdd(1, .acq_rel) + 1, .acq_rel);
+        defer _ = w.inside.fetchSub(1, .acq_rel);
+        const inner = w.memory.store();
+        if (w.hold_before) try w.holds(rows);
+        try inner.append(inner.ctx, scope, expected, rows);
+        if (std.mem.startsWith(u8, scope, "app/"))
+            until(&w.most, w.together) catch return error.Unavailable;
+        if (!w.hold_before) try w.holds(rows);
+    }
+
+    fn holds(w: *Watched, rows: []const []const u8) zeptos.Store.Error!void {
+        if (w.hold.len == 0 or std.mem.indexOf(u8, rows[0], w.hold) == null) return;
+        if (w.held.swap(true, .acq_rel)) return;
+        for (0..1000) |_| {
+            if (w.go.load(.acquire)) return;
+            io.sleep(.fromMilliseconds(5), .awake) catch return error.Unavailable;
+        }
+        return error.Unavailable;
+    }
+
+    fn fenced(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+        fence: zeptos.Store.Fence,
+    ) zeptos.Store.Error!void {
+        const w: *Watched = @ptrCast(@alignCast(ctx.?));
+        const inner = w.memory.store();
+        return inner.append_fenced.?(inner.ctx, scope, expected, rows, fence);
+    }
+
+    fn read(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        from: u32,
+        limit: u32,
+        arena: std.mem.Allocator,
+    ) zeptos.Store.Error![]const []const u8 {
+        const w: *Watched = @ptrCast(@alignCast(ctx.?));
+        if (std.mem.startsWith(u8, scope, "app/")) _ = w.reads.fetchAdd(1, .acq_rel);
+        const inner = w.memory.store();
+        return inner.read(inner.ctx, scope, from, limit, arena);
+    }
+
+    /// Waits up to 5 s until `count` reached `least`.
+    fn until(count: *const std.atomic.Value(u32), least: u32) !void {
+        for (0..1000) |_| {
+            if (count.load(.acquire) >= least) return;
+            try io.sleep(.fromMilliseconds(5), .awake);
+        }
+        return error.TestTimeout;
+    }
+};
+
+test "a store server appends to different scopes side by side only in a concurrent store" {
+    keepCancels();
+    for ([_]bool{ true, false }) |concurrent| {
+        var watched: Watched = .init();
+        defer watched.memory.deinit();
+        watched.concurrent = concurrent;
+        watched.together = if (concurrent) 4 else 1;
+        var brain: Brain = undefined;
+        try brain.start(watched.store(), &.{}, .{ .brain = false });
+        defer brain.stop();
+        var remote = brain.remote(asUser("ana/viem"));
+        defer remote.deinit();
+        const ana = remote.store();
+        var tasks: [4]std.Io.Future(zeptos.Store.Error!void) = undefined;
+        const scopes = [_][]const u8{ "app/a", "app/b", "app/c", "app/d" };
+        for (&tasks, scopes) |*task, scope| task.* = try io.concurrent(add, .{ ana, scope });
+        for (&tasks) |*task| try task.await(io);
+        const most: u32 = if (concurrent) 4 else 1;
+        try testing.expectEqual(most, watched.most.load(.acquire));
+        for (scopes) |scope| try expectRows(&.{"1"}, ana, scope);
+    }
+}
+
+test "one prompt sent eight times at once queues once, and the index names each new session once" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    const Sender = struct {
+        fn send(store: zeptos.Store, id: []const u8) !u32 {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            const prompt = "{\"request_id\":\"r1\",\"text\":\"hi\",\"type\":\"send\"}";
+            return switch (try store.send.?(store.ctx, id, prompt, 0, arena.allocator())) {
+                .queued => |at| at,
+                else => error.TestUnexpectedResult,
+            };
+        }
+    };
+    const ids = [_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h" };
+    for (ids) |id| {
+        var same: [8]std.Io.Future(@typeInfo(@TypeOf(Sender.send)).@"fn".return_type.?) = undefined;
+        for (&same) |*task| task.* = try io.concurrent(Sender.send, .{ ana, id });
+        for (&same) |*task| try testing.expectEqual(0, try task.await(io));
+        const scope = try testing.allocator.print("inbox/{s}", .{id});
+        defer testing.allocator.free(scope);
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        try testing.expectEqual(1, (try ana.read(ana.ctx, scope, 0, 100, arena.allocator())).len);
+    }
+
+    var others: [32]std.Io.Future(@typeInfo(@TypeOf(Sender.send)).@"fn".return_type.?) = undefined;
+    var names: [32][4]u8 = undefined;
+    for (&others, &names, 10..) |*task, *name, i| {
+        const id = try std.fmt.bufPrint(name, "s{d}", .{i});
+        task.* = try io.concurrent(Sender.send, .{ ana, id });
+    }
+    for (&others) |*task| _ = try task.await(io);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try ana.read(ana.ctx, "sessions", 0, 256, arena.allocator());
+    for (0..32) |i| {
+        const start = try arena.allocator().print("{{\"session\":\"s{d}\"", .{10 + i});
+        var count: u32 = 0;
+        for (rows) |row| count += @intFromBool(std.mem.startsWith(u8, row, start));
+        try testing.expectEqual(1, count);
+    }
+}
+
+test "an append wakes only the streams of its scope" {
+    keepCancels();
+    var watched: Watched = .init();
+    defer watched.memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(watched.store(), &.{}, .{ .brain = false });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var quiet: [16]Heard = @splat(.{});
+    var readers: [16]std.Io.Future(zeptos.Store.Error!void) = undefined;
+    var started: u32 = 0;
+    defer for (readers[0..started]) |*reader| reader.cancel(io) catch {};
+    for (&quiet, &readers) |*heard, *reader| {
+        reader.* = try io.concurrent(Heard.follow, .{ heard, ana, "app/quiet", 0 });
+        started += 1;
+    }
+    for (&quiet) |*heard| try heard.until("");
+    var loud: Heard = .{};
+    var reader = try io.concurrent(Heard.follow, .{ &loud, ana, "app/loud", 0 });
+    defer reader.cancel(io) catch {};
+    const before = watched.reads.load(.acquire);
+    for (0..20) |i| try ana.append(ana.ctx, "app/loud", @intCast(i), &.{"1"});
+    try loud.until(&@as([20]u8, @splat('1')));
+    // Each quiet stream reads about once a second by itself. Woken by each row, they read 320
+    // times.
+    try testing.expect(watched.reads.load(.acquire) - before < 200);
+}
+
+test "a store server closes a connection past its bound, and serves one again once another ends" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false, .max_connections = 2 });
+    defer brain.stop();
+    var streams: [2]std.Io.net.Stream = undefined;
+    const Raw = struct {
+        const get = "GET /v1/read?scope=app/a HTTP/1.1\r\nhost: x\r\n" ++
+            "authorization: ana/viem\r\n\r\n";
+
+        fn open(b: *const Brain) !std.Io.net.Stream {
+            return b.listener.socket.address.connect(dialer.over(io), .{ .mode = .stream });
+        }
+
+        /// Whether the server answers on `stream`.
+        fn answers(stream: std.Io.net.Stream) bool {
+            var writer = stream.writer(io, &.{});
+            writer.interface.writeAll(get) catch return false;
+            var buffer: [512]u8 = undefined;
+            var reader = stream.reader(io, &buffer);
+            const line = reader.interface.takeDelimiterExclusive('\r') catch return false;
+            return std.mem.eql(u8, line, "HTTP/1.1 200 OK");
+        }
+    };
+    for (&streams) |*stream| {
+        stream.* = try Raw.open(&brain);
+        try testing.expect(Raw.answers(stream.*));
+    }
+    defer streams[1].close(io);
+    const third = try Raw.open(&brain);
+    try testing.expect(!Raw.answers(third));
+    third.close(io);
+    streams[0].close(io);
+    for (0..500) |_| {
+        const next = try Raw.open(&brain);
+        defer next.close(io);
+        if (Raw.answers(next)) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+}
+
+test "a prompt that lands right after the fallback brain released its lease still runs" {
+    keepCancels();
+    try promptAtRelease(.{ .before = false });
+}
+
+test "a prompt that lands right before the fallback brain releases its lease still runs" {
+    keepCancels();
+    try promptAtRelease(.{ .before = true });
+}
+
+/// The release stops before or after its row lands, and goes on once the next prompt landed.
+fn promptAtRelease(release: struct { before: bool }) !void {
+    var mock: Mock = try .start("anthropic/two-turns.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var watched: Watched = .init();
+    defer watched.memory.deinit();
+    watched.hold_before = release.before;
+    watched.hold = "\"until\":0";
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "sk-replay", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(watched.store(), &providers, .{});
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try ana.send.?(
+        ana.ctx,
+        "s1",
+        "{\"request_id\":\"r1\",\"text\":\"hi\",\"type\":\"send\"}",
+        0,
+        a,
+    );
+    for (0..1000) |_| {
+        if (watched.held.load(.acquire)) break;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    } else return error.TestTimeout;
+    _ = try ana.send.?(
+        ana.ctx,
+        "s1",
+        "{\"request_id\":\"r2\",\"text\":\"again\",\"type\":\"send\"}",
+        0,
+        a,
+    );
+    watched.go.store(true, .release);
+    // Without the wake, the turn waits for the lease's deadline, 30 s on.
+    for (0..1000) |_| {
+        const page = try ana.history(a, .{ .session_id = "s1" });
+        const last = page.events[page.events.len - 1];
+        if (last.payload == .run_completed and std.mem.eql(u8, last.request_id, "r2")) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+}
+
+/// Collects the rows of a followed scope.
+const Heard = struct {
+    mutex: std.Io.Mutex = .init,
+    stood: bool = false,
+    text: [64]u8 = undefined,
+    len: u32 = 0,
+
+    fn follow(
+        h: *Heard,
+        store: zeptos.Store,
+        scope: []const u8,
+        from: u32,
+    ) zeptos.Store.Error!void {
+        return store.follow.?(store.ctx, scope, from, .{ .ctx = h, .heard = heard });
+    }
+
+    fn heard(ctx: ?*anyopaque, rows: []const []const u8, _: u32) void {
+        const h: *Heard = @ptrCast(@alignCast(ctx.?));
+        h.mutex.lockUncancelable(io);
+        defer h.mutex.unlock(io);
+        h.stood = true;
+        for (rows) |row| {
+            @memcpy(h.text[h.len..][0..row.len], row);
+            h.len += @intCast(row.len);
+        }
+    }
+
+    fn until(h: *Heard, text: []const u8) !void {
+        for (0..500) |_| {
+            h.mutex.lockUncancelable(io);
+            const done = h.stood and std.mem.eql(u8, h.text[0..h.len], text);
+            h.mutex.unlock(io);
+            if (done) return;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+};
+
+test "a stream delivers a scope's rows as they land until the app closes the caller" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{});
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    try ana.append(ana.ctx, "app/a", 0, &.{ "1", "2" });
+    var heard: Heard = .{};
+    var reader = try io.concurrent(Heard.follow, .{ &heard, ana, "app/a", 1 });
+    defer reader.cancel(io) catch {};
+    try heard.until("2");
+    brain.server.close(.{ .caller = "ben" });
+    brain.server.close(.{ .caller = "ana", .name = "app/b" });
+    try ana.append(ana.ctx, "app/a", 2, &.{"3"});
+    try heard.until("23");
+    brain.server.close(.{ .caller = "ana" });
+    try reader.await(io);
+    try testing.expectEqualStrings("23", heard.text[0..heard.len]);
+}
+
+test "a store server's fallback brain runs an input that no device runs, and frees the session" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    _ = try ana.send.?(ana.ctx, "s1", prompt, 0, a);
+    var released = false;
+    for (0..1000) |_| {
+        const rows = try ana.read(ana.ctx, "inbox/s1", 0, 100, a);
+        released = std.mem.indexOf(u8, rows[rows.len - 1], "\"until\":0") != null;
+        if (released) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
+    try testing.expect(released);
+    const page = try ana.history(a, .{ .session_id = "s1" });
+    const said = page.events[page.events.len - 2].payload.assistant_message;
+    try testing.expectEqualStrings("Hello from zeptos.", said.text);
+    try testing.expect(page.events[page.events.len - 1].payload == .run_completed);
+    // The index names the session for every device.
+    const sessions = try ana.read(ana.ctx, "sessions", 0, 10, a);
+    try testing.expectEqual(1, sessions.len);
+    try testing.expect(std.mem.startsWith(u8, sessions[0], "{\"session\":\"s1\""));
+}
+
+/// Forwards TCP to a server until the test cuts the network.
+const Wire = struct {
+    listener: std.Io.net.Server,
+    upstream: std.Io.net.IpAddress,
+    down: bool = false,
+    /// Guards `down` and `pumps`, since a group takes no task while it is canceled.
+    mutex: std.Io.Mutex = .init,
+    pumps: std.Io.Group = .init,
+    task: std.Io.Future(void) = undefined,
+    url_buffer: [64]u8 = undefined,
+    url: []const u8 = "",
+
+    fn start(w: *Wire, brain: *const Brain) !void {
+        const any: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        w.* = .{
+            .listener = try any.listen(io, .{ .reuse_address = true }),
+            .upstream = .{ .ip4 = .loopback(brain.listener.socket.address.getPort()) },
+        };
+        const port = w.listener.socket.address.getPort();
+        w.url = try std.fmt.bufPrint(&w.url_buffer, "http://127.0.0.1:{d}", .{port});
+        w.task = try io.concurrent(accept, .{w});
+    }
+
+    fn stop(w: *Wire) void {
+        w.task.cancel(io);
+        w.pumps.cancel(io);
+        w.listener.deinit(io);
+    }
+
+    /// Ends every connection, and with `down` refuses new ones.
+    fn cut(w: *Wire, down: bool) void {
+        w.mutex.lockUncancelable(io);
+        defer w.mutex.unlock(io);
+        w.down = down;
+        w.pumps.cancel(io);
+    }
+
+    fn accept(w: *Wire) void {
+        while (true) {
+            const near = w.listener.accept(io) catch return;
+            w.mutex.lockUncancelable(io);
+            defer w.mutex.unlock(io);
+            if (w.down) {
+                near.close(io);
+                continue;
+            }
+            w.pumps.concurrent(io, forward, .{ w, near }) catch near.close(io);
+        }
+    }
+
+    fn forward(w: *Wire, near: std.Io.net.Stream) std.Io.Cancelable!void {
+        defer near.close(io);
+        const far = w.upstream.connect(dialer.over(io), .{ .mode = .stream }) catch return;
+        defer far.close(io);
+        var back = io.concurrent(pump, .{ far, near }) catch return;
+        defer back.cancel(io);
+        pump(near, far);
+    }
+
+    fn pump(from: std.Io.net.Stream, to: std.Io.net.Stream) void {
+        var in: [4096]u8 = undefined;
+        var reader = from.reader(io, &in);
+        var writer = to.writer(io, &.{});
+        while (true) {
+            reader.interface.fillMore() catch break;
+            const bytes = reader.interface.buffered();
+            writer.interface.writeAll(bytes) catch break;
+            reader.interface.tossBuffered();
+        }
+        to.shutdown(io, .send) catch {};
+        from.shutdown(io, .recv) catch {};
+    }
+};
+
+/// A device of the user: a client whose sessions share the server's store.
+const Device = struct {
+    remote: zeptos.Remote,
+    client: zeptos.Client,
+
+    fn start(
+        d: *Device,
+        url: []const u8,
+        store: zeptos.Store,
+        o: struct {
+            providers: []const zeptos.providers.Provider = &.{},
+            plugins: []const zeptos.Plugin = &.{},
+        },
+    ) !void {
+        d.remote = .init(testing.allocator, io, .{ .url = url, .headers = asUser("ana/viem") });
+        d.client = try .init(testing.allocator, io, .{
+            .providers = o.providers,
+            .plugins = o.plugins,
+            .defaults = &.{},
+            .store = store,
+            .remote = d.remote.store(),
+            .channel = d.remote.channel(),
+        });
+    }
+
+    fn stop(d: *Device) void {
+        d.client.deinit();
+        d.remote.deinit();
+    }
+};
+
+fn untilState(
+    session: *zeptos.Shared,
+    comptime field: std.meta.FieldEnum(zeptos.Shared.State),
+    value: @FieldType(zeptos.Shared.State, @tagName(field)),
+) !void {
+    for (0..1000) |_| {
+        if (@field(session.state(), @tagName(field)) == value) return;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
+    return error.TestTimeout;
+}
+
+fn expectSameLog(a: zeptos.Store, a_scope: []const u8, b: zeptos.Store, b_scope: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const rows = try a.read(a.ctx, a_scope, 0, 256, arena.allocator());
+    try testing.expect(rows.len > 0);
+    try expectRows(rows, b, b_scope);
+}
+
+test "a shared session shows a prompt at once and follows the turn that the server runs" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var stores: [2]zeptos.store.Memory = @splat(.init(testing.allocator));
+    defer for (&stores) |*store| store.deinit();
+    var devices: [2]Device = undefined;
+    for (&devices, &stores) |*d, *store| try d.start(brain.url, store.store(), .{});
+    defer for (&devices) |*d| d.stop();
+    const phone = try devices[0].client.share(.{ .id = "s1" });
+    defer phone.deinit();
+    const web = try devices[1].client.share(.{ .id = "s1" });
+    defer web.deinit();
+    try untilState(web, .online, true);
+    // The log, the inbox, and the channel of each device, since a channel keeps no message.
+    try brain.untilStreams(6);
+
+    const sent = try phone.send(.{ .prompt = "ping", .request_id = "r1" });
+    try testing.expectEqual(.pending, sent.status);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const waiting = try phone.pending(arena.allocator());
+    try testing.expectEqualStrings("ping", waiting[0].prompt);
+
+    const finished = try phone.wait("r1");
+    try testing.expectEqualStrings("Hello from zeptos.", finished.result.?.ok.message);
+    try testing.expectEqual(0, (try phone.pending(arena.allocator())).len);
+    // The other device hears the text, and then the log.
+    var live: std.ArrayList(u8) = .empty;
+    defer live.deinit(testing.allocator);
+    while (true) {
+        const event = try web.listen();
+        if (event.payload == .assistant_delta) {
+            try testing.expect(event.live);
+            try live.appendSlice(testing.allocator, event.payload.assistant_delta.text);
+        }
+        if (event.payload == .run_completed) break;
+    }
+    // The log can overtake the last deltas, which travel on another connection.
+    try testing.expectStringStartsWith("Hello from zeptos.", live.items);
+    try testing.expectEqual(.completed, web.get("r1").?.status);
+    try expectSameLog(stores[0].store(), "log/s1", stores[1].store(), "log/s1");
+}
+
+test "a shared session hears a reply's text while the model still writes it" {
+    keepCancels();
+    // The model writes "Hello" and then nothing, so the text cannot come from a finished message.
+    var mock: Mock = try .start("anthropic/stall.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "sk-replay", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    var phone: Device = undefined;
+    try phone.start(brain.url, local.store(), .{});
+    defer phone.stop();
+    const session = try phone.client.share(.{ .id = "s1" });
+    defer session.deinit();
+    // The log, the inbox, and the channel, since a channel keeps no message.
+    try brain.untilStreams(3);
+
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    const delta = while (true) {
+        const event = try session.listen();
+        if (event.payload == .assistant_delta) break event;
+    };
+    try testing.expect(delta.live);
+    try testing.expectEqualStrings("Hello", delta.payload.assistant_delta.text);
+    _ = try session.cancel("r1");
+    try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+}
+
+test "a shared session keeps a prompt over a restart without a network, and it runs once" {
+    keepCancels();
+    // `hello.json` holds one exchange, so a second run would fail.
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var wire: Wire = undefined;
+    try wire.start(&brain);
+    defer wire.stop();
+    wire.cut(true);
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    {
+        var device: Device = undefined;
+        try device.start(wire.url, local.store(), .{});
+        defer device.stop();
+        const session = try device.client.share(.{ .id = "s1" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        try testing.expect(!session.state().online);
+    }
+    var device: Device = undefined;
+    try device.start(wire.url, local.store(), .{});
+    defer device.stop();
+    const session = try device.client.share(.{ .id = "s1" });
+    defer session.deinit();
+    try testing.expectEqual(.pending, session.get("r1").?.status);
+    wire.cut(false);
+    try untilState(session, .online, true);
+    // A cut in the middle loses streams and answers, not the turn.
+    wire.cut(false);
+    const finished = try session.wait("r1");
+    try testing.expectEqual(.completed, finished.status);
+    try expectSameLog(memory.store(), "log/viem/s1", local.store(), "log/s1");
+}
+
+test "a shared session runs on a device with a provider, and the others follow it" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/tool.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false });
+    defer brain.stop();
+    var stores: [2]zeptos.store.Memory = @splat(.init(testing.allocator));
+    defer for (&stores) |*store| store.deinit();
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var mac: Device = undefined;
+    try mac.start(brain.url, stores[0].store(), .{
+        .providers = &providers,
+        .plugins = &.{weather.plugin()},
+    });
+    defer mac.stop();
+    var phone: Device = undefined;
+    try phone.start(brain.url, stores[1].store(), .{});
+    defer phone.stop();
+    const runs = try mac.client.share(.{ .id = "s1" });
+    defer runs.deinit();
+    const follows = try phone.client.share(.{ .id = "s1" });
+    defer follows.deinit();
+    try untilState(runs, .leading, true);
+    try testing.expect(!follows.state().leading);
+
+    _ = try follows.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+    const finished = try follows.wait("r1");
+    try testing.expectEqualStrings("It is sunny in Paris.", finished.result.?.ok.message);
+    while ((try runs.listen()).payload != .run_completed) {}
+    try testing.expectEqual(1, weather.calls);
+    try testing.expectEqual(.completed, runs.get("r1").?.status);
+    try expectSameLog(stores[0].store(), "log/s1", stores[1].store(), "log/s1");
+}
+
+/// The weather tool of a process that stops in the middle of a call.
+const Stuck = struct {
+    started: std.atomic.Value(bool) = .init(false),
+    released: std.atomic.Value(bool) = .init(false),
+
+    fn run(
+        ctx: ?*anyopaque,
+        _: zeptos.plugin.ToolCall,
+    ) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *Stuck = @ptrCast(@alignCast(ctx.?));
+        self.started.store(true, .release);
+        while (!self.released.load(.acquire)) try io.sleep(.fromMilliseconds(10), .awake);
+        return .{ .text = "Sunny, 21C" };
+    }
+
+    fn plugin(self: *Stuck) zeptos.Plugin {
+        return .{
+            .id = "tools",
+            .tools = &.{Weather.definition},
+            .run = .{ .ctx = self, .call = run },
+        };
+    }
+
+    fn untilStarted(self: *Stuck) !void {
+        for (0..1000) |_| {
+            if (self.started.load(.acquire)) return;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+};
+
+test "a shared session's turn ends on the server once the device that ran it disappears" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/tool.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{ .plugins = &.{weather.plugin()} });
+    defer brain.stop();
+    var wire: Wire = undefined;
+    try wire.start(&brain);
+    defer wire.stop();
+    var stores: [2]zeptos.store.Memory = @splat(.init(testing.allocator));
+    defer for (&stores) |*store| store.deinit();
+    var stuck: Stuck = .{};
+    var mac: Device = undefined;
+    try mac.start(wire.url, stores[0].store(), .{
+        .providers = &providers,
+        .plugins = &.{stuck.plugin()},
+    });
+    defer mac.stop();
+    var phone: Device = undefined;
+    try phone.start(brain.url, stores[1].store(), .{});
+    defer phone.stop();
+    const lost = try mac.client.share(.{ .id = "s1", .lease_ms = 1500 });
+    defer lost.deinit();
+    defer stuck.released.store(true, .release);
+    const session = try phone.client.share(.{ .id = "s1" });
+    defer session.deinit();
+    try untilState(lost, .leading, true);
+    _ = try lost.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+    try stuck.untilStarted();
+    wire.cut(true);
+
+    while (true) if ((try session.listen()).payload == .run_completed) break;
+    const finished = session.get("r1").?;
+    // The device reads what the server did.
+    wire.cut(false);
+    stuck.released.store(true, .release);
+    const read = try lost.wait("r1");
+    try testing.expectEqualStrings(finished.result.?.ok.message, read.result.?.ok.message);
+}
+
+test "a shared session cancels a turn that another process runs" {
+    keepCancels();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    defer std.Io.Dir.cwd().deleteTree(io, "/tmp/zeptos/sdk-shared-cancel") catch {};
+    // The model answers while `sleep 30` runs in the background, so the request holds.
+    var mock: Mock = try .start("zeptos/bash-background-hold.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    const Direct = struct {
+        fn call(
+            _: ?*anyopaque,
+            run: zeptos.server.Settings.Run,
+            _: std.mem.Allocator,
+        ) zeptos.Session.Options {
+            std.debug.assert(std.mem.eql(u8, run.namespace, "viem"));
+            return .{ .orchestration = .direct };
+        }
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
+        .session = .{ .call = Direct.call },
+    });
+    defer brain.stop();
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    var phone: Device = undefined;
+    try phone.start(brain.url, local.store(), .{});
+    defer phone.stop();
+    const session = try phone.client.share(.{ .id = "sdk-shared-cancel" });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+    while (true) if ((try session.listen()).payload == .tool_result) break;
+    while (true) if ((try session.listen()).payload == .assistant_message) break;
+    _ = try session.cancel("r1");
+    try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+}
+
+test "a shared session's two processes on one device run each prompt once" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/two-turns.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    var devices: [2]Device = undefined;
+    for (&devices) |*d| try d.start(brain.url, local.store(), .{});
+    defer for (&devices) |*d| d.stop();
+    const one = try devices[0].client.share(.{ .id = "s1" });
+    defer one.deinit();
+    const two = try devices[1].client.share(.{ .id = "s1" });
+    defer two.deinit();
+    _ = try one.send(.{ .prompt = "ping", .request_id = "r1" });
+    _ = try two.send(.{ .prompt = "pong", .request_id = "r2" });
+    for ([_]*zeptos.Shared{ one, two }) |session| for ([_][]const u8{ "r1", "r2" }) |id|
+        try testing.expectEqual(.completed, (try session.wait(id)).status);
+    try expectSameLog(memory.store(), "log/viem/s1", local.store(), "log/s1");
+}
+
+test "a sign-in canceled while the browser opens ends at once, and so does the launcher" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const home = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    // A launcher that never returns, as `xdg-open` waits for some browsers.
+    try tmp.dir.writeFile(io, .{
+        .sub_path = if (@import("builtin").os.tag == .macos) "open" else "xdg-open",
+        .data = try arena.print(
+            "#!/bin/sh\necho \"$$ $1\" > {s}/new && mv {s}/new {s}/opened && exec sleep 60\n",
+            .{ home, home, home },
+        ),
+        .flags = .{ .permissions = .fromMode(0o755) },
+    });
+    var environ: std.process.Environ.Map = .init(arena);
+    try environ.put("PATH", try arena.print("{s}:/usr/bin:/bin", .{home}));
+    var threaded: std.Io.Threaded = .init(std.heap.smp_allocator, .{
+        .environ = .{ .block = try environ.createPosixBlock(arena, .{}) },
+    });
+    defer threaded.deinit();
+    const host_io = threaded.io();
+    var client: std.http.Client = .{ .allocator = std.heap.smp_allocator, .io = host_io };
+    defer client.deinit();
+    var out: std.Io.Writer.Allocating = .init(arena);
+    var input: std.Io.Reader = .fixed("");
+    var issuer = login.chatgpt;
+    issuer.callback_ports = &.{};
+    var task = try host_io.concurrent(login.signIn, .{
+        std.heap.smp_allocator,
+        host_io,
+        &client,
+        login.Source{ .home = home, .name = "chatgpt.json", .issuer = issuer },
+        login.SignInOptions{ .out = &out.writer, .input = &input },
+    });
+    const opened: []const u8 = for (0..1000) |_| {
+        if (tmp.dir.readFileAlloc(io, "opened", arena, .limited(4096))) |text| break text else |_| {}
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.BrowserNotOpened;
+
+    // A sign-in that lost the cancel waits for the browser, so a refusal ends it after 5 s.
+    var refusal = try io.concurrent(refuse, .{opened});
+    defer refusal.cancel(io);
+    try testing.expectError(error.Host, task.cancel(host_io));
+    const pid = try std.fmt.parseInt(
+        std.posix.pid_t,
+        opened[0..std.mem.indexOfScalar(u8, opened, ' ').?],
+        10,
+    );
+    try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, @fromBackingInt(0)));
+}
+
+/// Answers the sign-in whose URL `opened` holds as an issuer that refuses it, after 5 s.
+fn refuse(opened: []const u8) void {
+    io.sleep(.fromSeconds(5), .awake) catch return;
+    const before = "localhost%3A";
+    const at = (std.mem.indexOf(u8, opened, before) orelse return) + before.len;
+    const end = std.mem.indexOfScalarPos(u8, opened, at, '%') orelse return;
+    const port = std.fmt.parseInt(u16, opened[at..end], 10) catch return;
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+    const stream = address.connect(dialer.over(io), .{ .mode = .stream }) catch return;
+    defer stream.close(io);
+    var buffer: [128]u8 = undefined;
+    var writer = stream.writer(io, &buffer);
+    writer.interface.writeAll("GET /auth/callback?error=denied HTTP/1.1\r\n\r\n") catch return;
+    writer.interface.flush() catch return;
+    var answer: [256]u8 = undefined;
+    var reader = stream.reader(io, &answer);
+    _ = reader.interface.discardRemaining() catch {};
+}

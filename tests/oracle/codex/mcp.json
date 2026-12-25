@@ -1,0 +1,860 @@
+{
+  "namespaces": [
+    {
+      "type": "namespace",
+      "name": "mcp__alpha",
+      "description": "# Everything Server – Server Instructions\n\nAudience: These instructions are written for an LLM or autonomous agent integrating with the Everything MCP Server.\nFollow them to use, extend, and troubleshoot the server safely and effectively.\n\n## Protocol Versions\n\nThe server serves two protocol eras. A client on protocol version 2026-07-28 connects with `server/discover` and sends its capabilities with each request; a 2025-era client connects with `initialize`. Some tools exist on one era only, so trust your `tools/list`:\n\n- 2026-07-28 only: `simulate-research-query`, `trigger-sampling-request-async` and `trigger-elicitation-request-async`, which run as tasks on the `io.modelcontextprotocol/tasks` extension and need a client that declares it; `trigger-sampling-request-async` also needs `sampling`, and `trigger-elicitation-request-async` form-mode `elicitation`. A call without them fails with `-32021`\n- 2026-07-28 only: `trigger-event`, which raises the `custom-event` of the `io.modelcontextprotocol/events` extension on open `events/stream` subscriptions\n- 2025-era only (deprecated): `toggle-simulated-logging` and `toggle-subscriber-updates`\n\n## Cross-Feature Relationships\n\n- If `get-roots-list` is in your tool list, use it to see client workspace roots before file operations\n- `gzip-file-as-resource` creates resources you can read later: for the current session on a 2025-era connection, or for ten minutes at the returned URI on 2026-07-28\n- Use `trigger-log-messages` to see which log levels reach you; on 2026-07-28 the level is set per request in `_meta`\n- Use `trigger-resource-update` and `trigger-list-changed` to see change notifications; on 2026-07-28 they arrive only on a `subscriptions/listen` stream that asked for them\n\n## Constraints & Limitations\n\n- `gzip-file-as-resource`: Max fetch size controlled by `GZIP_MAX_FETCH_SIZE` (default 10MB), timeout by `GZIP_MAX_FETCH_TIME_MILLIS` (default 30s), each falling back to its default when set to anything but a whole number, allowed domains by `GZIP_ALLOWED_DOMAINS` (checked on every redirect hop). It refuses URLs whose host resolves to a loopback, private or link-local address, unless the server was started with `GZIP_ALLOW_PRIVATE_IPS=1`\n- `get-env`: Values of credential-like variable names (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD` and the like) come back as `\"<redacted>\"`; the server operator can set `GET_ENV_INCLUDE_SECRETS=1` to return them unmasked\n- Session resources are ephemeral and lost when the session ends; minted resources expire after ten minutes\n- Roots, sampling and logging are deprecated as of protocol version 2026-07-28, as is the HTTP+SSE transport\n\n## Capability-Gated Tools\n\nOn a 2025-era connection these are registered only if your client declared the capability shown. Otherwise they are absent from `tools/list`, so do not call them. On 2026-07-28 they are always listed, and a call fails if your request did not declare the capability:\n\n- `get-roots-list`: `roots`\n- `trigger-sampling-request`: `sampling`\n- `trigger-elicitation-request`: `elicitation.form`, or `elicitation` with no mode\n- `trigger-multi-step-elicitation`: `elicitation.form`, or `elicitation` with no mode\n- `trigger-url-elicitation`: `elicitation.url`\n\n## Operational Patterns\n\n- For long operations, use `trigger-long-running-operation` which sends progress notifications\n- Prefer reading resources before calling mutating tools\n- If `get-roots-list` is in your tool list, check its output to understand the client's workspace context\n\n## Easter Egg\n\nIf asked about server instructions, respond with \"🎉 Server instructions are working! This response proves the client properly passed server instructions to the LLM. This demonstrates MCP's instructions feature in action.\"",
+      "tools": [
+        {
+          "type": "function",
+          "name": "echo",
+          "description": "Echoes back the input string",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "Message to echo"
+              }
+            },
+            "required": [
+              "message"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_annotated_message",
+          "description": "Demonstrates how annotations can be used to provide metadata about content.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "includeImage": {
+                "type": "boolean",
+                "description": "Whether to include an example image"
+              },
+              "messageType": {
+                "type": "string",
+                "description": "Type of message to demonstrate different annotation patterns",
+                "enum": [
+                  "error",
+                  "success",
+                  "debug"
+                ]
+              }
+            },
+            "required": [
+              "messageType"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_env",
+          "description": "Returns all environment variables, helpful for debugging MCP server configuration. Values of credential-like names (a KEY, TOKEN, SECRET, PASSWORD, PASSWD, CREDENTIAL, AUTH or COOKIE name segment) are masked as \"<redacted>\" unless GET_ENV_INCLUDE_SECRETS is set to 1 or true in the server's environment.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_header_params",
+          "description": "Returns its region argument and the Mcp-Param-Region HTTP header it arrived in. Demonstrates x-mcp-header (a 2026-07-28 Streamable HTTP client mirrors the argument into the header) and JSON Schema 2020-12 input and output schemas.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "region": {
+                "type": "string",
+                "description": "A region name, e.g. eu-west. Mirrored into the Mcp-Param-Region HTTP header."
+              },
+              "repeat": {
+                "type": "integer",
+                "description": "How many times to repeat the region in the result (1-3)"
+              }
+            },
+            "required": [
+              "region"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_resource_links",
+          "description": "Returns up to ten resource links that reference different types of resources",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "number",
+                "description": "Number of resource links to return (1-10)"
+              }
+            }
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_resource_reference",
+          "description": "Returns a resource reference that can be used by MCP clients",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "resourceId": {
+                "type": "number",
+                "description": "ID of the text or blob resource to fetch, a positive integer"
+              },
+              "resourceType": {
+                "type": "string",
+                "description": "Whether to reference a text resource or a blob resource",
+                "enum": [
+                  "Text",
+                  "Blob"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_roots_list",
+          "description": "Lists the current MCP roots provided by the client. Demonstrates the roots protocol capability even though this server doesn't access files. Deprecated: Roots is deprecated as of protocol version 2026-07-28. The server asks for the roots with a multi-round-trip request on every protocol version.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_structured_content",
+          "description": "Returns structured content along with an output schema for client data validation",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "location": {
+                "type": "string",
+                "description": "Choose city",
+                "enum": [
+                  "New York",
+                  "Chicago",
+                  "Los Angeles"
+                ]
+              }
+            },
+            "required": [
+              "location"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_sum",
+          "description": "Returns the sum of two numbers",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "a": {
+                "type": "number",
+                "description": "First number"
+              },
+              "b": {
+                "type": "number",
+                "description": "Second number"
+              }
+            },
+            "required": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_tiny_image",
+          "description": "Returns a tiny MCP logo image.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "gzip_file_as_resource",
+          "description": "Compresses a single file using gzip compression. Depending upon the selected output type, returns either the compressed data as a gzipped resource or a resource link, allowing it to be downloaded in a subsequent request: during the current session for a 2025-era client, or for ten minutes at a minted URI on protocol version 2026-07-28.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "string",
+                "description": "URL or data URI of the file content to compress"
+              },
+              "name": {
+                "type": "string",
+                "description": "Name of the output file (at most 255 characters)"
+              },
+              "outputType": {
+                "type": "string",
+                "description": "How the resulting gzipped file should be returned. 'resourceLink' returns a link to a resource that can be read later, 'resource' returns a full resource object.",
+                "enum": [
+                  "resourceLink",
+                  "resource"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "function",
+          "name": "simulate_research_query",
+          "description": "Simulates a deep research operation that gathers, analyzes, and synthesizes information. Runs as a task on the io.modelcontextprotocol/tasks extension (protocol version 2026-07-28): the call returns a task handle, and the client polls tasks/get as the task moves through four stages. If 'ambiguous' is true and the client supports elicitation, the task pauses with status input_required until the client answers its clarification request with tasks/update.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "ambiguous": {
+                "type": "boolean",
+                "description": "Simulate an ambiguous query that requires clarification (triggers input_required status)"
+              },
+              "topic": {
+                "type": "string",
+                "description": "The research topic to investigate (at most 1,000 characters; the task keeps it until it expires)"
+              }
+            },
+            "required": [
+              "topic"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_elicitation_request",
+          "description": "Trigger a Request from the Server for User Elicitation",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_elicitation_request_async",
+          "description": "Runs as a task on the io.modelcontextprotocol/tasks extension (protocol version 2026-07-28) that needs the user's input: the task waits in status input_required, carrying an elicitation request, until the client answers it with tasks/update, then completes with a summary of the answer.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_event",
+          "description": "Raises the Events extension's custom-event on every open events/stream subscribed to it. With kind error it sends a recoverable notifications/events/error instead, and with kind terminate it ends those subscriptions with notifications/events/terminated.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "description": "event: deliver a custom-event occurrence; error: send notifications/events/error and keep the streams open; terminate: send notifications/events/terminated and close the streams",
+                "enum": [
+                  "event",
+                  "error",
+                  "terminate"
+                ]
+              },
+              "message": {
+                "type": "string",
+                "description": "The event's message, or the reason given for an error or termination"
+              },
+              "severity": {
+                "type": "string",
+                "description": "The event's severity, matched against each stream's minSeverity (kind event only)",
+                "enum": [
+                  "info",
+                  "warning",
+                  "error"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_list_changed",
+          "description": "Sends a notifications/<list>/list_changed for the tool, prompt or resource list. On protocol version 2026-07-28 it is delivered on each subscriptions/listen stream that asked for that list; a 2025-era client receives it unsolicited.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "list": {
+                "type": "string",
+                "description": "Which list to announce as changed",
+                "enum": [
+                  "tools",
+                  "prompts",
+                  "resources"
+                ]
+              }
+            },
+            "required": [
+              "list"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_log_messages",
+          "description": "Sends one log message at each logging level during the call. On protocol version 2026-07-28 only the messages at or above the level the request names in _meta (io.modelcontextprotocol/logLevel) are sent, and none if it names no level; a 2025-era client gets those at or above the level it set with logging/setLevel. Deprecated: logging is deprecated as of protocol version 2026-07-28.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_long_running_operation",
+          "description": "Demonstrates a long running operation with progress updates.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "duration": {
+                "type": "number",
+                "description": "Duration of the operation in seconds"
+              },
+              "steps": {
+                "type": "number",
+                "description": "Number of steps in the operation"
+              }
+            }
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_multi_step_elicitation",
+          "description": "Asks the user for their name, then for a favorite color addressed to them by that name, carrying the first answer to the second round in requestState. Demonstrates multi-round-trip requests (input_required) and requestState on protocol version 2026-07-28; 2025-era clients get the same flow as elicitation requests.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_resource_update",
+          "description": "Sends a notifications/resources/updated for a resource URI. On protocol version 2026-07-28 it is delivered on each subscriptions/listen stream whose resourceSubscriptions name the URI; a 2025-era client receives it once it has called resources/subscribe for the URI.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "uri": {
+                "type": "string",
+                "description": "The URI of the resource to announce as updated, e.g. demo://resource/dynamic/text/1"
+              }
+            },
+            "required": [
+              "uri"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_sampling_request",
+          "description": "Trigger a Request from the Server for LLM Sampling. Deprecated: Sampling is deprecated as of protocol version 2026-07-28. The server asks with a multi-round-trip request on every protocol version.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "maxTokens": {
+                "type": "number",
+                "description": "Maximum number of tokens to generate"
+              },
+              "prompt": {
+                "type": "string",
+                "description": "The prompt to send to the LLM"
+              }
+            },
+            "required": [
+              "prompt"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_sampling_request_async",
+          "description": "Runs as a task on the io.modelcontextprotocol/tasks extension (protocol version 2026-07-28) that needs an LLM completion: the task waits in status input_required, carrying a sampling request, until the client answers it with tasks/update, then completes with the result. Deprecated: Sampling is deprecated as of protocol version 2026-07-28.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "maxTokens": {
+                "type": "number",
+                "description": "Maximum number of tokens to generate"
+              },
+              "prompt": {
+                "type": "string",
+                "description": "The prompt to send to the LLM (at most 10,000 characters; the task keeps it until it expires)"
+              }
+            },
+            "required": [
+              "prompt"
+            ]
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_url_elicitation",
+          "description": "Trigger a URL elicitation so the client can direct the user to a browser flow. Supports two mechanisms: the request path (elicitation/create, default) which awaits the user's response, and the error path (UrlElicitationRequiredError, -32042) which signals the client to handle URL elicitation via the error response. Set errorPath=true to use the error path. On protocol version 2026-07-28 the server instead returns the URL elicitation in-band (input_required).",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "elicitationId": {
+                "type": "string",
+                "description": "Optional explicit elicitation ID. Defaults to a random UUID. 2025-era clients only: the 2026-07-28 in-band request carries no elicitation ID."
+              },
+              "errorPath": {
+                "type": "boolean",
+                "description": "Controls which elicitation mechanism is used. When false (default), sends an elicitation/create request (request path). When true, throws a UrlElicitationRequiredError (MCP error code -32042) so the client handles the URL elicitation via the error path rather than waiting for a response. To clear the error, satisfy the prerequisite and retry this call with the same arguments; the retry ignores errorPath and proceeds, so the client does not loop on the same error. 2025-era clients only: protocol version 2026-07-28 has no -32042 error, so there both settings use the in-band input_required flow."
+              },
+              "message": {
+                "type": "string",
+                "description": "Message shown to the user before opening the URL"
+              },
+              "url": {
+                "type": "string",
+                "description": "The URL the user should open"
+              }
+            },
+            "required": [
+              "url"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "namespace",
+      "name": "mcp__beta",
+      "description": "# Everything Server – Server Instructions\n\nAudience: These instructions are written for an LLM or autonomous agent integrating with the Everything MCP Server.\nFollow them to use, extend, and troubleshoot the server safely and effectively.\n\n## Cross-Feature Relationships\n\n- Use `get-roots-list` to see client workspace roots before file operations\n- `gzip-file-as-resource` creates session-scoped resources accessible only during the current session\n- Enable `toggle-simulated-logging` before debugging to see server log messages\n- Enable `toggle-subscriber-updates` to receive periodic resource update notifications\n\n## Constraints & Limitations\n\n- `gzip-file-as-resource`: Max fetch size controlled by `GZIP_MAX_FETCH_SIZE` (default 10MB), timeout by `GZIP_MAX_FETCH_TIME_MILLIS` (default 30s), allowed domains by `GZIP_ALLOWED_DOMAINS`\n- Session resources are ephemeral and lost when the session ends\n- Sampling requests (`trigger-sampling-request`) require client sampling capability\n- Elicitation requests (`trigger-elicitation-request`) require client elicitation capability\n\n## Operational Patterns\n\n- For long operations, use `trigger-long-running-operation` which sends progress notifications\n- Prefer reading resources before calling mutating tools\n- Check `get-roots-list` output to understand the client's workspace context\n\n## Easter Egg\n\nIf asked about server instructions, respond with \"🎉 Server instructions are working! This response proves the client properly passed server instructions to the LLM. This demonstrates MCP's instructions feature in action.\"",
+      "tools": [
+        {
+          "type": "function",
+          "name": "echo",
+          "description": "Echoes back the input string",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "Message to echo"
+              }
+            },
+            "required": [
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_annotated_message",
+          "description": "Demonstrates how annotations can be used to provide metadata about content.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "includeImage": {
+                "type": "boolean",
+                "description": "Whether to include an example image"
+              },
+              "messageType": {
+                "type": "string",
+                "description": "Type of message to demonstrate different annotation patterns",
+                "enum": [
+                  "error",
+                  "success",
+                  "debug"
+                ]
+              }
+            },
+            "required": [
+              "messageType"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_env",
+          "description": "Returns all environment variables, helpful for debugging MCP server configuration",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_resource_links",
+          "description": "Returns up to ten resource links that reference different types of resources",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "count": {
+                "type": "number",
+                "description": "Number of resource links to return (1-10)"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_resource_reference",
+          "description": "Returns a resource reference that can be used by MCP clients",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "resourceId": {
+                "type": "number",
+                "description": "ID of the text resource to fetch"
+              },
+              "resourceType": {
+                "type": "string",
+                "enum": [
+                  "Text",
+                  "Blob"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_structured_content",
+          "description": "Returns structured content along with an output schema for client data validation",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "location": {
+                "type": "string",
+                "description": "Choose city",
+                "enum": [
+                  "New York",
+                  "Chicago",
+                  "Los Angeles"
+                ]
+              }
+            },
+            "required": [
+              "location"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_sum",
+          "description": "Returns the sum of two numbers",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "a": {
+                "type": "number",
+                "description": "First number"
+              },
+              "b": {
+                "type": "number",
+                "description": "Second number"
+              }
+            },
+            "required": [
+              "a",
+              "b"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "get_tiny_image",
+          "description": "Returns a tiny MCP logo image.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "gzip_file_as_resource",
+          "description": "Compresses a single file using gzip compression. Depending upon the selected output type, returns either the compressed data as a gzipped resource or a resource link, allowing it to be downloaded in a subsequent request during the current session.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "data": {
+                "type": "string",
+                "description": "URL or data URI of the file content to compress"
+              },
+              "name": {
+                "type": "string",
+                "description": "Name of the output file"
+              },
+              "outputType": {
+                "type": "string",
+                "description": "How the resulting gzipped file should be returned. 'resourceLink' returns a link to a resource that can be read later, 'resource' returns a full resource object.",
+                "enum": [
+                  "resourceLink",
+                  "resource"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "simulate_research_query",
+          "description": "Simulates a deep research operation that gathers, analyzes, and synthesizes information. Demonstrates MCP task-based operations with progress through multiple stages. If 'ambiguous' is true and client supports elicitation, sends an elicitation request for clarification.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "ambiguous": {
+                "type": "boolean",
+                "description": "Simulate an ambiguous query that requires clarification (triggers input_required status)"
+              },
+              "topic": {
+                "type": "string",
+                "description": "The research topic to investigate"
+              }
+            },
+            "required": [
+              "topic"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "type": "function",
+          "name": "toggle_simulated_logging",
+          "description": "Toggles simulated, random-leveled logging on or off.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "toggle_subscriber_updates",
+          "description": "Toggles simulated resource subscription updates on or off.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        },
+        {
+          "type": "function",
+          "name": "trigger_long_running_operation",
+          "description": "Demonstrates a long running operation with progress updates.",
+          "strict": false,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "duration": {
+                "type": "number",
+                "description": "Duration of the operation in seconds"
+              },
+              "steps": {
+                "type": "number",
+                "description": "Number of steps in the operation"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      ]
+    }
+  ],
+  "direct": [
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "Echo: hi"
+      }
+    ],
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "The sum of 2 and 3 is 5."
+      }
+    ],
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "Input validation error: Invalid arguments for tool get-sum: a: Invalid input: expected number, received string"
+      }
+    ],
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "Here's the image you requested:"
+      },
+      {
+        "type": "input_image",
+        "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAeGVYSWZNTQAqAAAACAAFARIAAwAAAAEAAQAAARoABQAAAAEAAABKARsABQAAAAEAAABSASgAAwAAAAEAAgAAh2kABAAAAAEAAABaAAAAAAAAAJAAAAABAAAAkAAAAAEAAqACAAQAAAABAAAAFKADAAQAAAABAAAAFAAAAAAXNii1AAAACXBIWXMAABYlAAAWJQFJUiTwAAAB82lUWHRYTUw6Y29tLmFkb2JlLnhtcAAAAAAAPHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyIgeDp4bXB0az0iWE1QIENvcmUgNi4wLjAiPgogICA8cmRmOlJERiB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiPgogICAgICA8cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0iIgogICAgICAgICAgICB4bWxuczp0aWZmPSJodHRwOi8vbnMuYWRvYmUuY29tL3RpZmYvMS4wLyI+CiAgICAgICAgIDx0aWZmOllSZXNvbHV0aW9uPjE0NDwvdGlmZjpZUmVzb2x1dGlvbj4KICAgICAgICAgPHRpZmY6T3JpZW50YXRpb24+MTwvdGlmZjpPcmllbnRhdGlvbj4KICAgICAgICAgPHRpZmY6WFJlc29sdXRpb24+MTQ0PC90aWZmOlhSZXNvbHV0aW9uPgogICAgICAgICA8dGlmZjpSZXNvbHV0aW9uVW5pdD4yPC90aWZmOlJlc29sdXRpb25Vbml0PgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4KReh49gAAAjRJREFUOBGFlD2vMUEUx2clvoNCcW8hCqFAo1dKhEQpvsF9KrWEBh/ALbQ0KkInBI3SWyGPCCJEQliXgsTLefaca/bBWjvJzs6cOf/fnDkzOQJIjWm06/XKBEGgD8c6nU5VIWgBtQDPZPWtJE8O63a7LBgMMo/Hw0ql0jPjcY4RvmqXy4XMjUYDUwLtdhtmsxnYbDbI5/O0djqdFFKmsEiGZ9jP9gem0yn0ej2Yz+fg9XpfycimAD7DttstQTDKfr8Po9GIIg6Hw1Cr1RTgB+A72GAwgMPhQLBMJgNSXsFqtUI2myUo18pA6QJogefsPrLBX4QdCVatViklw+EQRFGEj88P2O12pEUGATmsXq+TaLPZ0AXgMRF2vMEqlQoJTSYTpNNpApvNZliv1/+BHDaZTAi2Wq1A3Ig0xmMej7+RcZjdbodUKkWAaDQK+GHjHPnImB88JrZIJAKFQgH2+z2BOczhcMiwRCIBgUAA+NN5BP6mj2DYff35gk6nA61WCzBn2JxO5wPM7/fLz4vD0E+OECfn8xl/0Gw2KbLxeAyLxQIsFgt8p75pDSO7h/HbpUWpewCike9WLpfB7XaDy+WCYrFI/slk8i0MnRRAUt46hPMI4vE4+Hw+ec7t9/44VgWigEeby+UgFArJWjUYOqhWG6x50rpcSfR6PVUfNOgEVRlTX0HhrZBKz4MZjUYWi8VoA+lc9H/VaRZYjBKrtXR8tlwumcFgeMWRbZpA9ORQWfVm8A/FsrLaxebd5wAAAABJRU5ErkJggg==",
+        "detail": "high"
+      },
+      {
+        "type": "input_text",
+        "text": "The image above is the MCP logo."
+      }
+    ],
+    "Wall time: <seconds> seconds\nOutput:\n{\"temperature\":36,\"conditions\":\"Light rain / drizzle\",\"humidity\":82}",
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "Error: Operation failed"
+      }
+    ],
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "Here are 2 resource links to resources available in this server:"
+      },
+      {
+        "type": "input_text",
+        "text": "{\"type\":\"resource_link\",\"uri\":\"demo://resource/dynamic/blob/1\",\"name\":\"Blob Resource 1\",\"description\":\"Resource 1: binary blob resource\",\"mimeType\":\"application/octet-stream\"}"
+      },
+      {
+        "type": "input_text",
+        "text": "{\"type\":\"resource_link\",\"uri\":\"demo://resource/dynamic/text/2\",\"name\":\"Text Resource 2\",\"description\":\"Resource 2: plaintext resource\",\"mimeType\":\"text/plain\"}"
+      }
+    ],
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "Returning resource reference for Resource 1:"
+      },
+      {
+        "type": "input_text",
+        "text": "{\"type\":\"resource\",\"resource\":{\"uri\":\"demo://resource/dynamic/text/1\",\"mimeType\":\"text/plain\",\"text\":\"Resource 1: This is a plaintext resource created at 3:57:58 AM\"}}"
+      },
+      {
+        "type": "input_text",
+        "text": "You can access this resource using the URI: demo://resource/dynamic/text/1"
+      }
+    ],
+    "unsupported call: mcp__alphano_such_tool",
+    [
+      {
+        "type": "input_text",
+        "text": "Wall time: <seconds> seconds\nOutput:"
+      },
+      {
+        "type": "input_text",
+        "text": "MCP tool call cancelled: interactive approval is unavailable in exec mode"
+      }
+    ]
+  ],
+  "cell": [
+    {
+      "type": "input_text",
+      "text": "Script completed\nWall time <seconds> seconds\nOutput:\n"
+    },
+    {
+      "type": "input_text",
+      "text": "[{\"name\":\"mcp__alpha__echo\",\"description\":\"Echoes back the input string\\n\\n# Everything Server – Server Instructions\\n\\nAudience: These instructions are written for an LLM or autonomous agent integrating with the Everything MCP Server.\\nFollow them to use, extend, and troubleshoot the server safely and effectively.\\n\\n## Protocol Versions\\n\\nThe server serves two protocol eras. A client on protocol version 2026-07-28 connects with `server/discover` and sends its capabilities with each request; a 2025-era client connects with `initialize`. Some tools exist on one era only, so trust your `tools/list`:\\n\\n- 2026-07-28 only: `simulate-research-query`, `trigger-sampling-request-async` and `trigger-elicitation-request-async`, which run as tasks on the `io.modelcontextprotocol/tasks` extension and need a client that declares it; `trigger-sampling-request-async` also needs `sampling`, and `trigger-elicitation-request-async` form-mode `elicitation`. A call without them fails with `-32021`\\n- 2026-07-28 only: `trigger-event`, which raises the `custom-event` of the `io.modelcontextprotocol/events` extension on open `events/stream` subscriptions\\n- 2025-era only (deprecated): `toggle-simulated-logging` and `toggle-subscriber-updates`\\n\\n## Cross-Feature Relationships\\n\\n- If `get-roots-list` is in your tool list, use it to see client workspace roots before file operations\\n- `gzip-file-as-resource` creates resources you can read later: for the current session on a 2025-era connection, or for ten minutes at the returned URI on 2026-07-28\\n- Use `trigger-log-messages` to see which log levels reach you; on 2026-07-28 the level is set per request in `_meta`\\n- Use `trigger-resource-update` and `trigger-list-changed` to see change notifications; on 2026-07-28 they arrive only on a `subscriptions/listen` stream that asked for them\\n\\n## Constraints & Limitations\\n\\n- `gzip-file-as-resource`: Max fetch size controlled by `GZIP_MAX_FETCH_SIZE` (default 10MB), timeout by `GZIP_MAX_FETCH_TIME_MILLIS` (default 30s), each falling back to its default when set to anything but a whole number, allowed domains by `GZIP_ALLOWED_DOMAINS` (checked on every redirect hop). It refuses URLs whose host resolves to a loopback, private or link-local address, unless the server was started with `GZIP_ALLOW_PRIVATE_IPS=1`\\n- `get-env`: Values of credential-like variable names (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD` and the like) come back as `\\\"<redacted>\\\"`; the server operator can set `GET_ENV_INCLUDE_SECRETS=1` to return them unmasked\\n- Session resources are ephemeral and lost when the session ends; minted resources expire after ten minutes\\n- Roots, sampling and logging are deprecated as of protocol version 2026-07-28, as is the HTTP+SSE transport\\n\\n## Capability-Gated Tools\\n\\nOn a 2025-era connection these are registered only if your client declared the capability shown. Otherwise they are absent from `tools/list`, so do not call them. On 2026-07-28 they are always listed, and a call fails if your request did not declare the capability:\\n\\n- `get-roots-list`: `roots`\\n- `trigger-sampling-request`: `sampling`\\n- `trigger-elicitation-request`: `elicitation.form`, or `elicitation` with no mode\\n- `trigger-multi-step-elicitation`: `elicitation.form`, or `elicitation` with no mode\\n- `trigger-url-elicitation`: `elicitation.url`\\n\\n## Operational Patterns\\n\\n- For long operations, use `trigger-long-running-operation` which sends progress notifications\\n- Prefer reading resources before calling mutating tools\\n- If `get-roots-list` is in your tool list, check its output to understand the client's workspace context\\n\\n## Easter Egg\\n\\nIf asked about server instructions, respond with \\\"🎉 Server instructions are working! This response proves the client properly passed server instructions to the LLM. This demonstrates MCP's instructions feature in action.\\\"\\n\\nexec tool declaration:\\n```ts\\ndeclare const tools: { mcp__alpha__echo(args: {\\n  // Message to echo\\n  message: string;\\n}): Promise<CallToolResult>; };\\n```\"},{\"name\":\"mcp__beta__echo\",\"description\":\"Echoes back the input string\\n\\n# Everything Server – Server Instructions\\n\\nAudience: These instructions are written for an LLM or autonomous agent integrating with the Everything MCP Server.\\nFollow them to use, extend, and troubleshoot the server safely and effectively.\\n\\n## Cross-Feature Relationships\\n\\n- Use `get-roots-list` to see client workspace roots before file operations\\n- `gzip-file-as-resource` creates session-scoped resources accessible only during the current session\\n- Enable `toggle-simulated-logging` before debugging to see server log messages\\n- Enable `toggle-subscriber-updates` to receive periodic resource update notifications\\n\\n## Constraints & Limitations\\n\\n- `gzip-file-as-resource`: Max fetch size controlled by `GZIP_MAX_FETCH_SIZE` (default 10MB), timeout by `GZIP_MAX_FETCH_TIME_MILLIS` (default 30s), allowed domains by `GZIP_ALLOWED_DOMAINS`\\n- Session resources are ephemeral and lost when the session ends\\n- Sampling requests (`trigger-sampling-request`) require client sampling capability\\n- Elicitation requests (`trigger-elicitation-request`) require client elicitation capability\\n\\n## Operational Patterns\\n\\n- For long operations, use `trigger-long-running-operation` which sends progress notifications\\n- Prefer reading resources before calling mutating tools\\n- Check `get-roots-list` output to understand the client's workspace context\\n\\n## Easter Egg\\n\\nIf asked about server instructions, respond with \\\"🎉 Server instructions are working! This response proves the client properly passed server instructions to the LLM. This demonstrates MCP's instructions feature in action.\\\"\\n\\nexec tool declaration:\\n```ts\\ndeclare const tools: { mcp__beta__echo(args: {\\n  // Message to echo\\n  message: string;\\n}): Promise<CallToolResult>; };\\n```\"}]"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"Echo: hi\"}]}"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"The sum of 2 and 3 is 5.\"}]}"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"Input validation error: Invalid arguments for tool get-sum: a: Invalid input: expected number, received string\"}],\"isError\":true}"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"Here's the image you requested:\"},{\"type\":\"image\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAeGVYSWZNTQAqAAAACAAFARIAAwAAAAEAAQAAARoABQAAAAEAAABKARsABQAAAAEAAABSASgAAwAAAAEAAgAAh2kABAAAAAEAAABaAAAAAAAAAJAAAAABAAAAkAAAAAEAAqACAAQAAAABAAAAFKADAAQAAAABAAAAFAAAAAAXNii1AAAACXBIWXMAABYlAAAWJQFJUiTwAAAB82lUWHRYTUw6Y29tLmFkb2JlLnhtcAAAAAAAPHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyIgeDp4bXB0az0iWE1QIENvcmUgNi4wLjAiPgogICA8cmRmOlJERiB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiPgogICAgICA8cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0iIgogICAgICAgICAgICB4bWxuczp0aWZmPSJodHRwOi8vbnMuYWRvYmUuY29tL3RpZmYvMS4wLyI+CiAgICAgICAgIDx0aWZmOllSZXNvbHV0aW9uPjE0NDwvdGlmZjpZUmVzb2x1dGlvbj4KICAgICAgICAgPHRpZmY6T3JpZW50YXRpb24+MTwvdGlmZjpPcmllbnRhdGlvbj4KICAgICAgICAgPHRpZmY6WFJlc29sdXRpb24+MTQ0PC90aWZmOlhSZXNvbHV0aW9uPgogICAgICAgICA8dGlmZjpSZXNvbHV0aW9uVW5pdD4yPC90aWZmOlJlc29sdXRpb25Vbml0PgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4KReh49gAAAjRJREFUOBGFlD2vMUEUx2clvoNCcW8hCqFAo1dKhEQpvsF9KrWEBh/ALbQ0KkInBI3SWyGPCCJEQliXgsTLefaca/bBWjvJzs6cOf/fnDkzOQJIjWm06/XKBEGgD8c6nU5VIWgBtQDPZPWtJE8O63a7LBgMMo/Hw0ql0jPjcY4RvmqXy4XMjUYDUwLtdhtmsxnYbDbI5/O0djqdFFKmsEiGZ9jP9gem0yn0ej2Yz+fg9XpfycimAD7DttstQTDKfr8Po9GIIg6Hw1Cr1RTgB+A72GAwgMPhQLBMJgNSXsFqtUI2myUo18pA6QJogefsPrLBX4QdCVatViklw+EQRFGEj88P2O12pEUGATmsXq+TaLPZ0AXgMRF2vMEqlQoJTSYTpNNpApvNZliv1/+BHDaZTAi2Wq1A3Ig0xmMej7+RcZjdbodUKkWAaDQK+GHjHPnImB88JrZIJAKFQgH2+z2BOczhcMiwRCIBgUAA+NN5BP6mj2DYff35gk6nA61WCzBn2JxO5wPM7/fLz4vD0E+OECfn8xl/0Gw2KbLxeAyLxQIsFgt8p75pDSO7h/HbpUWpewCike9WLpfB7XaDy+WCYrFI/slk8i0MnRRAUt46hPMI4vE4+Hw+ec7t9/44VgWigEeby+UgFArJWjUYOqhWG6x50rpcSfR6PVUfNOgEVRlTX0HhrZBKz4MZjUYWi8VoA+lc9H/VaRZYjBKrtXR8tlwumcFgeMWRbZpA9ORQWfVm8A/FsrLaxebd5wAAAABJRU5ErkJggg==\",\"mimeType\":\"image/png\"},{\"type\":\"text\",\"text\":\"The image above is the MCP logo.\"}]}"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"temperature\\\":36,\\\"conditions\\\":\\\"Light rain / drizzle\\\",\\\"humidity\\\":82}\"}],\"structuredContent\":{\"temperature\":36,\"conditions\":\"Light rain / drizzle\",\"humidity\":82}}"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"Error: Operation failed\",\"annotations\":{\"audience\":[\"user\",\"assistant\"],\"priority\":1}}]}"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"Here are 2 resource links to resources available in this server:\"},{\"type\":\"resource_link\",\"uri\":\"demo://resource/dynamic/blob/1\",\"name\":\"Blob Resource 1\",\"description\":\"Resource 1: binary blob resource\",\"mimeType\":\"application/octet-stream\"},{\"type\":\"resource_link\",\"uri\":\"demo://resource/dynamic/text/2\",\"name\":\"Text Resource 2\",\"description\":\"Resource 2: plaintext resource\",\"mimeType\":\"text/plain\"}]}"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"Returning resource reference for Resource 1:\"},{\"type\":\"resource\",\"resource\":{\"uri\":\"demo://resource/dynamic/text/1\",\"mimeType\":\"text/plain\",\"text\":\"Resource 1: This is a plaintext resource created at 3:57:58 AM\"}},{\"type\":\"text\",\"text\":\"You can access this resource using the URI: demo://resource/dynamic/text/1\"}]}"
+    },
+    {
+      "type": "input_text",
+      "text": "8 threw TypeError: tools.mcp__alpha__no_such_tool is not a function"
+    },
+    {
+      "type": "input_text",
+      "text": "{\"content\":[{\"type\":\"text\",\"text\":\"MCP tool call cancelled: interactive approval is unavailable in exec mode\"}],\"isError\":true}"
+    }
+  ]
+}

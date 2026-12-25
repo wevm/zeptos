@@ -1,0 +1,30 @@
+[
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_off\", \"call_id\": \"call_offloadCell\", \"name\": \"exec\", \"input\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.custom_tool_call_input.delta\ndata: {\"type\": \"response.custom_tool_call_input.delta\", \"output_index\": 0, \"item_id\": \"ctc_off\", \"delta\": \"const at = (name) => `test -e ../busy; echo $?; touch ../busy; sleep 1; rm ../busy; echo ${name} > ${name}`;\\nawait tools.exec_command({ cmd: \\\"git init -q; echo starts > .gitignore; git add -A; git -c user.name=a -c user.email=a@b commit -q -m one; git clone -q . ../cloud\\\" });\\nconst first = tools.run_on_hand({ command: at(\\\"a\\\"), hand: \\\"cloud\\\" });\\nawait tools.exec_command({ cmd: \\\"until test -e ../busy; do sleep 0.05; done\\\" });\\nconst second = tools.run_on_hand({ command: at(\\\"b\\\"), hand: \\\"cloud\\\" });\\nfor (const one of await Promise.all([first, second])) text(one);\\ntry { await tools.run_on_hand({ command: \\\"exit 4\\\", hand: \\\"cloud\\\" }) } catch (error) { text(String(error)) }\\ntext((await tools.exec_command({ cmd: \\\"ls\\\" })).output);\"}\n\nevent: response.custom_tool_call_input.done\ndata: {\"type\": \"response.custom_tool_call_input.done\", \"output_index\": 0, \"item_id\": \"ctc_off\", \"input\": \"const at = (name) => `test -e ../busy; echo $?; touch ../busy; sleep 1; rm ../busy; echo ${name} > ${name}`;\\nawait tools.exec_command({ cmd: \\\"git init -q; echo starts > .gitignore; git add -A; git -c user.name=a -c user.email=a@b commit -q -m one; git clone -q . ../cloud\\\" });\\nconst first = tools.run_on_hand({ command: at(\\\"a\\\"), hand: \\\"cloud\\\" });\\nawait tools.exec_command({ cmd: \\\"until test -e ../busy; do sleep 0.05; done\\\" });\\nconst second = tools.run_on_hand({ command: at(\\\"b\\\"), hand: \\\"cloud\\\" });\\nfor (const one of await Promise.all([first, second])) text(one);\\ntry { await tools.run_on_hand({ command: \\\"exit 4\\\", hand: \\\"cloud\\\" }) } catch (error) { text(String(error)) }\\ntext((await tools.exec_command({ cmd: \\\"ls\\\" })).output);\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_off\", \"call_id\": \"call_offloadCell\", \"name\": \"exec\", \"input\": \"const at = (name) => `test -e ../busy; echo $?; touch ../busy; sleep 1; rm ../busy; echo ${name} > ${name}`;\\nawait tools.exec_command({ cmd: \\\"git init -q; echo starts > .gitignore; git add -A; git -c user.name=a -c user.email=a@b commit -q -m one; git clone -q . ../cloud\\\" });\\nconst first = tools.run_on_hand({ command: at(\\\"a\\\"), hand: \\\"cloud\\\" });\\nawait tools.exec_command({ cmd: \\\"until test -e ../busy; do sleep 0.05; done\\\" });\\nconst second = tools.run_on_hand({ command: at(\\\"b\\\"), hand: \\\"cloud\\\" });\\nfor (const one of await Promise.all([first, second])) text(one);\\ntry { await tools.run_on_hand({ command: \\\"exit 4\\\", hand: \\\"cloud\\\" }) } catch (error) { text(String(error)) }\\ntext((await tools.exec_command({ cmd: \\\"ls\\\" })).output);\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off1\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off2\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_off\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_off\", \"content_index\": 0, \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_off\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off2\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  }
+]

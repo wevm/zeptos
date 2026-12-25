@@ -1,0 +1,18 @@
+{
+  "about": "Planted bugs in src/sdk/inbox.zig, the owner's lease fence under the Zig SDK's sessions, that src/sim/inbox_log.zig must catch. Each is a way an owner keeps acting after another process may have taken the lease (the audit's F3 and F17). tools/mutate.zig applies one at a time to a copy and requires src/sim/inbox_log_check.sh to fail.",
+  "file": "src/sdk/inbox.zig",
+  "code": [
+    {
+      "id": "hold_trusts_itself",
+      "breaks": "X1, an owner back from a stall runs a call without reading the lease, while another process holds it",
+      "find": "        if (age < self.lease_ms / 3) return;\n",
+      "replace": "        if (age < self.lease_ms / 3 or true) return;\n"
+    },
+    {
+      "id": "down_store_holds",
+      "breaks": "X1, an owner that cannot renew keeps running its call past its term",
+      "find": "            error.StoreUnavailable => {},\n            else => |e| return e,",
+      "replace": "            error.StoreUnavailable => return,\n            else => |e| return e,"
+    }
+  ]
+}

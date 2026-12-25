@@ -1,0 +1,16 @@
+schema_version = "1.4"
+
+[metadata]
+description = "Add an --upper flag to a small CLI. Rewards: the flag upper-cases the greeting, and the default output is unchanged."
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "shared"
+
+[agent]
+timeout_sec = 300.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"

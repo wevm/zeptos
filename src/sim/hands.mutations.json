@@ -1,0 +1,24 @@
+{
+  "about": "Planted bugs in src/hand/server.zig, the decisions under zeptos hand, that src/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/hands_check.sh to fail.",
+  "file": "src/hand/server.zig",
+  "code": [
+    {
+      "id": "rerun_repeated",
+      "breaks": "at most once, a request sent again under its id runs again",
+      "find": "        if (s.retained.get(key)) |kept| return .{\n            .send = try one(arena, try arena.dupe(u8, kept)),\n        };\n",
+      "replace": ""
+    },
+    {
+      "id": "resume_ignores_kept",
+      "breaks": "not received means it never ran, a resume of a kept reply reads NOT_RECEIVED",
+      "find": "        if (holders == 1) return try arena.dupe(u8, kept.?);\n",
+      "replace": ""
+    },
+    {
+      "id": "drop_retained",
+      "breaks": "not received means it never ran, a call's reply is not kept for a resend or a resume",
+      "find": "        try s.retain(keyOf(call.session, call.id), replies.kept, call.flags);\n",
+      "replace": ""
+    }
+  ]
+}

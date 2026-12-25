@@ -1,0 +1,1444 @@
+[
+  {
+    "name": "login-claude-sign-in",
+    "fixture": "anthropic/hello.json",
+    "issuer": true,
+    "record": true,
+    "ops": [
+      { "op": "loginCreate", "issuer": "claude" },
+      { "op": "loginRead" },
+      { "op": "loginPlan" },
+      { "op": "loginSignIn", "via": "redirect", "report": true },
+      { "op": "loginFile" },
+      { "op": "loginRead" },
+      { "op": "loginPing" },
+      { "op": "loginSignOut" },
+      { "op": "loginRead" },
+      { "op": "loginSignOut" },
+      { "op": "loginSignIn", "via": "forged" },
+      { "op": "loginRead" },
+      { "op": "loginSignIn", "via": "code", "report": true },
+      { "op": "loginRead" },
+      { "op": "loginTokens" }
+    ]
+  },
+  {
+    "name": "login-chatgpt-sign-in",
+    "fixture": "zeptos/codex-ping.json",
+    "issuer": true,
+    "mode": "script",
+    "record": true,
+    "ops": [
+      { "op": "loginCreate", "issuer": "chatgpt" },
+      { "op": "loginSignIn", "via": "redirect", "report": true },
+      { "op": "loginTokens" },
+      { "op": "loginPlan" },
+      { "op": "loginPing", "provider": "openai" },
+      { "op": "loginSignOut" },
+      { "op": "loginTokens" },
+      { "op": "loginSignIn", "via": "bad-code" }
+    ]
+  },
+  {
+    "name": "login-shared-refresh",
+    "fixture": "anthropic/hello.json",
+    "issuer": true,
+    "mode": "script",
+    "record": true,
+    "ops": [
+      { "op": "loginCreate", "issuer": "claude" },
+      { "op": "loginWrite", "text": "{\"version\":1,\"access_token\":\"access-1\",\"refresh_token\":\"refresh-1\",\"expires_at_ms\":0,\"account_id\":null}" },
+      { "op": "loginPlanMany", "count": 4 },
+      { "op": "loginTokens" },
+      { "op": "loginPing" }
+    ]
+  },
+  {
+    "name": "login-chatgpt-refresh",
+    "fixture": "zeptos/codex-ping.json",
+    "issuer": true,
+    "mode": "script",
+    "record": true,
+    "ops": [
+      { "op": "loginCreate", "issuer": "chatgpt" },
+      { "op": "loginWrite", "text": "{\"version\":1,\"access_token\":\"access-1\",\"refresh_token\":\"refresh-1\",\"expires_at_ms\":0,\"account_id\":\"acct-1\"}" },
+      { "op": "loginPlan" },
+      { "op": "loginTokens" }
+    ]
+  },
+  {
+    "name": "login-refused-refresh",
+    "fixture": "anthropic/hello.json",
+    "issuer": true,
+    "refuses": "the refresh token is not the newest",
+    "ops": [
+      { "op": "loginCreate", "issuer": "claude" },
+      { "op": "loginWrite", "text": "{\"version\":1,\"access_token\":\"access-0\",\"refresh_token\":\"refresh-0\",\"expires_at_ms\":0,\"account_id\":null}" },
+      { "op": "loginPlan" },
+      { "op": "loginRead" },
+      { "op": "loginPlan" }
+    ]
+  },
+  {
+    "name": "login-issuer-unreachable",
+    "ops": [
+      { "op": "loginCreate", "issuer": "claude", "tokenUrl": "http://127.0.0.1:1/v1/oauth/token" },
+      { "op": "loginWrite", "text": "{\"version\":1,\"access_token\":\"access-0\",\"refresh_token\":\"refresh-0\",\"expires_at_ms\":0,\"account_id\":null}" },
+      { "op": "loginPlan" },
+      { "op": "loginRead" },
+      { "op": "loginSignOut" }
+    ]
+  },
+  {
+    "name": "login-chatgpt-live",
+    "ops": [
+      { "op": "loginCreate", "issuer": "chatgpt" },
+      { "op": "loginWrite", "text": "{\"version\":1,\"access_token\":\"a\",\"refresh_token\":\"r\",\"expires_at_ms\":9007199254740991,\"account_id\":\"acct\"}" },
+      { "op": "loginPlan" },
+      { "op": "loginRead" },
+      { "op": "loginSignOut" },
+      { "op": "loginRead" }
+    ]
+  },
+  {
+    "name": "login-invalid",
+    "ops": [
+      { "op": "loginCreate", "issuer": "claude" },
+      { "op": "loginWrite", "text": "{}" },
+      { "op": "loginRead" },
+      { "op": "loginPlan" }
+    ]
+  },
+  {
+    "name": "mcp-connect-failed",
+    "ops": [
+      { "op": "client", "mcp": { "servers": [{ "command": "/nonexistent/zeptos-mcp-server", "name": "gone" }] } },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "mcp-http-connect-failed",
+    "ops": [
+      { "op": "client", "mcp": { "servers": [{ "name": "gone", "url": "http://127.0.0.1:1/mcp" }] } },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "mcp-invalid-name",
+    "ops": [
+      { "op": "client", "mcp": { "servers": [{ "command": "/nonexistent/zeptos-mcp-server", "name": "bad name" }] } },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "mcp-command-and-url",
+    "ops": [
+      { "op": "client", "mcp": { "servers": [{ "command": "/nonexistent/zeptos-mcp-server", "name": "both", "url": "http://127.0.0.1:1/mcp" }] } },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "json-equivalent-keys",
+    "ops": [{ "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 11, "type": "run.completed", "payload": { "model": "m", "status": "completed", "output": { "\u00e9": 1, "e\u0301": 2, "\u00e9 ": 3 }, "usage": { "input_tokens": 5, "output_tokens": 6 } } } }]
+  },
+  {
+    "name": "plugin-reserved",
+    "ops": [{ "op": "client", "plugins": [{ "id": "send" }] }]
+  },
+  {
+    "name": "plugin-conflict",
+    "ops": [{ "op": "client", "plugins": [{ "id": "clock" }, { "id": "clock" }] }]
+  },
+  {
+    "name": "plugin-client-reserved",
+    "ops": [{ "op": "client", "plugins": [{ "id": "store", "clientActions": true }] }]
+  },
+  {
+    "name": "plugin-tool-conflict",
+    "ops": [
+      { "op": "client", "plugins": [{ "id": "a", "tools": ["weather"] }, { "id": "b", "tools": ["weather"] }] },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "plugin-missing-op",
+    "ops": [
+      { "op": "client", "plugins": [{ "id": "a", "tools": ["weather"], "noOp": true }] },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "plugin-missing-op-lease",
+    "ops": [
+      { "op": "client", "store": "shared", "plugins": [{ "id": "a", "tools": ["weather"], "noOp": true }] },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "client", "as": "b", "store": "shared" },
+      { "op": "session", "client": "b", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "session-no-provider",
+    "ops": [
+      { "op": "client", "providers": [] },
+      { "op": "session", "options": {} }
+    ]
+  },
+  {
+    "name": "session-unknown-provider",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "provider": "elsewhere" } }
+    ]
+  },
+  {
+    "name": "session-lease-ms",
+    "ops": [
+      { "op": "client", "store": "shared" },
+      { "op": "session", "options": { "leaseMs": 2 } }
+    ]
+  },
+  {
+    "name": "session-max-drives",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "maxDrives": 0 } }
+    ]
+  },
+  {
+    "name": "session-code-mode-without-workspace",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "code-mode" } }
+    ]
+  },
+  {
+    "name": "session-code-mode-plain",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "harness": "plain", "orchestration": "code-mode" } }
+    ]
+  },
+  {
+    "name": "session-tree-without-workspace",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "maxDepth": 1 } }
+    ]
+  },
+  {
+    "name": "session-lease-held",
+    "ops": [
+      { "op": "client", "store": "shared" },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "client", "as": "b", "store": "shared" },
+      { "op": "session", "client": "b", "options": { "id": "s", "orchestration": "direct" } }
+    ]
+  },
+  {
+    "name": "session-flow",
+    "fixture": "anthropic/hello.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "get", "requestId": "r1" },
+      { "op": "get", "requestId": "r2" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "events", "requestId": "r1" },
+      { "op": "events", "requestId": "r1", "after": 3 },
+      { "op": "cancel" },
+      { "op": "cancel", "requestId": "r1" },
+      { "op": "dispose" },
+      { "op": "send", "prompt": "again", "requestId": "r2" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "dispose" }
+    ]
+  },
+  {
+    "name": "tool-wide",
+    "fixture": "zeptos/tool-wide.json",
+    "ops": [
+      { "op": "client", "parallelTools": true, "plugins": [{ "id": "a", "tools": ["weather"] }] },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "send", "prompt": "Weather in 20 cities?", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "tool-wide-cancel",
+    "fixture": "zeptos/tool-wide.json",
+    "ops": [
+      { "op": "client", "parallelTools": true, "plugins": [{ "id": "a", "tools": ["weather"], "hang": true }] },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "send", "prompt": "Weather in 20 cities?", "requestId": "r1" },
+      { "op": "toolsStarted", "count": 16 },
+      { "op": "cancel" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "dispose" },
+      { "op": "toolCount" }
+    ]
+  },
+  {
+    "name": "session-idle",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "wait", "requestId": "nope" },
+      { "op": "events", "requestId": "nope" },
+      { "op": "replace", "requestId": "r9", "editId": "e1", "prompt": "x" },
+      { "op": "move", "requestId": "r9" },
+      { "op": "steer", "requestId": "r9" },
+      { "op": "compact" },
+      { "op": "cancel" },
+      { "op": "settings", "model": "claude-sonnet-5-5" },
+      { "op": "settings" },
+      { "op": "yield" },
+      { "op": "compact" }
+    ]
+  },
+  {
+    "name": "session-same-id",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "sessions" }
+    ]
+  },
+  {
+    "name": "store-sqlite",
+    "store": "sqlite",
+    "ops": [
+      { "op": "storeAppend", "scope": "a", "expected": 0, "rows": ["x", "before\u0000after", "é→😀"] },
+      { "op": "storeAppend", "scope": "a", "expected": 1, "rows": ["w"] },
+      { "op": "storeRead", "scope": "a", "from": 1, "limit": 5 },
+      { "op": "storeRead", "scope": "a", "from": 9, "limit": 5 },
+      { "op": "storeRead", "scope": "b", "from": 0, "limit": 5 }
+    ]
+  },
+  {
+    "name": "store-memory",
+    "ops": [
+      { "op": "storeAppend", "scope": "a", "expected": 0, "rows": ["x", "y", "z"] },
+      { "op": "storeAppend", "scope": "a", "expected": 1, "rows": ["w"] },
+      { "op": "storeRead", "scope": "a", "from": 1, "limit": 5 },
+      { "op": "storeRead", "scope": "a", "from": 9, "limit": 5 },
+      { "op": "storeRead", "scope": "b", "from": 0, "limit": 5 }
+    ]
+  },
+  {
+    "name": "inbox-unowned",
+    "ops": [
+      { "op": "client", "store": "shared" },
+      { "op": "inbox", "sessionId": "nobody", "prompt": "hi", "requestId": "q1" }
+    ]
+  },
+  {
+    "name": "inbox-lease",
+    "fixture": "anthropic/hello.json",
+    "ops": [
+      { "op": "client", "store": "shared" },
+      { "op": "client", "store": "shared", "as": "b" },
+      { "op": "inbox", "client": "b", "sessionId": "s1", "prompt": "ping" },
+      { "op": "session", "options": { "id": "s1", "inbox": true } },
+      { "op": "session", "client": "b", "options": { "id": "s1", "inbox": true } },
+      { "op": "inbox", "client": "b", "sessionId": "s1", "prompt": "ping", "requestId": "r2" },
+      { "op": "wait", "requestId": "r2" },
+      { "op": "inbox", "client": "b", "sessionId": "s1", "prompt": "ping", "requestId": "r2" },
+      { "op": "dispose" },
+      { "op": "inbox", "client": "b", "sessionId": "s1", "prompt": "ping" }
+    ]
+  },
+  {
+    "name": "inbox-renew-in-poll",
+    "fixture": "anthropic/hello.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "store": "parked" },
+      { "op": "client", "store": "shared", "as": "b" },
+      { "op": "session", "options": { "id": "s1", "inbox": true, "leaseMs": 300 } },
+      { "op": "parkedPoll", "sender": "b", "requestId": "in" },
+      { "op": "dispose" }
+    ]
+  },
+  {
+    "name": "inbox-renew",
+    "fixture": "anthropic/hello.json",
+    "ops": [
+      { "op": "client", "store": "shared" },
+      { "op": "client", "store": "shared", "as": "b" },
+      { "op": "session", "options": { "id": "s1", "inbox": true, "leaseMs": 1500 } },
+      { "op": "sharedRows", "scope": "inbox/s1", "min": 7 },
+      { "op": "inbox", "client": "b", "sessionId": "s1", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "inbox", "client": "b", "sessionId": "s1", "prompt": "hi", "agent": 3 },
+      { "op": "dispose" }
+    ]
+  },
+  {
+    "name": "providers",
+    "ops": [
+      { "op": "provider", "provider": "anthropic", "apiKey": "k" },
+      { "op": "provider", "provider": "anthropic" },
+      { "op": "provider", "provider": "anthropic", "plan": "t" },
+      { "op": "provider", "provider": "openai", "apiKey": "k" },
+      { "op": "provider", "provider": "openai", "plan": "t" },
+      { "op": "provider", "provider": "openaiCompatible", "apiKey": "k", "baseUrl": "http://h/v1", "id": "local" },
+      { "op": "provider", "provider": "openaiCompatible", "baseUrl": "http://h/v1" },
+      { "op": "provider", "provider": "ollama" }
+    ]
+  },
+  {
+    "name": "openai-plan-body",
+    "ops": [
+      { "op": "planBody", "body": "" },
+      { "op": "planBody", "body": "hello" }
+    ]
+  },
+  {
+    "name": "events-from-wire",
+    "ops": [
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 1, "type": "assistant.delta", "payload": { "model_call_index": 0, "item_id": null, "phase": null, "text": "Hi" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 2, "type": "assistant.message", "payload": { "model_call_index": 1, "item_id": "i", "phase": "final", "text": "Hi" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 0, "type": "input.accepted", "payload": { "session_id": "s", "kind": "prompt", "input": "ping" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 0, "type": "input.accepted", "payload": { "session_id": "s", "kind": "steer", "input": "ping", "request_id": "r0" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 3, "type": "model.attempt.retrying", "payload": { "model_call_index": 0, "attempt": 1, "max_attempts": 10, "next_attempt": 2, "delay_ns": 500000000, "error_class": "server", "error": "500", "server_requested_delay": false, "throttled": false } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 4, "type": "model.compaction.started", "payload": { "after_model_call_index": 2, "active_context_tokens": 900, "auto_compact_token_limit": 800 } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 5, "type": "model.compaction.completed", "payload": { "after_model_call_index": 2, "usage": { "input_tokens": 1, "output_tokens": 2, "cache_creation_input_tokens": 3, "cache_read_input_tokens": 4 } } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 6, "type": "model.compaction.failed", "payload": { "after_model_call_index": 2, "error": "no" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 7, "type": "queued", "payload": {} } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 8, "type": "running", "payload": {} } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 9, "type": "result", "payload": { "status": "cancelled", "cancelled": true } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 9, "type": "result", "payload": { "status": "cancelled", "cancelled": true, "steered": true } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 10, "type": "run.started", "payload": { "model": "m" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 11, "type": "run.completed", "payload": { "status": "completed", "model": "m", "usage": { "input_tokens": 5, "output_tokens": 6 } } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 11, "type": "run.completed", "payload": { "status": "completed", "model": "m", "usage": { "input_tokens": 5, "output_tokens": 6 }, "output": { "a": [1, 2.5] } } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 12, "type": "run.failed", "payload": { "status": "failed", "model": "m", "error": { "message": "boom" } } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 12, "type": "run.failed", "payload": { "status": "failed", "model": "m", "error": { "code": "model_calls", "message": "cap" } } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 13, "type": "run.steered", "payload": { "message_id": "m1", "steer_index": 0, "instruction_bytes": 12 } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 14, "type": "run.yielded", "payload": { "model_call_index": 3 } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 15, "type": "tool.call", "payload": { "model_call_index": 0, "call_id": "c", "tool": "Bash", "arguments": { "command": "ls" } } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 0, "type": "tool.input.delta", "payload": { "model_call_index": 0, "call_id": "c", "tool": "Bash", "text": "{\"co" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 16, "type": "tool.result", "payload": { "call_id": "c", "tool": "Bash", "status": "completed", "result": "ok" } } }
+    ]
+  },
+  {
+    "name": "voice-gpt-live",
+    "note": "GPT-Live hears the thread once it starts, speaks the answer under its delegation, and ends at session.closed.",
+    "fixture": "anthropic/two-turns.json",
+    "ops": [
+      { "op": "client", "voice": {} },
+      { "op": "session" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "voiceCreate", "options": { "voice": "marin" } },
+      { "op": "voiceConfig" },
+      { "op": "voiceProvider" },
+      { "op": "voiceReceive", "event": "{\"type\":\"session.input_transcript.delta\",\"delta\":\" say it again \",\"start_ms\":10 }" },
+      { "op": "voiceReceive", "event": "{\"type\":\"session.delegation.created\",\"offset_ms\":20,\"delegation\":{\"id\":\"item_1\",\"type\":\"delegation\",\"target\":\"client\" } }" },
+      { "op": "voiceUntil", "event": "delegated", "count": 1 },
+      { "op": "voiceUntil", "event": "routed", "count": 1 },
+      { "op": "voiceLog" },
+      { "op": "voiceReceive", "event": "{\"type\":\"session.started\",\"session\":{\"id\":\"live_1\" } }" },
+      { "op": "voiceWait", "id": "item_1" },
+      { "op": "voiceClose", "then": "{\"type\":\"session.closed\",\"reason\":\"close_requested\",\"usage\":{} }" },
+      { "op": "voiceStatus" },
+      { "op": "voiceWait", "id": "item_1" },
+      { "op": "voiceWait", "id": "item_9" },
+      { "op": "voiceLog" }
+    ]
+  },
+  {
+    "name": "voice-steer",
+    "note": "Words spoken while a tool runs steer into the running request, and its reply answers them.",
+    "fixture": "anthropic/tool.json",
+    "ops": [
+      { "op": "client", "voice": {}, "plugins": [{ "id": "weather", "tools": ["weather"], "route": ["{\"type\":\"session.input_transcript.delta\",\"delta\":\"also say hi\",\"start_ms\":5 }", "{\"type\":\"session.delegation.created\",\"offset_ms\":9,\"delegation\":{\"id\":\"item_7\",\"type\":\"delegation\",\"target\":\"client\" } }"] }] },
+      { "op": "session", "options": { "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "voiceCreate" },
+      { "op": "voiceReceive", "event": "{\"type\":\"session.started\" }" },
+      { "op": "send", "prompt": "Weather in Paris?", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "voiceWait", "id": "item_7" },
+      { "op": "voiceLog" },
+      { "op": "waitRouted", "index": 0 }
+    ]
+  },
+  {
+    "name": "voice-gemini",
+    "note": "A Gemini call's answer is its tool response, a cancel settles at once, and close ends the voice.",
+    "fixture": "anthropic/two-turns.json",
+    "ops": [
+      { "op": "client", "voice": { "provider": { "id": "gemini", "apiKey": "gemini-test" } } },
+      { "op": "session" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "voiceCreate", "options": { "voice": "Kore" } },
+      { "op": "voiceConfig" },
+      { "op": "voiceProvider" },
+      { "op": "voiceReceive", "event": "{\"serverContent\":{\"inputTranscription\":{\"text\":\" say it \" } } }" },
+      { "op": "voiceReceive", "event": "{\"serverContent\":{\"inputTranscription\":{\"text\":\"again \" } } }" },
+      { "op": "voiceReceive", "event": "{\"toolCall\":{\"functionCalls\":[{\"id\":\"call_1\",\"name\":\"delegate\",\"args\":{\"request\":\"repeat that\" } }] } }" },
+      { "op": "voiceUntil", "event": "delegated", "count": 1 },
+      { "op": "voiceUntil", "event": "routed", "count": 1 },
+      { "op": "voiceLog" },
+      { "op": "voiceReceive", "event": "{\"setupComplete\":{} }" },
+      { "op": "voiceWait", "id": "call_1" },
+      { "op": "voiceReceive", "event": "{\"toolCall\":{\"functionCalls\":[{\"id\":\"call_2\",\"name\":\"delegate\" }] } }" },
+      { "op": "voiceReceive", "event": "{\"toolCallCancellation\":{\"ids\":[\"call_2\"] } }" },
+      { "op": "voiceWait", "id": "call_2" },
+      { "op": "voiceClose" },
+      { "op": "voiceStatus" },
+      { "op": "voiceLog" }
+    ]
+  },
+  {
+    "name": "voice-disconnected",
+    "note": "A closed connection ends the voice with its reason, and later input is unexpected.",
+    "ops": [
+      { "op": "client", "voice": {} },
+      { "op": "session" },
+      { "op": "voiceCreate", "options": { "provider": { "id": "gemini" } } },
+      { "op": "voiceProvider" },
+      { "op": "voiceConnect" },
+      { "op": "voiceDisconnected", "reason": "1008 invalid token" },
+      { "op": "voiceUntil", "event": "ended", "count": 1 },
+      { "op": "voiceStatus" },
+      { "op": "voiceWait", "id": "call_1" },
+      { "op": "voiceClose" },
+      { "op": "voiceUntil", "event": "unexpected", "count": 1 },
+      { "op": "voiceLog" }
+    ]
+  },
+  {
+    "name": "voice-no-openai",
+    "note": "A GPT-Live voice needs the voice's own key or an openai provider on an API key.",
+    "ops": [
+      { "op": "client", "voice": {} },
+      { "op": "session" },
+      { "op": "voiceCreate" },
+      { "op": "voiceConnect", "sdp": "v=0\r\n" }
+    ]
+  },
+  {
+    "name": "voice-connect-gemini",
+    "note": "Gemini mints a token locked to the setup, and returns the socket and the setup.",
+    "fixture": "zeptos/voice-gemini.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "voice": {} },
+      { "op": "session" },
+      { "op": "voiceCreate", "options": { "provider": { "id": "gemini", "apiKey": "gemini-test", "baseUrl": "{mock}/v1beta" } } },
+      { "op": "voiceConnect" },
+      { "op": "voiceRequest", "index": 0 }
+    ]
+  },
+  {
+    "name": "voice-connect-gpt-live",
+    "note": "GPT-Live creates its session with the client's openai provider.",
+    "fixture": "zeptos/voice-hello.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "voice": {}, "openai": true },
+      { "op": "session" },
+      { "op": "voiceCreate", "options": { "voice": "marin" } },
+      { "op": "voiceConnect", "sdp": "v=0\r\n" },
+      { "op": "voiceRequest", "index": 0 }
+    ]
+  },
+  {
+    "name": "voice-instructions",
+    "note": "A voice's own instructions win over the plugin's, which replace zeptos's, and Gemini's delegate sentences follow them.",
+    "fixture": "anthropic/hello.json",
+    "ops": [
+      { "op": "client", "voice": { "instructions": "You talk to a producer." } },
+      { "op": "session" },
+      { "op": "voiceCreate" },
+      { "op": "voiceConfig" },
+      { "op": "voiceCreate", "options": { "instructions": "You mix the song.", "provider": { "id": "gemini", "apiKey": "gemini-test" } } },
+      { "op": "voiceConfig" }
+    ]
+  },
+  {
+    "name": "voice-connect-own-provider",
+    "note": "A voice's own provider wins over the plugin's, which wins over the client's.",
+    "fixture": "zeptos/voice-hello.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "voice": { "provider": { "id": "gpt-live", "apiKey": "sk-test", "baseUrl": "http://127.0.0.1:9/v1", "model": "a" } } },
+      { "op": "session" },
+      { "op": "voiceCreate" },
+      { "op": "voiceConfig" },
+      { "op": "voiceProvider" },
+      { "op": "voiceCreate", "options": { "provider": { "id": "gpt-live", "apiKey": "sk-test", "baseUrl": "{mock}/v1", "model": "b" }, "voice": "marin" } },
+      { "op": "voiceProvider" },
+      { "op": "voiceConnect", "sdp": "v=0\r\n" },
+      { "op": "voiceRequest", "index": 0 }
+    ]
+  },
+  {
+    "name": "session-identity",
+    "note": "Session.create returns the open session of an id, and a new one once it is disposed.",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "id": "s" } },
+      { "op": "session", "as": "b", "options": { "id": "s" } },
+      { "op": "same", "other": "b" },
+      { "op": "dispose" },
+      { "op": "sessions" },
+      { "op": "status" },
+      { "op": "session", "as": "c", "options": { "id": "s" } },
+      { "op": "same", "session": "c", "other": "a" },
+      { "op": "status", "session": "c" }
+    ]
+  },
+  {
+    "name": "listener-on-once",
+    "fixture": "anthropic/hello.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "on", "event": "request", "id": "L" },
+      { "op": "on", "event": "request", "id": "L", "once": true },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "send", "prompt": "ping", "requestId": "r2" },
+      { "op": "wait", "requestId": "r2" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "listener-throws",
+    "fixture": "anthropic/hello.json",
+    "note": "A listener's throw goes to `error`, and the next listener still hears the batch.",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "on", "event": "events", "id": "T", "types": ["assistant.delta"], "throws": "listener failed" },
+      { "op": "on", "event": "events", "id": "D", "types": ["assistant.delta"] },
+      { "op": "on", "event": "error", "id": "E" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "status" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "send-from-events",
+    "fixture": "anthropic/two-turns.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "onSend", "after": "r1", "prompt": "again", "requestId": "r2" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "sent" }
+    ]
+  },
+  {
+    "name": "queue-full-cancel",
+    "fixture": "anthropic/stall.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "send", "prompt": "wait", "requestId": "q1" },
+      { "op": "send", "prompt": "wait", "requestId": "q2" },
+      { "op": "send", "prompt": "wait", "requestId": "q3" },
+      { "op": "send", "prompt": "wait", "requestId": "q4" },
+      { "op": "send", "prompt": "wait", "requestId": "q5" },
+      { "op": "send", "prompt": "wait", "requestId": "q6" },
+      { "op": "send", "prompt": "wait", "requestId": "q7" },
+      { "op": "send", "prompt": "wait", "requestId": "q8" },
+      { "op": "send", "prompt": "wait", "requestId": "q9" },
+      { "op": "send", "prompt": "wait", "requestId": "q10" },
+      { "op": "send", "prompt": "wait", "requestId": "q11" },
+      { "op": "send", "prompt": "wait", "requestId": "q12" },
+      { "op": "send", "prompt": "wait", "requestId": "q13" },
+      { "op": "send", "prompt": "wait", "requestId": "q14" },
+      { "op": "send", "prompt": "wait", "requestId": "q15" },
+      { "op": "send", "prompt": "wait", "requestId": "q16" },
+      { "op": "send", "prompt": "wait", "requestId": "q17" },
+      { "op": "get", "requestId": "q17" },
+      { "op": "cancel", "requestId": "q3" },
+      { "op": "wait", "requestId": "q3" },
+      { "op": "send", "prompt": "wait", "requestId": "q17" },
+      { "op": "cancel" }
+    ]
+  },
+  {
+    "name": "replace-queued",
+    "fixture": "anthropic/two-turns.json",
+    "record": true,
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "Say hello", "requestId": "t1" },
+      { "op": "send", "prompt": "Say it again", "requestId": "t2" },
+      { "op": "send", "prompt": "Say it again", "requestId": "t2" },
+      { "op": "replace", "requestId": "t2", "editId": "e1", "prompt": "Say it once more" },
+      { "op": "replace", "requestId": "t2", "editId": "e1", "prompt": "Say it once more" },
+      { "op": "replace", "requestId": "t2", "editId": "e1", "prompt": "Something else" },
+      { "op": "replace", "requestId": "t1", "editId": "e2", "prompt": "Hi" },
+      { "op": "wait", "requestId": "t2" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content", -1, "text"] }
+    ]
+  },
+  {
+    "name": "move-queued",
+    "fixture": "zeptos/hello-slow-four.json",
+    "record": true,
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "one", "requestId": "t1" },
+      { "op": "send", "prompt": "two", "requestId": "t2" },
+      { "op": "send", "prompt": "three", "requestId": "t3" },
+      { "op": "send", "prompt": "four", "requestId": "t4" },
+      { "op": "move", "requestId": "t4", "before": "t2" },
+      { "op": "move", "requestId": "t4", "before": "t2" },
+      { "op": "move", "requestId": "t2" },
+      { "op": "move", "requestId": "t1" },
+      { "op": "move", "requestId": "t3", "before": "t9" },
+      { "op": "wait", "requestId": "t2" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content", -1, "text"] },
+      { "op": "request", "index": 2, "pick": ["messages", -1, "content", -1, "text"] },
+      { "op": "request", "index": 3, "pick": ["messages", -1, "content", -1, "text"] }
+    ]
+  },
+  {
+    "name": "wait-closing",
+    "fixture": "anthropic/stall.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "waitClosing", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "events-closing",
+    "fixture": "anthropic/stall.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "eventsClosing", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "compact-session-window",
+    "fixture": "anthropic/compact.json",
+    "record": true,
+    "note": "A session's compaction window replaces the client's.",
+    "ops": [
+      { "op": "client", "compaction": { "windowTokens": 400000 } },
+      { "op": "session", "options": { "compaction": { "windowTokens": 100000 } } },
+      { "op": "send", "prompt": "Say hello", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "on", "event": "events", "id": "C", "types": ["model.compaction.started"] },
+      { "op": "compact" },
+      { "op": "log" },
+      { "op": "request", "index": 1, "pick": ["compaction"] }
+    ]
+  },
+  {
+    "name": "settings-during-tool",
+    "fixture": "zeptos/queue-follow.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "defaults": "zeptos" },
+      { "op": "session", "options": { "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "send", "prompt": "Run the slow check", "requestId": "first" },
+      { "op": "untilTool", "requestId": "first" },
+      { "op": "settings", "model": "claude-sonnet-5-5" },
+      { "op": "settings", "model": "" },
+      { "op": "send", "prompt": "Then summarize it", "requestId": "second" },
+      { "op": "wait", "requestId": "first" },
+      { "op": "wait", "requestId": "second" },
+      { "op": "request", "index": 0, "pick": ["model"] },
+      { "op": "request", "index": 1, "pick": ["model"] },
+      { "op": "request", "index": 2, "pick": ["model"] },
+      { "op": "request", "index": 2, "pick": ["messages"], "each": ["role"] },
+      { "op": "request", "index": 2, "pick": ["messages", 5, "content", 0, "text"] },
+      { "op": "request", "index": 2, "pick": ["messages", 6, "content", 0, "text"], "contains": "You are powered by the model claude-sonnet-5-5." }
+    ]
+  },
+  {
+    "name": "settings-named-once",
+    "fixture": "anthropic/three-turns.json",
+    "record": true,
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "settings", "model": "claude-sonnet-5-5" },
+      { "op": "send", "prompt": "again", "requestId": "r2" },
+      { "op": "wait", "requestId": "r2" },
+      { "op": "send", "prompt": "and once more", "requestId": "r3" },
+      { "op": "wait", "requestId": "r3" },
+      { "op": "request", "index": 2, "pick": ["messages"], "each": ["role"] },
+      { "op": "request", "index": 2, "pick": ["messages", 1, "content", 0, "text"], "contains": "You are powered by the model claude-opus-5-5." },
+      { "op": "request", "index": 2, "pick": ["messages", 4, "content", 0, "text"], "contains": "You are powered by the model claude-sonnet-5-5." }
+    ]
+  },
+  {
+    "name": "deadline-first-byte",
+    "fixture": "anthropic/restart.json",
+    "ops": [
+      { "op": "client", "deadlines": { "firstByteMs": 200 } },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "on", "event": "events", "id": "R", "types": ["model.attempt.retrying"] },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "deadline-stall",
+    "fixture": "zeptos/stall-twice.json",
+    "ops": [
+      { "op": "client", "deadlines": { "stallMs": 200 } },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "on", "event": "events", "id": "R", "types": ["model.attempt.retrying"] },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "deadline-tool",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "deadlines": { "toolMs": 200 }, "plugins": [{ "id": "hung", "workspace": "hang" }] },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "deadline-permit",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "defaults": "zeptos", "deadlines": { "permitMs": 200 }, "permissionMode": "ask", "permit": "hang" },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "workspace-default",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "defaults": "zeptos" },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "workspace-default-beside-tools",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "defaults": "zeptos", "weather": {} },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "workspace-plugin",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "defaults": "zeptos", "plugins": [{ "id": "sandbox", "workspace": "sandbox" }] },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "log" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "workspace-replaced-by-id",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "defaults": "zeptos", "plugins": [{ "id": "workspace", "noOp": true }] },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "workspace-no-defaults",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "defaults": "none" },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "workspace-lite",
+    "fixture": "zeptos/bash-echo.json",
+    "record": true,
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "send", "prompt": "go", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "throttle-hold",
+    "fixture": "zeptos/retry-429.json",
+    "note": "A 429's Retry-After holds every session of the provider.",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "id": "a" } },
+      { "op": "session", "as": "b", "options": { "id": "b" } },
+      { "op": "held", "other": "b", "prompt": "ping", "ms": 1200 }
+    ]
+  },
+  {
+    "name": "plugin-workspace-conflict",
+    "ops": [
+      { "op": "client", "plugins": [{ "id": "a", "workspace": "sandbox", "noOp": true }, { "id": "b", "workspace": "sandbox", "noOp": true }] },
+      { "op": "session" }
+    ]
+  },
+  {
+    "name": "plugin-slot-conflict",
+    "ops": [
+      { "op": "client", "defaults": "none", "plugins": [{ "id": "a", "slot": "codeMode" }, { "id": "b", "slot": "codeMode" }] },
+      { "op": "session" },
+      { "op": "client", "as": "s", "defaults": "none", "plugins": [{ "id": "a", "slot": "stream" }, { "id": "b", "slot": "stream" }] },
+      { "op": "session", "client": "s" },
+      { "op": "client", "as": "x", "defaults": "none", "plugins": [{ "id": "a", "slot": "sandbox" }, { "id": "b", "slot": "sandbox" }] },
+      { "op": "session", "client": "x" }
+    ]
+  },
+  {
+    "name": "sandbox-files-refused",
+    "ops": [
+      { "op": "client", "defaults": "none", "plugins": [{ "id": "a", "files": { "/workspace/ok.txt": "", "/workspace/../etc/passwd": "x" } }] },
+      { "op": "session" },
+      { "op": "client", "as": "o", "defaults": "none", "plugins": [{ "id": "a", "files": { "/tmp/a.txt": "x" } }] },
+      { "op": "session", "client": "o" },
+      { "op": "client", "as": "d", "defaults": "none", "plugins": [{ "id": "a", "files": { "/workspace/a": "x", "/workspace/a/b": "y" } }] },
+      { "op": "session", "client": "d" }
+    ]
+  },
+  {
+    "name": "tool-value-and-call",
+    "fixture": "anthropic/tool.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "weather": { "record": true, "value": { "sky": "sunny", "temperature": 21 } } },
+      { "op": "session", "options": { "id": "s", "orchestration": "direct" } },
+      { "op": "send", "prompt": "What is the weather in Paris?", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content"], "find": "tool_result" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content", 0] }
+    ]
+  },
+  {
+    "name": "stream-live",
+    "fixture": "anthropic/tool.json",
+    "ops": [
+      { "op": "client", "stream": {}, "weather": {} },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "on", "event": "live", "id": "S" },
+      { "op": "send", "prompt": "What is the weather in Paris?", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "events", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "stream-absent",
+    "fixture": "anthropic/tool.json",
+    "ops": [
+      { "op": "client", "weather": {} },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "on", "event": "live", "id": "S" },
+      { "op": "send", "prompt": "What is the weather in Paris?", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "events", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "deadline-yield",
+    "fixture": "anthropic/tool.json",
+    "record": true,
+    "note": "A session yields at its deadline before the next model call, and the next session sends it.",
+    "ops": [
+      { "op": "client", "store": "shared", "weather": { "delayMs": 400, "record": true } },
+      { "op": "session", "options": { "deadlineMs": 100, "id": "s", "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "on", "event": "events", "id": "Y", "types": ["run.yielded"] },
+      { "op": "send", "prompt": "Weather in Paris?", "requestId": "r1" },
+      { "op": "closed" },
+      { "op": "get", "requestId": "r1" },
+      { "op": "requests" },
+      { "op": "session", "as": "b", "options": { "id": "s", "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "wait", "session": "b", "requestId": "r1" },
+      { "op": "requests" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "tree-relation",
+    "fixture": "zeptos/agents-siblings.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log" },
+      { "op": "tree" },
+      { "op": "relation", "from": 1, "to": 0 },
+      { "op": "relation", "from": 0, "to": 2 },
+      { "op": "relation", "from": 1, "to": 2 },
+      { "op": "relation", "from": 1, "to": 3 },
+      { "op": "relatives", "down": 1, "of": 1, "up": 1 },
+      { "op": "relatives", "down": 1, "of": 0, "up": 0 }
+    ]
+  },
+  {
+    "name": "tree-close-finished",
+    "fixture": "zeptos/agents-spawn.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "events", "requestId": "r1" },
+      { "op": "log", "last": true },
+      { "op": "childList" },
+      { "op": "childList", "depth": 0 },
+      { "op": "childClose", "id": 1 },
+      { "op": "childClose", "id": 1 },
+      { "op": "childClose", "id": 2 },
+      { "op": "childClose", "id": 0 },
+      { "op": "tree" }
+    ]
+  },
+  {
+    "name": "tree-close-refused",
+    "fixture": "zeptos/agents-siblings-close.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log", "last": true }
+    ]
+  },
+  {
+    "name": "tree-close-policy",
+    "fixture": "zeptos/agents-siblings-close.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct", "policy": { "close": { "maxUp": 1 } } } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log", "last": true }
+    ]
+  },
+  {
+    "name": "tree-relative-on",
+    "fixture": "zeptos/agents-relative.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct", "relativeAddressing": true } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "tree-relative-off",
+    "fixture": "zeptos/agents-relative.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct", "relativeAddressing": false } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "tree-host-message",
+    "fixture": "zeptos/agents-host-message.json",
+    "mode": "script",
+    "record": true,
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "on", "event": "events", "id": "R", "types": ["tool.call"] },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log" },
+      { "op": "onChild", "id": "C", "child": 1, "types": ["assistant.message", "run.completed"] },
+      { "op": "childSend", "id": 1, "prompt": "Now say bye." },
+      { "op": "settle" },
+      { "op": "bodyWith", "includes": "Now say bye.", "contains": ["\"text\":\"Now say bye.\\n\\n<agent_context>", "with output that matches the schema in your task"] },
+      { "op": "childSend", "id": 1, "prompt": "Now spawn a helper." },
+      { "op": "settle" },
+      { "op": "log" },
+      { "op": "childList" },
+      { "op": "childSend", "id": 0, "prompt": "x" },
+      { "op": "childSend", "id": 7, "prompt": "x" },
+      { "op": "childClose", "id": 1 },
+      { "op": "childSend", "id": 1, "prompt": "x" }
+    ]
+  },
+  {
+    "name": "tree-one-drive",
+    "fixture": "zeptos/agents-drives-bound.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct", "maxDrives": 1 } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "code-mode-name-clash",
+    "ops": [
+      { "op": "client", "root": "temp", "plugins": [{ "id": "t", "tools": ["a-b", "a_b"] }] },
+      { "op": "session", "options": { "model": "custom-claude" } },
+      { "op": "session", "as": "d", "options": { "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "status", "session": "d" }
+    ]
+  },
+  {
+    "name": "code-mode-needs-harness",
+    "ops": [
+      { "op": "client", "defaults": "none", "plugins": [{ "id": "c", "slot": "codeMode" }] },
+      { "op": "session", "options": { "harness": "plain", "model": "custom-gpt" } },
+      { "op": "client", "as": "b", "defaults": "none", "plugins": [{ "id": "c", "slot": "codeMode" }, { "id": "t", "tools": ["probe"] }] },
+      { "op": "session", "client": "b", "options": { "harness": "codex", "model": "custom-gpt" } }
+    ]
+  },
+  {
+    "name": "code-mode-cancel-nested",
+    "fixture": "zeptos/codex-cell-sleep.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "openai": true, "plugins": [{ "id": "hung", "workspace": "hang" }] },
+      { "op": "session", "options": { "harness": "codex", "model": "custom-gpt" } },
+      { "op": "send", "prompt": "say hi", "requestId": "r1" },
+      { "op": "untilSignals", "count": 1 },
+      { "op": "cancel", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "signals" }
+    ]
+  },
+  {
+    "name": "code-mode-tool-steer",
+    "note": "A steer during a host tool a cell called yields the cell, and the tool completes it for a wait.",
+    "fixture": "zeptos/claude-cell-tool-steer.json",
+    "mode": "script",
+    "record": true,
+    "ops": [
+      { "op": "client", "root": "temp", "weather": { "steer": "Also say hi", "value": "Sunny, 21 C" } },
+      { "op": "session", "options": { "harness": "claude", "model": "custom-claude" } },
+      { "op": "send", "prompt": "run it", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "requests" },
+      { "op": "request", "index": 1, "pick": ["messages", 2, "content", 0, "content", 0, "text"], "contains": "Script running with cell ID 1" },
+      { "op": "request", "index": 1, "pick": ["messages", 2, "content", 0, "content", 1, "text"], "contains": "Nested calls still running:\n- weather, running for" },
+      { "op": "request", "index": 1, "pick": ["messages", 3, "content", 0, "text"] },
+      { "op": "request", "index": 2, "pick": ["messages", -1, "content", 0, "content", 0, "text"], "contains": "Script completed" },
+      { "op": "request", "index": 2, "pick": ["messages", -1, "content", 0, "content", 1, "text"] }
+    ]
+  },
+  {
+    "name": "events-running",
+    "note": "A loop over a request that runs yields the events published before it began, then the rest.",
+    "fixture": "anthropic/hello.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "Say hello", "requestId": "r1" },
+      { "op": "events", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "stream-tool-input",
+    "fixture": "anthropic/tool.json",
+    "ops": [
+      { "op": "client", "stream": { "toolInput": true }, "weather": {} },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "on", "event": "live", "id": "S" },
+      { "op": "send", "prompt": "What is the weather in Paris?", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "events", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "tree-many-drives",
+    "fixture": "zeptos/agents-drives-bound.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct" } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "tree-one-drive-waits",
+    "note": "The lead ends its turn after spawning a child, which gives the one drive up, and answers Done. only to the child's completion.",
+    "fixture": "zeptos/agents-drives.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "root": "temp" },
+      { "op": "session", "options": { "maxDepth": 2, "model": "custom-claude", "orchestration": "direct", "maxDrives": 1 } },
+      { "op": "onMessages", "id": "M" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "settle" },
+      { "op": "log", "last": true }
+    ]
+  },
+  {
+    "name": "events-ended",
+    "fixture": "anthropic/two-turns.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "Say hello", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "send", "prompt": "Say it again", "requestId": "r2" },
+      { "op": "wait", "requestId": "r2" },
+      { "op": "events", "requestId": "r2" },
+      { "op": "events", "requestId": "r2", "after": 7 },
+      { "op": "events", "requestId": "r2", "after": 10 },
+      { "op": "listenerCount", "event": "events" }
+    ]
+  },
+  {
+    "name": "events-break",
+    "fixture": "anthropic/stall.json",
+    "ops": [
+      { "op": "client" },
+      { "op": "session" },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "eventsBreak", "requestId": "r1", "at": "run.started" },
+      { "op": "cancel" }
+    ]
+  },
+  {
+    "name": "session-lease-takeover",
+    "note": "Another process writes its lease row, and the owner reads it at its next renewal and closes before it acts again.",
+    "ops": [
+      { "op": "client", "store": "shared" },
+      { "op": "session", "options": { "id": "s1", "leaseMs": 300 } },
+      { "op": "takeover", "scope": "inbox/s1" },
+      { "op": "closed" },
+      { "op": "send", "prompt": "ping", "requestId": "r9" }
+    ]
+  },
+  {
+    "name": "code-mode-permit-once",
+    "note": "In ask mode the exec call is permitted once, for its nested calls too.",
+    "fixture": "zeptos/codex-cell.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client", "openai": true, "root": "temp", "permissionMode": "ask", "permit": "record" },
+      { "op": "session", "options": { "harness": "codex", "model": "custom-gpt" } },
+      { "op": "send", "prompt": "say hi", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "crash-host-tool",
+    "note": "A host tool call cut by dispose is not run again, and the resumed request reads it interrupted.",
+    "fixture": "anthropic/tool.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "store": "shared", "plugins": [{ "id": "a", "tools": ["weather"], "never": true }] },
+      { "op": "session", "options": { "id": "s", "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "send", "prompt": "Weather in Paris?", "requestId": "r1" },
+      { "op": "toolsStarted", "count": 1 },
+      { "op": "dispose" },
+      { "op": "session", "as": "b", "options": { "id": "s", "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "wait", "session": "b", "requestId": "r1" },
+      { "op": "toolCount" },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content", 0, "is_error"] },
+      { "op": "request", "index": 1, "pick": ["messages", -1, "content", 0, "content"], "contains": "The host crashed" }
+    ]
+  },
+  {
+    "name": "steer-restart",
+    "note": "A steer during a tool round returns queued, and a restart from the store keeps both requests: a resend returns each as it ended and runs nothing.",
+    "fixture": "anthropic/tool.json",
+    "ops": [
+      { "op": "client", "store": "shared", "weather": { "steer": "Also say hi" } },
+      { "op": "session", "options": { "id": "s", "model": "claude-opus-5-5", "orchestration": "direct" } },
+      { "op": "send", "prompt": "Weather in Paris?", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "wait", "requestId": "r2" },
+      { "op": "log" },
+      { "op": "dispose" },
+      { "op": "session", "as": "b", "options": { "id": "s", "model": "claude-opus-5-5" } },
+      { "op": "send", "session": "b", "prompt": "Also say hi", "requestId": "r2" },
+      { "op": "send", "session": "b", "prompt": "Weather in Paris?", "requestId": "r1" },
+      { "op": "get", "session": "b", "requestId": "r1" }
+    ]
+  },
+  {
+    "name": "provider-gateway",
+    "note": "A provider from Provider.from serves the sessions that name it, at its base URL with its headers.",
+    "fixture": "ollama/ping.json",
+    "ops": [
+      { "op": "client", "provider": { "id": "gateway", "header": "authorization" } },
+      { "op": "session", "options": { "harness": "generic", "model": "qwen2.5:0.5b", "provider": "gateway" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "provider-anthropic-function",
+    "note": "An anthropic key from a function goes out as x-api-key through the transport.",
+    "fixture": "anthropic/hello.json",
+    "ops": [
+      { "op": "client", "provider": { "id": "anthropic", "apiKey": "sk-ant-rotated", "header": "x-api-key" } },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "provider-openai-function",
+    "note": "An openai key from a function goes out as a bearer token to the base URL.",
+    "fixture": "zeptos/codex-ping.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "provider": { "id": "openai", "apiKey": "sk-rotated", "header": "authorization" } },
+      { "op": "session", "options": { "harness": "codex", "model": "custom-gpt", "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "recorded", "index": 0 }
+    ]
+  },
+  {
+    "name": "provider-compatible-function",
+    "note": "An openaiCompatible key from a function goes out as a bearer token, under its own id.",
+    "fixture": "zeptos/generic-ping.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "provider": { "id": "openaiCompatible", "apiKey": "sk-rotated", "header": "authorization" } },
+      { "op": "session", "options": { "harness": "generic", "model": "custom-chat", "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "recorded", "index": 0 }
+    ]
+  },
+  {
+    "name": "provider-compatible-keyless",
+    "note": "An openaiCompatible provider without a key sends no authorization header.",
+    "fixture": "zeptos/generic-ping.json",
+    "ops": [
+      { "op": "client", "provider": { "id": "openaiCompatible", "header": "authorization" } },
+      { "op": "session", "options": { "harness": "generic", "model": "custom-chat", "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" }
+    ]
+  },
+  {
+    "name": "provider-anthropic-plan",
+    "note": "An anthropic plan signs requests with its access token and sends no x-api-key.",
+    "fixture": "anthropic/hello.json",
+    "record": true,
+    "ops": [
+      { "op": "client", "provider": { "id": "anthropic", "plan": true, "header": "authorization" } },
+      { "op": "session", "options": { "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "recorded", "index": 0, "body": true }
+    ]
+  },
+  {
+    "name": "provider-openai-plan",
+    "note": "An openai plan sends the ChatGPT account and token to the codex backend.",
+    "fixture": "zeptos/codex-ping.json",
+    "mode": "script",
+    "record": true,
+    "ops": [
+      { "op": "client", "provider": { "id": "openai", "plan": true, "header": "chatgpt-account-id" } },
+      { "op": "session", "options": { "harness": "codex", "model": "custom-gpt", "orchestration": "direct" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "wait", "requestId": "r1" },
+      { "op": "log" },
+      { "op": "recorded", "index": 0, "body": true }
+    ]
+  },
+  {
+    "name": "dispose-lands-journal",
+    "note": "Dispose frees the lease only once every journal record landed on a slow store.",
+    "fixture": "anthropic/stall.json",
+    "ops": [
+      { "op": "client", "store": "slow" },
+      { "op": "session", "options": { "id": "s1" } },
+      { "op": "send", "prompt": "ping", "requestId": "r1" },
+      { "op": "disposeLanded" }
+    ]
+  }
+]

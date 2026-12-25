@@ -1,0 +1,3158 @@
+//! Sessions: one agent conversation on one engine. After the TypeScript package's `Session`
+//! (`bindings/ts/src/Session.ts`), with `send`, `steer`, `replace`, `wait`, `get`, `cancel`,
+//! `compact`, and `settings`. A request
+//! sent while another runs waits in the engine's queue and starts after the requests before it,
+//! or with `steer` goes into the running turn. TypeScript pushes
+//! events to listeners while the event loop performs the engine's operations. Zig has no event
+//! loop to borrow, so `next` performs the operations and returns each event as the engine
+//! publishes it. `wait` does the same and drops the events. Operations run one at a time, except
+//! that the workspace's Bash commands of one batch run together on `host.drive.Calls`, as `zeptos`
+//! runs them, while plugin tools run on the calling thread. A `cancel` stops the commands of its
+//! request, and `close` stops every command.
+//!
+//! The workspace serves background Bash as `zeptos` does, through the same code in
+//! `src/host/drive.zig`: notices of ended or stalled tasks go to the engine before each tool
+//! answer, a hold waits until one was pushed or no background task is busy, and the end of each
+//! request reaps what still runs. `next` blocks during a hold, as it does during a tool call,
+//! so a hold lasts at most until the latest background limit. With an inbox, it serves the inbox
+//! and renews the lease every 100 ms meanwhile, so a `cancel` sent there ends the request.
+//!
+//! With the client's `store`, the engine journals the session and each `store` operation appends
+//! a row to `journal/<id>`: every `store` queued at once goes in one `append`, then each is
+//! answered in order. Opening a session with the id of one in the store resumes it:
+//! `get` can inspect the restored queue before the first `next` or command drives replay.
+//!
+//! With `max_depth`, the host and the model start agents, served by the same
+//! `host.tree` as `zeptos exec --max-depth`. Each agent runs on a thread of its own, and a completion
+//! goes to the session as a turn of its own once the running one ends, so `next` blocks while an
+//! agent runs and returns null only once none does. With a store, the tree keeps its rows in
+//! `tree/<id>` and each agent journals to `journal/<agent session>`, the rows the TypeScript
+//! package writes, so a session opened again restores the tree as `zeptos exec --resume` does, from
+//! either binding's rows. The agents append from their threads, so every store call of the
+//! session takes one mutex. `history` pages the committed `log/<id>` rows. The host admits
+//! named prompts in `child/<id>` before dispatch. A restart never dispatches an admission:
+//! only the engine can resume work from its journal, as in `bindings/ts/src/Session.ts`.
+const std = @import("std");
+const engine = @import("engine");
+const host = @import("host");
+const sandbox = @import("sandbox");
+const Client = @import("client.zig").Client;
+const event_mod = @import("event.zig");
+const pages = @import("history.zig");
+const plugin = @import("plugin.zig");
+const Store = @import("store.zig").Store;
+const Tree = @import("tree.zig").Tree;
+const Trajectory = @import("trajectory.zig").Trajectory;
+const Voice = @import("voice.zig").Voice;
+const inbox = @import("inbox.zig");
+const hooks = @import("hooks.zig");
+
+const Event = event_mod.Event;
+
+pub const Session = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    client: *const Client,
+    /// The session id, which the harness sends to the provider.
+    id: []const u8,
+    status: Status = .open,
+    /// The engine's sink could not keep an event or an operation, so the session closes at its
+    /// next call and returns `error.OutOfMemory`, as a refused journal append closes it. A
+    /// session opened on the same store resumes the request.
+    lost: bool = false,
+    engine: *engine.Engine,
+    net: host.net.Net,
+    /// A subscription login authorizes the requests, so the engine shapes them for it.
+    plan: bool = false,
+    workspace: ?host.workspace.Workspace,
+    /// Request ids, results, and the environment facts. Grows by one entry per request.
+    data: std.heap.ArenaAllocator,
+    requests: std.StringArrayHashMapUnmanaged(Request) = .empty,
+    running: ?[]const u8 = null,
+    /// The last assistant message of the running request, the text its result answers.
+    message: std.ArrayList(u8) = .empty,
+    /// Operations the engine asked for, in order, each payload owned.
+    ops: std.ArrayList(Op) = .empty,
+    op_head: u32 = 0,
+    /// The workspace calls that run, those of a batch together.
+    calls: host.drive.Calls = .{},
+    remote: host.drive.Remote = .{},
+    /// The id of `hand` when it is a named one, borrowed from the client.
+    selected: []const u8 = "",
+    timers: host.drive.Timers = .{},
+    /// The model call that crosses the network beside its journal record, or beside the inbox.
+    model: host.drive.Model = .{},
+    /// The engine's `hold` that waits for a background task's notice, answered from `next`'s loop
+    /// so the inbox and the lease are served meanwhile, as during a tool call.
+    held: ?u64 = null,
+    /// Events the engine published and `next` has not returned, each owned.
+    events: std.ArrayList([]u8) = .empty,
+    event_head: u32 = 0,
+    /// The event `next` returned last, and what parsing it allocated. Both live until the next
+    /// call of `next`, `wait`, or `deinit`.
+    current: ?[]u8 = null,
+    scratch: std.heap.ArenaAllocator,
+    /// The journal's scope in the client's store, `journal/<id>`, and how many rows it holds.
+    scope: []const u8 = "",
+    journal_rows: u32 = 0,
+    /// The event log's scope, `log/<id>`, one wire event per row as the TypeScript package
+    /// keeps it, and how many rows it holds. `next` appends each event it returns, except a live
+    /// delta, which takes no seq.
+    log_scope: []const u8 = "",
+    log_rows: u32 = 0,
+    /// The store refused a log row, so later events go unwritten.
+    log_failed: bool = false,
+    /// The agent tree, with `max_depth` above 0. Its children run on threads of their own.
+    agents: ?*host.tree.Tree = null,
+    /// The hand the calls run on, with the hand plugin, and what each call tells it.
+    hand: ?*host.hand.Hand = null,
+    /// Only the selected hand runs calls. The session owns each connection until close.
+    attached: std.StringHashMapUnmanaged(*host.hand.Hand) = .empty,
+    attach_mutex: std.Io.Mutex = .init,
+    default_hand: ?[]const u8 = null,
+    workdir: []const u8 = "",
+    /// The agents' events since `next` last took them, from the agents' threads, each owned.
+    child_mutex: std.Io.Mutex = .init,
+    child_lost: std.atomic.Value(bool) = .init(false),
+    child_events: std.ArrayList(ChildEvent) = .empty,
+    publish_children: bool,
+    on_history: ?HistoryListener,
+    children: std.AutoHashMapUnmanaged(u32, *ChildState) = .empty,
+    /// The agents' events `next` took and has not returned, each owned.
+    child_ready: std.ArrayList(ChildEvent) = .empty,
+    child_head: u32 = 0,
+    hand_context: host.drive.HandContext = .{},
+    host_context: [36]u8 = undefined,
+    /// The session's lease and inbox in the store, with `inbox`.
+    owner: ?inbox.Owner = null,
+    /// The client's store behind `locked`'s mutex, null without one. The session and its agents
+    /// reach the store only through it, since each agent appends from its own thread.
+    store: ?Store = null,
+    locked: Locked = undefined,
+    /// The agent tree's log, `tree/<id>`, with a store and `max_depth`: one row per change of a
+    /// node, as the TypeScript package keeps it, from which a session opened again restores
+    /// the tree.
+    tree_log: ?host.journal.Journal = null,
+    /// The Code Mode cells, when the session runs Code Mode.
+    cells: ?host.cell.Cells = null,
+    /// The events `next` returned, folded, with the client's `plugins.trajectory`.
+    folded: ?Trajectory = null,
+    /// `Options.deadline_ms`, and whether `next` already asked the engine to yield for it.
+    deadline_ms: ?i64 = null,
+    mailbox: ?*inbox.Mailbox = null,
+    yield_sent: bool = false,
+
+    const Op = host.drive.Queue.Pending;
+    const ChildEvent = struct { agent: u32, bytes: []u8 };
+
+    /// A store whose calls take one mutex, and the same store as the host tree's journals see it.
+    const Locked = struct {
+        inner: Store,
+        tree_count: ?u32 = null,
+        fence: ?Store.Fence = null,
+        rejected: std.atomic.Value(bool) = .init(false),
+        gpa: std.mem.Allocator,
+        io: std.Io,
+        mutex: std.Io.Mutex = .init,
+
+        fn store(self: *Locked) Store {
+            return .{ .ctx = self, .append = lockedAppend, .read = read };
+        }
+
+        fn lockedAppend(
+            ctx: ?*anyopaque,
+            scope: []const u8,
+            expected: u32,
+            rows: []const []const u8,
+        ) Store.Error!void {
+            const self: *Locked = @ptrCast(@alignCast(ctx.?));
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (self.fence) |guard| if (!std.mem.eql(u8, scope, guard.scope)) {
+                if (self.rejected.load(.acquire)) return error.Conflict;
+                self.inner.append_fenced.?(self.inner.ctx, scope, expected, rows, guard) catch |err| {
+                    if (err == error.Conflict) self.rejected.store(true, .release);
+                    return err;
+                };
+                return;
+            };
+            return self.inner.append(self.inner.ctx, scope, expected, rows);
+        }
+
+        fn read(
+            ctx: ?*anyopaque,
+            scope: []const u8,
+            from: u32,
+            limit: u32,
+            arena: std.mem.Allocator,
+        ) Store.Error![]const []const u8 {
+            const self: *Locked = @ptrCast(@alignCast(ctx.?));
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            return self.inner.read(self.inner.ctx, scope, from, limit, arena);
+        }
+
+        /// The store as the agent tree's journals use it. A child's `journal/<session>` holds each
+        /// record in base64, as the session's journal does, and `tree/<id>` holds the tree's JSON
+        /// rows as they are, the rows the TypeScript package writes to both.
+        fn journal(self: *Locked) host.journal.Store {
+            return .{ .ctx = self, .append = journalAppend, .load = journalLoad };
+        }
+
+        fn journalAppend(
+            ctx: ?*anyopaque,
+            scope: []const u8,
+            expected: u32,
+            entries: []const []const u8,
+        ) bool {
+            const self: *Locked = @ptrCast(@alignCast(ctx.?));
+            var arena: std.heap.ArenaAllocator = .init(self.gpa);
+            defer arena.deinit();
+            const rows = if (std.mem.startsWith(u8, scope, "journal/")) rows: {
+                const encoder = std.base64.standard.Encoder;
+                const rows = arena.allocator().alloc([]const u8, entries.len) catch return false;
+                for (rows, entries) |*row, entry| row.* = encoder.encode(
+                    arena.allocator().alloc(u8, encoder.calcSize(entry.len)) catch return false,
+                    entry,
+                );
+                break :rows rows;
+            } else entries;
+            lockedAppend(self, scope, expected, rows) catch return false;
+            return true;
+        }
+
+        fn journalLoad(
+            ctx: ?*anyopaque,
+            scope: []const u8,
+            gpa: std.mem.Allocator,
+            entries: *std.ArrayList([]u8),
+        ) bool {
+            const self: *Locked = @ptrCast(@alignCast(ctx.?));
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const rows = rows: {
+                if (std.mem.startsWith(u8, scope, "tree/")) {
+                    if (self.inner.tree_snapshot) |load| {
+                        const snapshot = load(self.inner.ctx, scope, arena.allocator()) catch return false;
+                        if (snapshot) |s| {
+                            self.tree_count = s.count;
+                            break :rows s.rows;
+                        }
+                    }
+                }
+                break :rows readAll(self.store(), scope, arena.allocator()) catch return false;
+            };
+            const decode = std.mem.startsWith(u8, scope, "journal/");
+            const first = entries.items.len;
+            for (rows) |row| {
+                const entry = (if (decode) decoded: {
+                    const decoder = std.base64.standard.Decoder;
+                    const bytes = gpa.alloc(
+                        u8,
+                        decoder.calcSizeForSlice(row) catch break :decoded null,
+                    ) catch break :decoded null;
+                    decoder.decode(bytes, row) catch {
+                        gpa.free(bytes);
+                        break :decoded null;
+                    };
+                    break :decoded bytes;
+                } else gpa.dupe(u8, row) catch null) orelse {
+                    for (entries.items[first..]) |e| gpa.free(e);
+                    entries.shrinkRetainingCapacity(first);
+                    return false;
+                };
+                entries.append(gpa, entry) catch {
+                    gpa.free(entry);
+                    for (entries.items[first..]) |e| gpa.free(e);
+                    entries.shrinkRetainingCapacity(first);
+                    return false;
+                };
+            }
+            return true;
+        }
+    };
+
+    /// What the engine sends the model, picked with `Options.harness`.
+    pub const Harness = engine.Harness;
+
+    /// A session's lifecycle: open from `open` until `close`.
+    pub const Status = enum { open, closed };
+
+    /// A prompt sent to the session, and how it ended. Its slices live as long as the session.
+    pub const Request = struct {
+        /// The id the request was sent with.
+        id: []const u8,
+        status: RequestStatus,
+        /// How the request ended, once it did.
+        result: ?Result = null,
+        /// The request ended `cancelled` because its prompt went into the running turn. The
+        /// TypeScript package carries it as `result.steered`, since its `Result` is an object.
+        steered: bool = false,
+    };
+
+    pub const RequestStatus = enum {
+        /// Kept on this device, on a session from `Client.share`, and not yet in its log.
+        pending,
+        queued,
+        running,
+        completed,
+        cancelled,
+        failed,
+
+        /// The request has not ended.
+        fn open(status: RequestStatus) bool {
+            return status == .pending or status == .queued or status == .running;
+        }
+    };
+
+    /// What `steer` did.
+    pub const SteerResult = enum {
+        /// The prompt went into the running turn, now or before.
+        steered,
+        /// The request is not queued.
+        not_queued,
+        /// No running turn takes steers, so the request stays queued.
+        not_running,
+        /// The running turn holds 64 unread steers, so the request stays queued.
+        queue_full,
+    };
+
+    pub const Result = union(enum) {
+        /// What the request answered: the text of its last assistant message, and its
+        /// structured output as JSON when the session asked for one and the model gave it.
+        ok: struct {
+            message: []const u8,
+            model: []const u8,
+            usage: event_mod.Usage,
+            output: ?[]const u8 = null,
+        },
+        /// Why the request failed or was cancelled.
+        err: []const u8,
+    };
+
+    /// Context compaction.
+    pub const Compaction = struct {
+        /// The context window, in tokens. The `claude` harness compacts once a request's estimate
+        /// reaches it less 33,000 tokens, the `codex` harness at 90% of it, and the `generic`
+        /// harness at 80%. Null keeps the Claude model's window, and none for other models.
+        window_tokens: ?u64 = null,
+    };
+
+    pub const CompactResult = enum {
+        compacted,
+        /// A request is queued or running, so nothing was compacted.
+        busy,
+    };
+
+    pub const Options = struct {
+        /// Context compaction. Null keeps the client's.
+        compaction: ?Compaction = null,
+        /// Default hand id, required with multiple hands. Children keep their spawning turn's hand.
+        hand: ?[]const u8 = null,
+        /// The session id. Null makes a random one.
+        id: ?[]const u8 = null,
+        /// The model the agent runs. Null keeps the engine's, `claude-opus-5-5`.
+        model: ?[]const u8 = null,
+        /// `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex`
+        /// Codex CLI's prompt and tools as Responses requests, for `providers.openai`,
+        /// and `generic` the generic harness's prompt and tools as Chat Completions requests, for
+        /// `providers.openaiCompatible`.
+        harness: Harness = .claude,
+        /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's
+        /// base prompt on `codex`, and the generic one on `generic`. The harness keeps its wire
+        /// format, Code Mode texts, and summary prompt. A Claude subscription refuses it, since it
+        /// expects Claude Code's prompt. Null keeps the harness's. TypeScript's `system` is the same.
+        system: ?[]const u8 = null,
+        /// The most tokens one model response may hold. Null keeps the engine's, 32,768.
+        max_tokens: ?u32 = null,
+        /// The reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's
+        /// `model_reasoning_effort` set it: `output_config.effort` on the claude harness and
+        /// `reasoning.effort` on the codex harness, so the provider decides which levels a model
+        /// takes. Agents the model starts use it unless it names another. Null keeps each
+        /// harness's default for the model. TypeScript's `effort` option is the same.
+        effort: ?Effort = null,
+        /// A JSON Schema, as JSON, that each request's answer follows, as Claude Code's
+        /// `--json-schema` and Codex CLI's `--output-schema` ask for one. The claude harness offers
+        /// it as the `StructuredOutput` tool and checks each call, and the codex harness sends it
+        /// as the strict `text.format`. The answer arrives as `output` in each request's result.
+        /// TypeScript's `outputSchema` option is the same.
+        output_schema: ?[]const u8 = null,
+        /// How the model calls its tools, as `zeptos exec --orchestration`. `code_mode` offers `exec`
+        /// and `wait`, and the model calls each tool from a JavaScript cell in a Zembed sandbox
+        /// as `tools.<name>(input)`, plugin tools included. `direct` offers each tool itself.
+        /// Null takes Code Mode where it runs: the claude or codex harness with the workspace
+        /// plugin or the default codeMode plugin, else direct calls. Asked for by the client's
+        /// codeMode plugin or here without a workspace, its cells call only the plugin tools.
+        /// With `max_depth`, every agent runs Code Mode in cells of its own and calls the agent
+        /// tools from its cells. TypeScript's `orchestration` option is the same.
+        orchestration: ?Orchestration = null,
+        /// The id of the provider that serves the model. Null picks the client's first.
+        provider: ?[]const u8 = null,
+        /// How many levels deep the host and the model may start agents. Each
+        /// agent is a session of its own, on a thread of its own, running the workspace's tools
+        /// in the same root, on the session's harness and provider. Needs the claude or codex
+        /// harness. 0 offers no agent tools, as the TypeScript package's default.
+        max_depth: u8 = 0,
+        /// The resident agent limit, from 1 to 100,000. Idle and closed host threads retain
+        /// their ids without counting against this limit. The directory holds up to 100,000 ids.
+        max_agents: u32 = 255,
+        /// The most agent sessions that drive at once, each on a thread, not counting those
+        /// blocked in `interrupt_agent`. The rest wait their turn in arrival order.
+        max_drives: u32 = 64,
+        /// Who may interrupt, close, delegate to, or set the budget of whom, by kinship.
+        /// The default admits strict ancestors only. A rule never admits a node itself or
+        /// one of its ancestors. TypeScript's `policy` option takes the same rules.
+        policy: Tree.Policy = .{},
+        /// The agent tools also address by kinship: `send_agent_message` takes `"parent"`, and
+        /// `list_agents` takes a `relation` of `up` and `down` steps, as `Tree.relation` counts
+        /// them. Off, they take neither. TypeScript's `relativeAddressing` option is the same.
+        relative_addressing: bool = false,
+        /// Stable resource and API version for recovery, for example `room/42/v1`.
+        resource_id: ?[]const u8 = null,
+        /// `next` also returns every event of every agent's engine, as it publishes them, each
+        /// with `agent` set to the agent's id. TypeScript's `child` listeners receive the same.
+        child_events: bool = false,
+        /// Each call a Code Mode cell makes also sends `tool_call` and `tool_result`, with its
+        /// `exec` call's id as `parent_call_id`, for the session and its agents. False reports a
+        /// cell as one `exec` call. TypeScript's `nestedEvents` option is the same.
+        nested_events: bool = true,
+        /// Reports committed rows on the session thread, including rows drained at close.
+        on_history: ?HistoryListener = null,
+        /// Hold the session's lease in the client's store, and run the messages that
+        /// `inbox.send` queues from any process sharing the store, as `zeptos exec` serves `zeptos send`.
+        /// `next` and `wait` serve them and renew the lease, and the session closes once another
+        /// process takes it. Null holds it whenever the client has a `store`, so two processes
+        /// never run one session at once. True needs the client's `store`.
+        inbox: ?bool = null,
+        /// How long the lease lasts unless `next` or `wait` renews it, in ms.
+        lease_ms: u32 = inbox.default_lease_ms,
+        /// A Unix time in ms. Once `next` or `wait` runs past it, the session yields as `yield`
+        /// does: the running request stops at its next safe point and the session closes. Needs
+        /// the client's `store`, and no `max_depth`. TypeScript's `deadline` option is the same.
+        deadline_ms: ?i64 = null,
+        /// Commands that another thread of this process sends the session. `next` runs them.
+        /// Borrowed, and needs `inbox`. TypeScript has one thread and needs none.
+        mailbox: ?*inbox.Mailbox = null,
+    };
+
+    /// How the model calls its tools.
+    pub const Orchestration = enum { code_mode, direct };
+
+    /// A reasoning effort level.
+    pub const Effort = enum { high, low, max, medium, minimal, none, xhigh };
+
+    pub const OpenError = engine.Error || error{
+        /// The client has no providers.
+        NoProvider,
+        /// `provider` names no provider of the client.
+        UnknownProvider,
+        /// The workspace root cannot be resolved.
+        InvalidRoot,
+        /// The client's store cannot be read.
+        StoreUnavailable,
+        /// `max_depth` is above 0 without the claude or codex harness or the workspace plugin.
+        AgentsUnavailable,
+        /// The provider's `plan` names no login this build reads.
+        NoLogin,
+        /// The session cannot use a hand, or the default id is missing or unknown.
+        HandUnavailable,
+        /// Code Mode is asked for, by `orchestration` or a client's codeMode plugin, without the
+        /// claude or codex harness.
+        CodeModeUnavailable,
+        /// With `inbox`, another process holds the session's lease. Send to it with
+        /// `inbox.send`.
+        LeaseHeld,
+    } || HandError;
+
+    /// Why the hand plugin's hand could not be attached, as `host.hand` names it.
+    pub const HandError = error{
+        InvalidUrl,
+        InvalidHeader,
+        ConnectFailed,
+        Refused,
+        Dropped,
+        BadFrame,
+        TimedOut,
+        Canceled,
+    };
+
+    pub const Error = engine.Error || error{
+        /// The client has no hand with this id.
+        HandUnavailable,
+        /// The session is closed.
+        Closed,
+        /// The session has no request with the id.
+        RequestNotFound,
+        /// The engine published bytes that are not one of its events.
+        InvalidEvent,
+        /// The summary call of `compact` failed or was cancelled. History is as it was.
+        CompactionFailed,
+        /// The session has no agent with the id.
+        UnknownChild,
+        /// The agent takes no more prompts, such as a closed one.
+        ChildRefused,
+        /// With `inbox`, the client's store cannot be read or written.
+        StoreUnavailable,
+    };
+
+    fn attach(
+        self: *Session,
+        target: plugin.Hand,
+    ) (HandError || error{OutOfMemory})!*host.hand.Hand {
+        const address: ?host.hand.Address = if (target.url) |url| .{
+            .url = url,
+            .token = target.token,
+            .headers = target.headers,
+            .ca_file = target.ca_file,
+        } else null;
+        const h = if (target.workspace) |workspace|
+            host.hand.Hand.lazy(
+                self.gpa,
+                self.io,
+                .{
+                    .address = address,
+                    .command = target.command,
+                    .environ = self.client.options.environ_map,
+                    .idle_ms = target.idle_ms,
+                    .workspace = workspace,
+                },
+            )
+        else if (target.command) |line|
+            host.hand.Hand.spawn(
+                self.gpa,
+                self.io,
+                line,
+                self.client.options.environ_map,
+                host.hand.handshake_ms,
+            )
+        else
+            host.hand.Hand.dial(
+                self.gpa,
+                self.io,
+                address orelse return error.InvalidUrl,
+                host.hand.handshake_ms,
+            );
+        const attached = h catch |err| return switch (err) {
+            error.NotDispatched, error.Backlog => error.Dropped,
+            else => |e| e,
+        };
+        attached.allowed_tools = target.allowed_tools;
+        return attached;
+    }
+
+    /// Opens a session of `client` on its own engine. Its slices are copied.
+    pub fn open(client: *const Client, options: Options) OpenError!*Session {
+        const gpa = client.gpa;
+        const io = client.io;
+        const providers = client.options.providers;
+        if (providers.len == 0) return error.NoProvider;
+        if (client.hands.count() > 0 and (options.deadline_ms != null or
+            (client.hands.count() > 1 and options.hand == null))) return error.HandUnavailable;
+        const workspace = if (options.hand) |id|
+            client.hands.get(id) orelse return error.HandUnavailable
+        else if (client.workspace) |p| p.workspace else null;
+        // The claude and codex harnesses offer the agent tools, and every agent runs the root's.
+        const agent_harness = (options.harness == .claude and engine.serves(.claude)) or
+            (options.harness == .codex and engine.serves(.codex));
+        if (options.max_depth > 0 and (!agent_harness or
+            client.workspace == null)) return error.AgentsUnavailable;
+        if (options.max_agents == 0 or options.max_agents > 100_000 or
+            options.max_drives == 0) return error.InvalidCommand;
+        const leased = options.inbox orelse (client.options.store != null);
+        if (leased and (client.options.store == null or
+            options.lease_ms < 3)) return error.InvalidCommand;
+        if (options.mailbox != null and !leased) return error.InvalidCommand;
+        // A yield needs the journal, and an agent tree holds state outside it.
+        if (options.deadline_ms != null and (client.options.store == null or
+            options.max_depth > 0)) return error.InvalidCommand;
+        // The sandbox's files are checked even when Code Mode is only the default, as the
+        // TypeScript package's `Session.create` refuses them with `InvalidOptionError`.
+        if (client.sandbox) |s| {
+            if (s.files.len > plugin.Sandbox.max_files) return error.InvalidCommand;
+            if (try sandbox.refused(gpa, s.files) != null) return error.InvalidCommand;
+        }
+        const hand_target: ?plugin.Hand = if (workspace) |w| w.hand else null;
+        // A hand's catalog holds the codex and claude harnesses' tools, as in `zeptos`. The hand's
+        // frames live beside the codex family.
+        if (hand_target != null and (!engine.serves(
+            .codex,
+        ) or (options.harness != .codex and
+            options.harness != .claude))) return error.HandUnavailable;
+        // Code Mode runs on the codex and claude harnesses, as in `zeptos`, and its cells call the
+        // plugin tools as nested tools.
+        const code_harness = (options.harness == .codex and engine.serves(
+            .codex,
+        )) or (options.harness == .claude and engine.serves(.claude));
+        // The default codeMode plugin runs Code Mode without a workspace too, and never refuses.
+        const code_fits = code_harness and
+            (client.workspace != null or client.code_mode == .default);
+        const orchestration = options.orchestration orelse
+            if (client.code_mode == .requested) Orchestration.code_mode else null;
+        // Asked for, Code Mode runs without a workspace too, and its cells call the plugin tools.
+        if (orchestration == .code_mode and !code_harness) return error.CodeModeUnavailable;
+        // Code Mode is the default wherever it runs, as in `zeptos exec`. Without a sandbox plugin,
+        // the cells run in a sandbox with the default limits and no image.
+        const cells: ?host.cell.Cells = if (comptime !engine.serves(
+            .codex,
+        ) and !engine.serves(.claude)) null else cells: {
+            const s = client.sandbox orelse plugin.Sandbox{};
+            if (orchestration == .code_mode or (orchestration == null and code_fits))
+                break :cells .{
+                    .gpa = gpa,
+                    .io = io,
+                    .runtime = sandbox.default,
+                    .limits = .{
+                        .max_checks = s.interrupt_checks,
+                        .memory_bytes = s.memory_bytes,
+                        .image = s.image,
+                        .files = s.files,
+                    },
+                };
+            break :cells null;
+        };
+        const at = if (options.provider) |id| (for (providers, 0..) |p, i| {
+            if (std.mem.eql(u8, p.id, id)) break i;
+        } else return error.UnknownProvider) else 0;
+        const provider = providers[at];
+
+        const self = try gpa.create(Session);
+        errdefer gpa.destroy(self);
+        self.* = .{
+            .gpa = gpa,
+            .io = io,
+            .client = client,
+            .on_history = options.on_history,
+            .publish_children = options.child_events,
+            .deadline_ms = options.deadline_ms,
+            .mailbox = options.mailbox,
+            .id = undefined,
+            .engine = undefined,
+            .net = net: {
+                var net: host.net.Net = .init(
+                    gpa,
+                    io,
+                    .{
+                        .base_url = provider.base_url,
+                        .api_key = provider.api_key,
+                        .bearer = provider.bearer,
+                        .transport = provider.transport,
+                    },
+                );
+                net.deadlines = client.options.deadlines;
+                // A throttled answer to one session holds the provider's other sessions too.
+                net.limiter = provider.limiter orelse &client.limiters[at];
+                break :net net;
+            },
+            .workspace = null,
+            .data = .init(gpa),
+            .scratch = .init(gpa),
+            .folded = if (client.trajectory) .init(gpa) else null,
+        };
+        errdefer {
+            self.net.deinit();
+            self.data.deinit();
+            self.scratch.deinit();
+        }
+        const data = self.data.allocator();
+        self.id = if (options.id) |id| try data.dupe(u8, id) else try randomId(data, io);
+        self.net.session = self.id;
+        // A plan's login authorizes every request, read and refreshed as `zeptos` reads it.
+        const login: ?host.login.Source = if (provider.plan) |plan| .{
+            .home = plan.home,
+            .name = if (plan.kind == .claude) "claude.json" else "chatgpt.json",
+            .issuer = if (plan.kind == .claude) host.login.claude else host.login.chatgpt,
+        } else null;
+        if (login) |source| if (!(self.net.useLogin(source) catch false)) return error.NoLogin;
+        self.plan = login != null;
+
+        var empty: std.process.Environ.Map = .init(gpa);
+        defer empty.deinit();
+        const environ = client.options.environ_map orelse &empty;
+        const root = if (workspace) |w| w.root else ".";
+        const facts = host.environment.gatherIn(
+            data,
+            io,
+            environ,
+            root,
+        ) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidRoot,
+        };
+        if (hand_target) |target| {
+            self.default_hand = target.id;
+            self.workdir = facts.workdir;
+            var bytes: [16]u8 = undefined;
+            io.random(&bytes);
+            const hex = std.fmt.bytesToHex(bytes, .lower);
+            _ = std.fmt.bufPrint(
+                &self.host_context,
+                "{s}-{s}-{s}-{s}-{s}",
+                .{ hex[0..8], hex[8..12], hex[12..16], hex[16..20], hex[20..32] },
+            ) catch unreachable;
+            const model = try data.dupe(u8, options.model orelse "");
+            self.hand_context = .{
+                .model = model,
+                .session_id = self.id,
+                .output_token_budget = @import(
+                    "core",
+                ).remote.outputTokenBudget(options.harness == .claude, model),
+                .host_context = &self.host_context,
+                .harness = if (options.harness == .claude) "claude" else "codex",
+            };
+            if (target.id == null) self.hand = try self.attach(target);
+        } else if (client.workspace != null) {
+            self.workspace = .init(gpa, io, facts.workdir);
+            self.workspace.?.environ = client.options.environ_map;
+            self.workspace.?.session = self.id;
+            self.workspace.?.background = true;
+            self.workspace.?.codex = options.harness == .codex;
+            if (options.harness == .codex) self.workspace.?.model = try data.dupe(
+                u8,
+                options.model orelse "",
+            );
+            self.workspace.?.generic = options.harness == .generic;
+        }
+        errdefer if (self.workspace) |*w| w.deinit();
+        errdefer self.closeHands();
+        self.cells = cells;
+        errdefer if (self.cells) |*c| c.deinit();
+
+        self.engine = try engine.Engine.open(
+            gpa,
+            .{ .model_calls = client.options.limits.model_calls },
+            .{ .ctx = self, .op = onOp, .emit = onEmit },
+        );
+        errdefer self.engine.close();
+        const shared = try self.openSettings(options, facts);
+        if (client.options.store) |whole| {
+            // A store over HTTP names the session in each call, also for its agents' scopes.
+            const store = if (whole.session) |scope|
+                scope(whole.ctx, self.id, data) catch |err| return pages.storeError(err)
+            else
+                whole;
+            self.locked = .{ .inner = store, .gpa = gpa, .io = io };
+            self.store = self.locked.store();
+            const owner_scope = try data.print("owner/{s}", .{self.id});
+            const owner = store.read(store.ctx, owner_scope, 0, 1, data) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.StoreUnavailable,
+            };
+            if (owner.len != 0) return error.LeaseHeld;
+        }
+        // The previous owner can still commit until acquisition, so load the tree only after it.
+        if (leased) {
+            var machine: [192]u8 = undefined;
+            const me = inbox.identity(io, &machine);
+            self.owner = inbox.Owner.acquire(gpa, io, self.store.?, self.id, .{
+                .lease_ms = options.lease_ms,
+                .host = me.host,
+                .pid = me.pid,
+            }) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.LeaseHeld => error.LeaseHeld,
+                error.StoreUnavailable => error.StoreUnavailable,
+            };
+            if (self.locked.inner.append_fenced != null) self.locked.fence = .{
+                .scope = self.owner.?.scope,
+                .owner = self.owner.?.log.me,
+            };
+        }
+        errdefer if (self.owner) |*o| {
+            o.release(io, .{});
+            o.deinit(gpa);
+        };
+        // A tree's rows from an earlier process, owned by `gpa`.
+        var tree_rows: std.ArrayList([]u8) = .empty;
+        defer {
+            for (tree_rows.items) |row| gpa.free(row);
+            tree_rows.deinit(gpa);
+        }
+        if (options.max_depth > 0 and self.store != null) self.tree_log =
+            host.journal.Journal.external(
+                gpa,
+                io,
+                self.locked.journal(),
+                try data.print("tree/{s}", .{self.id}),
+                &tree_rows,
+            ) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Unavailable => error.StoreUnavailable,
+            };
+        errdefer if (self.tree_log) |*l| l.deinit();
+        if (self.tree_log) |*log| log.count = self.locked.tree_count orelse log.count;
+        if (options.max_depth > 0) self.agents = try host.tree.Tree.create(gpa, io, .{
+            .root_id = self.id,
+            // With its transport, so a child of a session on Claude Code runs on it too.
+            .provider = .{
+                .base_url = provider.base_url,
+                .api_key = provider.api_key,
+                .bearer = provider.bearer,
+                .transport = provider.transport,
+            },
+            .login = login,
+            .deadlines = client.options.deadlines,
+            .workdir = facts.workdir,
+            .environ = client.options.environ_map,
+            .settings = shared,
+            .max_depth = options.max_depth,
+            .max_nodes = options.max_agents + 1,
+            .max_drives = options.max_drives,
+            .policy = options.policy,
+            .relative_addressing = options.relative_addressing,
+            .harness = if (options.harness == .codex) .codex else .claude,
+            // Each agent runs cells of its own, on the root's runtime with the root's limits.
+            .cells = if (self.cells) |c| .{ .runtime = c.runtime, .limits = c.limits } else null,
+            .events = .{
+                .ctx = self,
+                .claim = if (self.store != null) claimChild else null,
+                .commit = if (self.store != null) commitChild else null,
+                .call = onChildEvent,
+            },
+            .store = if (self.store != null) self.locked.journal() else null,
+            .log = if (self.tree_log) |*l| l else null,
+            .hand = if (self.hand) |h| .{ .hand = h, .context = &self.hand_context } else null,
+            .named = if (self.default_hand != null) .{
+                .ctx = self,
+                .resolve = resolveHand,
+                .context = &self.hand_context,
+            } else null,
+        });
+        errdefer if (self.agents) |t| t.destroy();
+        if (self.agents) |t| if (self.workspace) |*w| t.watchRoot(w);
+        if (self.store) |store| {
+            self.scope = try data.print("journal/{s}", .{self.id});
+            self.log_scope = try data.print("log/{s}", .{self.id});
+            errdefer self.requests.deinit(gpa);
+            try self.restoreRequests(store);
+            // A saved tree comes back with its ids and results before the root resumes, and each
+            // open child resumes from its journal, as `zeptos exec --resume` restores one.
+            if (tree_rows.items.len > 0) {
+                var root_entries: std.ArrayList([]u8) = .empty;
+                defer {
+                    for (root_entries.items) |entry| gpa.free(entry);
+                    root_entries.deinit(gpa);
+                }
+                if (!Locked.journalLoad(
+                    &self.locked,
+                    self.scope,
+                    gpa,
+                    &root_entries,
+                )) return error.StoreUnavailable;
+                self.agents.?.restore(
+                    @ptrCast(tree_rows.items),
+                    @ptrCast(root_entries.items),
+                ) catch |err| return switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.Corrupt => error.StoreUnavailable,
+                };
+                try self.restoreChildren(store);
+            }
+            try self.resumeFrom(store);
+            if (tree_rows.items.len > 0) self.agents.?.resumeChildren();
+        }
+        return self;
+    }
+
+    /// Every row of `scope`, in pages of 256 rows, as the TypeScript package reads its log.
+    fn readAll(
+        store: Store,
+        scope: []const u8,
+        arena: std.mem.Allocator,
+    ) error{ OutOfMemory, StoreUnavailable }![]const []const u8 {
+        var rows: std.ArrayList([]const u8) = .empty;
+        while (true) {
+            const page = store.read(
+                store.ctx,
+                scope,
+                std.math.cast(u32, rows.items.len) orelse return error.StoreUnavailable,
+                256,
+                arena,
+            ) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Conflict, error.Unavailable => error.StoreUnavailable,
+            };
+            try rows.appendSlice(arena, page);
+            if (page.len < 256) return rows.items;
+        }
+    }
+
+    /// Takes back the requests the log ended, so a send of one of their ids returns it and
+    /// `wait` returns it. An open one comes back only when the engine resumes it, which emits
+    /// `running`.
+    fn restoreRequests(self: *Session, store: Store) OpenError!void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const rows = try readAll(store, self.log_scope, arena.allocator());
+        self.log_rows = std.math.cast(u32, rows.len) orelse return error.StoreUnavailable;
+        var message: []const u8 = "";
+        const data = self.data.allocator();
+        for (rows) |row| {
+            const event = event_mod.parse(arena.allocator(), row) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.InvalidEvent => error.StoreUnavailable,
+            };
+            if (event.payload == .assistant_message) message = event.payload.assistant_message.text;
+            const request = try ended(data, event, message) orelse continue;
+            if (event.payload != .result) message = "";
+            try self.requests.put(self.gpa, request.id, request);
+        }
+    }
+
+    /// The request that `event` ended, copied into `data`, or null for another event.
+    pub fn ended(
+        data: std.mem.Allocator,
+        event: Event,
+        message: []const u8,
+    ) error{OutOfMemory}!?Request {
+        return switch (event.payload) {
+            .result => |p| .{
+                .id = try data.dupe(u8, event.request_id),
+                .status = .cancelled,
+                .result = .{ .err = "cancelled" },
+                .steered = p.steered,
+            },
+            .run_completed => |p| .{
+                .id = try data.dupe(u8, event.request_id),
+                .status = .completed,
+                .result = .{ .ok = .{
+                    .message = try data.dupe(u8, message),
+                    .model = try data.dupe(u8, p.model),
+                    .usage = p.usage,
+                    .output = if (p.output) |o| try data.dupe(u8, o) else null,
+                } },
+            },
+            .run_failed => |p| .{
+                .id = try data.dupe(u8, event.request_id),
+                .status = if (p.status == .cancelled) .cancelled else .failed,
+                .result = .{ .err = try data.dupe(u8, p.message) },
+            },
+            else => null,
+        };
+    }
+
+    /// Hands the journal's rows to the engine, which restores the session from them, its events
+    /// numbered after the log's.
+    fn resumeFrom(self: *Session, store: Store) OpenError!void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const rows = try readAll(store, self.scope, arena.allocator());
+        self.journal_rows = std.math.cast(u32, rows.len) orelse return error.StoreUnavailable;
+        if (rows.len == 0) return;
+        var bytes: std.Io.Writer.Allocating = .init(self.gpa);
+        defer bytes.deinit();
+        const w = &bytes.writer;
+        w.writeAll("{\"type\":\"resume\",\"entries\":[") catch return error.OutOfMemory;
+        // Each row is already the record in base64, the form the `resume` command takes. A row
+        // that is not would end the command's JSON early, so it is refused.
+        for (rows, 0..) |row, i| {
+            if (std.mem.indexOfNone(
+                u8,
+                row,
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=",
+            ) != null) return error.StoreUnavailable;
+            w.print("{s}\"{s}\"", .{ if (i == 0) "" else ",", row }) catch return error.OutOfMemory;
+        }
+        w.print("],\"seq\":{d}}}", .{self.log_rows}) catch return error.OutOfMemory;
+        try self.engine.command(bytes.written());
+        // A request's log can lag its admission. Only the restored queue decides what can run.
+        for (self.engine.requests.items) |request| {
+            if (request.state != .dequeued and request.state != .steered) continue;
+            if (self.requests.contains(request.id)) continue;
+            const id = try self.data.allocator().dupe(u8, request.id);
+            try self.requests.put(self.gpa, id, .{
+                .id = id,
+                .status = .cancelled,
+                .result = .{ .err = "cancelled" },
+                .steered = request.state == .steered,
+            });
+        }
+        const inbox_state = &self.engine.inbox;
+        if (inbox_state.turn != .idle) {
+            const id = try self.data.allocator().dupe(u8, self.engine.request_id);
+            try self.requests.put(self.gpa, id, .{ .id = id, .status = .running });
+            self.running = id;
+        }
+        for (inbox_state.queue[0..inbox_state.queued]) |index| {
+            const request = self.engine.requests.items[index];
+            std.debug.assert(request.state == .queued);
+            const id = try self.data.allocator().dupe(u8, request.id);
+            try self.requests.put(self.gpa, id, .{ .id = id, .status = .queued });
+        }
+    }
+
+    /// Closes the engine and frees the session. A running request stops where it is.
+    pub fn deinit(self: *Session) void {
+        const gpa = self.gpa;
+        self.close();
+        if (self.tree_log) |*l| l.deinit();
+        self.net.deinit();
+        if (self.workspace) |*w| w.deinit();
+        if (comptime engine.serves(
+            .codex,
+        ) or engine.serves(.claude)) if (self.cells) |*c| c.deinit();
+        if (self.owner) |*o| o.deinit(gpa);
+        for (self.ops.items[self.op_head..]) |op| op.free(gpa);
+        self.ops.deinit(gpa);
+        for (self.events.items[self.event_head..]) |bytes| gpa.free(bytes);
+        self.events.deinit(gpa);
+        for (self.child_events.items) |c| gpa.free(c.bytes);
+        self.child_events.deinit(gpa);
+        for (self.child_ready.items[self.child_head..]) |c| gpa.free(c.bytes);
+        self.child_ready.deinit(gpa);
+        if (self.current) |bytes| gpa.free(bytes);
+        if (self.folded) |*t| t.deinit();
+        self.message.deinit(gpa);
+        self.requests.deinit(gpa);
+        self.data.deinit();
+        self.scratch.deinit();
+        gpa.destroy(self);
+    }
+
+    /// Closes the engine and stops the workspace commands that run. Later actions return
+    /// `error.Closed`, and `get` still reads requests.
+    pub fn close(self: *Session) void {
+        if (self.status == .closed) return;
+        const cut = self.running != null or self.anyQueued();
+        self.status = .closed;
+        self.model.ditch(self.gpa);
+        self.drainStores();
+        self.remote.stopAll();
+        if (self.workspace) |*w| self.calls.stopAll(w);
+        // Every agent stops before the engine whose tool calls they answer goes.
+        if (self.on_history != null and self.store != null) self.indexChildren() catch {};
+        if (self.agents) |t| t.destroy();
+        self.agents = null;
+        if (self.on_history != null and self.store != null) {
+            self.release();
+            while (self.nextChild() catch null) |_| self.release();
+        }
+        if (self.owner) |*o| o.release(self.io, .{ .cut = cut });
+        self.closeHands();
+        if (engine.Engine.trace_dir) |dir| self.writeTrace(dir);
+        self.engine.close();
+    }
+
+    /// Closes the session and releases its lease once no turn is open, no agent runs, and no
+    /// message waits. Returns false when the session must go on, as `next` then runs it. For a
+    /// server that runs a session only while it has work, as TypeScript's `retire`.
+    pub fn retire(self: *Session) Error!bool {
+        if (self.status == .closed) return true;
+        const owner = if (self.owner) |*o| o else return error.InvalidCommand;
+        if (self.running != null or self.anyQueued()) return false;
+        if (self.op_head < self.ops.items.len or self.event_head < self.events.items.len or
+            self.model.flight != null) return false;
+        const quit = owner.quit(self.io) catch |err| switch (err) {
+            // Another process runs the session now, so this one is over.
+            error.LeaseLost => true,
+            else => |e| return e,
+        };
+        if (!quit) return false;
+        self.close();
+        return true;
+    }
+
+    fn closeHands(self: *Session) void {
+        if (self.default_hand == null) {
+            if (self.hand) |h| h.close();
+        } else {
+            var hands = self.attached.valueIterator();
+            while (hands.next()) |h| h.*.close();
+            self.attached.deinit(self.gpa);
+        }
+        self.hand = null;
+    }
+
+    /// A trace build writes the engine's records to `<dir>/<id>-<uuid>.ndjson` for
+    /// `tools/tracecheck.zig`, after a first line that names the session and its workspace.
+    fn writeTrace(self: *Session, dir: []const u8) void {
+        std.debug.assert(engine.Engine.trace_dir != null);
+        std.debug.assert(dir.len > 0);
+        const root = if (self.workspace) |*w| w.root else "";
+        const head = self.gpa.print(
+            "{{\"core\":\"meta\",\"session\":{f},\"root\":{f}}}\n",
+            .{ std.json.fmt(self.id, .{}), std.json.fmt(root, .{}) },
+        ) catch return;
+        defer self.gpa.free(head);
+        const id = uuid(self.io);
+        const path = self.gpa.print("{s}/{s}-{s}.ndjson", .{ dir, self.id, id }) catch return;
+        defer self.gpa.free(path);
+        // An agent's id holds slashes, and each trace is one file in `dir`.
+        std.mem.replaceScalar(u8, path[dir.len + 1 ..], '/', '_');
+        const cwd = std.Io.Dir.cwd();
+        cwd.createDirPath(self.io, dir) catch return;
+        const file = cwd.createFile(self.io, path, .{}) catch return;
+        defer file.close(self.io);
+        var buffer: [4096]u8 = undefined;
+        var writer = file.writerStreaming(self.io, &buffer);
+        writer.interface.writeAll(head) catch return;
+        writer.interface.writeAll(self.engine.trace_log.items) catch return;
+        writer.interface.flush() catch return;
+    }
+
+    /// The session's children, the agents its model started, as TypeScript's `session.child`.
+    pub fn child(self: *Session) Children {
+        return .{ .session = self };
+    }
+
+    /// The trajectory of the events `next` returned since the session opened, with the client's
+    /// `plugins.trajectory`, else null. TypeScript's `session.trajectory.get` folds the whole log
+    /// in the store, since a TypeScript store holds it, where a Zig store holds only the journal.
+    pub fn trajectory(self: *const Session) ?*const Trajectory {
+        return if (self.folded) |*t| t else null;
+    }
+
+    fn fold(self: *Session, event: event_mod.Event) error{OutOfMemory}!void {
+        const t = if (self.folded) |*t| t else return;
+        t.add(event) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            // `add` writes nothing.
+            error.WriteFailed => unreachable,
+        };
+    }
+
+    /// Creates a voice in front of the session, through `options.provider`, GPT-Live by default.
+    /// Same as `Voice.open`, and TypeScript's `session.voice.create` from the `voice()` plugin.
+    /// Free it with `deinit`.
+    pub fn voice(self: *Session, options: Voice.Options) error{OutOfMemory}!*Voice {
+        return Voice.open(self.gpa, self, options);
+    }
+
+    pub const HistoryOptions = struct {
+        after: u32 = 0,
+        limit: u32 = 100,
+    };
+
+    pub const History = pages.History;
+
+    pub const HistoryNotice = struct { id: u32, session_id: []const u8, through: u32 };
+    pub const HistoryListener = struct {
+        ctx: ?*anyopaque = null,
+        call: *const fn (?*anyopaque, HistoryNotice) void,
+    };
+
+    /// Reads up to 500 committed root events after the cursor, copied into `arena`.
+    pub fn history(
+        self: *Session,
+        arena: std.mem.Allocator,
+        options: HistoryOptions,
+    ) Error!History {
+        if (self.status == .closed) return error.Closed;
+        const store = self.store orelse return error.InvalidCommand;
+        return pages.page(store, arena, .{
+            .session_id = self.id,
+            .after = options.after,
+            .limit = options.limit,
+        }, 0);
+    }
+
+    const storeError = pages.storeError;
+
+    fn notifyHistory(self: *Session, id: u32, session_id: []const u8, through: u32) void {
+        const listener = self.on_history orelse return;
+        listener.call(listener.ctx, .{ .id = id, .session_id = session_id, .through = through });
+    }
+
+    const child_prefix = pages.child_prefix;
+
+    fn validChildId(id: []const u8) bool {
+        if (id.len == 0 or id.len > 96 or !std.unicode.utf8ValidateSlice(id)) return false;
+        if (std.mem.startsWith(u8, id, "agent-")) return false;
+        if (std.mem.startsWith(u8, id, "host-message-")) return false;
+        for (id) |byte| if (byte < 32 or byte == 127) return false;
+        return true;
+    }
+
+    const mapChild = pages.mapChild;
+
+    /// The agent tree at this moment, root first. Empty of children without `max_depth`.
+    pub fn tree(self: *Session, gpa: std.mem.Allocator) error{OutOfMemory}!Tree {
+        if (self.agents) |t| return Tree.snapshot(gpa, t);
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena.deinit();
+        const nodes = try arena.allocator().alloc(Tree.Node, 1);
+        nodes[0] = .{
+            .id = 0,
+            .session_id = try arena.allocator().dupe(u8, self.id),
+            .parent_id = null,
+            .depth = 0,
+            .status = .running,
+            .mode = .foreground,
+            .prompt = "",
+        };
+        const records = try arena.allocator().alloc(@import("core").tree.Node, 1);
+        records[0] = .{ .status = .running };
+        return .{ .arena = arena, .nodes = nodes, .records = records };
+    }
+
+    // Admissions share the TypeScript wire shape: a string, node number or list of either.
+    const Route = struct {
+        targets: []const Tree.Recipient = &.{.host},
+
+        fn valid(self: Route, host_only: bool) bool {
+            if (self.targets.len == 0 or self.targets.len > 16) return false;
+            if (host_only) for (self.targets) |target| {
+                if (target != .host) return false;
+            };
+            return true;
+        }
+
+        fn from(completion: Tree.Completion, single: *[1]Tree.Recipient) Route {
+            single[0] = switch (completion) {
+                .many => |targets| return .{ .targets = targets },
+                .node => |id| .{ .node = id },
+                .parent => .parent,
+                .host => .host,
+            };
+            return .{ .targets = single };
+        }
+
+        fn eql(self: Route, other: Route) bool {
+            if (self.targets.len != other.targets.len) return false;
+            for (self.targets, other.targets) |a, b| if (!std.meta.eql(a, b)) return false;
+            return true;
+        }
+
+        fn parse(data: std.mem.Allocator, value: std.json.Value) ChildState.RestoreError!Route {
+            const values: []const std.json.Value = if (value == .array)
+                value.array.items
+            else
+                &.{value};
+            if (values.len == 0 or values.len > 16) return error.StoreUnavailable;
+            const targets = try data.alloc(Tree.Recipient, values.len);
+            for (targets, values) |*target, v| target.* = switch (v) {
+                .integer => |id| .{
+                    .node = std.math.cast(u32, id) orelse return error.StoreUnavailable,
+                },
+                .string => |s| name: {
+                    if (std.mem.eql(u8, s, "host")) break :name .host;
+                    if (std.mem.eql(u8, s, "parent")) break :name .parent;
+                    return error.StoreUnavailable;
+                },
+                else => return error.StoreUnavailable,
+            };
+            return .{ .targets = targets };
+        }
+
+        pub fn jsonStringify(self: Route, writer: *std.json.Stringify) !void {
+            std.debug.assert(self.targets.len > 0);
+            std.debug.assert(self.targets.len <= 16);
+            if (self.targets.len > 1) try writer.beginArray();
+            for (self.targets) |target| switch (target) {
+                .node => |id| try writer.write(id),
+                .parent, .host => try writer.write(@tagName(target)),
+            };
+            if (self.targets.len > 1) try writer.endArray();
+        }
+    };
+
+    const ChildRequest = struct {
+        request: Request,
+        prompt: ?[]const u8 = null,
+        route: Route = .{},
+        steer: bool = false,
+        refused: ?[]const u8 = null,
+
+        fn unknown(id: []const u8) Request {
+            return .{ .id = id, .status = .failed, .result = .{ .err = lost_error } };
+        }
+
+        fn withdraw(self: *ChildRequest) void {
+            self.request = .{
+                .id = self.request.id,
+                .status = .cancelled,
+                .result = .{ .err = "cancelled" },
+            };
+        }
+    };
+
+    /// Only the session thread mutates this index. Child threads publish committed events.
+    const ChildState = struct {
+        session_id: []const u8,
+        scope: []const u8,
+        /// Null defers the request index. A model wake may queue events during replay.
+        replayed: ?u32 = 0,
+        count: u32 = 0,
+        requests: std.StringHashMapUnmanaged(ChildRequest) = .empty,
+        /// At most one turn runs per child. A queued request's result leaves its text intact.
+        message: std.ArrayList(u8) = .empty,
+
+        fn entry(
+            self: *ChildState,
+            data: std.mem.Allocator,
+            id: []const u8,
+        ) error{OutOfMemory}!*ChildRequest {
+            if (self.requests.getPtr(id)) |held| return held;
+            const key = try data.dupe(u8, id);
+            try self.requests.put(data, key, .{ .request = ChildRequest.unknown(key) });
+            return self.requests.getPtr(key).?;
+        }
+
+        fn observe(
+            self: *ChildState,
+            data: std.mem.Allocator,
+            event: Event,
+        ) error{OutOfMemory}!void {
+            std.debug.assert(event.agent != 0);
+            const held = try self.entry(data, event.request_id);
+            switch (event.payload) {
+                .assistant_message => |p| {
+                    self.message.clearRetainingCapacity();
+                    try self.message.appendSlice(data, p.text);
+                },
+                .running, .queued, .run_started => held.request = .{
+                    .id = held.request.id,
+                    .status = if (event.payload == .queued) .queued else .running,
+                },
+                else => if (try ended(data, event, self.message.items)) |request| {
+                    held.request = request;
+                    if (event.payload != .result) self.message.clearRetainingCapacity();
+                },
+            }
+        }
+
+        fn append(self: *ChildState, session: *Session, row: anytype) Error!void {
+            const store = session.store orelse return;
+            errdefer session.close();
+            if (self.count == std.math.maxInt(u32)) return error.Closed;
+            const bytes = try std.json.Stringify.valueAlloc(session.gpa, row, .{});
+            defer session.gpa.free(bytes);
+            store.append(store.ctx, self.scope, self.count, &.{bytes}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Closed,
+            };
+            self.count += 1;
+        }
+
+        const RestoreError = error{ OutOfMemory, StoreUnavailable };
+
+        fn restore(self: *ChildState, session: *Session, store: Store, id: u32) RestoreError!void {
+            var scratch: std.heap.ArenaAllocator = .init(session.gpa);
+            defer scratch.deinit();
+            const arena = scratch.allocator();
+            const data = session.data.allocator();
+            const rows = try readAll(store, self.scope, arena);
+            self.count = std.math.cast(u32, rows.len) orelse return error.StoreUnavailable;
+            const Row = struct {
+                request_id: []const u8,
+                prompt: ?[]const u8 = null,
+                completion: std.json.Value = .{ .string = "host" },
+                steer: ?bool = null,
+                cancelled: bool = false,
+                refused: ?[]const u8 = null,
+            };
+            for (rows) |row| {
+                const r = std.json.parseFromSliceLeaky(Row, arena, row, .{}) catch |err|
+                    return switch (err) {
+                        error.OutOfMemory => error.OutOfMemory,
+                        else => error.StoreUnavailable,
+                    };
+                if (!validChildId(r.request_id)) return error.StoreUnavailable;
+                const held = try self.entry(data, r.request_id);
+                if (r.prompt) |prompt| {
+                    if (held.prompt != null or r.refused != null or r.cancelled)
+                        return error.StoreUnavailable;
+                    held.prompt = try data.dupe(u8, prompt);
+                    held.steer = r.steer orelse return error.StoreUnavailable;
+                    held.route = try Route.parse(data, r.completion);
+                    if (!held.route.valid(held.steer)) return error.StoreUnavailable;
+                } else {
+                    if (held.prompt == null or r.cancelled == (r.refused != null))
+                        return error.StoreUnavailable;
+                    if (r.cancelled) held.withdraw() else {
+                        held.refused = try data.dupe(u8, r.refused.?);
+                    }
+                }
+            }
+            const cursor = try self.restoreLog(session, store, id);
+            if (self.replayed == null) {
+                // These children ended idle. Any open turn belongs to a concurrent wake,
+                // whose drive owns the cursor and will publish its remaining events.
+                self.replayed = cursor;
+                return;
+            }
+            session.agents.?.restoreCursor(id, cursor);
+            if (cursor == 0) {
+                const journal = try arena.print("journal/{s}", .{self.session_id});
+                const marker = try arena.print("partial/{s}", .{self.session_id});
+                const prior = store.read(store.ctx, journal, 0, 1, arena) catch |e| return storeError(e);
+                const flags = store.read(store.ctx, marker, 0, 1, arena) catch |e| return storeError(e);
+                if (prior.len != 0 and flags.len == 0)
+                    store.append(store.ctx, marker, 0, &.{"true"}) catch |e| return storeError(e);
+            }
+            // Only a resumed engine can announce a surviving turn. Never resend an admission.
+            var it = self.requests.valueIterator();
+            while (it.next()) |held| if (held.request.status.open()) {
+                held.request = ChildRequest.unknown(held.request.id);
+            };
+        }
+
+        fn restoreLog(self: *ChildState, session: *Session, store: Store, id: u32) RestoreError!u32 {
+            var scratch = std.heap.ArenaAllocator.init(session.gpa);
+            defer scratch.deinit();
+            const arena = scratch.allocator();
+            var cursor: u32 = 0;
+            while (true) {
+                _ = scratch.reset(.retain_capacity);
+                const scope = try arena.print("log/{s}", .{self.session_id});
+                const rows = store.read(store.ctx, scope, cursor, 256, arena) catch |e|
+                    return storeError(e);
+                if (rows.len == 0) return cursor;
+                for (rows) |row| {
+                    var event = event_mod.parse(arena, row) catch |err| return switch (err) {
+                        error.OutOfMemory => error.OutOfMemory,
+                        error.InvalidEvent => error.StoreUnavailable,
+                    };
+                    mapChild(&event, id);
+                    try self.observe(session.data.allocator(), event);
+                    cursor = std.math.add(u32, cursor, 1) catch return error.StoreUnavailable;
+                }
+            }
+        }
+    };
+
+    fn indexChildren(self: *Session) error{OutOfMemory}!void {
+        const t = self.agents orelse return;
+        var scratch: std.heap.ArenaAllocator = .init(self.gpa);
+        defer scratch.deinit();
+        const infos = try t.snapshot(scratch.allocator());
+        const data = self.data.allocator();
+        for (infos[1..], 1..) |info, i| {
+            const id: u32 = @intCast(i);
+            if (self.children.contains(id)) continue;
+            const state = try data.create(ChildState);
+            state.* = .{
+                .session_id = try data.dupe(u8, info.session),
+                .scope = try data.print("child/{s}", .{info.session}),
+            };
+            try self.children.put(data, id, state);
+        }
+    }
+
+    fn restoreChildren(self: *Session, store: Store) OpenError!void {
+        try self.indexChildren();
+        var it = self.children.iterator();
+        while (it.next()) |item| {
+            const id = item.key_ptr.*;
+            const node = item.value_ptr.*;
+            if (self.agents.?.idle(id)) {
+                node.replayed = null;
+                continue;
+            }
+            try node.restore(self, store, id);
+        }
+    }
+
+    /// A session's children, whether the host or `spawn_agent` started them.
+    pub const Children = struct {
+        session: *Session,
+
+        pub const CreateOptions = struct {
+            /// The parent node. The root has id 0.
+            parent_id: u32 = 0,
+            /// A stable creation id within the parent. Null generates a UUID.
+            request_id: ?[]const u8 = null,
+            /// A foreground child may wait for its first prompt.
+            prompt: []const u8 = "",
+            mode: Tree.Mode = .background,
+            /// Defaults to the parent for an initial prompt, otherwise the host.
+            completion: ?Tree.Completion = null,
+            model: ?[]const u8 = null,
+            hand: ?[]const u8 = null,
+        };
+
+        /// Keep a model-created child without changing its identity or completion route.
+        pub fn retain(self: Children, id: u32) Error!void {
+            const s = self.session;
+            if (s.status == .closed) return error.Closed;
+            try s.checkLost();
+            const t = s.agents orelse return error.UnknownChild;
+            t.retain(id) catch |err| {
+                if (err == error.Closed) s.close();
+                return err;
+            };
+        }
+
+        /// Starts a child that only the host may close. The returned snapshot lives in `arena`.
+        /// Retrying a creation returns the same node, even after restart. A different prompt
+        /// for that id under the same parent returns `error.Conflict`.
+        pub fn create(
+            self: Children,
+            arena: std.mem.Allocator,
+            options: CreateOptions,
+        ) Error!Tree.Node {
+            const s = self.session;
+            if (s.status == .closed) return error.Closed;
+            try s.checkLost();
+            const t = s.agents orelse return error.ChildRefused;
+            if (options.hand) |h| if (!s.client.hands.contains(h)) return error.HandUnavailable;
+            const id = t.createChild(
+                options.parent_id,
+                options.request_id orelse &uuid(s.io),
+                options.prompt,
+                s.engine,
+                s.default_hand orelse "",
+                .{
+                    .mode = options.mode,
+                    .completion = options.completion,
+                    .model = options.model,
+                    .hand = options.hand,
+                },
+            ) catch |err| {
+                if (err == error.Closed) s.close();
+                return err;
+            };
+            std.debug.assert(id != 0);
+            const nodes = try self.list(arena, .{ .after = id - 1, .limit = 1 });
+            std.debug.assert(nodes.len == 1);
+            std.debug.assert(nodes[0].id == id);
+            return nodes[0];
+        }
+
+        fn lookup(self: Children, id: u32) Error!*ChildState {
+            const s = self.session;
+            if (s.status == .closed) return error.Closed;
+            try s.checkLost();
+            if (id == 0) return error.UnknownChild;
+            if (s.children.get(id)) |value| return value;
+            try s.indexChildren();
+            return s.children.get(id) orelse error.UnknownChild;
+        }
+
+        fn state(self: Children, id: u32) Error!*ChildState {
+            const node = try self.lookup(id);
+            if (node.replayed == null) {
+                // A failed read must not leave a partial request index for a retry.
+                var loaded = node.*;
+                try loaded.restore(self.session, self.session.store.?, id);
+                node.* = loaded;
+            }
+            return node;
+        }
+
+        pub const ChildHistoryOptions = struct {
+            id: u32,
+            after: u32 = 0,
+            limit: u32 = 100,
+        };
+
+        /// Reads a child's committed events from spawn, even after the child closes.
+        pub fn history(
+            self: Children,
+            arena: std.mem.Allocator,
+            options: ChildHistoryOptions,
+        ) Error!History {
+            const node = try self.lookup(options.id);
+            const store = self.session.store orelse return error.InvalidCommand;
+            return pages.page(store, arena, .{
+                .session_id = node.session_id,
+                .after = options.after,
+                .limit = options.limit,
+            }, options.id);
+        }
+
+        pub const ChildSendOptions = struct {
+            id: u32,
+            prompt: []const u8,
+            /// Null generates a UUID. Reuse an id to retry the same request.
+            request_id: ?[]const u8 = null,
+            /// A steer joins the current turn without changing its recipients.
+            steer: bool = false,
+            /// Defaults to the host. A steer accepts only the host.
+            completion: ?Tree.Completion = null,
+        };
+
+        /// Admits a request once. Retries must match its prompt, steer flag and recipients.
+        pub fn send(self: Children, options: ChildSendOptions) Error!Request {
+            const s = self.session;
+            const id = options.request_id orelse &uuid(s.io);
+            var single: [1]Tree.Recipient = undefined;
+            const route = Route.from(options.completion orelse .host, &single);
+            if (!route.valid(options.steer)) return error.InvalidCommand;
+            if (!validChildId(id) or options.prompt.len == 0 or
+                !std.unicode.utf8ValidateSlice(options.prompt))
+                return error.InvalidCommand;
+            const node = try self.state(options.id);
+            const data = s.data.allocator();
+            const held = try node.entry(data, id);
+            if (held.prompt) |prompt| {
+                if (!std.mem.eql(u8, prompt, options.prompt) or held.steer != options.steer or
+                    !held.route.eql(route))
+                    return error.Conflict;
+                if (held.refused != null) return error.ChildRefused;
+                return held.request;
+            }
+            held.route = .{ .targets = try data.dupe(Tree.Recipient, route.targets) };
+            held.prompt = try data.dupe(u8, options.prompt);
+            held.steer = options.steer;
+            try node.append(s, .{
+                .request_id = id,
+                .completion = route,
+                .prompt = options.prompt,
+                .steer = options.steer,
+            });
+            if (try s.agents.?.submit(
+                options.id,
+                options.prompt,
+                options.steer,
+                id,
+                options.completion,
+            )) |refusal| {
+                const reason = try data.dupe(u8, @tagName(refusal));
+                std.mem.replaceScalar(u8, reason, '_', '-');
+                held.refused = reason;
+                try node.append(s, .{ .request_id = id, .refused = reason });
+                return error.ChildRefused;
+            }
+            held.request = .{ .id = held.request.id, .status = .queued };
+            return held.request;
+        }
+
+        pub const RequestOptions = struct { id: u32, request_id: []const u8 };
+
+        /// Reads a request as of the last event the session processed, including assigned turns.
+        pub fn get(self: Children, options: RequestOptions) Error!?Request {
+            const node = try self.state(options.id);
+            const held = node.requests.get(options.request_id) orelse return null;
+            return if (held.refused == null) held.request else null;
+        }
+
+        /// Runs the session until this request ends. A lost admission never runs again.
+        pub fn wait(self: Children, options: RequestOptions) Error!Request {
+            var request = try self.get(options) orelse return error.RequestNotFound;
+            // The caller may borrow an event's id, which the next poll frees.
+            const target: RequestOptions = .{ .id = options.id, .request_id = request.id };
+            while (request.status.open()) {
+                const event = try self.session.nextEvent(true);
+                request = try self.get(target) orelse return error.RequestNotFound;
+                if (event == null and request.status.open()) {
+                    const node = try self.state(options.id);
+                    request = ChildRequest.unknown(request.id);
+                    node.requests.getPtr(request.id).?.request = request;
+                }
+            }
+            return request;
+        }
+
+        /// Withdraws a queued submission or directs cancellation to its exact engine request.
+        pub fn cancel(self: Children, options: RequestOptions) Error!?Request {
+            const request = try self.get(options) orelse return null;
+            if (!request.status.open()) return request;
+            const node = try self.state(options.id);
+            const held = node.requests.getPtr(request.id).?;
+            var buffer: [child_prefix.len + 96]u8 = undefined;
+            const internal = if (held.prompt != null) std.fmt.bufPrint(
+                &buffer,
+                child_prefix ++ "{s}",
+                .{request.id},
+            ) catch unreachable else request.id;
+            if (try self.session.agents.?.cancelRequest(options.id, internal)) {
+                try node.append(self.session, .{ .request_id = request.id, .cancelled = true });
+                held.withdraw();
+            }
+            return held.request;
+        }
+
+        pub const ListOptions = struct {
+            /// Skip ids up to and including this id.
+            after: u32 = 0,
+            /// The deepest children listed, counted from the session. Null lists every depth.
+            depth: ?u8 = null,
+            /// Return at most 1 to 500 children. Null lists every match.
+            limit: ?u32 = null,
+        };
+
+        /// The children below the session in id order, so each comes after its parent, copied
+        /// into `arena`.
+        pub fn list(
+            self: Children,
+            arena: std.mem.Allocator,
+            options: ListOptions,
+        ) error{ OutOfMemory, InvalidCommand }![]Tree.Node {
+            if (options.limit) |limit| if (limit == 0 or limit > 500) return error.InvalidCommand;
+            const t = self.session.agents orelse return &.{};
+            const infos = try t.page(
+                arena,
+                options.after +| 1,
+                options.limit orelse std.math.maxInt(u32),
+                options.depth orelse std.math.maxInt(u8),
+            );
+            const nodes = try arena.alloc(Tree.Node, infos.len);
+            for (infos, nodes) |info, *node| node.* = .{
+                .id = info.id,
+                .session_id = info.session,
+                .parent_id = info.node.parent,
+                .depth = info.node.depth,
+                .status = info.node.status,
+                .mode = info.mode,
+                .prompt = info.prompt,
+            };
+            return nodes;
+        }
+
+        /// Closes child `id` and the children below it, leaves first, and returns once each
+        /// stopped. A closed child runs no more turns. Closing it again does nothing.
+        pub fn close(self: Children, id: u32) Error!void {
+            const t = self.session.agents orelse return error.UnknownChild;
+            const refusal = try t.closeNode(id) orelse return;
+            return switch (refusal) {
+                .closing => {},
+                else => error.UnknownChild,
+            };
+        }
+    };
+
+    pub const SendOptions = struct {
+        /// The named hand for this turn only. Null selects the session default.
+        hand: ?[]const u8 = null,
+        /// The prompt's text.
+        prompt: []const u8,
+        /// The request's id, unique within the session. Null makes a random one.
+        request_id: ?[]const u8 = null,
+        /// Steer the request into the running request, which reads it at its next model call,
+        /// instead of queueing it. It ends `cancelled` with `steered`, and runs on its own when
+        /// no request runs.
+        steer: bool = false,
+        /// Images and PDFs the model reads with the prompt, before its text. At most 20.
+        attachments: []const Attachment = &.{},
+        /// The app's own data on the prompt, such as who sent it: a JSON object of at most 4 KiB.
+        /// The model never reads it, and the request's `input_accepted` event carries it.
+        meta: ?std.json.Value = null,
+    };
+
+    /// A file sent with a prompt.
+    pub const Attachment = struct {
+        /// `image/png`, `image/jpeg`, `image/gif`, `image/webp`, or `application/pdf`.
+        media_type: []const u8,
+        /// The file's bytes as standard base64 with padding.
+        data: []const u8,
+        /// The file's name, which a PDF sends to the model. May be empty.
+        name: []const u8 = "",
+    };
+
+    /// Sends a request. It starts on the next `next` or `wait` when nothing runs, and otherwise
+    /// waits as `queued` until the requests before it end. Sending an id the session already has
+    /// returns that request, and with `steer` steers it. Returns the request as sent. Returns
+    /// `error.QueueFull` once 16 requests wait, and `error.InvalidCommand` for an attachment of
+    /// another media type, data that is not base64, more than 20 attachments, or other `meta`.
+    pub fn send(self: *Session, options: SendOptions) Error!Request {
+        if (self.status == .closed) return error.Closed;
+        if (options.hand) |id| if (!self.client.hands.contains(id)) return error.HandUnavailable;
+        if (options.request_id) |id| if (self.requests.get(id)) |sent| {
+            if (options.steer and sent.status == .queued) _ = try self.steer(id);
+            return self.requests.get(id).?;
+        };
+        const data = self.data.allocator();
+        const id = if (options.request_id) |id| try data.dupe(
+            u8,
+            id,
+        ) else try randomId(data, self.io);
+        try self.requests.ensureUnusedCapacity(self.gpa, 1);
+        // An id the engine holds from the journal and the log never ended is a request that ended
+        // in an earlier process whose log lost its last events. The engine answers its resend with
+        // no events, so it ends here with its outcome unknown, as in the TypeScript package.
+        if (self.engine.knows(id)) {
+            const lost: Request = .{ .id = id, .status = .failed, .result = .{ .err = lost_error } };
+            self.requests.putAssumeCapacity(id, lost);
+            std.debug.assert(!lost.status.open());
+            return lost;
+        }
+        // The engine runs one request at a time, so the request waits behind any other.
+        const starts = self.running == null and !self.anyQueued();
+        try self.command(.{
+            .type = "send",
+            .request_id = id,
+            .text = options.prompt,
+            .steer = options.steer,
+            .hand = options.hand,
+            .attachments = options.attachments,
+            .meta = options.meta,
+        });
+        const request: Request = .{ .id = id, .status = if (starts) .running else .queued };
+        self.requests.putAssumeCapacity(id, request);
+        if (starts) self.running = id;
+        return request;
+    }
+
+    /// The error of a request whose outcome the log lost, the text the TypeScript package reports.
+    const lost_error = "the event log lost the outcome of this request";
+
+    /// Steers the queued request `request_id` into the running request, which reads its prompt
+    /// at its next model call. The steered request ends `cancelled` with `steered`, which `next`
+    /// and `wait` report. Steering it again returns `steered`.
+    pub fn steer(self: *Session, request_id: []const u8) Error!SteerResult {
+        if (self.status == .closed) return error.Closed;
+        self.command(
+            .{ .type = "steer", .request_id = request_id },
+        ) catch |err| return switch (err) {
+            error.NotQueued => .not_queued,
+            error.NotRunning => .not_running,
+            error.QueueFull => .queue_full,
+            else => err,
+        };
+        return .steered;
+    }
+
+    pub const MoveOptions = struct {
+        /// The queued request to move.
+        request_id: []const u8,
+        /// The queued request it starts right before. Null puts it at the back.
+        before: ?[]const u8 = null,
+    };
+
+    pub const MoveResult = enum {
+        moved,
+        /// The request, or the one it goes before, is not queued.
+        not_queued,
+    };
+
+    /// Moves a queued request right before another queued one, or to the back, so it starts in
+    /// that place. The same move again changes nothing, so retrying it is safe. A restart keeps
+    /// the order.
+    pub fn move(self: *Session, options: MoveOptions) Error!MoveResult {
+        if (self.status == .closed) return error.Closed;
+        self.command(
+            .{ .type = "move", .request_id = options.request_id, .before = options.before },
+        ) catch |err| return switch (err) {
+            error.NotQueued => .not_queued,
+            else => err,
+        };
+        return .moved;
+    }
+
+    pub const ReplaceOptions = struct {
+        /// The host's id for the edit, which makes retrying it safe.
+        edit_id: []const u8,
+        /// The new prompt.
+        prompt: []const u8,
+        /// The queued request to edit.
+        request_id: []const u8,
+    };
+
+    pub const ReplaceResult = enum {
+        replaced,
+        /// The request is not queued.
+        not_queued,
+        /// The edit id was applied before with another prompt.
+        conflict,
+    };
+
+    /// Replaces the prompt of a queued request. Applying the same `edit_id` again is a no-op,
+    /// and applying it with another prompt is a conflict.
+    pub fn replace(self: *Session, options: ReplaceOptions) Error!ReplaceResult {
+        if (self.status == .closed) return error.Closed;
+        self.command(
+            .{
+                .type = "replace",
+                .request_id = options.request_id,
+                .edit_id = options.edit_id,
+                .text = options.prompt,
+            },
+        ) catch |err| return switch (err) {
+            error.NotQueued => .not_queued,
+            error.Conflict => .conflict,
+            else => err,
+        };
+        return .replaced;
+    }
+
+    fn anyQueued(self: *const Session) bool {
+        for (self.requests.values()) |request| if (request.status == .queued) return true;
+        return false;
+    }
+
+    /// Performs the engine's operations until it publishes an event, and returns the event.
+    /// Returns null once the engine waits for nothing. The event lives until the next call. A
+    /// journal append that fails stops the engine with its request open, as a crash does, so the
+    /// session closes and this returns `error.Closed`. A session opened on the same store resumes
+    /// the request. An event log append that fails closes the session the same way.
+    ///
+    /// After `yield`, or once `Options.deadline_ms` passed, it returns the events up to the
+    /// running request's `run_yielded` or end, then closes the session and returns null.
+    pub fn next(self: *Session) Error!?Event {
+        return self.nextEvent(false);
+    }
+
+    fn nextEvent(self: *Session, waiting_child: bool) Error!?Event {
+        if (self.status == .closed) return error.Closed;
+        if (self.engine.stopped and !self.engine.yielded) {
+            self.close();
+            return error.Closed;
+        }
+        self.release();
+        while (true) {
+            try self.checkLost();
+            try self.checkDeadline();
+            std.debug.assert(self.event_head <= self.events.items.len);
+            std.debug.assert(self.op_head <= self.ops.items.len);
+            if (self.event_head < self.events.items.len) {
+                const bytes = self.events.items[self.event_head];
+                self.event_head += 1;
+                self.current = bytes;
+                errdefer self.close();
+                if (self.store != null) try self.commitRoot(bytes);
+                var event = try event_mod.parse(self.scratch.allocator(), bytes);
+                event.live = self.client.stream != null and event.payload.delta();
+                try self.track(event);
+                try self.fold(event);
+                return event;
+            }
+            self.events.clearRetainingCapacity();
+            self.event_head = 0;
+            // A yield stopped the engine, and every record it made is stored.
+            if (self.engine.yielded) {
+                self.close();
+                return null;
+            }
+            if (try self.serveInbox(true)) continue;
+            const next_child = self.nextChild() catch |err| {
+                self.close();
+                return err;
+            };
+            if (next_child) |event| {
+                if (self.publish_children) try self.fold(event);
+                if (self.publish_children or waiting_child) return event;
+                self.release();
+                continue;
+            }
+            // The root's mail: a completion starts a turn once the engine is idle.
+            if (self.agents) |t| if (try t.root().serve(self.engine) > 0) continue;
+            _ = self.engine.poll();
+            if (self.events.items.len != 0) continue;
+            if (self.op_head == self.ops.items.len) {
+                self.ops.clearRetainingCapacity();
+                self.op_head = 0;
+                if (self.model.flight != null) {
+                    if (self.owner != null and !self.model.landed()) continue;
+                    try self.model.land(self.gpa, self.engine);
+                    continue;
+                }
+                if (try self.timers.fireDue(self.engine, self.io)) continue;
+                if (comptime engine.serves(.codex)) if (self.remote.busy()) {
+                    const until = host.drive.callDeadline(self.io, &self.timers, self.owner != null);
+                    if (self.owner) |*owner| {
+                        self.fence() catch |err| return self.ownerFailed(err);
+                        self.remote.lease.store(@intCast(owner.dispatchUntil()), .release);
+                    }
+                    try self.remote.finish(self.engine, until);
+                    continue;
+                };
+                if (self.held) |id| {
+                    const w = &self.workspace.?;
+                    if (try host.drive.pushNotices(self.engine, w) > 0 or !w.busy()) {
+                        self.held = null;
+                        try self.engine.complete(id, 0, "");
+                        continue;
+                    }
+                    const until = host.drive.callDeadline(self.io, &self.timers, self.owner != null);
+                    _ = w.waitForNotice(if (until) |t| .{ .deadline = t } else .none);
+                    continue;
+                }
+                // Calls run only on the workspace.
+                if (self.calls.len > 0) {
+                    try self.calls.finishFirst(
+                        self.engine,
+                        &self.workspace.?,
+                        host.drive.callDeadline(self.io, &self.timers, self.owner != null),
+                    );
+                    continue;
+                }
+                if (self.timers.len > 0) {
+                    try self.timers.sleep(self.io);
+                    continue;
+                }
+                // While an agent runs, its completion may start another turn, as `zeptos exec`
+                // waits for it.
+                // With an inbox, it serves the inbox and renews the lease every 100 ms meanwhile,
+                // so a prompt or a cancel sent there does not wait for the agents to end.
+                if (self.agents) |t| switch (t.awaitRootUntil(
+                    host.drive.callDeadline(self.io, &self.timers, self.owner != null),
+                )) {
+                    .woke, .timeout => continue,
+                    .idle => {},
+                };
+                try self.checkLost();
+                // A message queued meanwhile runs before `next` reports the engine idle.
+                if (try self.serveInbox(false)) continue;
+                return null;
+            }
+            if (self.owner != null and
+                !self.model.ready(self.gpa, &self.net, &self.ops, &self.op_head)) continue;
+            const op = self.ops.items[self.op_head];
+            self.op_head += 1;
+            defer op.free(self.gpa);
+            // An operation that ran out of memory is lost to the engine, which would wait for it
+            // forever, so the session closes as after a lost event.
+            self.perform(op) catch |err| {
+                if (err == error.OutOfMemory) self.close();
+                return err;
+            };
+        }
+    }
+
+    /// Runs the request `request_id` until it ends, and returns it. Events it publishes on the
+    /// way are dropped.
+    pub fn wait(self: *Session, request_id: []const u8) Error!Request {
+        // A closed session has no engine, and TypeScript's `wait` rejects on one too. `get` still
+        // returns its requests.
+        if (self.status == .closed) return error.Closed;
+        // A request the engine resumed is known before `next` reports its `running`, as
+        // TypeScript's `create` reports it before it returns.
+        const known = self.requests.get(
+            request_id,
+        ) orelse if (self.engine.knows(request_id)) null else return error.RequestNotFound;
+        if (known) |request| if (!request.status.open()) return request;
+        while (try self.next()) |_| {
+            if (self.requests.get(request_id)) |request| if (!request.status.open()) break;
+        }
+        const request = self.requests.get(request_id) orelse return error.RequestNotFound;
+        // A yield closed the session with the request open, as TypeScript's `wait` rejects.
+        if (request.status.open() and self.status == .closed) return error.Closed;
+        return request;
+    }
+
+    /// Stops the session at a safe point and closes it, as TypeScript's `yield` does. The
+    /// running request stops before its next model call after the first this process sent,
+    /// once no tool call, cell, or steer is open, or at its end. No queued request starts.
+    /// Every record is stored, so a session opened on the same store continues the request
+    /// without a repeated model call or an interrupted tool call. Runs until then, and drops
+    /// the events on the way. Returns `error.InvalidCommand` without the client's `store` or with
+    /// `max_depth`.
+    pub fn yield(self: *Session) Error!void {
+        if (self.status == .closed) return error.Closed;
+        if (!self.yield_sent) try self.command(.{ .type = "yield" });
+        self.yield_sent = true;
+        while (try self.next()) |_| {}
+    }
+
+    /// Asks the engine to yield once `Options.deadline_ms` passed.
+    fn checkDeadline(self: *Session) Error!void {
+        const deadline = self.deadline_ms orelse return;
+        if (self.yield_sent) return;
+        const now = std.Io.Timestamp.now(self.io, .real).toMilliseconds();
+        if (now < deadline) return;
+        self.yield_sent = true;
+        try self.command(.{ .type = "yield" });
+    }
+
+    /// Returns the request `request_id`, or null when the session has none. With a store, the
+    /// session holds the requests its log ended in earlier processes too.
+    pub fn get(self: *const Session, request_id: []const u8) ?Request {
+        return self.requests.get(request_id);
+    }
+
+    pub const CancelOptions = struct {
+        /// The request to cancel. Null cancels every queued and running request.
+        request_id: ?[]const u8 = null,
+    };
+
+    /// Cancels the request `request_id` and returns it, or null when the session has none.
+    /// Without an id, cancels every queued request and then the running one, and returns the
+    /// running one, or null when none runs. The TypeScript package returns every request it
+    /// cancelled, which a Zig caller reads with `get`. A running request ends `cancelled` at the
+    /// engine's next step, and a queued one leaves the queue at once. `next` and `wait` report
+    /// both. Until an interrupted turn's named hand confirms the workspace, cancellation of
+    /// that turn returns `error.Busy`.
+    pub fn cancel(self: *Session, options: CancelOptions) Error!?Request {
+        if (self.status == .closed) return error.Closed;
+        const id = options.request_id orelse {
+            // The queued requests first, so none starts when the running one ends.
+            for (self.requests.values()) |request| if (request.status == .queued) {
+                _ = try self.cancel(.{ .request_id = request.id });
+            };
+            const running = self.running orelse return null;
+            return self.cancel(.{ .request_id = running });
+        };
+        const request = self.requests.get(id) orelse return null;
+        if (!request.status.open()) return request;
+        try self.prepareCancel();
+        // The engine may have ended it already, with its events not yet returned by `next`.
+        self.command(.{ .type = "cancel", .request_id = id }) catch |err| switch (err) {
+            error.NotQueued => {},
+            else => return err,
+        };
+        return self.requests.get(id);
+    }
+
+    // A stop needs the interrupted turn's journal open (J12). Polling at session open would
+    // pass the first yield check before the caller can request a yield (J13).
+    fn prepareCancel(self: *Session) Error!void {
+        if (self.engine.phase != .queued) return;
+        _ = self.engine.poll();
+        try self.checkLost();
+    }
+
+    /// Compacts the conversation into a summary the model continues from, and returns `.busy`
+    /// without compacting while a request is queued or
+    /// running, as the TypeScript package does. Runs until the compaction ends, and drops its
+    /// events. Returns `error.CompactionFailed` when the summary call fails.
+    pub fn compact(self: *Session) Error!CompactResult {
+        if (self.status == .closed) return error.Closed;
+        const random = uuid(self.io);
+        const id: []const u8 = &random;
+        self.command(.{ .type = "compact", .request_id = id }) catch |err| return switch (err) {
+            error.Busy => .busy,
+            // History holds nothing to summarize besides an earlier summary.
+            error.NoRun => .compacted,
+            else => err,
+        };
+        while (try self.next()) |event| {
+            if (!std.mem.eql(u8, event.request_id, id)) continue;
+            switch (event.payload) {
+                .model_compaction_completed => {
+                    // The run ends after its journal write, as TypeScript's `compact` awaits
+                    // `state.writing`, so a later `send` starts at once instead of queueing.
+                    while (self.engine.manual) _ = try self.next() orelse break;
+                    return .compacted;
+                },
+                .model_compaction_failed => return error.CompactionFailed,
+                else => {},
+            }
+        }
+        return error.CompactionFailed;
+    }
+
+    pub const SettingsOptions = struct {
+        /// The model the requests that start after this call run. Null keeps the current one.
+        model: ?[]const u8 = null,
+        /// The harness the requests after this call run, with `model`, which it requires.
+        /// Null keeps the current one.
+        harness: ?Harness = null,
+        /// The id of the client's provider that serves `harness`. Null keeps the current one.
+        provider: ?[]const u8 = null,
+    };
+
+    /// Changes settings for the requests that start after this call. A running request keeps
+    /// its model to its end, and a queued one starts on the new model. History, the journal,
+    /// and the queue stay. On the `claude` harness, the next prompt carries the environment
+    /// message again, naming the new model.
+    ///
+    /// Another `harness` needs an idle session and returns `error.Busy` otherwise. History,
+    /// written in the old harness's wire shape, becomes one message that holds its transcript,
+    /// without reasoning or images, and a journaled session stores it in one checkpoint. A
+    /// session reopened on that store names the new harness, since the old one's resume returns
+    /// `error.Conflict`. A session with hands, agents, hooks, structured output, or Code Mode
+    /// switches only to a harness that offers them. TypeScript's `session.settings` takes the
+    /// model only.
+    pub const SettingsError = Error || error{
+        /// `provider` names no provider of the client.
+        UnknownProvider,
+        /// The provider's `plan` names no login this build reads.
+        NoLogin,
+    };
+
+    pub fn settings(self: *Session, options: SettingsOptions) SettingsError!void {
+        if (self.status == .closed) return error.Closed;
+        const harness = options.harness orelse {
+            if (options.provider != null) return error.InvalidCommand;
+            if (options.model) |model| try self.command(.{ .type = "switch", .model = model });
+            return;
+        };
+        const model = options.model orelse return error.InvalidCommand;
+        const hands = self.hand != null or self.default_hand != null;
+        if (hands and harness != .claude and harness != .codex) return error.HandUnavailable;
+        var net: ?host.net.Net = null;
+        var plan = self.plan;
+        if (options.provider) |id| {
+            const providers = self.client.options.providers;
+            const at = for (providers, 0..) |p, i| {
+                if (std.mem.eql(u8, p.id, id)) break i;
+            } else return error.UnknownProvider;
+            const provider = providers[at];
+            net = .init(self.gpa, self.io, .{
+                .base_url = provider.base_url,
+                .api_key = provider.api_key,
+                .bearer = provider.bearer,
+            });
+            net.?.deadlines = self.client.options.deadlines;
+            net.?.limiter = provider.limiter orelse &self.client.limiters[at];
+            plan = provider.plan != null;
+            if (provider.plan) |p| if (!(net.?.useLogin(.{
+                .home = p.home,
+                .name = if (p.kind == .claude) "claude.json" else "chatgpt.json",
+                .issuer = if (p.kind == .claude) host.login.claude else host.login.chatgpt,
+            }) catch false)) {
+                net.?.deinit();
+                return error.NoLogin;
+            };
+        }
+        errdefer if (net) |*n| n.deinit();
+        try self.command(.{ .type = "switch", .model = model, .harness = @tagName(harness) });
+        // A login shapes each request, so the engine learns whether the new provider has one.
+        if (plan != self.plan) try self.command(.{ .type = "settings", .plan = plan });
+        if (net) |n| {
+            self.net.deinit();
+            self.net = n;
+            self.plan = plan;
+        }
+        if (self.workspace) |*w| {
+            w.codex = harness == .codex;
+            w.generic = harness == .generic;
+            if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
+        }
+        if (hands) self.hand_context.harness = @tagName(harness);
+    }
+
+    /// Sends the session's settings, and returns those an agent's session shares: without the
+    /// closing brace, the session id, the journal flag, or the plugin tools, which only this
+    /// session's host runs. They live as long as the session.
+    fn openSettings(
+        self: *Session,
+        options: Options,
+        facts: host.environment.Environment,
+    ) engine.Error![]const u8 {
+        // A model without a workspace learns the sandbox's tools from their declaration.
+        const workspace = self.workspace != null or self.hand != null or self.default_hand != null;
+        const declared: ?[]u8 = if (comptime !engine.serves(.codex) and !engine.serves(.claude))
+            null
+        else if (self.cells != null and !workspace) try sandbox.declaration(self.gpa) else null;
+        defer if (declared) |d| self.gpa.free(d);
+        var shared: std.Io.Writer.Allocating = .init(self.gpa);
+        defer shared.deinit();
+        writeSettings(&shared.writer, self, options, facts, declared) catch
+            return error.OutOfMemory;
+        shared.writer.undo(1);
+        const prefix = try self.data.allocator().dupe(u8, shared.written());
+        var bytes: std.Io.Writer.Allocating = .init(self.gpa);
+        defer bytes.deinit();
+        writeOwn(&bytes.writer, self, prefix) catch return error.OutOfMemory;
+        try self.engine.command(bytes.written());
+        return prefix;
+    }
+
+    /// The settings only this session has, after `prefix`.
+    fn writeOwn(
+        w: *std.Io.Writer,
+        self: *const Session,
+        prefix: []const u8,
+    ) std.Io.Writer.Error!void {
+        try w.writeAll(prefix);
+        if (self.default_hand) |name| {
+            try w.writeAll(",\"default_hand\":");
+            try std.json.Stringify.value(name, .{}, w);
+        }
+        try w.writeAll(",\"session_id\":");
+        try std.json.Stringify.value(self.id, .{}, w);
+        if (self.client.options.store != null) try w.writeAll(",\"journal\":true");
+        // Only the root session runs the client's hooks. Agents of its tree take none.
+        var names: [5][]const u8 = undefined;
+        const events = self.client.options.hooks.events(&names);
+        if (events.len > 0) {
+            try w.writeAll(",\"hooks\":");
+            try std.json.Stringify.value(events, .{}, w);
+        }
+        if (self.client.tools.count() != 0) {
+            try w.writeAll(",\"tools\":");
+            var json: std.json.Stringify = .{ .writer = w };
+            try json.beginArray();
+            // In plugin order, then the defaults that joined, as the model sees them.
+            for (self.client.routes.items) |r| {
+                const tool = r.tool;
+                try json.beginObject();
+                try json.objectField("name");
+                try json.write(r.name);
+                try json.objectField("description");
+                try json.write(tool.description);
+                // The schema goes to the engine as the host wrote it.
+                try json.objectField("input_schema");
+                try json.beginWriteRaw();
+                try json.writer.writeAll(tool.input_schema);
+                json.endWriteRaw();
+                try json.objectField("effect");
+                try json.write(@tagName(tool.effect));
+                if (tool.server.len > 0) {
+                    try json.objectField("server");
+                    try json.write(tool.server);
+                }
+                try json.endObject();
+            }
+            try json.endArray();
+        }
+        var servers = false;
+        for ([_][]const plugin.Plugin{
+            self.client.options.plugins,
+            self.client.options.defaults,
+        }) |list| for (list) |p| for (p.servers) |server| {
+            try w.writeAll(if (servers) "," else ",\"servers\":[");
+            servers = true;
+            var json: std.json.Stringify = .{ .writer = w };
+            try json.beginObject();
+            try json.objectField("name");
+            try json.write(server.name);
+            try json.objectField("instructions");
+            try json.write(server.instructions);
+            try json.endObject();
+        };
+        if (servers) try w.writeByte(']');
+        try w.writeByte('}');
+    }
+
+    fn writeSettings(
+        w: *std.Io.Writer,
+        self: *const Session,
+        options: Options,
+        facts: host.environment.Environment,
+        declared: ?[]const u8,
+    ) std.Io.Writer.Error!void {
+        const client = self.client.options;
+        var json: std.json.Stringify = .{
+            .writer = w,
+            .options = .{ .emit_null_optional_fields = false },
+        };
+        try json.beginObject();
+        // Null options keep the engine's defaults.
+        try put(&json, "type", "settings");
+        try put(&json, "harness", @tagName(options.harness));
+        try put(&json, "model", options.model);
+        if (self.plan) try put(&json, "plan", true);
+        try put(&json, "system", options.system);
+        try put(&json, "max_tokens", options.max_tokens);
+        if (options.effort) |effort| try put(&json, "effort", @tagName(effort));
+        if (options.output_schema) |schema| {
+            try json.objectField("output_schema");
+            try json.beginWriteRaw();
+            try json.writer.writeAll(schema);
+            json.endWriteRaw();
+        }
+        try put(&json, "permission_mode", @tagName(client.permission_mode));
+        // R3: the retry jitter's seed, from entropy unless the client fixes it.
+        try put(&json, "retry_seed", client.retry_seed orelse seed: {
+            var bytes: [4]u8 = undefined;
+            self.io.random(&bytes);
+            break :seed std.mem.readInt(u32, &bytes, .little);
+        });
+        try put(&json, "parallel_tools", client.parallel_tools);
+        if (client.eager_calls) try put(&json, "eager_calls", true);
+        try put(&json, "date", facts.date);
+        try put(&json, "timezone", facts.timezone);
+        if (options.max_depth > 0) try put(&json, "max_depth", options.max_depth);
+        if (options.relative_addressing) try put(&json, "relative_addressing", true);
+        if (options.resource_id) |id| try put(&json, "resource_id", id);
+        if (self.cells != null) try put(&json, "orchestration", "code-mode");
+        if (self.client.stream) |s| {
+            try put(&json, "live_deltas", true);
+            try put(&json, "tool_input_deltas", s.tool_input);
+        }
+        if (options.nested_events) try put(&json, "nested_events", true);
+        if (options.compaction orelse client.compaction) |c| try put(
+            &json,
+            "context_window_tokens",
+            c.window_tokens,
+        );
+        // The environment the harness describes is the workspace's, so a session without one
+        // keeps the engine's defaults, and its harness offers none of its own tools, which
+        // nothing could run, as the TypeScript package does.
+        if (self.workspace != null or self.hand != null or self.default_hand != null) {
+            inline for (.{ "is_git", "os_version", "platform", "shell" }) |name| try put(
+                &json,
+                name,
+                @field(facts, name),
+            );
+            // The model works in the hand's workspace, so the environment names that directory.
+            try put(
+                &json,
+                "workdir",
+                if (self.hand) |h| h.workspace orelse facts.workdir else facts.workdir,
+            );
+        } else {
+            try put(&json, "harness_tools", false);
+            try put(&json, "sandbox_tools", declared);
+        }
+        // The hands summary comes from the hand's catalog, which a lazy hand has not sent.
+        if (self.hand) |h| if (h.name.len > 0) {
+            try put(&json, "hand_name", h.name);
+            try put(&json, "hand_workspace", h.workspace);
+            try put(&json, "hand_tools", h.tools);
+        };
+        try json.endObject();
+    }
+
+    /// Writes one field of a command, or nothing for a null value.
+    fn put(json: *std.json.Stringify, name: []const u8, value: anytype) std.Io.Writer.Error!void {
+        if (@typeInfo(@TypeOf(value)) == .optional) {
+            if (value) |v| try put(json, name, v);
+            return;
+        }
+        try json.objectField(name);
+        try json.write(value);
+    }
+
+    fn command(self: *Session, value: anytype) Error!void {
+        var bytes: std.Io.Writer.Allocating = .init(self.gpa);
+        defer bytes.deinit();
+        std.json.Stringify.value(value, .{}, &bytes.writer) catch return error.OutOfMemory;
+        try self.engine.command(bytes.written());
+        // The engine publishes what the command decided before the next command arrives, as the
+        // TypeScript bridge polls after each command (`bindings/ts/src/internal/Engine.ts`), so
+        // a request sent first is accepted before one sent after it is queued. The operations
+        // it asks for wait for `next`.
+        _ = self.engine.poll();
+        try self.checkLost();
+        // Commit queue decisions without driving a model call or consuming the caller's events.
+        if (self.store != null) _ = try self.flushStores();
+    }
+
+    /// Closes the session once its sink lost an event or an operation.
+    fn checkLost(self: *Session) error{ OutOfMemory, Closed }!void {
+        if (self.store != null and self.locked.rejected.load(.acquire)) {
+            self.close();
+            return error.Closed;
+        }
+        if (self.agents) |t| if (t.historyFailed()) {
+            self.close();
+            return error.Closed;
+        };
+        if (!self.lost and !self.child_lost.load(.acquire)) return;
+        self.close();
+        return error.OutOfMemory;
+    }
+
+    /// Renews the lease and runs the messages the owner claims, each answered as `zeptos exec`
+    /// answers them (`src/host/inbox.zig`). With `due`, reads the inbox at most every 100 ms.
+    /// Returns whether it ran one.
+    fn serveInbox(self: *Session, due: bool) Error!bool {
+        const owner = if (self.owner) |*o| o else return false;
+        var ran = false;
+        if (self.mailbox) |mailbox| {
+            if (mailbox.stopped()) return error.Closed;
+            while (mailbox.take()) |bytes| : (ran = true) {
+                const answer = try self.answerFor(bytes, false);
+                _ = self.engine.poll();
+                try self.checkLost();
+                _ = try self.flushStores();
+                mailbox.reply(answer);
+            }
+        }
+        while (true) {
+            const polled = owner.poll(self.io, due and !ran) catch |err| return self.ownerFailed(err);
+            const claim = polled orelse return ran;
+            var word: [32]u8 = undefined;
+            const answer = (try self.answerFor(claim.command, true)).text(&word);
+            _ = self.engine.poll();
+            try self.checkLost();
+            _ = try self.flushStores();
+            owner.answer(claim, answer) catch |err| return self.ownerFailed(err);
+            ran = true;
+        }
+    }
+
+    /// Another process took the lease, so the session closes before its next operation and
+    /// stops the calls that run, as after a refused journal append (X1).
+    fn ownerFailed(self: *Session, err: inbox.OwnerError) Error {
+        return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.StoreUnavailable => error.StoreUnavailable,
+            error.LeaseLost => {
+                self.close();
+                return error.Closed;
+            },
+        };
+    }
+
+    /// Runs one message's command and returns its answer. `claimed` is false for one from the
+    /// mailbox, which the inbox's log holds no claim of.
+    fn answerFor(self: *Session, command_bytes: []const u8, claimed: bool) Error!inbox.Answer {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const Head = struct { type: []const u8, request_id: ?[]const u8 = null, agent: ?u32 =
+            null,
+            text: []const u8 = "", steer: bool = false };
+        const head = std.json.parseFromSliceLeaky(
+            Head,
+            arena.allocator(),
+            command_bytes,
+            .{ .ignore_unknown_fields = true },
+        ) catch return .invalid_command;
+        const Type = enum { send, steer, cancel, replace, move, agent };
+        const kind = std.meta.stringToEnum(Type, head.type) orelse return .invalid_command;
+        if (kind == .agent) {
+            if (claimed) _ = self.owner.?.existing(false);
+            const agent = head.agent orelse return .invalid_command;
+            const t = self.agents orelse return .unknown_agent;
+            if (head.request_id) |id| {
+                _ = self.child().send(.{
+                    .id = agent,
+                    .prompt = head.text,
+                    .steer = head.steer,
+                    .request_id = id,
+                }) catch |err| return switch (err) {
+                    error.UnknownChild => .unknown_agent,
+                    error.Conflict => .conflict,
+                    error.InvalidCommand => .invalid_command,
+                    error.ChildRefused => refused: {
+                        const reason = self.children.get(agent).?.requests.get(id).?.refused.?;
+                        if (std.mem.eql(u8, reason, "closing")) break :refused .closing;
+                        if (std.mem.eql(u8, reason, "unread-full")) break :refused .unread_full;
+                        break :refused .refused;
+                    },
+                    else => return err,
+                };
+                return .sent;
+            }
+            const refusal = try t.message(agent, head.text, head.steer) orelse return .sent;
+            return switch (refusal) {
+                .unknown, .self => .unknown_agent,
+                .closing => .closing,
+                .unread_full => .unread_full,
+                else => .refused,
+            };
+        }
+        // X6: a send that names a request the session holds is answered with it.
+        const known = kind == .send and head.request_id != null and self.engine.knows(
+            head.request_id.?,
+        );
+        if (if (claimed) self.owner.?.existing(known) else known) return .existing;
+        if (kind == .cancel) try self.prepareCancel();
+        self.engine.command(command_bytes) catch |err| return switch (err) {
+            error.QueueFull => .queue_full,
+            error.NotQueued => .not_queued,
+            error.NotRunning => .not_running,
+            error.Conflict => .conflict,
+            error.Busy => .busy,
+            error.OutOfMemory => .out_of_memory,
+            else => .invalid_command,
+        };
+        return switch (kind) {
+            // A send with `steer` is steered into the running turn, or queued without one.
+            .send => for (self.engine.requests.items) |request| {
+                if (std.mem.eql(
+                    u8,
+                    request.id,
+                    head.request_id.?,
+                )) break if (request.state == .steered) .steered else .queued;
+            } else .queued,
+            .steer => .steered,
+            .cancel => .cancelled,
+            .replace => .replaced,
+            .move => .moved,
+            .agent => unreachable,
+        };
+    }
+
+    /// Points the codex tools at the model of the running request, which `settings` may have
+    /// changed since the session opened. Earlier names stay in `data`, since a running call
+    /// may still read one, so each switch keeps one name until the session ends.
+    fn followModel(self: *Session) error{OutOfMemory}!void {
+        const model = self.engine.model;
+        if (self.hand != null and !std.mem.eql(u8, self.hand_context.model, model)) {
+            self.hand_context.model = try self.data.allocator().dupe(u8, model);
+            self.hand_context.output_token_budget = @import(
+                "core",
+            ).remote.outputTokenBudget(std.mem.eql(u8, self.hand_context.harness, "claude"), model);
+        }
+        if (self.workspace) |*w| if (w.codex and !std.mem.eql(u8, w.model, model)) {
+            w.model = try self.data.allocator().dupe(u8, model);
+        };
+    }
+
+    /// Frees the event `next` returned last.
+    fn release(self: *Session) void {
+        if (self.current) |bytes| self.gpa.free(bytes);
+        self.current = null;
+        _ = self.scratch.reset(.retain_capacity);
+    }
+
+    /// Keeps each request's status and result in step with its events.
+    fn track(self: *Session, event: Event) Error!void {
+        switch (event.payload) {
+            .assistant_message => |p| {
+                self.message.clearRetainingCapacity();
+                try self.message.appendSlice(self.gpa, p.text);
+            },
+            .running, .run_started => {
+                const request = self.requests.getPtr(event.request_id) orelse resumed: {
+                    // A request a crash cut off starts again from the store, and an agent's
+                    // completion starts one, both without a send.
+                    const id = try self.data.allocator().dupe(u8, event.request_id);
+                    try self.requests.put(self.gpa, id, .{ .id = id, .status = .running });
+                    break :resumed self.requests.getPtr(id).?;
+                };
+                request.status = .running;
+                self.running = request.id;
+            },
+            .result => |p| {
+                // A request another process queued through the inbox ends here without a send,
+                // as TypeScript's `Session` records it from the log.
+                const request = self.requests.getPtr(event.request_id) orelse queued: {
+                    const id = try self.data.allocator().dupe(u8, event.request_id);
+                    try self.requests.put(self.gpa, id, .{ .id = id, .status = .cancelled });
+                    break :queued self.requests.getPtr(id).?;
+                };
+                request.status = .cancelled;
+                request.result = .{ .err = "cancelled" };
+                request.steered = p.steered;
+            },
+            .run_completed, .run_failed => {
+                const request = self.requests.getPtr(event.request_id) orelse return;
+                const data = self.data.allocator();
+                switch (event.payload) {
+                    .run_completed => |p| {
+                        request.status = .completed;
+                        request.result = .{
+                            .ok = .{
+                                .message = try data.dupe(u8, self.message.items),
+                                .model = try data.dupe(u8, p.model),
+                                .usage = p.usage,
+                                .output = if (p.output) |o| try data.dupe(u8, o) else null,
+                            },
+                        };
+                    },
+                    .run_failed => |p| {
+                        request.status = if (p.status == .cancelled) .cancelled else .failed;
+                        request.result = .{ .err = try data.dupe(u8, p.message) };
+                    },
+                    else => unreachable,
+                }
+                self.message.clearRetainingCapacity();
+                if (self.running) |id| if (std.mem.eql(u8, id, event.request_id)) {
+                    self.running = null;
+                };
+                // The end of a request, completed, failed, or cancelled,
+                // stops its background tasks without a notice, as `zeptos exec` does at its end.
+                if (self.workspace) |*w| w.reap();
+                // Each turn ends on its hand with `CancelTurn`, so the hand counts the next turn.
+                if (self.hand) |h| {
+                    self.remote.stopAll();
+                    try h.endTurn(self.id);
+                    // The hands `run_on_hand` reached end the turn too.
+                    try self.endOffloads();
+                    if (self.default_hand != null) self.hand = null;
+                    // The tree's children read the turn from their threads when they open.
+                    @atomicStore(
+                        u32,
+                        &self.hand_context.turn,
+                        self.hand_context.turn + 1,
+                        .monotonic,
+                    );
+                }
+            },
+            else => {},
+        }
+    }
+
+    /// Runs the client's hooks for a hook operation and answers with their outputs.
+    fn runHooks(self: *Session, op: Op) Error!void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const answer = try hooks.run(arena.allocator(), self.client.options.hooks, op.payload);
+        return self.engine.complete(op.header.id, 0, answer);
+    }
+
+    fn selectHand(self: *Session, op: Op) Error!void {
+        std.debug.assert(op.header.kind == .select_hand);
+        if (host.drive.cancelled(self.ops.items[self.op_head..], op.header.id)) return;
+        self.hand = null;
+        const h = try resolveHand(self, op.payload) orelse
+            return self.engine.complete(op.header.id, 1, "Unknown hand");
+        self.hand = h;
+        self.selected = self.client.hands.getKey(op.payload).?;
+        try self.engine.complete(op.header.id, 0, h.workspace orelse self.workdir);
+    }
+
+    // A restored child and its parent can need the same connection before either attaches.
+    fn resolveHand(ctx: *anyopaque, name: []const u8) error{OutOfMemory}!?*host.hand.Hand {
+        const self: *Session = @ptrCast(@alignCast(ctx));
+        const w = self.client.hands.get(name) orelse return null;
+        std.debug.assert(self.workspace == null);
+        std.debug.assert(self.default_hand != null);
+        self.attach_mutex.lockUncancelable(self.io);
+        defer self.attach_mutex.unlock(self.io);
+        if (self.attached.get(name)) |h| return h;
+        const target = w.hand.?;
+        try self.attached.ensureUnusedCapacity(self.gpa, 1);
+        const h = self.attach(target) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            if (err == error.Canceled) self.io.recancel();
+            return null;
+        };
+        self.attached.putAssumeCapacityNoClobber(target.id.?, h);
+        return h;
+    }
+
+    fn perform(self: *Session, op: Op) Error!void {
+        switch (op.header.kind) {
+            .select_hand => try self.selectHand(op),
+            .fetch, .read, .close => {
+                op.check();
+                try self.model.land(self.gpa, self.engine);
+                try self.net.perform(self.engine, op.header, op.payload);
+            },
+            .hook => try self.runHooks(op),
+            .tool, .permit => {
+                var arena: std.heap.ArenaAllocator = .init(self.gpa);
+                defer arena.deinit();
+                const call = parseCall(
+                    arena.allocator(),
+                    op.payload,
+                    self.running orelse "",
+                    self.id,
+                ) orelse
+                    return self.engine.complete(
+                        op.header.id,
+                        1,
+                        "The tool call was not valid JSON.",
+                    );
+                if (op.header.kind == .permit) {
+                    const permit = self.client.options.permit orelse
+                        return self.engine.complete(
+                            op.header.id,
+                            1,
+                            "No permit handler is configured, so this call was denied.",
+                        );
+                    const reason = permit.call(
+                        permit.ctx,
+                        call,
+                    ) orelse return self.engine.complete(op.header.id, 0, "");
+                    return self.engine.complete(op.header.id, 1, reason);
+                }
+                if (host.drive.cancelled(self.ops.items[self.op_head..], op.header.id)) return;
+                self.fence() catch |err| return self.ownerFailed(err);
+                if (self.owner) |*owner|
+                    self.remote.lease.store(@intCast(owner.dispatchUntil()), .release);
+                if (self.agents) |t| if (host.drive.agentTool(op.payload)) {
+                    const reply = try t.root().call(self.engine, arena.allocator(), op.payload);
+                    _ = try self.flushStores();
+                    return self.engine.complete(op.header.id, @intFromBool(reply.err), reply.text);
+                };
+                if (comptime engine.serves(.codex)) if (self.client.offloads(call.name))
+                    return self.offload(op);
+                if (self.client.route(call.name)) |r| {
+                    const result = try self.runPluginTool(r, call);
+                    // A background task that ended during the call is written after its results.
+                    if (self.workspace) |*w| _ = try host.drive.pushNotices(self.engine, w);
+                    return self.engine.complete(
+                        op.header.id,
+                        @intFromBool(result.is_error),
+                        result.text,
+                    );
+                }
+                try self.followModel();
+                if (comptime engine.serves(.codex)) if (self.hand) |h| {
+                    h.beginTurn();
+                    return host.drive.handOp(
+                        self.engine,
+                        h,
+                        self.hand_context,
+                        op.header,
+                        op.payload,
+                        if (op.header.flags == engine.cell_flag)
+                            try self.hostTools(call.arena)
+                        else
+                            null,
+                        &self.remote,
+                    );
+                };
+                const w = if (self.workspace) |*w| w else return self.engine.complete(
+                    op.header.id,
+                    1,
+                    try call.arena.print("No tool named {s} is available.", .{call.name}),
+                );
+                // Workspace calls of a batch run together, as `zeptos` runs them
+                // (`src/host/drive.zig`).
+                if (self.calls.len == host.drive.max_running) try self.calls.finishFirst(
+                    self.engine,
+                    w,
+                    null,
+                );
+                try self.calls.startCall(
+                    self.engine,
+                    w,
+                    op.header.id,
+                    call.name,
+                    call.input,
+                    call.call_id,
+                );
+            },
+            .cancel => {
+                // The engine drops a late answer to a cancelled hold.
+                if (self.held == op.header.stream) self.held = null;
+                self.timers.cancel(op.header.stream);
+                self.remote.stop(op.header.stream);
+                if (self.workspace) |*w| self.calls.stop(w, op.header.stream);
+                if (comptime engine.serves(
+                    .codex,
+                ) or engine.serves(.claude)) if (self.cells) |*c| c.cancel(op.header.stream);
+            },
+            // Plugin tools run no background work, so only the workspace can have a notice.
+            .hold => {
+                std.debug.assert(self.held == null);
+                // `next`'s loop pushes the notices and answers it.
+                if (self.workspace != null) {
+                    self.held = op.header.id;
+                    return;
+                }
+                try self.engine.complete(op.header.id, 0, "");
+            },
+            // A `cancel` between `next` calls, such as after the retrying event, drops the timer.
+            .wait => try self.timers.arm(
+                self.engine,
+                self.io,
+                op.header,
+                op.payload,
+                self.ops.items[self.op_head..],
+            ),
+            .store => try self.append(op),
+            .cell => if (comptime !engine.serves(
+                .codex,
+            ) and !engine.serves(
+                .claude,
+            )) unreachable else if (self.cells) |*c| try c.perform(
+                self.engine,
+                op.header.id,
+                op.payload,
+            ) else try self.engine.complete(
+                op.header.id,
+                2,
+                "{\"error\":\"This host runs no cells.\"}",
+            ),
+        }
+    }
+
+    /// Runs a `run_on_hand` call beside the turn's other calls, so a cancel stops it.
+    fn offload(self: *Session, op: Op) Error!void {
+        const h = self.hand orelse
+            return self.engine.complete(op.header.id, 1, "This turn has no hand.");
+        std.debug.assert(self.default_hand != null);
+        try self.followModel();
+        h.beginTurn();
+        return host.drive.offloadOp(self.engine, h, self.hand_context, op.header, op.payload, .{
+            .ctx = self,
+            .resolve = resolveHand,
+            .own = self.selected,
+        }, &self.remote);
+    }
+
+    /// Ends the turn on each hand it reached besides its own.
+    fn endOffloads(self: *Session) error{OutOfMemory}!void {
+        if (self.client.offload == null) return;
+        var used: std.ArrayList(*host.hand.Hand) = .empty;
+        defer used.deinit(self.gpa);
+        {
+            // An agent that outlives the turn can attach a hand meanwhile.
+            self.attach_mutex.lockUncancelable(self.io);
+            defer self.attach_mutex.unlock(self.io);
+            var hands = self.attached.valueIterator();
+            while (hands.next()) |h| if (h.*.inTurn()) try used.append(self.gpa, h.*);
+        }
+        for (used.items) |h| try h.endTurn(self.id);
+    }
+
+    /// The plugin tools a cell on the hand calls through callbacks, in plugin order, or null
+    /// without any.
+    fn hostTools(self: *Session, arena: std.mem.Allocator) error{OutOfMemory}!?host.hand.HostTools {
+        if (self.client.tools.count() == 0) return null;
+        var names: std.ArrayList([]const u8) = .empty;
+        for (self.client.routes.items) |r| try names.append(arena, r.name);
+        return .{ .names = names.items, .ctx = self, .run = runHostTool };
+    }
+
+    /// Runs one callback's plugin tool as a direct call runs it.
+    fn runHostTool(
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        name: []const u8,
+        input: []const u8,
+        call_id: []const u8,
+    ) error{OutOfMemory}!host.hand.HostResult {
+        const self: *Session = @ptrCast(@alignCast(ctx));
+        const result = try self.runPluginTool(
+            self.client.route(name).?,
+            .{
+                .call_id = call_id,
+                .name = name,
+                .input = input,
+                .request_id = self.running orelse "",
+                .session_id = self.id,
+                .arena = arena,
+            },
+        );
+        return .{ .text = result.text, .failed = result.is_error };
+    }
+
+    /// Runs a plugin's tool. An MCP tool's result goes to the engine as the envelope
+    /// `{"result":<CallToolResult>,"wall_us":N}`, with the call's wall time.
+    fn runPluginTool(
+        self: *Session,
+        r: Client.Route,
+        call: plugin.ToolCall,
+    ) error{OutOfMemory}!plugin.Result {
+        const run = r.run();
+        const server = r.tool.server;
+        var guarded = call;
+        if (self.owner) |*o| guarded.fence = .{ .scope = o.scope, .owner = o.log.me };
+        const start = std.Io.Timestamp.now(self.io, .awake);
+        const result = run.call(
+            run.ctx,
+            guarded,
+        ) catch |err| plugin.Result{ .text = @errorName(err), .is_error = true };
+        if (server.len == 0 or result.is_error) return result;
+        const wall_ns = start.durationTo(std.Io.Timestamp.now(self.io, .awake)).toNanoseconds();
+        const wall_us: u64 = @intCast(@max(@divTrunc(wall_ns, 1000), 0));
+        const text = try call.arena.print(
+            "{{\"result\":{s},\"wall_us\":{d}}}",
+            .{ result.text, wall_us },
+        );
+        std.debug.assert(text.len > result.text.len);
+        return .{ .text = text };
+    }
+
+    /// Neither normal delivery nor the close drain can publish past a failed append.
+    fn commitRoot(self: *Session, bytes: []const u8) error{ Closed, OutOfMemory }!void {
+        const store = self.store.?;
+        if (self.client.stream != null and isDelta(bytes)) return;
+        errdefer self.log_failed = true;
+        if (self.log_rows == std.math.maxInt(u32)) return error.Closed;
+        store.append(store.ctx, self.log_scope, self.log_rows, &.{bytes}) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.Closed;
+        self.log_rows += 1;
+        self.notifyHistory(0, self.id, self.log_rows);
+    }
+
+    /// Stores the journal records the engine asked to store before the session closes, and logs
+    /// the events their answers publish, as TypeScript's `dispose` drains its engine. A cancel's
+    /// records then hold, and a turn's other operations stop where they are.
+    fn drainStores(self: *Session) void {
+        if (self.store == null) return;
+        while (true) {
+            for (self.events.items[self.event_head..]) |bytes| {
+                if (!self.log_failed) self.commitRoot(bytes) catch break;
+            }
+            for (self.events.items[self.event_head..]) |bytes| self.gpa.free(bytes);
+            self.events.clearRetainingCapacity();
+            self.event_head = 0;
+            if (!(self.flushStores() catch return)) return;
+            _ = self.engine.poll();
+        }
+    }
+
+    fn flushStores(self: *Session) Error!bool {
+        for (self.ops.items[self.op_head..], self.op_head..) |op, i| {
+            if (op.header.kind != .store) continue;
+            const first = self.ops.orderedRemove(i);
+            defer first.free(self.gpa);
+            try self.append(first);
+            return true;
+        }
+        return false;
+    }
+
+    /// Whether wire event `bytes` is a delta, which takes no row of the log.
+    fn isDelta(bytes: []const u8) bool {
+        // A tool's arguments can contain their own type field.
+        const at = std.mem.indexOf(u8, bytes, "\"type\":\"") orelse return false;
+        const kind = bytes[at + "\"type\":\"".len ..];
+        return std.mem.startsWith(u8, kind, "assistant.delta\"") or
+            std.mem.startsWith(u8, kind, "tool.input.delta\"");
+    }
+
+    /// Appends `first` and every later `store` queued with it to the journal in one `append`,
+    /// then answers each in order.
+    fn append(self: *Session, first: Op) Error!void {
+        const store = self.store orelse return self.engine.complete(
+            first.header.id,
+            1,
+            "This session keeps no journal.",
+        );
+        var batch: std.ArrayList(Op) = .empty;
+        defer {
+            if (batch.items.len > 1) for (batch.items[1..]) |op| op.free(self.gpa);
+            batch.deinit(self.gpa);
+        }
+        try batch.append(self.gpa, first);
+        var i = self.op_head;
+        while (i < self.ops.items.len) {
+            if (self.ops.items[i].header.kind != .store) {
+                i += 1;
+                continue;
+            }
+            try batch.append(self.gpa, self.ops.orderedRemove(i));
+        }
+        // Each row is the record in base64, as the TypeScript package writes it, so either binding
+        // resumes the other's journal.
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const rows = try arena.allocator().alloc([]const u8, batch.items.len);
+        const encoder = std.base64.standard.Encoder;
+        for (rows, batch.items) |*row, op| {
+            op.check();
+            row.* = encoder.encode(
+                try arena.allocator().alloc(u8, encoder.calcSize(op.payload.len)),
+                op.payload,
+            );
+        }
+        // X1: the records land only inside the lease's term, and the engine acts on them only
+        // when the term still holds once they landed. A record that landed after another
+        // process took over makes its next append conflict.
+        const failure: ?[]const u8 = failure: {
+            self.fence() catch |err| break :failure @errorName(err);
+            self.launch();
+            store.append(
+                store.ctx,
+                self.scope,
+                self.journal_rows,
+                rows,
+            ) catch |err| break :failure @errorName(err);
+            break :failure null;
+        };
+        if (failure == null) self.journal_rows += @intCast(rows.len);
+        const lost = failure == null and std.meta.isError(self.fence());
+        if (failure == null and !lost) for (batch.items) |op| self.remote.committed(op.header.stream);
+        for (batch.items) |op| try self.engine.complete(
+            op.header.id,
+            @intFromBool(failure != null or lost),
+            if (lost) "LeaseLost" else failure orelse "",
+        );
+        // The engine stopped with its request open, as after a crash, so the session closes, and
+        // one opened on the same store resumes the request.
+        if (failure != null or lost) {
+            self.close();
+            return error.Closed;
+        }
+    }
+
+    /// With `eager_calls`, sends the model call that waits behind a journal append on a task of
+    /// its own, so both cross the network at once. The engine reads the call's answer in turn.
+    fn launch(self: *Session) void {
+        if (self.client.options.eager_calls) self.model.depart(&self.net, &self.ops, self.op_head);
+    }
+
+    /// The lease's fence, with `inbox`: an error once this process no longer holds the lease.
+    fn fence(self: *Session) inbox.OwnerError!void {
+        if (self.owner) |*o| try o.hold(self.io);
+    }
+
+    fn onOp(ctx: ?*anyopaque, header: *const engine.OpHeader, payload: []const u8) void {
+        const self: *Session = @ptrCast(@alignCast(ctx.?));
+        // The sink cannot fail or call back into the engine, so the operation waits here.
+        self.ops.ensureUnusedCapacity(self.gpa, 1) catch {
+            self.lost = true;
+            return;
+        };
+        host.drive.Queue.Pending.dropClosed(&self.ops, self.op_head, header);
+        self.model.dropClosed(self.gpa, header);
+        self.ops.appendAssumeCapacity(Op.take(self.gpa, header, payload) catch {
+            self.lost = true;
+            return;
+        });
+    }
+
+    /// An agent's event, in the order its engine published it, or null when none waits.
+    fn nextChild(self: *Session) Error!?Event {
+        if (self.child_head == self.child_ready.items.len) {
+            self.child_ready.clearRetainingCapacity();
+            self.child_head = 0;
+            self.child_mutex.lockUncancelable(self.io);
+            defer self.child_mutex.unlock(self.io);
+            std.mem.swap(std.ArrayList(ChildEvent), &self.child_ready, &self.child_events);
+        }
+        std.debug.assert(self.child_head <= self.child_ready.items.len);
+        if (self.child_head == self.child_ready.items.len) return null;
+        const c = self.child_ready.items[self.child_head];
+        self.child_head += 1;
+        self.current = c.bytes;
+        var event = try event_mod.parse(self.scratch.allocator(), c.bytes);
+        mapChild(&event, c.agent);
+        event.live = self.client.stream != null and event.payload.delta();
+        if (!event.live) {
+            if (!self.children.contains(c.agent)) try self.indexChildren();
+            const node = self.children.get(c.agent) orelse return error.UnknownChild;
+            // A deferred index reads this event from the log. Publish its notice either way.
+            if (node.replayed) |through| {
+                if (event.seq >= through) try node.observe(self.data.allocator(), event);
+            }
+            if (self.store != null)
+                self.notifyHistory(c.agent, node.session_id, @intCast(event.seq + 1));
+        }
+        return event;
+    }
+
+    fn claimChild(ctx: ?*anyopaque, id: *const [32]u8) bool {
+        const self: *Session = @ptrCast(@alignCast(ctx.?));
+        const store = self.store.?;
+        const scope = "owner/".* ++ id.*;
+        var scratch = std.heap.ArenaAllocator.init(self.gpa);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        const owners = store.read(store.ctx, &scope, 0, 2, arena) catch return false;
+        if (owners.len == 0) {
+            const row = std.json.Stringify.valueAlloc(arena, self.id, .{}) catch return false;
+            store.append(store.ctx, &scope, 0, &.{row}) catch return false;
+            return true;
+        }
+        if (owners.len != 1) return false;
+        const owner_id = std.json.parseFromSliceLeaky([]const u8, arena, owners[0], .{}) catch
+            return false;
+        return std.mem.eql(u8, owner_id, self.id);
+    }
+
+    fn commitChild(ctx: ?*anyopaque, id: *const [32]u8, rows: *u32, bytes: []const u8) bool {
+        const self: *Session = @ptrCast(@alignCast(ctx.?));
+        if (self.client.stream != null and isDelta(bytes)) return true;
+        if (rows.* == std.math.maxInt(u32)) return false;
+        const store = self.store.?;
+        const scope = "log/".* ++ id.*;
+        store.append(store.ctx, &scope, rows.*, &.{bytes}) catch return false;
+        rows.* += 1;
+        return true;
+    }
+
+    /// An agent's engine published `bytes`, on that agent's thread. The first event since `next`
+    /// last took them wakes the session if it waits on the tree.
+    fn onChildEvent(ctx: ?*anyopaque, agent: u32, bytes: []const u8) void {
+        const self: *Session = @ptrCast(@alignCast(ctx.?));
+        if (!self.publish_children and (self.on_history == null or self.client.stream != null) and
+            isDelta(bytes)) return;
+        const copy = self.gpa.dupe(u8, bytes) catch {
+            self.child_lost.store(true, .release);
+            return;
+        };
+        self.child_mutex.lockUncancelable(self.io);
+        const first = self.child_events.items.len == 0;
+        self.child_events.append(self.gpa, .{ .agent = agent, .bytes = copy }) catch {
+            self.child_mutex.unlock(self.io);
+            self.gpa.free(copy);
+            self.child_lost.store(true, .release);
+            return;
+        };
+        self.child_mutex.unlock(self.io);
+        if (first) self.agents.?.notify();
+    }
+
+    fn onEmit(ctx: ?*anyopaque, bytes: []const u8) void {
+        const self: *Session = @ptrCast(@alignCast(ctx.?));
+        if (self.agents) |t| t.root().event(bytes);
+        self.events.ensureUnusedCapacity(self.gpa, 1) catch {
+            self.lost = true;
+            return;
+        };
+        const copy = self.gpa.dupe(u8, bytes) catch {
+            self.lost = true;
+            return;
+        };
+        self.events.appendAssumeCapacity(copy);
+    }
+};
+
+/// Adds the session and request to the native host's call, without reserializing the input.
+fn parseCall(
+    arena: std.mem.Allocator,
+    payload: []const u8,
+    request_id: []const u8,
+    session_id: []const u8,
+) ?plugin.ToolCall {
+    const call = host.drive.parseCall(arena, payload) catch return null;
+    return .{
+        .call_id = call.id,
+        .operation_id = call.operation_id,
+        .name = call.name,
+        .input = call.input,
+        .request_id = request_id,
+        .session_id = session_id,
+        .arena = arena,
+    };
+}
+
+fn randomId(arena: std.mem.Allocator, io: std.Io) error{OutOfMemory}![]const u8 {
+    return arena.dupe(u8, &uuid(io));
+}
+
+pub const uuid = host.uuid;

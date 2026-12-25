@@ -1,0 +1,16 @@
+[
+  {
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/responses"
+    },
+    "response": {
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_1\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_1\", \"content_index\": 0, \"delta\": \"Hello from\"}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_1\", \"content_index\": 0, \"delta\": \" zeptos.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_1\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hello from zeptos.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_1\", \"status\": \"completed\", \"model\": \"gpt-6.1-sol\", \"output\": [], \"usage\": {\"input_tokens\": 1200, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 6, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 1206}}}\n\n",
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "status": 200
+    }
+  }
+]

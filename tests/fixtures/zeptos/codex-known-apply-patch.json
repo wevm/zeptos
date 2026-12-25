@@ -1,0 +1,30 @@
+[
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zc1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_zc1\", \"call_id\": \"call_zcPatch\", \"name\": \"apply_patch\", \"input\": \"*** Begin Patch\\n*** Update File: notes.txt\\n@@\\n-old line\\n+new line\\n*** End Patch\\n\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_zc1\", \"call_id\": \"call_zcPatch\", \"name\": \"apply_patch\", \"input\": \"*** Begin Patch\\n*** Update File: notes.txt\\n@@\\n-old line\\n+new line\\n*** End Patch\\n\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zc1\", \"status\": \"completed\", \"model\": \"gpt-6.1-sol\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zc3\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zc3\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_zc3\", \"content_index\": 0, \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zc3\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zc3\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  }
+]

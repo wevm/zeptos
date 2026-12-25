@@ -1,0 +1,86 @@
+{
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "ping"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "failed",
+   "error": "Messages HTTP 429: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"},\"request_id\":\"req_zc\"}"
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "r1",
+     "ping",
+     "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"ping\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": []
+   },
+   {
+    "record": "0100000003000000",
+    "fields": []
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "ping"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "claude-opus-5-5"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "run.failed",
+    "payload": {
+     "status": "failed",
+     "model": "claude-opus-5-5",
+     "error": {
+      "message": "Messages HTTP 429: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number of request tokens has exceeded your per-minute rate limit.\"},\"request_id\":\"req_zc\"}"
+     }
+    }
+   }
+  ]
+ }
+}

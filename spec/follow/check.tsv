@@ -1,0 +1,31 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Follow	follow	-
+Follow	follow-server	-
+Follow	follow-lab	-
+Follow	follow-tight	-
+Follow	follow-pair	-
+Follow	follow-brains	-
+Follow	follow-single	-
+Follow	follow-faults	-	deep
+Follow	follow-pair-crash	-	deep
+Follow	follow-wide	-	deep
+Follow	follow-mutation-never-resend	EveryInputEnds
+Follow	follow-mutation-never-nudge	EveryInputEnds
+Follow	follow-mutation-never-rescue	TurnsEnd
+Follow	follow-mutation-admit-again	AdmittedOnce
+Follow	follow-mutation-unfenced	AdmittedOnce
+Follow	follow-mutation-send-ahead	InOrder
+Follow	follow-mutation-direct-overtakes	InOrder
+Follow	follow-mutation-drop-on-answer	NoGap
+Follow	follow-mutation-drop-on-row	NothingLost
+Follow	follow-mutation-existing-from-log	NothingLost
+Follow	follow-mutation-copy-first	CopyIsPrefix
+Follow	follow-mutation-refuse-known	RefusedNeverRuns
+Follow	follow-mutation-trust-old	RefusedNeverRuns
+Follow	follow-mutation-deny-sent	RefusedNeverRuns
+Follow	follow-mutation-no-cap	PendingBounded
+Follow	follow-witness-existing	WitnessExisting
+Follow	follow-witness-earlyrow	WitnessEarlyRow
+Follow	follow-witness-move	WitnessMove
+Follow	follow-witness-direct	WitnessDirect

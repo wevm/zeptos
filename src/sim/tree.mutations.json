@@ -1,0 +1,48 @@
+{
+  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, and unread_steer_lost and read_steer_again break the steered completions. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
+  "file": "src/tree/tree.zig",
+  "code": [
+    {
+      "id": "close_late",
+      "breaks": "close freezes usage",
+      "find": "            if (at == node) t.agents[i].close = true;\n",
+      "replace": "            if (at == node) {}\n"
+    },
+    {
+      "id": "list_every_finish",
+      "breaks": "E3 at most once",
+      "find": "if (std.mem.indexOfScalar(Id, ids.items, child) == null) try ids.append(gpa, child);",
+      "replace": "try ids.append(gpa, child);"
+    },
+    {
+      "id": "unread_steer_lost",
+      "breaks": "E3 arrives",
+      "find": "            _ = t.post(id, .{ .completion = key[0] }) catch {};\n",
+      "replace": "            {}\n"
+    },
+    {
+      "id": "read_steer_again",
+      "breaks": "E3 at most once",
+      "find": "                if (holdsCompletion(&.{request}, key[0], key[1])) continue;\n",
+      "replace": "                if (request.len == 0 and holdsCompletion(&.{request}, key[0], key[1])) continue;\n"
+    },
+    {
+      "id": "count_closing_turn",
+      "breaks": "close freezes usage",
+      "find": "        if (a.close) return;\n",
+      "replace": ""
+    },
+    {
+      "id": "forget_journal",
+      "breaks": "E3 at most once across a restore",
+      "find": ".known = holdsCompletion(@ptrCast(entries.items), id, revision)",
+      "replace": ".known = false"
+    },
+    {
+      "id": "restore_drops_turns",
+      "breaks": "restore keeps state",
+      "find": ".turns = intField(row, \"turns\") orelse 0,",
+      "replace": ".turns = 0,"
+    }
+  ]
+}

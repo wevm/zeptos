@@ -1,0 +1,40 @@
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_split","type":"function","function":{"name":"read_file","arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"pat"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"h\":\"s"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rc/ma"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"in.zi"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"g\",\"o"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ffset"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\":120"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":",\"lim"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"it\":4"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"0,\"no"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"te\":\""}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"a \\\"q"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"uoted"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\\" wo"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"rd\"}"}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":""}}]},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: {"id":"chatcmpl-split","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[],"usage":{"prompt_tokens":210,"completion_tokens":31,"total_tokens":241,"prompt_tokens_details":{"cached_tokens":128}}}
+
+data: [DONE]
+

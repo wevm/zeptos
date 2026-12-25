@@ -1,0 +1,20 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Retry	retry	-
+Retry	retry-hint	-
+Retry	retry-tools-off	-
+Retry	retry-throttled	-
+Retry	retry-throttled-lab	-
+Retry	retry-lab	-
+Retry	retry-mutation-off-by-one-attempts	AttemptsBounded
+Retry	retry-mutation-retry-rejected	OnlyTransientRetries
+Retry	retry-mutation-ignore-retry-after	DelayFollowsSchedule
+Retry	retry-mutation-unbounded-wait	WaitBudget
+Retry	retry-mutation-attempt-after-cancel	NoAttemptAfterCancel
+Retry	retry-mutation-silent-retry	RetryAnnounced
+Retry	retry-mutation-stall-forgotten	SecondStallEnds
+Retry	retry-mutation-retry-after-success	EndsAreFinal
+Retry	retry-mutation-lost-timer	CallEnds
+Retry	retry-mutation-deadline-resets	CallEnds
+Retry	retry-witness-last-attempt	WitnessLastAttempt
+Retry	retry-witness-long-patient-wait	WitnessLongPatientWait

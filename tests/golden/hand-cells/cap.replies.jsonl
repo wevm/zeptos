@@ -1,0 +1,1 @@
+{"type":"reply","id":1,"result":{"Ok":{"output":[{"type":"input_text","text":"Script completed\nWall time <t> seconds\nOutput:\n"},{"type":"input_text","text":"63 ran\nthe hand runs 64 cell calls and timers already; this call did not run"}],"success":true}}}

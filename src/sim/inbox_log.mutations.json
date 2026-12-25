@@ -1,0 +1,36 @@
+{
+  "about": "Planted bugs in src/inbox/log.zig, the store inbox under the Zig SDK and zeptos-inbox.wasm, that src/sim/inbox_log.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/inbox_log_check.sh to fail.",
+  "file": "src/inbox/log.zig",
+  "code": [
+    {
+      "id": "withdraw_while_held",
+      "breaks": "X5, a sender withdraws its message while a live owner holds the lease",
+      "find": "                if (!free) return .wait;\n",
+      "replace": ""
+    },
+    {
+      "id": "lease_over_other",
+      "breaks": "X1, an owner back from a stall writes its lease over another process's",
+      "find": "        if (self.taken) return false;\n        return self.holder(now) != .other or",
+      "replace": "        return self.taken or true or self.holder(now) != .other or"
+    },
+    {
+      "id": "lease_never_ends",
+      "breaks": "every sender ends, a crashed owner's lease holds forever",
+      "find": "        if (l.until <= now) return .free;",
+      "replace": "        if (l.until == 0 and now >= 0) return .free;"
+    },
+    {
+      "id": "lost_read_as_withdrawn",
+      "breaks": "X2, a claimed message reads as withdrawn",
+      "find": "                        return .{ .unowned = .lost };",
+      "replace": "                        return .{ .unowned = .withdrawn };"
+    },
+    {
+      "id": "limit_unchecked",
+      "breaks": "X7, a sender queues past the limit",
+      "find": "                return switch (Core.step(&state, .{ .held = .{ .unclaimed = self.unclaimed() } })) {",
+      "replace": "                return switch (Core.step(&state, .{ .held = .{ .unclaimed = 0 } })) {"
+    }
+  ]
+}

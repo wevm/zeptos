@@ -1,0 +1,23 @@
+# spec	config	expect	[deep]
+# deep: a row at large bounds, which `zig build spec -Dfull` checks on main and nightly, and `verify` leaves out.
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Tree	tree	-
+Tree	tree-crashy	-
+Tree	tree-messages	-
+Tree	tree-budget	-
+Tree	tree-mutation-ignore-depth	Structure
+Tree	tree-mutation-reuse-id	Structure
+Tree	tree-mutation-no-cap	Delivery
+Tree	tree-mutation-newest-first	Delivery
+Tree	tree-mutation-admit-again	CompletionOnce
+Tree	tree-mutation-no-recover	CompletionArrives
+Tree	tree-mutation-any-caller	Authority
+Tree	tree-mutation-message-closing	Authority
+Tree	tree-mutation-parent-first	CloseOrder
+Tree	tree-mutation-keep-unread	CloseOrder
+Tree	tree-mutation-host-spawn-closed	CloseOrder
+Tree	tree-mutation-overspend	Budgeted
+Tree	tree-witness-dropped	WitnessDropped
+Tree	tree-witness-resent	WitnessResent
+Tree	tree-kin	-	deep
+Tree	tree-witness-side-close	WitnessSideClose

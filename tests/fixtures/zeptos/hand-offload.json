@@ -1,0 +1,198 @@
+[
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off1\", \"call_id\": \"call_offload1\", \"name\": \"exec_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off1\", \"delta\": \"{\\\"cmd\\\": \\\"printf 'out\\\\\\\\nstarts\\\\\\\\n' > .gitignore; git init -q; git add -A; git -c user.name=a -c user.email=a@b commit -q -m one; git clone -q . ../cloud; mkdir out; echo here > out/log; echo edited >> part; echo new > added; git add added\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off1\", \"arguments\": \"{\\\"cmd\\\": \\\"printf 'out\\\\\\\\nstarts\\\\\\\\n' > .gitignore; git init -q; git add -A; git -c user.name=a -c user.email=a@b commit -q -m one; git clone -q . ../cloud; mkdir out; echo here > out/log; echo edited >> part; echo new > added; git add added\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off1\", \"call_id\": \"call_offload1\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"printf 'out\\\\\\\\nstarts\\\\\\\\n' > .gitignore; git init -q; git add -A; git -c user.name=a -c user.email=a@b commit -q -m one; git clone -q . ../cloud; mkdir out; echo here > out/log; echo edited >> part; echo new > added; git add added\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off1\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off2\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off2\", \"call_id\": \"call_offload2\", \"name\": \"run_on_hand\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off2\", \"delta\": \"{\\\"command\\\": \\\"basename \\\\\\\"$PWD\\\\\\\"; cat part added; echo built > built; rm gone; echo there >> both; mkdir out; echo there > out/log; echo here >> ../local/both; echo same > same; echo same > ../local/same\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off2\", \"arguments\": \"{\\\"command\\\": \\\"basename \\\\\\\"$PWD\\\\\\\"; cat part added; echo built > built; rm gone; echo there >> both; mkdir out; echo there > out/log; echo here >> ../local/both; echo same > same; echo same > ../local/same\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off2\", \"call_id\": \"call_offload2\", \"name\": \"run_on_hand\", \"arguments\": \"{\\\"command\\\": \\\"basename \\\\\\\"$PWD\\\\\\\"; cat part added; echo built > built; rm gone; echo there >> both; mkdir out; echo there > out/log; echo here >> ../local/both; echo same > same; echo same > ../local/same\\\", \\\"hand\\\": \\\"cloud\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off2\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off3\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off3\", \"call_id\": \"call_offload3\", \"name\": \"exec_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off3\", \"delta\": \"{\\\"cmd\\\": \\\"cat built both out/log part; ls; git status --short; git log --oneline | grep -c .\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off3\", \"arguments\": \"{\\\"cmd\\\": \\\"cat built both out/log part; ls; git status --short; git log --oneline | grep -c .\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off3\", \"call_id\": \"call_offload3\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"cat built both out/log part; ls; git status --short; git log --oneline | grep -c .\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off3\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off4\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off4\", \"call_id\": \"call_offload4\", \"name\": \"run_on_hand\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off4\", \"delta\": \"{\\\"command\\\": \\\"cat both out/log; head -c 700000 /dev/urandom > big; cp big ../sum; exit 3\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off4\", \"arguments\": \"{\\\"command\\\": \\\"cat both out/log; head -c 700000 /dev/urandom > big; cp big ../sum; exit 3\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off4\", \"call_id\": \"call_offload4\", \"name\": \"run_on_hand\", \"arguments\": \"{\\\"command\\\": \\\"cat both out/log; head -c 700000 /dev/urandom > big; cp big ../sum; exit 3\\\", \\\"hand\\\": \\\"cloud\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off4\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off5\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off5\", \"call_id\": \"call_offload5\", \"name\": \"exec_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off5\", \"delta\": \"{\\\"cmd\\\": \\\"cmp big ../sum && cp big more && head -c 500000 /dev/urandom >> more && cp more ../sum; cd ../cloud && echo half > half && : > .git/zeptos/running && echo '999999 x' > .git/zeptos/lock\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off5\", \"arguments\": \"{\\\"cmd\\\": \\\"cmp big ../sum && cp big more && head -c 500000 /dev/urandom >> more && cp more ../sum; cd ../cloud && echo half > half && : > .git/zeptos/running && echo '999999 x' > .git/zeptos/lock\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off5\", \"call_id\": \"call_offload5\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"cmp big ../sum && cp big more && head -c 500000 /dev/urandom >> more && cp more ../sum; cd ../cloud && echo half > half && : > .git/zeptos/running && echo '999999 x' > .git/zeptos/lock\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off5\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off6\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off6\", \"call_id\": \"call_offload6\", \"name\": \"run_on_hand\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off6\", \"delta\": \"{\\\"command\\\": \\\"cmp more ../sum && echo equal; ls | grep half; rm big more; mv part 'a part'\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off6\", \"arguments\": \"{\\\"command\\\": \\\"cmp more ../sum && echo equal; ls | grep half; rm big more; mv part 'a part'\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off6\", \"call_id\": \"call_offload6\", \"name\": \"run_on_hand\", \"arguments\": \"{\\\"command\\\": \\\"cmp more ../sum && echo equal; ls | grep half; rm big more; mv part 'a part'\\\", \\\"hand\\\": \\\"cloud\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off6\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off7\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off7\", \"call_id\": \"call_offload7\", \"name\": \"exec_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off7\", \"delta\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off7\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off7\", \"call_id\": \"call_offload7\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"ls\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off7\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off8\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off8\", \"call_id\": \"call_offload8\", \"name\": \"run_on_hand\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off8\", \"delta\": \"{\\\"command\\\": \\\"pwd\\\", \\\"hand\\\": \\\"local\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off8\", \"arguments\": \"{\\\"command\\\": \\\"pwd\\\", \\\"hand\\\": \\\"local\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off8\", \"call_id\": \"call_offload8\", \"name\": \"run_on_hand\", \"arguments\": \"{\\\"command\\\": \\\"pwd\\\", \\\"hand\\\": \\\"local\\\"}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off9\", \"call_id\": \"call_offload9\", \"name\": \"run_on_hand\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 1, \"item_id\": \"fc_off9\", \"delta\": \"{\\\"command\\\": \\\"pwd\\\", \\\"hand\\\": \\\"nowhere\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 1, \"item_id\": \"fc_off9\", \"arguments\": \"{\\\"command\\\": \\\"pwd\\\", \\\"hand\\\": \\\"nowhere\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off9\", \"call_id\": \"call_offload9\", \"name\": \"run_on_hand\", \"arguments\": \"{\\\"command\\\": \\\"pwd\\\", \\\"hand\\\": \\\"nowhere\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off8\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off9\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off10\", \"call_id\": \"call_offload10\", \"name\": \"exec_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off10\", \"delta\": \"{\\\"cmd\\\": \\\"echo own > ../cloud/own\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off10\", \"arguments\": \"{\\\"cmd\\\": \\\"echo own > ../cloud/own\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off10\", \"call_id\": \"call_offload10\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"echo own > ../cloud/own\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off9\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off10\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off11\", \"call_id\": \"call_offload11\", \"name\": \"run_on_hand\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off11\", \"delta\": \"{\\\"command\\\": \\\"echo ran > ../ran\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off11\", \"arguments\": \"{\\\"command\\\": \\\"echo ran > ../ran\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off11\", \"call_id\": \"call_offload11\", \"name\": \"run_on_hand\", \"arguments\": \"{\\\"command\\\": \\\"echo ran > ../ran\\\", \\\"hand\\\": \\\"cloud\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off10\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off11\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off12\", \"call_id\": \"call_offload12\", \"name\": \"exec_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off12\", \"delta\": \"{\\\"cmd\\\": \\\"rm -rf ../cloud/own ../cloud/.git; git init -q ../cloud; ls ..\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off12\", \"arguments\": \"{\\\"cmd\\\": \\\"rm -rf ../cloud/own ../cloud/.git; git init -q ../cloud; ls ..\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off12\", \"call_id\": \"call_offload12\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"rm -rf ../cloud/own ../cloud/.git; git init -q ../cloud; ls ..\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off11\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off12\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off13\", \"call_id\": \"call_offload13\", \"name\": \"run_on_hand\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off13\", \"delta\": \"{\\\"command\\\": \\\"echo ran > ../ran\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off13\", \"arguments\": \"{\\\"command\\\": \\\"echo ran > ../ran\\\", \\\"hand\\\": \\\"cloud\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off13\", \"call_id\": \"call_offload13\", \"name\": \"run_on_hand\", \"arguments\": \"{\\\"command\\\": \\\"echo ran > ../ran\\\", \\\"hand\\\": \\\"cloud\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off12\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off13\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off14\", \"call_id\": \"call_offload14\", \"name\": \"exec_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_off14\", \"delta\": \"{\\\"cmd\\\": \\\"ls ..; cat ../cloud/starts | grep -c .\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_off14\", \"arguments\": \"{\\\"cmd\\\": \\\"ls ..; cat ../cloud/starts | grep -c .\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_off14\", \"call_id\": \"call_offload14\", \"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"ls ..; cat ../cloud/starts | grep -c .\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off13\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_off14\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_off\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_off\", \"content_index\": 0, \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_off\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_off14\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  }
+]

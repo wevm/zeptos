@@ -1,0 +1,15 @@
+: OPENROUTER PROCESSING
+
+data: {"id":"chatcmpl-frame","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"one"},"finish_reason":null}]}
+
+: keep-alive
+event: message
+data:{"id":"chatcmpl-frame","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"content":" two"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-frame","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini",
+data: "choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-frame","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}}
+
+data: [DONE]
+

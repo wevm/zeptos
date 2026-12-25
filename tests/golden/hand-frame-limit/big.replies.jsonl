@@ -1,0 +1,4 @@
+{"type":"reply","id":1,"result":{"Err":"remote frame of 4312 bytes exceeds the connection's max_frame_bytes policy of 600 bytes; the result was not sent"}}
+{"type":"reply","id":2,"result":{"Ok":{"output":"small","success":true,"structured_result":{"stdout":"small\n","stderr":"","exit_code":0,"interrupted":false,"truncated":false,"background":false,"status":"completed","task_id":null,"output_file":null,"output_bytes":null,"message":null},"metadata":null,"process_trace":null}}}
+{"type":"reply","id":3,"result":{"Err":"remote frame of 961 bytes exceeds the connection's max_frame_bytes policy of 600 bytes; the result was not sent"}}
+{"type":"reply","id":1,"result":{"Err":"remote frame of 4312 bytes exceeds the connection's max_frame_bytes policy of 600 bytes; the result was not sent"}}

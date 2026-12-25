@@ -1,0 +1,4 @@
+{"send":{"type":"request","id":1,"operation":{"Call":{"name":"Bash","input":{"command":"sleep 1; echo done","run_in_background":true,"description":"Sleep then echo"},"context":{"model":"m","session_id":"s","call_id":"toolu_bg1","turn_id":"s:1","output_token_budget":100,"instruction_revision":null,"host_context":null}}},"compact":true,"output_prefix":true}}
+{"send":{"type":"request","id":2,"operation":{"Notices":{"session_id":"s","yield_time_ms":0}},"compact":true,"output_prefix":true}}
+{"send":{"type":"request","id":3,"operation":{"Notices":{"session_id":"s","yield_time_ms":5000}},"compact":true,"output_prefix":true}}
+{"send":{"type":"request","id":4,"operation":{"Notices":{"session_id":"s","yield_time_ms":100}},"compact":true,"output_prefix":true}}

@@ -1,0 +1,50 @@
+[
+  {
+    "model": "gpt-6.3-astra",
+    "file": "known-gpt-6.3-astra.md",
+    "effort": "low",
+    "summary": null
+  },
+  {
+    "model": "gpt-6.2-sol",
+    "file": "known-gpt-6.2-sol.md",
+    "effort": "low",
+    "summary": null
+  },
+  {
+    "model": "gpt-6.2-astra",
+    "file": "known-gpt-6.2-sol.md",
+    "effort": "low",
+    "summary": null
+  },
+  {
+    "model": "gpt-6-astra",
+    "file": "known-gpt-6-astra.md",
+    "effort": "low",
+    "summary": null
+  },
+  {
+    "model": "gpt-6.1-sol",
+    "file": "known-gpt-6.1-sol.md",
+    "effort": "low",
+    "summary": null
+  },
+  {
+    "model": "gpt-6.1-terra",
+    "file": "known-gpt-6-astra.md",
+    "effort": "low",
+    "summary": null
+  },
+  {
+    "model": "gpt-6-luna",
+    "file": "known-gpt-6-luna.md",
+    "effort": "medium",
+    "summary": null
+  },
+  {
+    "model": "gpt-daybreak-blue-latest",
+    "file": "known-gpt-daybreak-blue-latest.md",
+    "effort": "low",
+    "summary": null
+  }
+]

@@ -1,0 +1,36 @@
+{
+  "about": "Planted bugs in src/engine.zig that feed a traced core what its model never does: history the compaction core does not count, as the per-batch unit error did before 290fbe7, and a tool report the turn core never asked for. Each core ignores or survives the wrong event, so the goldens pass. The lab never builds the engine, and the trace build runs without assertions, as zeptos.wasm does, so zig build traces is the check that must catch each one. tools/mutate.zig --tree applies one at a time to a copy of the tree.",
+  "file": "src/engine.zig",
+  "code": [
+    {
+      "id": "round_notice_uncounted",
+      "breaks": "C3",
+      "find": "                try claude.writeRoundNotices(&out, hook_parts, self.notices.items);\n                try self.appendSegment(out.written());\n                self.appended(1, estimateTokens(out.written()));\n",
+      "replace": "                try claude.writeRoundNotices(&out, hook_parts, self.notices.items);\n                try self.appendSegment(out.written());\n",
+      "check": [
+        "traces",
+        "-Dpackets=compaction"
+      ]
+    },
+    {
+      "id": "stop_feedback_uncounted",
+      "breaks": "C3",
+      "find": "        try claude.writeStopFeedback(&out, reason);\n        try self.appendSegment(out.written());\n        self.appended(1, estimateTokens(out.written()));\n",
+      "replace": "        try claude.writeStopFeedback(&out, reason);\n        try self.appendSegment(out.written());\n",
+      "check": [
+        "traces",
+        "-Dpackets=compaction"
+      ]
+    },
+    {
+      "id": "batch_reported_twice",
+      "breaks": "L3",
+      "find": "        for (0..n) |_| plan = self.tstep(.tool_done);\n",
+      "replace": "        for (0..n) |_| plan = self.tstep(.tool_done);\n        if (n > 1) _ = self.tstep(.tool_done);\n",
+      "check": [
+        "traces",
+        "-Dpackets=turn"
+      ]
+    }
+  ]
+}

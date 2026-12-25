@@ -1,0 +1,12 @@
+1 text "{"
+2 text " \""
+3 text "answer"
+4 text "\":"
+5 text " \""
+6 text "OK"
+7 text "\""
+8 text " }"
+finish stop
+usage input=null output=null cache_read=null reasoning=null
+generation "chatcmpl-902"
+provider_state null

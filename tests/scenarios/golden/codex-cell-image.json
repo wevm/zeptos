@@ -1,0 +1,402 @@
+{
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/responses",
+   "body": {
+    "model": "custom-gpt",
+    "input": [
+     {
+      "type": "message",
+      "id": "msg_s",
+      "role": "developer",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "You make music with the player."
+       }
+      ]
+     },
+     {
+      "type": "message",
+      "id": "msg_s-0-0",
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "make the bass follow the kick"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "type": "custom",
+      "name": "exec",
+      "description": "Run JavaScript code to orchestrate/compose tool calls\n- Evaluates the provided JavaScript code in a fresh V8 isolate as an async module.\n- All nested tools are available on the global `tools` object, for example `await tools.exec_command(...)`. Tool names are exposed as normalized JavaScript identifiers, for example `await tools.mcp__ologs__get_profile(...)`.\n- Nested tool methods take either a string or an object as their input argument.\n- Nested tools return either an object or a string, based on the description.\n- Runs raw JavaScript -- no Node, no file system, no network access, no console.\n- Accepts raw JavaScript source text, not JSON, quoted strings, or markdown code fences.\n- You may optionally start the tool input with a first-line pragma like `// @exec: {\"yield_time_ms\": 10000, \"max_output_tokens\": 1000}`.\n- `yield_time_ms` asks `exec` to yield early if the script is still running. Defaults to 30000 ms.\n- `max_output_tokens` sets the token budget for direct `exec` results. Defaults to 10000 tokens.\n- When the JS code is fully evaluated, the isolate's lifetime ends and unawaited promises are silently discarded.\n\n- Global helpers:\n- `exit()`: Immediately ends the current script successfully (like an early return from the top level).\n- `text(value: string | number | boolean | undefined | null)`: Appends a text item. Non-string values are stringified with `JSON.stringify(...)` when possible.\n- `image(imageUrlOrItem: string | { image_url: string } | ImageContent)`: Appends an image item. `image_url` should be a base64-encoded `data:` URL. To forward an MCP tool image, pass an individual `ImageContent` block from `result.content`, for example `image(result.content[0])`.\n- `audio(audioUrlOrItem: string | { audio_url: string } | AudioContent)`: Appends an audio item. `audio_url` should be a base64-encoded `data:` URL. To forward an MCP tool audio block, pass an individual `AudioContent` block from `result.content`, for example `audio(result.content[0])`.\n- `generatedImage(result: { image_url: string; output_hint?: string })`: Appends an image-generation result and its optional output hint. HTTP(S) URLs are not supported.\n- `store(key: string, value: any)`: stores a serializable value under a string key for later `exec` calls in the same session.\n- `load(key: string)`: returns the stored value for a string key, or `undefined` if it is missing.\n- `notify(value: string | number | boolean | undefined | null)`: immediately injects an extra `custom_tool_call_output` for the current `exec` call. Values are stringified like `text(...)`.\n- `setTimeout(callback: () => void, delayMs?: number)`: schedules a callback to run later and returns a timeout id. Pending timeouts do not keep `exec` alive by themselves; await an explicit promise if you need to wait for one.\n- `clearTimeout(timeoutId?: number)`: cancels a timeout created by `setTimeout`.\n- `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description }` entries.\n- `yield_control()`: yields the accumulated output to the model immediately while the script keeps running.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls.\n\nShared MCP Types:\n```ts\ntype Role = \"user\" | \"assistant\";\ntype MetaObject = Record<string, unknown>;\ntype Annotations = {\n  audience?: Role[];\n  priority?: number;\n  lastModified?: string;\n};\ntype Icon = {\n  src: string;\n  mimeType?: string;\n  sizes?: string[];\n  theme?: \"light\" | \"dark\";\n};\ntype TextResourceContents = {\n  uri: string;\n  mimeType?: string;\n  _meta?: MetaObject;\n  text: string;\n};\ntype BlobResourceContents = {\n  uri: string;\n  mimeType?: string;\n  _meta?: MetaObject;\n  blob: string;\n};\ntype TextContent = {\n  type: \"text\";\n  text: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ImageContent = {\n  type: \"image\";\n  data: string;\n  mimeType: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype AudioContent = {\n  type: \"audio\";\n  data: string;\n  mimeType: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ResourceLink = {\n  icons?: Icon[];\n  name: string;\n  title?: string;\n  uri: string;\n  description?: string;\n  mimeType?: string;\n  annotations?: Annotations;\n  size?: number;\n  _meta?: MetaObject;\n  type: \"resource_link\";\n};\ntype EmbeddedResource = {\n  type: \"resource\";\n  resource: TextResourceContents | BlobResourceContents;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ContentBlock =\n  | TextContent\n  | ImageContent\n  | AudioContent\n  | ResourceLink\n  | EmbeddedResource;\ntype CallToolResult<TStructured = { [key: string]: unknown }> = {\n  _meta?: MetaObject;\n  content: ContentBlock[];\n  isError?: boolean;\n  structuredContent?: TStructured;\n  [key: string]: unknown;\n};\n```\n\n### `sandbox`\nThe session's sandbox, which every cell shares: JavaScript, Python, a shell, and files under `/workspace`, which last across cells.\n\nexec tool declaration:\n```ts\ndeclare const tools: {\n  js: {\n    /** Runs `source` in a child with fresh globals and the caller's tools. */\n    exec(source: string, options?: {\n      bytes?: { [name: string]: Uint8Array };\n      context?: unknown;\n      limits?: { fuel?: number; memoryBytes?: number };\n      /** A subset of the caller's tools. It needs \"js\" to run. */\n      tools?: string[];\n    }): Promise<{\n      logs: { level: \"debug\" | \"error\" | \"info\" | \"log\" | \"warn\"; text: string }[];\n      output: (\n        | { dataUrl: string; type: \"audio\" }\n        | { dataUrl: string; detail: string; type: \"image\" }\n        | { text: string; type: \"text\" }\n      )[];\n      stored: { [key: string]: unknown };\n    } & (\n      | { status: \"cancelled\" }\n      | { status: \"ok\"; value?: unknown }\n      | { error: { message: string; stack?: string }; status: \"failed\" }\n      | { status: \"denied\"; tool: string }\n      | { limit: \"fuel\" | \"memoryBytes\" | \"operations\" | \"outputBytes\"; status: \"limited\" }\n    )>;\n  };\n  py: {\n    /** Runs `source` as `python -c` runs it, on the caller's files. */\n    exec(source: string, options?: { argv?: string[]; stdin?: string }): Promise<{\n      exitCode: number;\n      stderr: string;\n      stdout: string;\n    }>;\n  };\n  sh: {\n    /** Runs `source` as `sh -c` runs it. A manual cell yields unknown commands to next(). */\n    exec(source: string): Promise<{\n      exitCode: number;\n      stderr: string;\n      stdout: string;\n    }>;\n  };\n  fs: {\n    /** Resolves when `path` exists and the read roots grant it. */\n    access(path: string): Promise<void>;\n    appendFile(path: string, data: string | Uint8Array): Promise<void>;\n    /** Replaces the permission bits, such as `0o755`. */\n    chmod(path: string, mode: number): Promise<void>;\n    chown(path: string, uid: number, gid: number): Promise<void>;\n    copyFile(path: string, dest: string, options?: { exclusive?: boolean }): Promise<void>;\n    cp(path: string, dest: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;\n    /** Replaces `oldText` in the version of the file that `readText` returned. */\n    edit(file: { endByte: number; path: string; startByte: number; version: string; whole: boolean }, change: {\n      newText: string;\n      oldText: string;\n      replaceAll?: boolean;\n    }): Promise<{ status: \"ambiguous\" | \"committed\" | \"conflict\" | \"no-match\" }>;\n    /** Lists the paths that match `pattern`. */\n    glob(pattern: string): Promise<string[]>;\n    /** Adds the name `dest` for the file at `path`. */\n    link(path: string, dest: string): Promise<void>;\n    /** Describes a final symbolic link itself. */\n    lstat(path: string): Promise<{\n      atimeMs: number;\n      birthtimeMs: number;\n      ctimeMs: number;\n      gid: number;\n      mode: number;\n      mtimeMs: number;\n      nlink: number;\n      size: number;\n      type: \"directory\" | \"file\" | \"symlink\";\n      uid: number;\n    }>;\n    /** Sets the times of a symbolic link itself, in seconds since the Unix epoch. */\n    lutimes(path: string, atime: number, mtime: number): Promise<void>;\n    mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;\n    mkdtemp(prefix: string): Promise<string>;\n    readdir(path: string): Promise<string[]>;\n    readdir(path: string, options: { withFileTypes: true }): Promise<{ name: string; type: \"directory\" | \"file\" | \"symlink\" }[]>;\n    readFile(path: string, encoding: \"utf-8\" | \"utf8\"): Promise<string>;\n    readFile(path: string, encoding?: \"buffer\"): Promise<Uint8Array>;\n    readlink(path: string): Promise<string>;\n    /** Reads lines from `startLine`, counting from 1, with the file's version for `edit`. */\n    readText(path: string, options?: { lineCount?: number; startLine?: number }): Promise<{\n      file: { endByte: number; path: string; startByte: number; version: string; whole: boolean };\n      lineCount: number;\n      startLine: number;\n      text: string;\n      truncated: boolean;\n    }>;\n    realpath(path: string): Promise<string>;\n    rename(path: string, dest: string): Promise<void>;\n    rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;\n    /** Follows every symbolic link. Times count milliseconds since the Unix epoch. */\n    stat(path: string): Promise<{\n      atimeMs: number;\n      birthtimeMs: number;\n      ctimeMs: number;\n      gid: number;\n      mode: number;\n      mtimeMs: number;\n      nlink: number;\n      size: number;\n      type: \"directory\" | \"file\" | \"symlink\";\n      uid: number;\n    }>;\n    /** Creates a symbolic link at `path` that points to `target`. */\n    symlink(target: string, path: string): Promise<void>;\n    truncate(path: string, length?: number): Promise<void>;\n    unlink(path: string): Promise<void>;\n    /** Sets the access and modification times in seconds since the Unix epoch. */\n    utimes(path: string, atime: number, mtime: number): Promise<void>;\n    writeFile(path: string, data: string | Uint8Array, options?: {\n      flag?: \"a\" | \"a+\" | \"ax\" | \"ax+\" | \"w\" | \"w+\" | \"wx\" | \"wx+\";\n      mode?: \"create\" | \"replace\" | \"upsert\";\n    }): Promise<void>;\n    /** Writes a path, or the version of a file that `readText` returned. */\n    writeText(target: string | { endByte: number; path: string; startByte: number; version: string; whole: boolean }, text: string): Promise<{\n      status: \"ambiguous\" | \"committed\" | \"conflict\" | \"no-match\";\n    }>;\n  };\n};\n```\n\n### `music.track` (`music__track`)\nReturns a player's track.\n\nexec tool declaration:\n```ts\ndeclare const tools: { music: { track(args: { name: string; player: string; }): Promise<unknown>; }; };\n```",
+      "format": {
+       "type": "grammar",
+       "syntax": "lark",
+       "definition": "\nstart: pragma_source | plain_source\npragma_source: PRAGMA_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nPRAGMA_LINE: /[ \\t]*\\/\\/ @exec:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n"
+      }
+     },
+     {
+      "type": "function",
+      "name": "wait",
+      "description": "Waits on a yielded `exec` cell and returns new output or completion.\n- Use `wait` only after `exec` returns `Script running with cell ID ...`.\n- `cell_id` identifies the running `exec` cell to resume.\n- `yield_time_ms` controls how long to wait for more output before yielding again. Defaults to 10000 ms.\n- `max_tokens` limits how much new output this wait call returns. Defaults to 10000 tokens.\n- `terminate: true` stops the running cell; false or omitted waits for output.\n- `wait` returns only the new output since the last yield, or the final completion or termination result for that cell.\n- If the cell is still running, `wait` may yield again with the same `cell_id`.\n- If the cell has already finished, `wait` returns the completed result and closes the cell.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cell_id": {
+         "type": "string",
+         "description": "Identifier of the running exec cell."
+        },
+        "max_tokens": {
+         "type": "number",
+         "description": "Output token budget for this wait call. Defaults to 10000 tokens."
+        },
+        "terminate": {
+         "type": "boolean",
+         "description": "True stops the running exec cell; false or omitted waits for output."
+        },
+        "yield_time_ms": {
+         "type": "number",
+         "description": "Wait before yielding more output. Defaults to 10000 ms."
+        }
+       },
+       "required": [
+        "cell_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "reasoning": {
+     "effort": "low",
+     "summary": "auto"
+    },
+    "store": false,
+    "stream": true,
+    "include": [
+     "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "s",
+    "client_metadata": {
+     "session_id": "s",
+     "thread_id": "s",
+     "x-codex-turn-metadata": "{\"session_id\":\"s\",\"thread_id\":\"s\",\"turn_id\":\"s:1\",\"request_kind\":\"turn\",\"model\":\"custom-gpt\",\"reasoning_effort\":\"low\"}"
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/responses",
+   "body": {
+    "model": "custom-gpt",
+    "input": [
+     {
+      "type": "message",
+      "id": "msg_s",
+      "role": "developer",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "You make music with the player."
+       }
+      ]
+     },
+     {
+      "type": "message",
+      "id": "msg_s-0-0",
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "make the bass follow the kick"
+       }
+      ]
+     },
+     {
+      "type": "custom_tool_call",
+      "id": "ctc_zc1",
+      "status": "completed",
+      "call_id": "call_zcCell",
+      "name": "exec",
+      "input": "const kick = await room.track('jack', 'kick');\nawait tools.fs.writeFile('/workspace/kick.txt', kick);\nawait tools.py.exec('open(\"len.txt\", \"w\").write(str(len(open(\"kick.txt\").read())))');\nconst r = await tools.sh.exec('cat kick.txt len.txt');\ntext(r.stdout);"
+     },
+     {
+      "type": "custom_tool_call_output",
+      "id": "ctco_s-2-0",
+      "call_id": "call_zcCell",
+      "output": [
+       {
+        "type": "input_text",
+        "text": "Script completed\nWall time <n> seconds\nOutput:\n"
+       },
+       {
+        "type": "input_text",
+        "text": "x...x...8"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "type": "custom",
+      "name": "exec",
+      "description": "Run JavaScript code to orchestrate/compose tool calls\n- Evaluates the provided JavaScript code in a fresh V8 isolate as an async module.\n- All nested tools are available on the global `tools` object, for example `await tools.exec_command(...)`. Tool names are exposed as normalized JavaScript identifiers, for example `await tools.mcp__ologs__get_profile(...)`.\n- Nested tool methods take either a string or an object as their input argument.\n- Nested tools return either an object or a string, based on the description.\n- Runs raw JavaScript -- no Node, no file system, no network access, no console.\n- Accepts raw JavaScript source text, not JSON, quoted strings, or markdown code fences.\n- You may optionally start the tool input with a first-line pragma like `// @exec: {\"yield_time_ms\": 10000, \"max_output_tokens\": 1000}`.\n- `yield_time_ms` asks `exec` to yield early if the script is still running. Defaults to 30000 ms.\n- `max_output_tokens` sets the token budget for direct `exec` results. Defaults to 10000 tokens.\n- When the JS code is fully evaluated, the isolate's lifetime ends and unawaited promises are silently discarded.\n\n- Global helpers:\n- `exit()`: Immediately ends the current script successfully (like an early return from the top level).\n- `text(value: string | number | boolean | undefined | null)`: Appends a text item. Non-string values are stringified with `JSON.stringify(...)` when possible.\n- `image(imageUrlOrItem: string | { image_url: string } | ImageContent)`: Appends an image item. `image_url` should be a base64-encoded `data:` URL. To forward an MCP tool image, pass an individual `ImageContent` block from `result.content`, for example `image(result.content[0])`.\n- `audio(audioUrlOrItem: string | { audio_url: string } | AudioContent)`: Appends an audio item. `audio_url` should be a base64-encoded `data:` URL. To forward an MCP tool audio block, pass an individual `AudioContent` block from `result.content`, for example `audio(result.content[0])`.\n- `generatedImage(result: { image_url: string; output_hint?: string })`: Appends an image-generation result and its optional output hint. HTTP(S) URLs are not supported.\n- `store(key: string, value: any)`: stores a serializable value under a string key for later `exec` calls in the same session.\n- `load(key: string)`: returns the stored value for a string key, or `undefined` if it is missing.\n- `notify(value: string | number | boolean | undefined | null)`: immediately injects an extra `custom_tool_call_output` for the current `exec` call. Values are stringified like `text(...)`.\n- `setTimeout(callback: () => void, delayMs?: number)`: schedules a callback to run later and returns a timeout id. Pending timeouts do not keep `exec` alive by themselves; await an explicit promise if you need to wait for one.\n- `clearTimeout(timeoutId?: number)`: cancels a timeout created by `setTimeout`.\n- `ALL_TOOLS`: metadata for the enabled nested tools as `{ name, description }` entries.\n- `yield_control()`: yields the accumulated output to the model immediately while the script keeps running.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls.\n\nShared MCP Types:\n```ts\ntype Role = \"user\" | \"assistant\";\ntype MetaObject = Record<string, unknown>;\ntype Annotations = {\n  audience?: Role[];\n  priority?: number;\n  lastModified?: string;\n};\ntype Icon = {\n  src: string;\n  mimeType?: string;\n  sizes?: string[];\n  theme?: \"light\" | \"dark\";\n};\ntype TextResourceContents = {\n  uri: string;\n  mimeType?: string;\n  _meta?: MetaObject;\n  text: string;\n};\ntype BlobResourceContents = {\n  uri: string;\n  mimeType?: string;\n  _meta?: MetaObject;\n  blob: string;\n};\ntype TextContent = {\n  type: \"text\";\n  text: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ImageContent = {\n  type: \"image\";\n  data: string;\n  mimeType: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype AudioContent = {\n  type: \"audio\";\n  data: string;\n  mimeType: string;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ResourceLink = {\n  icons?: Icon[];\n  name: string;\n  title?: string;\n  uri: string;\n  description?: string;\n  mimeType?: string;\n  annotations?: Annotations;\n  size?: number;\n  _meta?: MetaObject;\n  type: \"resource_link\";\n};\ntype EmbeddedResource = {\n  type: \"resource\";\n  resource: TextResourceContents | BlobResourceContents;\n  annotations?: Annotations;\n  _meta?: MetaObject;\n};\ntype ContentBlock =\n  | TextContent\n  | ImageContent\n  | AudioContent\n  | ResourceLink\n  | EmbeddedResource;\ntype CallToolResult<TStructured = { [key: string]: unknown }> = {\n  _meta?: MetaObject;\n  content: ContentBlock[];\n  isError?: boolean;\n  structuredContent?: TStructured;\n  [key: string]: unknown;\n};\n```\n\n### `sandbox`\nThe session's sandbox, which every cell shares: JavaScript, Python, a shell, and files under `/workspace`, which last across cells.\n\nexec tool declaration:\n```ts\ndeclare const tools: {\n  js: {\n    /** Runs `source` in a child with fresh globals and the caller's tools. */\n    exec(source: string, options?: {\n      bytes?: { [name: string]: Uint8Array };\n      context?: unknown;\n      limits?: { fuel?: number; memoryBytes?: number };\n      /** A subset of the caller's tools. It needs \"js\" to run. */\n      tools?: string[];\n    }): Promise<{\n      logs: { level: \"debug\" | \"error\" | \"info\" | \"log\" | \"warn\"; text: string }[];\n      output: (\n        | { dataUrl: string; type: \"audio\" }\n        | { dataUrl: string; detail: string; type: \"image\" }\n        | { text: string; type: \"text\" }\n      )[];\n      stored: { [key: string]: unknown };\n    } & (\n      | { status: \"cancelled\" }\n      | { status: \"ok\"; value?: unknown }\n      | { error: { message: string; stack?: string }; status: \"failed\" }\n      | { status: \"denied\"; tool: string }\n      | { limit: \"fuel\" | \"memoryBytes\" | \"operations\" | \"outputBytes\"; status: \"limited\" }\n    )>;\n  };\n  py: {\n    /** Runs `source` as `python -c` runs it, on the caller's files. */\n    exec(source: string, options?: { argv?: string[]; stdin?: string }): Promise<{\n      exitCode: number;\n      stderr: string;\n      stdout: string;\n    }>;\n  };\n  sh: {\n    /** Runs `source` as `sh -c` runs it. A manual cell yields unknown commands to next(). */\n    exec(source: string): Promise<{\n      exitCode: number;\n      stderr: string;\n      stdout: string;\n    }>;\n  };\n  fs: {\n    /** Resolves when `path` exists and the read roots grant it. */\n    access(path: string): Promise<void>;\n    appendFile(path: string, data: string | Uint8Array): Promise<void>;\n    /** Replaces the permission bits, such as `0o755`. */\n    chmod(path: string, mode: number): Promise<void>;\n    chown(path: string, uid: number, gid: number): Promise<void>;\n    copyFile(path: string, dest: string, options?: { exclusive?: boolean }): Promise<void>;\n    cp(path: string, dest: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;\n    /** Replaces `oldText` in the version of the file that `readText` returned. */\n    edit(file: { endByte: number; path: string; startByte: number; version: string; whole: boolean }, change: {\n      newText: string;\n      oldText: string;\n      replaceAll?: boolean;\n    }): Promise<{ status: \"ambiguous\" | \"committed\" | \"conflict\" | \"no-match\" }>;\n    /** Lists the paths that match `pattern`. */\n    glob(pattern: string): Promise<string[]>;\n    /** Adds the name `dest` for the file at `path`. */\n    link(path: string, dest: string): Promise<void>;\n    /** Describes a final symbolic link itself. */\n    lstat(path: string): Promise<{\n      atimeMs: number;\n      birthtimeMs: number;\n      ctimeMs: number;\n      gid: number;\n      mode: number;\n      mtimeMs: number;\n      nlink: number;\n      size: number;\n      type: \"directory\" | \"file\" | \"symlink\";\n      uid: number;\n    }>;\n    /** Sets the times of a symbolic link itself, in seconds since the Unix epoch. */\n    lutimes(path: string, atime: number, mtime: number): Promise<void>;\n    mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;\n    mkdtemp(prefix: string): Promise<string>;\n    readdir(path: string): Promise<string[]>;\n    readdir(path: string, options: { withFileTypes: true }): Promise<{ name: string; type: \"directory\" | \"file\" | \"symlink\" }[]>;\n    readFile(path: string, encoding: \"utf-8\" | \"utf8\"): Promise<string>;\n    readFile(path: string, encoding?: \"buffer\"): Promise<Uint8Array>;\n    readlink(path: string): Promise<string>;\n    /** Reads lines from `startLine`, counting from 1, with the file's version for `edit`. */\n    readText(path: string, options?: { lineCount?: number; startLine?: number }): Promise<{\n      file: { endByte: number; path: string; startByte: number; version: string; whole: boolean };\n      lineCount: number;\n      startLine: number;\n      text: string;\n      truncated: boolean;\n    }>;\n    realpath(path: string): Promise<string>;\n    rename(path: string, dest: string): Promise<void>;\n    rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;\n    /** Follows every symbolic link. Times count milliseconds since the Unix epoch. */\n    stat(path: string): Promise<{\n      atimeMs: number;\n      birthtimeMs: number;\n      ctimeMs: number;\n      gid: number;\n      mode: number;\n      mtimeMs: number;\n      nlink: number;\n      size: number;\n      type: \"directory\" | \"file\" | \"symlink\";\n      uid: number;\n    }>;\n    /** Creates a symbolic link at `path` that points to `target`. */\n    symlink(target: string, path: string): Promise<void>;\n    truncate(path: string, length?: number): Promise<void>;\n    unlink(path: string): Promise<void>;\n    /** Sets the access and modification times in seconds since the Unix epoch. */\n    utimes(path: string, atime: number, mtime: number): Promise<void>;\n    writeFile(path: string, data: string | Uint8Array, options?: {\n      flag?: \"a\" | \"a+\" | \"ax\" | \"ax+\" | \"w\" | \"w+\" | \"wx\" | \"wx+\";\n      mode?: \"create\" | \"replace\" | \"upsert\";\n    }): Promise<void>;\n    /** Writes a path, or the version of a file that `readText` returned. */\n    writeText(target: string | { endByte: number; path: string; startByte: number; version: string; whole: boolean }, text: string): Promise<{\n      status: \"ambiguous\" | \"committed\" | \"conflict\" | \"no-match\";\n    }>;\n  };\n};\n```\n\n### `music.track` (`music__track`)\nReturns a player's track.\n\nexec tool declaration:\n```ts\ndeclare const tools: { music: { track(args: { name: string; player: string; }): Promise<unknown>; }; };\n```",
+      "format": {
+       "type": "grammar",
+       "syntax": "lark",
+       "definition": "\nstart: pragma_source | plain_source\npragma_source: PRAGMA_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nPRAGMA_LINE: /[ \\t]*\\/\\/ @exec:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n"
+      }
+     },
+     {
+      "type": "function",
+      "name": "wait",
+      "description": "Waits on a yielded `exec` cell and returns new output or completion.\n- Use `wait` only after `exec` returns `Script running with cell ID ...`.\n- `cell_id` identifies the running `exec` cell to resume.\n- `yield_time_ms` controls how long to wait for more output before yielding again. Defaults to 10000 ms.\n- `max_tokens` limits how much new output this wait call returns. Defaults to 10000 tokens.\n- `terminate: true` stops the running cell; false or omitted waits for output.\n- `wait` returns only the new output since the last yield, or the final completion or termination result for that cell.\n- If the cell is still running, `wait` may yield again with the same `cell_id`.\n- If the cell has already finished, `wait` returns the completed result and closes the cell.",
+      "strict": false,
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "cell_id": {
+         "type": "string",
+         "description": "Identifier of the running exec cell."
+        },
+        "max_tokens": {
+         "type": "number",
+         "description": "Output token budget for this wait call. Defaults to 10000 tokens."
+        },
+        "terminate": {
+         "type": "boolean",
+         "description": "True stops the running exec cell; false or omitted waits for output."
+        },
+        "yield_time_ms": {
+         "type": "number",
+         "description": "Wait before yielding more output. Defaults to 10000 ms."
+        }
+       },
+       "required": [
+        "cell_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "reasoning": {
+     "effort": "low",
+     "summary": "auto"
+    },
+    "store": false,
+    "stream": true,
+    "include": [
+     "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "s",
+    "client_metadata": {
+     "session_id": "s",
+     "thread_id": "s",
+     "x-codex-turn-metadata": "{\"session_id\":\"s\",\"thread_id\":\"s\",\"turn_id\":\"s:1\",\"request_kind\":\"turn\",\"model\":\"custom-gpt\",\"reasoning_effort\":\"low\"}"
+    }
+   }
+  }
+ ],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "completed",
+   "message": "Done.",
+   "model": "custom-gpt",
+   "inputTokens": 60,
+   "outputTokens": 10
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "\"\"\"\"\"\"23b5b137a338f103",
+     "r1",
+     "make the bass follow the kick",
+     "{\"type\":\"message\",\"id\":\"msg_s-0-0\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"make the bass follow the kick\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "completed",
+     "J",
+     "{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc1\",\"status\":\"completed\",\"call_id\":\"call_zcCell\",\"name\":\"exec\",\"input\":\"const kick = await room.track('jack', 'kick');\\nawait tools.fs.writeFile('/workspace/kick.txt', kick);\\nawait tools.py.exec('open(\\\"len.txt\\\", \\\"w\\\").write(str(len(open(\\\"kick.txt\\\").read())))');\\nconst r = await tools.sh.exec('cat kick.txt len.txt');\\ntext(r.stdout);"
+    ]
+   },
+   {
+    "record": "0100000000010000",
+    "fields": []
+   },
+   {
+    "record": "0100000000040000",
+    "fields": [
+     "1",
+     "{\"id\":\"call_zcCell/code-1\",\"name\":\"music__track\",\"operation_id\":\"<uuid>/1\",\"input\":{\"player\":\"jack\",\"name\":\"kick\"}}",
+     "<snapshot>",
+     "{\"id\":\"call_zcCell\",\"snapshot\":true,\"source\":\"const kick = await room.track('jack', 'kick');\\nawait tools.fs.writeFile('/workspace/kick.txt', kick);\\nawait tools.py.exec('open(\\\"len.txt\\\", \\\"w\\\").write(str(len(open(\\\"kick.txt\\\").read())))');\\nconst r = await tools.sh.exec('cat kick.txt len.txt');\\ntext(r.stdout);\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+    ]
+   },
+   {
+    "record": "0100000001040000",
+    "fields": []
+   },
+   {
+    "record": "0100000001010000",
+    "fields": []
+   },
+   {
+    "record": "0200000000000000",
+    "fields": [
+     "{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-2-0\",\"call_id\":\"call_zcCell\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"x...x...8\"}]}"
+    ]
+   },
+   {
+    "record": "0200000001000000",
+    "fields": [
+     "completed",
+     " "
+    ]
+   },
+   {
+    "record": "0300000003000000",
+    "fields": []
+   },
+   {
+    "record": "0000000006020000",
+    "fields": [
+     " ",
+     "r1",
+     "{\"type\":\"message\",\"id\":\"msg_s-0-0\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"make the bass follow the kick\"}]}",
+     "{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc1\",\"status\":\"completed\",\"call_id\":\"call_zcCell\",\"name\":\"exec\",\"input\":\"const kick = await room.track('jack', 'kick');\\nawait tools.fs.writeFile('/workspace/kick.txt', kick);\\nawait tools.py.exec('open(\\\"len.txt\\\", \\\"w\\\").write(str(len(open(\\\"kick.txt\\\").read())))');\\nconst r = await tools.sh.exec('cat kick.txt len.txt');\\ntext(r.stdout);\"}",
+     "{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-2-0\",\"call_id\":\"call_zcCell\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"x...x...8\"}]}",
+     "{\"type\":\"message\",\"id\":\"msg_zc3\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done.\",\"annotations\":[]}],\"status\":\"completed\"}"
+    ]
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "make the bass follow the kick"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "custom-gpt"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "tool.call",
+    "payload": {
+     "call_id": "call_zcCell",
+     "tool": "exec",
+     "arguments": "const kick = await room.track('jack', 'kick');\nawait tools.fs.writeFile('/workspace/kick.txt', kick);\nawait tools.py.exec('open(\"len.txt\", \"w\").write(str(len(open(\"kick.txt\").read())))');\nconst r = await tools.sh.exec('cat kick.txt len.txt');\ntext(r.stdout);",
+     "model_call_index": 0
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 3,
+    "type": "tool.call",
+    "payload": {
+     "call_id": "call_zcCell/code-1",
+     "parent_call_id": "call_zcCell",
+     "tool": "music__track",
+     "arguments": {
+      "player": "jack",
+      "name": "kick"
+     },
+     "model_call_index": 0
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 4,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcCell/code-1",
+     "parent_call_id": "call_zcCell",
+     "tool": "music__track",
+     "status": "completed",
+     "result": "x...x..."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 5,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcCell",
+     "tool": "exec",
+     "status": "completed",
+     "result": "[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"x...x...8\"}]"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 6,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 1,
+     "item_id": null,
+     "phase": null,
+     "text": "Done."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 7,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 1,
+     "item_id": null,
+     "phase": null,
+     "text": "Done."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 8,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "custom-gpt",
+     "usage": {
+      "input_tokens": 60,
+      "output_tokens": 10
+     }
+    }
+   }
+  ]
+ }
+}

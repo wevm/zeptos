@@ -1,0 +1,2 @@
+1 text "a"
+error ConflictingIdentity at 2

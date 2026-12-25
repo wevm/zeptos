@@ -1,0 +1,5 @@
+call 0 id "call_wbzs0x5v" name "read_file" arguments "{\"path\":\"/path/to/note.txt\"}"
+finish tool_calls
+usage input=152 output=24 cache_read=0 reasoning=null
+generation "chatcmpl-527"
+provider_state null

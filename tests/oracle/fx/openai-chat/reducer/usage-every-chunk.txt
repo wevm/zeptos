@@ -1,0 +1,6 @@
+1 text "one"
+2 text " two"
+finish stop
+usage input=50 output=3 cache_read=null reasoning=null
+generation "chatcmpl-running"
+provider_state null

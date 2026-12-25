@@ -1,0 +1,14 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Hands	hands	-
+Hands	hands-routed	-
+Hands	hands-mutation-leak-key	NoCredential
+Hands	hands-mutation-resend-unknown	Once
+Hands	hands-mutation-cross-replies	Honest
+Hands	hands-mutation-skip-record	Folded
+Hands	hands-mutation-ack-before-store	AckAfterStore
+Hands	hands-mutation-forget-pending	Settles
+Hands	hands-mutation-mangle-runtime	Routed
+Hands	hands-witness-resumed	WitnessResumed
+Hands	hands-witness-not-dispatched	WitnessNotDispatched
+Hands	hands-witness-unknown	WitnessUnknown

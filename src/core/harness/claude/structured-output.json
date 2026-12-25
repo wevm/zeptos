@@ -1,0 +1,6 @@
+{
+  "description": "Use this tool to return your final response in the requested structured format. You MUST call this tool exactly once at the end of your response to provide the structured output.",
+  "enforce": "[structured-output-enforce] You MUST call the StructuredOutput tool to complete this request. Call this tool now.",
+  "mismatch": "Output does not match required schema: ",
+  "accepted": "Structured output provided successfully"
+}

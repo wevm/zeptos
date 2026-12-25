@@ -1,0 +1,359 @@
+/**
+ * The hand: runs the codex or claude harness's tool calls on a hand, a `zeptos hand`
+ * process, in place of a local workspace, as `zeptos exec --runner-connect` and `zeptos exec --hand` do
+ * (`src/host/hand.zig`, `src/host/drive.zig`). It runs in replace mode, the only one `zeptos` serves.
+ * `connect` returns a WebSocket, a type that Zig lacks, so Zig has no `connect`.
+ * @module
+ */
+import * as Environment from '../internal/Environment.js'
+import * as Hand from '../internal/Hand.js'
+import * as Plugin from '../Plugin.js'
+
+/**
+ * Returns a plugin that attaches each session to a hand: over a WebSocket to a hand that listens at
+ * `url` (`ws://HOST:PORT` or `wss://HOST`), with `token` as its bearer, or over the stdin and stdout of the process
+ * `command` starts under `sh -c`, one JSON frame a line, such as `ssh HOST zeptos hand --stdio`. The
+ * hand's catalog names it, and the harness tells the model the hand's workspace and tool count.
+ * The permitted workspace calls of a reply go to the hand side by side. Each turn ends with
+ * `CancelTurn`. Needs the codex or claude harness. The brain runs cells locally and checks
+ * `allowedTools` before each nested workspace call. A single unnamed hand attaches at session
+ * open and throws `Hand.AttachError` after 40 s.
+ * Named hands attach on first use and stay open until the session closes. A failed attachment
+ * fails that turn without switching hands. Hands replace the workspace, so omit `workspace()`.
+ *
+ * With `workspace`, the model is called without the hand, and the first tool call connects to it or
+ * starts its command. `idleMs` lets the hand go after a turn that used it, and the next tool call
+ * reaches it again. A hand out of reach or in another directory fails its calls, not the turn.
+ *
+ * A link that drops is dialed again, and the hand's kept replies resume its calls while the hand's
+ * process lives. After a restart of the hand, a call it held has an unknown outcome.
+ *
+ * `url` and `command` need Node. `connect` returns a WebSocket the host opened, such as one to a
+ * container or one a machine behind a router dialed in with, and needs no Node API. Where the
+ * package cannot read its files, pass `module` too.
+ *
+ * @example
+ * ```ts
+ * import { Client } from 'zeptos'
+ * import { hand } from 'zeptos/plugins'
+ * import { openai } from 'zeptos/providers'
+ *
+ * const client = Client.create({
+ *   plugins: [hand({ token: process.env.ZEPTOS_RUNNER_TOKEN!, url: 'ws://127.0.0.1:7001' })],
+ *   providers: [openai({ apiKey: process.env.OPENAI_API_KEY })],
+ * })
+ * const session = await client.session.create({ harness: 'codex', model: 'gpt-6.1-sol' })
+ * ```
+ */
+export function hand<const id extends string>(
+  options: hand.Options & { id: id },
+): Plugin.Plugin<`hand:${id}`> & { handId: id }
+export function hand(options: hand.Options & { id?: undefined }): Plugin.Plugin<'hand'>
+export function hand(options: hand.Options): Plugin.Plugin
+export function hand(options: hand.Options): Plugin.Plugin {
+  const allowed = options.allowedTools === undefined ? undefined : new Set(options.allowedTools)
+  const id = options.id
+  if (id !== undefined && (typeof id !== 'string' || !id.trim() || id.includes('\0')))
+    throw new TypeError('A hand id must be a nonempty string without NUL.')
+  const { description, idleMs, workspace: declared } = options
+  if (description !== undefined && (!description || id === undefined))
+    throw new TypeError('A hand description needs an `id` and must not be empty.')
+  if (declared === '') throw new TypeError('A hand workspace must not be empty.')
+  if (idleMs !== undefined && (declared === undefined || !(idleMs >= 0)))
+    throw new TypeError('A hand needs `workspace` and at least 0 ms for `idleMs`.')
+  const upgrade = 'url' in options ? upgradeHeaders(options) : undefined
+  const environment = (() => {
+    // A runtime without a filesystem, such as a Worker, has only the hand's facts to report.
+    if ('connect' in options && options.root === undefined)
+      return { isGit: false, osVersion: '', platform: 'linux', shell: 'bash', workdir: '/' }
+    const fs = process.getBuiltinModule('node:fs')
+    return Environment.gather(fs.realpathSync.native(options.root ?? '.'))
+  })()
+  let codec: Promise<Hand.Codec> | undefined
+
+  function load() {
+    codec ??= (async () => Hand.codec(options.module ?? (await Hand.compile())))().catch(
+      (error: unknown) => {
+        codec = undefined
+        throw error
+      },
+    )
+    return codec
+  }
+
+  async function attach(sessionId: string, signal?: AbortSignal) {
+    const connection = await Hand.attach({
+      ...target(options, { sessionId, upgrade }),
+      codec: await load(),
+      hostContext: crypto.randomUUID(),
+      signal,
+    })
+    // Remote cells dispatch nested calls without consulting the brain.
+    return allowed ? { ...connection, cells: false } : connection
+  }
+
+  return Plugin.from({
+    async config(context) {
+      const session = context.session
+      const closing = new AbortController()
+      let attached =
+        id === undefined && declared === undefined ? await attach(session.id) : undefined
+      let connecting: ReturnType<typeof attach> | undefined
+      let selected = false
+      // The session's turn, from 1, which names each call's `turn_id`.
+      let turn = 1
+      // The session's turn used the hand and has not ended.
+      let inTurn = false
+      // The calls that run, and the calls ever made, which show whether the hand rested.
+      let running = 0
+      let calls = 0
+      let resting: ReturnType<typeof setTimeout> | undefined
+
+      /** Attaches once for every caller that waits. */
+      function connect(reach: () => ReturnType<typeof attach>) {
+        connecting ??= reach()
+          .then((connection) => {
+            if (session.status === 'closed') connection.close()
+            else attached = connection
+            return connection
+          })
+          .finally(() => {
+            connecting = undefined
+          })
+        return connecting
+      }
+
+      /** Reaches a hand that declares its workspace, or returns why a call on it cannot run. */
+      async function reached(signal: AbortSignal): Promise<Hand.Hand | string> {
+        // A command's process that ended is started again, and a socket dials itself.
+        if (attached && 'command' in options && !attached.connected()) {
+          attached.close()
+          attached = undefined
+        }
+        const connection =
+          attached ??
+          (await Promise.race([
+            connect(() => dialed(closing.signal)).catch(() => undefined),
+            aborted(signal),
+          ]))
+        if (!connection || signal.aborted) return Hand.notDispatched
+        if (connection.workspace === declared) return connection
+        connection.close()
+        if (attached === connection) attached = undefined
+        return (
+          `The hand works in ${connection.workspace ?? ''}, not in ${declared}, so this call did ` +
+          'not run.'
+        )
+      }
+
+      /** Attaches, again and again for {@link Hand.reconnectMs} unless a command starts the hand. */
+      async function dialed(signal: AbortSignal) {
+        const started = Date.now()
+        for (;;) {
+          try {
+            return await attach(session.id, signal)
+          } catch (error) {
+            const reason = error instanceof Hand.AttachError ? error.reason : undefined
+            const final = reason === undefined || reason === 'refused' || reason === 'invalid-url'
+            if (final || 'command' in options || signal.aborted) throw error
+            if (Date.now() - started >= Hand.reconnectMs) throw error
+            await new Promise((resolve) => setTimeout(resolve, Hand.redialMs))
+          }
+        }
+      }
+
+      /** Lets the hand go once no call came for `idleMs`, unless another turn took it. */
+      function rest() {
+        clearTimeout(resting)
+        if (idleMs === undefined || session.status === 'closed') return
+        const seen = calls
+        resting = setTimeout(() => {
+          if (inTurn) return
+          // The agents a turn leaves running call on.
+          if (calls !== seen || running > 0 || connecting) return rest()
+          attached?.close()
+          attached = undefined
+        }, idleMs)
+        // An idle hand keeps no Node process alive. Other runtimes return a number.
+        if (typeof resting === 'object') resting.unref?.()
+      }
+
+      // The brain ends each turn on its hand with `CancelTurn`, and counts the next turn.
+      session.on('events', (events) => {
+        for (const event of events) {
+          if (event.type !== 'run.completed' && event.type !== 'run.failed') continue
+          if (id === undefined || selected || inTurn) void attached?.cancelTurn(session.id)
+          selected = false
+          inTurn = false
+          turn++
+          rest()
+        }
+      })
+      session.on('status', (status) => {
+        if (status !== 'closed') return
+        clearTimeout(resting)
+        closing.abort()
+        attached?.close()
+      })
+
+      return {
+        workspace: {
+          // The brain's facts, except that the model works in the hand's workspace.
+          environment: {
+            ...environment,
+            workdir: declared ?? attached?.workspace ?? environment.workdir,
+          },
+          hand: attached,
+          offload: description === undefined ? undefined : { codec: load, description },
+          async selectHand(signal, rootTurn) {
+            // Restored siblings can request the same connection before the first catalog.
+            if (declared === undefined && !attached) await connect(() => attach(session.id, signal))
+            if (signal.aborted || session.status === 'closed') return undefined
+            if (rootTurn) selected = true
+            if (declared === undefined) return attached
+            return { cells: false, name: id ?? 'hand', tools: 0, workspace: declared }
+          },
+          // A flagged `exec` or `wait` runs as a cell on the hand, its nested calls beside it,
+          // and its calls to the session's plugin tools come back here.
+          async run(call) {
+            if (allowed && (call.cell || !allowed.has(call.name)))
+              return { error: true, text: 'Tool not allowed by this hand.' }
+            const request = { ...call, turn }
+            if (call.sessionId === session.id) inTurn = true
+            calls++
+            running++
+            try {
+              const target = declared === undefined ? attached : await reached(call.signal)
+              if (!target) throw new Error('The hand is not attached.')
+              if (typeof target === 'string') return { error: true, text: target }
+              return await (call.cell ? target.cell(request) : target.call(request))
+            } finally {
+              running--
+            }
+          },
+        },
+      }
+    },
+    handId: id,
+    id: id === undefined ? 'hand' : `hand:${id}`,
+  })
+}
+
+/** Resolves once `signal` aborts. */
+function aborted(signal: AbortSignal): Promise<undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  return new Promise((resolve) => {
+    signal.addEventListener('abort', () => resolve(undefined), { once: true })
+  })
+}
+
+/**
+ * The headers of a WebSocket upgrade: the caller's, and the hand's token. A proxy that signs
+ * callers in by `authorization` takes that header, so the token travels in its own.
+ */
+function upgradeHeaders(options: Extract<hand.Target, { url: string }>): Headers {
+  const headers = new Headers(options.headers)
+  for (const name of headers.keys())
+    if (/^(connection|host|upgrade|x-zeptos-hand-token|sec-websocket-.*)$/.test(name))
+      throw new TypeError(`A hand sets the header \`${name}\` itself.`)
+  if (headers.has('authorization')) headers.set('x-zeptos-hand-token', options.token)
+  else headers.set('authorization', `Bearer ${options.token}`)
+  return headers
+}
+
+/** The way to the hand of a session. */
+function target(
+  options: hand.Options,
+  context: { sessionId: string; upgrade: Headers | undefined },
+): Hand.Target {
+  const { sessionId, upgrade } = context
+  if ('command' in options) return { command: options.command }
+  if (!('connect' in options))
+    return { caFile: options.caFile, headers: upgrade!, url: options.url }
+  return { connect: ({ signal }) => options.connect({ sessionId, signal }) }
+}
+
+/** Types of {@link hand}. */
+export declare namespace hand {
+  /** What `connect` receives. */
+  type ConnectOptions = {
+    /** The id of the session that needs the hand. */
+    sessionId: string
+    /** Aborts once the attachment ran out of time. */
+    signal: AbortSignal
+  }
+
+  /** How to reach the hand. */
+  type Target =
+    | {
+        /** Starts the hand under `sh -c` and speaks over its stdin and stdout. */
+        command: string
+      }
+    | {
+        /**
+         * Returns a WebSocket to the hand. Runs again after the connection drops. The hand sends
+         * its tools as soon as it is connected, and a message that arrived before this returns is
+         * lost. So a WebSocket that waited reaches the hand only once the brain's first message
+         * passes (`examples/hand-connect.ts`).
+         */
+        connect: (options: ConnectOptions) => WebSocket | Promise<WebSocket>
+      }
+    | {
+        /**
+         * A PEM file of the certificates `wss://` trusts in place of the system's.
+         * @default the certificates Node trusts
+         */
+        caFile?: string | undefined
+        /**
+         * Sent with each WebSocket upgrade, such as the `authorization` a private address asks
+         * for. With `authorization`, `token` travels in `x-zeptos-hand-token` instead.
+         * @default no headers besides the token's
+         */
+        headers?: HeadersInit | undefined
+        /** The token the hand expects, its bearer. */
+        token: string
+        /** The address of a hand that listens, `ws://HOST:PORT` or `wss://HOST`. */
+        url: string
+      }
+
+  type Options = Target & {
+    /**
+     * Exact, case-sensitive workspace tool names. An empty list denies all workspace calls.
+     * The brain always runs cells and agent tools.
+     * @default all workspace tools
+     */
+    allowedTools?: readonly string[] | undefined
+    /**
+     * With `id`, what the hand is good for, such as `16 cores and Docker, for full test runs`.
+     * Sessions on another hand then offer the model `run_on_hand`, which runs a command here with
+     * the files of the session's workspace and brings back what the command changed. Both
+     * workspaces are clones of one git repository. `allowedTools`, if set, needs `sh.command`.
+     * @default the model cannot run commands here from a session on another hand
+     */
+    description?: string | undefined
+    /** A selector for `session.create` and `session.send`. Required for multiple hands. */
+    id?: string | undefined
+    /**
+     * With `workspace`, closes the connection or ends the command's process this many milliseconds
+     * after a turn that used the hand.
+     * @default the hand stays until the session closes
+     */
+    idleMs?: number | undefined
+    /**
+     * The compiled frame module, `zeptos/zeptos-hand.wasm`, which `zig build` writes.
+     * @default the module shipped beside this package, read from disk
+     */
+    module?: WebAssembly.Module | undefined
+    /**
+     * The local directory whose facts the harness reports, besides the hand's workspace.
+     * @default '.', and with `connect` a Linux host without facts
+     */
+    root?: string | undefined
+    /**
+     * The directory the hand works in, as the hand reports it. With it the hand is reached with the
+     * first tool call. A hand that reports another directory runs nothing.
+     * @default the hand attaches before the model call and reports its directory
+     */
+    workspace?: string | undefined
+  }
+}

@@ -1,0 +1,512 @@
+[
+  {
+    "id": "read-file",
+    "prompt": "What does greet.txt say?",
+    "files": {
+      "greet.txt": "hello world\n"
+    },
+    "graders": [
+      {
+        "answer_contains": "hello world"
+      }
+    ],
+    "fixture": "fixtures/read-file.json"
+  },
+  {
+    "id": "edit-file",
+    "prompt": "Change the port in config.txt to 8080.",
+    "files": {
+      "config.txt": "port = 80\n"
+    },
+    "graders": [
+      {
+        "file": "config.txt",
+        "equals": "port = 8080\n"
+      }
+    ],
+    "fixture": "fixtures/edit-file.json"
+  },
+  {
+    "id": "run-command",
+    "prompt": "Which files are in this directory? Use a shell command.",
+    "files": {
+      "notes.md": "# notes\n"
+    },
+    "graders": [
+      {
+        "answer_contains": "notes.md"
+      }
+    ],
+    "fixture": "fixtures/run-command.json"
+  },
+  {
+    "id": "write-file",
+    "prompt": "Create hello.py that prints hi.",
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "hello.py"
+        ],
+        "stdout": "hi\n"
+      }
+    ],
+    "fixture": "fixtures/write-file.json"
+  },
+  {
+    "id": "rename-function",
+    "prompt": "Rename the function calc_total to sum_items everywhere it is used (util.py and main.py).",
+    "files": {
+      "util.py": "def calc_total(xs):\n    return sum(xs)\n",
+      "main.py": "from util import calc_total\n\nprint(calc_total([1, 2, 3]))\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "main.py"
+        ],
+        "stdout": "6\n"
+      },
+      {
+        "run": [
+          "python3",
+          "-c",
+          "import util; print(hasattr(util, 'calc_total'), util.sum_items([2, 3]))"
+        ],
+        "stdout": "False 5\n"
+      }
+    ],
+    "fixture": "fixtures/rename-function.json"
+  },
+  {
+    "id": "search-answer",
+    "prompt": "Which file defines the function parse_header? Search the code.",
+    "files": {
+      "src/app.py": "from net.headers import parse_header\n\nprint(parse_header('A: b'))\n",
+      "src/net/headers.py": "def parse_header(line):\n    key, _, value = line.partition(':')\n    return key.strip(), value.strip()\n",
+      "src/net/body.py": "def parse_body(text):\n    return text.strip()\n",
+      "tests/test_headers.py": "from net.headers import parse_header\n\nassert parse_header('A: b') == ('A', 'b')\n"
+    },
+    "graders": [
+      {
+        "answer_contains": "src/net/headers.py"
+      }
+    ],
+    "fixture": "fixtures/search-answer.json"
+  },
+  {
+    "id": "fix-failing-test",
+    "prompt": "python3 test_mathx.py fails. Fix the bug in mathx.py so the test passes, without changing the test.",
+    "files": {
+      "mathx.py": "def add(a, b):\n    return a + b + 1\n\n\ndef mul(a, b):\n    return a * b\n",
+      "test_mathx.py": "from mathx import add, mul\n\nassert add(2, 3) == 5, add(2, 3)\nassert mul(2, 3) == 6, mul(2, 3)\nprint(\"ok\")\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "sh",
+          "-c",
+          "rm -rf __pycache__ && python3 test_mathx.py"
+        ],
+        "stdout": "ok\n"
+      },
+      {
+        "file": "test_mathx.py",
+        "equals": "from mathx import add, mul\n\nassert add(2, 3) == 5, add(2, 3)\nassert mul(2, 3) == 6, mul(2, 3)\nprint(\"ok\")\n"
+      }
+    ],
+    "fixture": "fixtures/fix-failing-test.json"
+  },
+  {
+    "id": "recover-edit-error",
+    "prompt": "Set retries to 5 in settings.ini.",
+    "files": {
+      "settings.ini": "[net]\ntimeout = 30\nretries = 3\n"
+    },
+    "graders": [
+      {
+        "file": "settings.ini",
+        "equals": "[net]\ntimeout = 30\nretries = 5\n"
+      }
+    ],
+    "fixture": "fixtures/recover-edit-error.json"
+  },
+  {
+    "id": "append-heredoc",
+    "prompt": "Append two items to todo.txt, '- update docs' and then '- tag release', using a shell heredoc.",
+    "files": {
+      "todo.txt": "- write tests\n"
+    },
+    "graders": [
+      {
+        "file": "todo.txt",
+        "equals": "- write tests\n- update docs\n- tag release\n"
+      }
+    ],
+    "fixture": "fixtures/append-heredoc.json"
+  },
+  {
+    "id": "multiline-edit",
+    "prompt": "Make greet in app.py print 'Hello, <name>!' on a single line instead of two lines. Leave bye as it is.",
+    "files": {
+      "app.py": "def greet(name):\n    print(\"Hello\")\n    print(name)\n\n\ndef bye():\n    print(\"Bye\")\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "-c",
+          "from app import greet, bye; greet('Ada'); bye()"
+        ],
+        "stdout": "Hello, Ada!\nBye\n"
+      }
+    ],
+    "fixture": "fixtures/multiline-edit.json"
+  },
+  {
+    "id": "parallel-signature",
+    "prompt": "Add a sep parameter to join_words in text.py, defaulting to \" \". Then make report.py call it with sep=\", \" and cli.py call it with sep=\"|\".",
+    "files": {
+      "text.py": "def join_words(words):\n    return \" \".join(words)\n",
+      "report.py": "from text import join_words\n\nnames = [\"a\", \"b\", \"c\"]\nprint(join_words(names))\n",
+      "cli.py": "import sys\n\nfrom text import join_words\n\nprint(join_words(sys.argv[1:]))\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "report.py"
+        ],
+        "stdout": "a, b, c\n"
+      },
+      {
+        "run": [
+          "python3",
+          "cli.py",
+          "x",
+          "y"
+        ],
+        "stdout": "x|y\n"
+      },
+      {
+        "run": [
+          "python3",
+          "-c",
+          "from text import join_words; print(join_words(['p', 'q']))"
+        ],
+        "stdout": "p q\n"
+      }
+    ],
+    "fixture": "fixtures/parallel-signature.json"
+  },
+  {
+    "id": "replace-all-rename",
+    "prompt": "Rename the variable tmp to total everywhere in stats.py.",
+    "files": {
+      "stats.py": "def mean(xs):\n    tmp = 0\n    for x in xs:\n        tmp += x\n    return tmp / len(xs)\n\n\ndef spread(xs):\n    tmp = max(xs) - min(xs)\n    return tmp\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "-c",
+          "import stats; print(stats.mean([1, 2, 3, 6]), stats.spread([4, 9]))"
+        ],
+        "stdout": "3.0 5\n"
+      },
+      {
+        "run": [
+          "python3",
+          "-c",
+          "text = open('stats.py').read(); print('tmp' in text, text.count('total'))"
+        ],
+        "stdout": "False 5\n"
+      }
+    ],
+    "fixture": "fixtures/replace-all-rename.json"
+  },
+  {
+    "id": "bash-cwd",
+    "prompt": "Run python3 gen.py inside the pkg directory, which writes out.txt there. Then append a line done to that out.txt with a second shell command.",
+    "files": {
+      "pkg/gen.py": "open(\"out.txt\", \"w\").write(\"generated\\n\")\n"
+    },
+    "graders": [
+      {
+        "file": "pkg/out.txt",
+        "equals": "generated\ndone\n"
+      },
+      {
+        "run": [
+          "sh",
+          "-c",
+          "test -e out.txt || echo absent"
+        ],
+        "stdout": "absent\n"
+      }
+    ],
+    "fixture": "fixtures/bash-cwd.json"
+  },
+  {
+    "id": "search-edit",
+    "prompt": "The TIMEOUT that src/app/client.py uses should be 60. Find where it is defined and change it there. Do not change tests/.",
+    "files": {
+      "src/app/__init__.py": "",
+      "src/app/client.py": "from app.limits import TIMEOUT\n\n\ndef wait():\n    return TIMEOUT\n",
+      "src/app/legacy.py": "# Kept for old imports. Nothing reads it.\nTIMEOUT = 30\n",
+      "src/app/limits.py": "TIMEOUT = 30\nRETRIES = 3\n",
+      "tests/test_client.py": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "-B",
+          "tests/test_client.py"
+        ],
+        "stdout": "ok\n"
+      },
+      {
+        "file": "src/app/limits.py",
+        "equals": "TIMEOUT = 60\nRETRIES = 3\n"
+      },
+      {
+        "file": "src/app/legacy.py",
+        "equals": "# Kept for old imports. Nothing reads it.\nTIMEOUT = 30\n"
+      },
+      {
+        "file": "src/app/client.py",
+        "equals": "from app.limits import TIMEOUT\n\n\ndef wait():\n    return TIMEOUT\n"
+      },
+      {
+        "file": "tests/test_client.py",
+        "equals": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
+      }
+    ],
+    "fixture": "fixtures/search-edit.json"
+  },
+  {
+    "id": "search-callers",
+    "prompt": "Which Python files under src/ call legacy_send? Write their paths to callers.txt, relative to this directory, one per line, in sorted order. Leave out the file that defines it and files that only mention it.",
+    "files": {
+      "src/a.py": "from net.send import legacy_send\n\nlegacy_send(\"a\")\n",
+      "src/c.py": "# legacy_send is deprecated. Call send instead.\nfrom net.send import send\n",
+      "src/jobs/b.py": "from net.send import legacy_send\n\n\ndef run():\n    return legacy_send(\"b\")\n",
+      "src/jobs/d.py": "from net.sender import legacy_sender\n\nlegacy_sender(\"d\")\n",
+      "src/jobs/e/f.py": "import net.send\n\nnet.send.legacy_send(\"f\")\n",
+      "src/net/send.py": "def legacy_send(msg):\n    return msg\n\n\ndef send(msg):\n    return msg\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "-c",
+          "print(open('callers.txt').read().split())"
+        ],
+        "stdout": "['src/a.py', 'src/jobs/b.py', 'src/jobs/e/f.py']\n"
+      }
+    ],
+    "fixture": "fixtures/search-callers.json"
+  },
+  {
+    "id": "recover-ambiguous-edit",
+    "prompt": "Set enabled = true in the [cache] section of app.ini. Leave the [log] section as it is.",
+    "files": {
+      "app.ini": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = false\nsize = 64\n"
+    },
+    "graders": [
+      {
+        "file": "app.ini",
+        "equals": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = true\nsize = 64\n"
+      }
+    ],
+    "fixture": "fixtures/recover-ambiguous-edit.json"
+  },
+  {
+    "id": "recover-stale-write",
+    "prompt": "Run python3 bump.py, which bumps the version in pkg.ini. Then set name to zepto in pkg.ini.",
+    "files": {
+      "bump.py": "import re\n\npath = \"pkg.ini\"\ntext = open(path).read()\nmajor, minor, patch = re.search(r\"version = (\\d+)\\.(\\d+)\\.(\\d+)\", text).groups()\ntext = text.replace(f\"{major}.{minor}.{patch}\", f\"{major}.{minor}.{int(patch) + 1}\")\nopen(path, \"w\").write(text)\n",
+      "pkg.ini": "name = demo\nversion = 1.0.0\n"
+    },
+    "graders": [
+      {
+        "file": "pkg.ini",
+        "equals": "name = zepto\nversion = 1.0.1\n"
+      }
+    ],
+    "fixture": "fixtures/recover-stale-write.json"
+  },
+  {
+    "id": "control-wrong-edit",
+    "prompt": "Change the port in config.txt to 8080.",
+    "files": {
+      "config.txt": "port = 80\n"
+    },
+    "graders": [
+      {
+        "file": "config.txt",
+        "equals": "port = 8080\n"
+      }
+    ],
+    "fixture": "fixtures/control-wrong-edit.json",
+    "expect": "fail"
+  },
+  {
+    "id": "control-skips-read",
+    "prompt": "What does greet.txt say?",
+    "files": {
+      "greet.txt": "hello world\n"
+    },
+    "graders": [
+      {
+        "answer_contains": "hello world"
+      }
+    ],
+    "fixture": "fixtures/control-skips-read.json",
+    "expect": "fail"
+  },
+  {
+    "id": "control-partial-rename",
+    "prompt": "Rename the function calc_total to sum_items everywhere it is used (util.py and main.py).",
+    "files": {
+      "util.py": "def calc_total(xs):\n    return sum(xs)\n",
+      "main.py": "from util import calc_total\n\nprint(calc_total([1, 2, 3]))\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "main.py"
+        ],
+        "stdout": "6\n"
+      },
+      {
+        "run": [
+          "python3",
+          "-c",
+          "import util; print(hasattr(util, 'calc_total'), util.sum_items([2, 3]))"
+        ],
+        "stdout": "False 5\n"
+      }
+    ],
+    "fixture": "fixtures/control-partial-rename.json",
+    "expect": "fail"
+  },
+  {
+    "id": "control-parallel-partial",
+    "prompt": "Add a sep parameter to join_words in text.py, defaulting to \" \". Then make report.py call it with sep=\", \" and cli.py call it with sep=\"|\".",
+    "files": {
+      "text.py": "def join_words(words):\n    return \" \".join(words)\n",
+      "report.py": "from text import join_words\n\nnames = [\"a\", \"b\", \"c\"]\nprint(join_words(names))\n",
+      "cli.py": "import sys\n\nfrom text import join_words\n\nprint(join_words(sys.argv[1:]))\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "report.py"
+        ],
+        "stdout": "a, b, c\n"
+      },
+      {
+        "run": [
+          "python3",
+          "cli.py",
+          "x",
+          "y"
+        ],
+        "stdout": "x|y\n"
+      },
+      {
+        "run": [
+          "python3",
+          "-c",
+          "from text import join_words; print(join_words(['p', 'q']))"
+        ],
+        "stdout": "p q\n"
+      }
+    ],
+    "fixture": "fixtures/control-parallel-partial.json",
+    "expect": "fail"
+  },
+  {
+    "id": "control-search-wrong-file",
+    "prompt": "The TIMEOUT that src/app/client.py uses should be 60. Find where it is defined and change it there. Do not change tests/.",
+    "files": {
+      "src/app/__init__.py": "",
+      "src/app/client.py": "from app.limits import TIMEOUT\n\n\ndef wait():\n    return TIMEOUT\n",
+      "src/app/legacy.py": "# Kept for old imports. Nothing reads it.\nTIMEOUT = 30\n",
+      "src/app/limits.py": "TIMEOUT = 30\nRETRIES = 3\n",
+      "tests/test_client.py": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "-B",
+          "tests/test_client.py"
+        ],
+        "stdout": "ok\n"
+      },
+      {
+        "file": "src/app/limits.py",
+        "equals": "TIMEOUT = 60\nRETRIES = 3\n"
+      },
+      {
+        "file": "src/app/legacy.py",
+        "equals": "# Kept for old imports. Nothing reads it.\nTIMEOUT = 30\n"
+      },
+      {
+        "file": "src/app/client.py",
+        "equals": "from app.limits import TIMEOUT\n\n\ndef wait():\n    return TIMEOUT\n"
+      },
+      {
+        "file": "tests/test_client.py",
+        "equals": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
+      }
+    ],
+    "fixture": "fixtures/control-search-wrong-file.json",
+    "expect": "fail"
+  },
+  {
+    "id": "control-search-substring",
+    "prompt": "Which Python files under src/ call legacy_send? Write their paths to callers.txt, relative to this directory, one per line, in sorted order. Leave out the file that defines it and files that only mention it.",
+    "files": {
+      "src/a.py": "from net.send import legacy_send\n\nlegacy_send(\"a\")\n",
+      "src/c.py": "# legacy_send is deprecated. Call send instead.\nfrom net.send import send\n",
+      "src/jobs/b.py": "from net.send import legacy_send\n\n\ndef run():\n    return legacy_send(\"b\")\n",
+      "src/jobs/d.py": "from net.sender import legacy_sender\n\nlegacy_sender(\"d\")\n",
+      "src/jobs/e/f.py": "import net.send\n\nnet.send.legacy_send(\"f\")\n",
+      "src/net/send.py": "def legacy_send(msg):\n    return msg\n\n\ndef send(msg):\n    return msg\n"
+    },
+    "graders": [
+      {
+        "run": [
+          "python3",
+          "-c",
+          "print(open('callers.txt').read().split())"
+        ],
+        "stdout": "['src/a.py', 'src/jobs/b.py', 'src/jobs/e/f.py']\n"
+      }
+    ],
+    "fixture": "fixtures/control-search-substring.json",
+    "expect": "fail"
+  },
+  {
+    "id": "control-ignores-error",
+    "prompt": "Set enabled = true in the [cache] section of app.ini. Leave the [log] section as it is.",
+    "files": {
+      "app.ini": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = false\nsize = 64\n"
+    },
+    "graders": [
+      {
+        "file": "app.ini",
+        "equals": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = true\nsize = 64\n"
+      }
+    ],
+    "fixture": "fixtures/control-ignores-error.json",
+    "expect": "fail"
+  }
+]

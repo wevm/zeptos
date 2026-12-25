@@ -1,0 +1,290 @@
+/**
+ * `server()` and `Store.remote`: a device's store calls over HTTP, the rules on who may append
+ * what, the fallback brain, and the store's calls on a network that loses requests, answers, and
+ * streams.
+ * @module
+ */
+import { Client, Store } from 'zeptos'
+import { server } from 'zeptos/plugins'
+import { anthropic } from 'zeptos/providers'
+import { loopback } from 'zeptos/transports'
+import * as Http from '../../test/Http.js'
+import * as Replay from '../../test/Replay.js'
+
+/** Admits `authorization: <caller>/<namespace>`, and refuses the caller `guest`. */
+const authorize: server.Options['authorize'] = (request) => {
+  const [caller, namespace] = (request.headers.get('authorization') ?? '').split('/')
+  if (!caller || !namespace) return undefined
+  return caller === 'guest' ? { forbidden: true } : { caller, namespace }
+}
+
+function serve(options: Partial<server.Options> & { store?: Store.Store } = {}) {
+  const { store = Store.memory(), ...rest } = options
+  const client = Client.create({ plugins: [server({ authorize, ...rest })], providers: [], store })
+  client.on('error', (failure) => {
+    throw failure.error
+  })
+  return client
+}
+
+describe('server', () => {
+  test('keeps each namespace apart, and gives a device the errors of a local store', async () => {
+    const brain = serve()
+    const transport = loopback(brain)
+    const url = 'http://brain.local'
+    const ana = Store.remote({ headers: { authorization: 'ana/viem' }, transport, url })
+    const ben = Store.remote({ headers: { authorization: 'ben/ox' }, transport, url })
+
+    await ana.append('app/threads', 0, ['a', 'b'])
+    await ben.append('app/threads', 0, ['c'])
+    expect(await ana.read('app/threads', 0, 10)).toStrictEqual(['a', 'b'])
+    expect(await ben.read('app/threads', 0, 10)).toStrictEqual(['c'])
+    await expect(ana.append('app/threads', 1, ['x'])).rejects.toThrow(Store.ConflictError)
+    // A log takes appends only under its session's lease.
+    await expect(ana.append('log/s1', 0, ['x'])).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(
+      ana.appendFenced('log/s1', 0, ['x'], { owner: 'o', scope: 'inbox/s2' }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(
+      ana.appendFenced('log/s1', 0, ['x'], { owner: 'o', scope: 'inbox/s1' }),
+    ).rejects.toThrow(Store.FenceError)
+    await ana.append('inbox/s1', 0, [
+      JSON.stringify({ lease: 'o', until: Date.now() + 60_000, open: [] }),
+    ])
+    await ana.appendFenced('log/s1', 0, ['x'], { owner: 'o', scope: 'inbox/s1' })
+    // An agent's log belongs to the session that `owner/<agent>` names.
+    const fence = { owner: 'o', scope: 'inbox/s1' }
+    const s1 = ana.session('s1')
+    await expect(s1.appendFenced!('log/agent', 0, ['x'], fence)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    await expect(s1.appendFenced!('owner/agent', 0, ['"s2"'], fence)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    await s1.appendFenced!('owner/agent', 0, ['"s1"'], fence)
+    await s1.appendFenced!('log/agent', 0, ['x'], fence)
+    expect(await s1.read('log/agent', 0, 10)).toStrictEqual(['x'])
+    expect(await ben.read('log/agent', 0, 10)).toStrictEqual([])
+    // A caller admitted to one session reads no other through it.
+    await expect(ana.session('s2').read('log/agent', 0, 10)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+    await expect(ana.session('s2').read('inbox/s1', 0, 10)).rejects.toMatchObject({
+      code: 'forbidden',
+    })
+  })
+
+  test('refuses a caller, an unknown route, and a body past its bound', async () => {
+    const brain = serve({ path: '/v1/spaces/viem/sync' })
+    const url = 'http://brain.local/v1/spaces/viem/sync/'
+    const transport = loopback(brain)
+    const as = (authorization: string) =>
+      Store.remote({ headers: { authorization }, transport, url })
+    await expect(as('').read('app/a', 0, 1)).rejects.toMatchObject({ code: 'unauthorized' })
+    await expect(as('guest/viem').read('app/a', 0, 1)).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(as('ana/viem').read('pending/a', 0, 1)).rejects.toMatchObject({
+      code: 'invalid-request',
+    })
+    await expect(
+      as('ana/viem').append('app/a', 0, ['x'.repeat((16 << 20) + 1)]),
+    ).rejects.toMatchObject({ code: 'too-large' })
+    const statusOf = async (path: string) =>
+      (await brain.server.fetch(new Request(`http://brain.local${path}`))).status
+    expect(await statusOf('/v1/read?scope=app/a')).toBe(404)
+    expect(await statusOf('/v1/spaces/viem/sync/v1/other')).toBe(404)
+    // A row larger than one answer still arrives.
+    const large = ['y'.repeat(3 << 20), 'z']
+    await as('ana/viem').append('app/large', 0, large)
+    expect(await as('ana/viem').read('app/large', 0, 10)).toStrictEqual(large)
+  })
+
+  test('follows a scope until the app revokes the caller', async () => {
+    let revoked = false
+    const brain = serve({
+      authorize: (request, options) => {
+        if (revoked && options.action === 'follow') return { forbidden: true }
+        return authorize(request, options)
+      },
+    })
+    const http = await Http.serve(brain.server)
+    try {
+      const ana = Store.remote({ headers: { authorization: 'ana/viem' }, url: http.url })
+      await ana.append('app/a', 0, ['1', '2'])
+      const ended = new AbortController()
+      const rows = ana.follow('app/a', 1, ended.signal)[Symbol.asyncIterator]()
+      // The first batch says that the connection stands.
+      expect((await rows.next()).value).toStrictEqual([])
+      expect((await rows.next()).value).toStrictEqual(['2'])
+      const next = rows.next()
+      await ana.append('app/a', 2, ['3'])
+      expect((await next).value).toStrictEqual(['3'])
+
+      revoked = true
+      const last = rows.next()
+      brain.server.close({ caller: 'ben' })
+      brain.server.close({ caller: 'ana', scope: 'app/b' })
+      await ana.append('app/a', 3, ['4'])
+      expect((await last).value).toStrictEqual(['4'])
+      const end = rows.next()
+      brain.server.close({ caller: 'ana' })
+      expect((await end).done).toBe(true)
+      await expect(ana.wait('app/a', 9, ended.signal)).rejects.toMatchObject({ code: 'forbidden' })
+    } finally {
+      await http.close()
+    }
+  })
+
+  test('lands an append once when the network loses the request or its answer', async () => {
+    const store = Store.memory()
+    const http = await Http.serve(serve({ store }).server)
+    try {
+      const ana = Store.remote({ headers: { authorization: 'ana/viem' }, url: http.url })
+      const faults: ('after' | 'before' | undefined)[] = ['after', 'before', undefined, 'before']
+      http.fault = (request) => (request.method === 'POST' ? faults.shift() : undefined)
+      await ana.append('app/a', 0, ['1'])
+      await ana.append('app/a', 1, ['2'])
+      expect(await store.read('app/viem/a', 0, 10)).toStrictEqual(['1', '2'])
+      // Another writer's row at the position is a conflict, also after a lost answer.
+      http.fault = undefined
+      let lose = true
+      const racing = Store.remote({
+        headers: { authorization: 'ben/viem' },
+        url: http.url,
+      })
+      http.fault = (request) => {
+        if (request.method !== 'POST' || !lose) return undefined
+        lose = false
+        void store.append('app/viem/a', 2, ['theirs'])
+        return 'before'
+      }
+      await expect(racing.append('app/a', 2, ['mine'])).rejects.toThrow(Store.ConflictError)
+      // A wait survives a cut stream.
+      http.fault = undefined
+      const waiting = ana.wait('app/a', 3, new AbortController().signal)
+      http.cut()
+      await ana.append('app/a', 3, ['4'])
+      await waiting
+    } finally {
+      await http.close()
+    }
+  })
+
+  test('queues a prompt once when an attempt lands after its retry was answered', async () => {
+    const brain = serve({ brain: false })
+    const headers = { authorization: 'ana/viem' }
+    const ana = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    const prompt = JSON.stringify({ request_id: 'r1', steer: false, text: 'hi', type: 'send' })
+    expect(await ana.send('s1', prompt, 0)).toBe(1)
+    await ana.append('inbox/s1', 1, ['{"answer":1,"text":"queue-full"}'])
+
+    // The first attempt reaches the server only now.
+    expect(await ana.send('s1', prompt, 0)).toBe(1)
+    expect((await ana.read('inbox/s1', 0, 10)).length).toBe(2)
+    // A sender that read the refusal may send the prompt again.
+    expect(await ana.send('s1', prompt, 2)).toBe(3)
+    // A cancel names the same request and always queues.
+    const cancel = JSON.stringify({ request_id: 'r1', type: 'cancel' })
+    expect(await ana.send('s1', cancel, 0)).toBe(4)
+  })
+
+  test('runs a session on a device through the remote store', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const http = await Http.serve(serve().server)
+    const store = Store.remote({ headers: { authorization: 'ana/viem' }, url: http.url })
+    const device = Client.create({
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+      store,
+    })
+    try {
+      const session = await device.session.create({ id: 's1' })
+      const request = await session.send({ prompt: 'ping' })
+      expect((await session.wait(request)).result?.ok?.message).toBe('Hello from zeptos.')
+      await session.dispose()
+      const { events } = await Store.history(store, { sessionId: 's1' })
+      expect(events.at(-1)?.type).toBe('run.completed')
+    } finally {
+      await device.dispose()
+      await http.close()
+    }
+  })
+
+  test('runs an input on the fallback brain, which then frees the session', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const runs: Promise<void>[] = []
+    const providers = [anthropic({ apiKey: 'fixture', baseUrl: mock.url })]
+    const brain = Client.create({
+      plugins: [server({ authorize, background: (work) => void runs.push(work) })],
+      providers,
+      store,
+    })
+    const remote = Store.remote({
+      headers: { authorization: 'ana/viem' },
+      transport: loopback(brain),
+      url: 'http://brain.local',
+    })
+    expect(
+      await remote.send('s1', JSON.stringify({ type: 'send', request_id: 'r1', text: 'ping' })),
+    ).toBe(1)
+    await remote.wait('log/s1', 0, new AbortController().signal)
+    await Promise.all(runs)
+    const { events } = await Store.history(remote, { sessionId: 's1' })
+    expect(events.map((event) => event.type)).toStrictEqual([
+      'input.accepted',
+      'run.started',
+      'assistant.message',
+      'run.completed',
+    ])
+    // The brain released the lease, so a device may take it at once.
+    const inbox = await remote.read('inbox/s1', 0, 100)
+    expect(JSON.parse(inbox.at(-1)!)).toMatchObject({ until: 0 })
+    const device = Client.create({ providers, store: remote })
+    const session = await device.session.create({ id: 's1', inbox: true })
+    expect(session.status).toBe('open')
+    await Promise.all([device.dispose(), brain.dispose()])
+  })
+
+  test('frees the sessions it runs when the client is disposed', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const brain = Client.create({
+      plugins: [server({ authorize })],
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+      store,
+    })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    const rows = () => store.read('inbox/viem/s1', 0, 100)
+    // A claim without an answer keeps the lease, since another process must not run it too soon.
+    await expect.poll(async () => (await rows()).at(-1)).toContain('"answer"')
+
+    await brain.dispose()
+    const last = (await rows()).at(-1)!
+    expect(JSON.parse(last)).toHaveProperty('lease')
+    // A later input waits for another server, since this one runs no session any more.
+    await remote.send('s1', JSON.stringify({ request_id: 'r2', text: 'ping', type: 'send' }))
+    await remote.append('app/a', 0, ['1'])
+    expect((await rows()).at(-1)).toContain('"request_id":"r2"')
+  })
+
+  test('runs on a turn that an earlier server left in the middle', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const providers = [anthropic({ apiKey: 'fixture', baseUrl: mock.url })]
+    // The input landed and its server stopped before a brain ran it.
+    const before = serve({ brain: false, store })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(before), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    const after = Client.create({
+      plugins: [server({ authorize, namespaces: ['viem', 'ox'] })],
+      providers,
+      store,
+    })
+    const ended = async () =>
+      (await store.read('log/viem/s1', 0, 100)).some((row) => row.includes('"run.completed"'))
+    await expect.poll(ended).toBe(true)
+    await after.dispose()
+  })
+})

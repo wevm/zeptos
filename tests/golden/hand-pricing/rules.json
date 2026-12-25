@@ -1,0 +1,1 @@
+{"payee":"0x00000000000000000000000000000000000000aa","describe":"Data access.","currency":"USDC.e","rules":[{"ops":["Bash"],"usd":0},{"paths":["data/**"],"ops":["read"],"usd":0.01},{"ops":["write"],"usd":0.0000004},{"ops":["exec_command"],"paths":["secret/*.txt"],"usd":2}]}

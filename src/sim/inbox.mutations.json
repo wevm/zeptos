@@ -1,0 +1,72 @@
+{
+  "about": "Planted bugs in src/host/inbox.zig that src/sim/inbox.zig must catch. next_in_place and lost_when_answered are bugs the sim found, and the last five are the audit's F15 and its cleanup findings. tools/mutate.zig applies one at a time to a copy and requires src/sim/inbox_check.sh to fail.",
+  "file": "src/host/inbox.zig",
+  "code": [
+    {
+      "id": "answer_before_commit",
+      "breaks": "J16, a sender reads queued before the owner stores the admission",
+      "find": "                if (e.journal_on) {\n                    const commit = self.commit.?;",
+      "replace": "                if (e.journal_on and e.phase == .idle) {\n                    const commit = self.commit.?;"
+    },
+    {
+      "id": "next_in_place",
+      "breaks": "X5, a sender that stops while it writes next leaves an empty next",
+      "find": "        self.dir.writeFile(self.io, .{ .sub_path = \"next.tmp\", .data = std.fmt.bufPrint(&text, \"{d}\", .{seq + 1}) catch unreachable }) catch return error.Unavailable;\n        self.dir.rename(\"next.tmp\", self.dir, \"next\", self.io) catch return error.Unavailable;",
+      "replace": "        self.dir.writeFile(self.io, .{ .sub_path = \"next\", .data = std.fmt.bufPrint(&text, \"{d}\", .{seq + 1}) catch unreachable }) catch return error.Unavailable;"
+    },
+    {
+      "id": "lost_when_answered",
+      "breaks": "X5, a sender reads a message answered after its last poll as lost",
+      "find": "                if (self.dir.access(self.io, name(&to, self.mine, \"answer\"), .{})) |_| {",
+      "replace": "                if (@as(error{Gone}!void, error.Gone)) |_| {"
+    },
+    {
+      "id": "withdraw_unleased",
+      "breaks": "X2, X5",
+      "find": "if (acquired and self.state.role == .waiting) mine: {",
+      "replace": "if (self.state.role == .waiting) mine: {"
+    },
+    {
+      "id": "publish_in_place",
+      "breaks": "a reader sees a message or answer half written",
+      "find": "        const tmp_name = name(&tmp, seq, \"tmp\");",
+      "replace": "        const tmp_name = name(&tmp, seq, kind);"
+    },
+    {
+      "id": "queue_unlocked",
+      "breaks": "X2, X5, two senders take one seq",
+      "find": "        lock.lock(self.io, .exclusive) catch return error.Unavailable;\n        defer lock.unlock(self.io);\n",
+      "replace": ""
+    },
+    {
+      "id": "unreadable_pins",
+      "breaks": "X4, an owner that cannot read a claimed message keeps its slot and never releases",
+      "find": "                    else => {\n                        self.answer(seq, \"unreadable\");\n                        continue;\n                    },",
+      "replace": "                    else => return error.Unavailable,"
+    },
+    {
+      "id": "answer_pins",
+      "breaks": "X4, an owner that cannot write an answer keeps its slot and never releases",
+      "find": "        defer _ = Core.step(&self.state, .answered);\n        self.publish(seq, \"answer\", text) catch return;",
+      "replace": "        self.publish(seq, \"answer\", text) catch return;\n        _ = Core.step(&self.state, .answered);"
+    },
+    {
+      "id": "claim_pins",
+      "breaks": "X4, an owner whose claim fails keeps its slot and never releases",
+      "find": "                self.giveUp();\n                if (err == error.FileNotFound) continue;",
+      "replace": "                if (err == error.FileNotFound) continue;"
+    },
+    {
+      "id": "next_resets",
+      "breaks": "X2, X5, a sender that cannot read next takes seq 1 again",
+      "find": "            error.FileNotFound => 1,\n            else => return error.Unavailable,",
+      "replace": "            else => 1,"
+    },
+    {
+      "id": "sweep_nothing",
+      "breaks": "withdrawn messages and claims an owner left stay on disk forever",
+      "find": "        if (self.held) self.sweep();\n",
+      "replace": ""
+    }
+  ]
+}

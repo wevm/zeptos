@@ -1,0 +1,17 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 400,
+   "headers": {
+    "content-type": "application/json",
+    "request-id": "req_zc"
+   },
+   "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"messages: at least one message is required\"},\"request_id\":\"req_zc\"}"
+  }
+ }
+]

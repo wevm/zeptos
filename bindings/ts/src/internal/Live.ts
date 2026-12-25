@@ -1,0 +1,127 @@
+/**
+ * Live deltas over a channel: the brain publishes a reply's text while the model writes it, and
+ * following devices show it before the message reaches the log. A channel may lose, repeat, or
+ * reorder messages, so each delta carries its place in the text, and a follower shows only the
+ * piece that follows what it has. After a gap it waits for the whole message.
+ *
+ * A message is the same in every language: each `event` is in the engine's wire format, and `at`
+ * counts UTF-16 code units (`src/sdk/live.zig`).
+ * @module
+ */
+import type * as Channel from '../Channel.js'
+import * as Event from '../Event.js'
+
+/** A delta event of a session. */
+export type Delta = Extract<Event.Event, { type: 'assistant.delta' | 'tool.input.delta' }>
+
+/** One message on the topic `sessions/<id>/live`. */
+type Message = {
+  /** The deltas, each with the length of the text before it. */
+  deltas: readonly { at: number; event: Event.Wire }[]
+  /** The process that published them. */
+  from: string
+}
+
+/** Converts a delta to the wire format, as {@link Event.fromWire} reads it. */
+function toWire(event: Delta): Event.Wire {
+  const { payload, requestId: request_id, type } = event
+  const { modelCallIndex: model_call_index, text } = payload
+  const base = { protocol_version: 1, request_id, seq: 0, type } as const
+  if (event.type === 'tool.input.delta') {
+    const { callId: call_id, tool } = event.payload
+    return { ...base, payload: { call_id, model_call_index, text, tool } }
+  }
+  return { ...base, payload: { item_id: null, model_call_index, phase: null, text } }
+}
+
+/** The text a delta belongs to. */
+function keyOf(event: Delta) {
+  const { payload, requestId, type } = event
+  const call = type === 'tool.input.delta' ? payload.callId : ''
+  return JSON.stringify([requestId, payload.modelCallIndex, call])
+}
+
+/** Publishes deltas, joining those that arrive while a message is on its way. */
+export function publisher(options: { channel: Channel.Channel; from: string; topic: string }): {
+  finish(requestId: string): void
+  publish(events: readonly Delta[]): void
+} {
+  const { channel, from, topic } = options
+  const lengths = new Map<string, number>()
+  let waiting: { at: number; event: Event.Wire }[] = []
+  let busy = false
+
+  async function flush() {
+    if (busy) return
+    busy = true
+    while (waiting.length > 0) {
+      const deltas = waiting
+      waiting = []
+      try {
+        await channel.publish(topic, JSON.stringify({ deltas, from } satisfies Message))
+      } catch {
+        // A lost delta is a gap, which the follower skips.
+      }
+    }
+    busy = false
+  }
+
+  return {
+    /** Forgets a request that ended. */
+    finish(requestId) {
+      const prefix = JSON.stringify([requestId]).slice(0, -1)
+      for (const key of lengths.keys()) if (key.startsWith(`${prefix},`)) lengths.delete(key)
+    },
+    publish(events) {
+      for (const event of events) {
+        const key = keyOf(event)
+        const at = lengths.get(key) ?? 0
+        lengths.set(key, at + event.payload.text.length)
+        waiting.push({ at, event: toWire(event) })
+      }
+      void flush()
+    },
+  }
+}
+
+/** Calls `heard` with each delta that continues its text, until the returned function runs. */
+export function subscribe(options: {
+  channel: Channel.Channel
+  from: string
+  heard: (events: readonly Delta[]) => void
+  /** Whether the log already holds the delta's whole message. */
+  over: (event: Delta) => boolean
+  topic: string
+}): () => void {
+  const { channel, from, heard, over, topic } = options
+  const lengths = new Map<string, number>()
+  return channel.subscribe(topic, (data) => {
+    const deltas = (() => {
+      try {
+        const message = JSON.parse(data) as Message
+        if (message.from === from) return []
+        return message.deltas.map((delta) => ({
+          at: delta.at,
+          event: Event.fromWire(delta.event) as Delta,
+        }))
+      } catch {
+        return []
+      }
+    })()
+    const fresh = deltas.flatMap(({ at, event }) => {
+      const key = keyOf(event)
+      if (over(event)) {
+        lengths.delete(key)
+        return []
+      }
+      const length = lengths.get(key) ?? 0
+      const { text } = event.payload
+      if (at > length || at + text.length <= length) return []
+      // Another brain may write the text again from its start, which reads as a repeat.
+      lengths.set(key, at + text.length)
+      const payload = { ...event.payload, text: text.slice(length - at) }
+      return [{ ...event, payload } as Delta]
+    })
+    if (fresh.length > 0) heard(fresh)
+  })
+}

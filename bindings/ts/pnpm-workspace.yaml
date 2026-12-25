@@ -1,0 +1,53 @@
+packages:
+  - '.'
+  - 'docs'
+  - 'examples/playground'
+
+catalog:
+  '@arethetypeswrong/cli': '0.18.5'
+  '@changesets/cli': '3.0.3'
+  '@types/node': '24.19.2'
+  '@types/pg': '8.23.1'
+  '@types/react': '19.3.0'
+  '@types/react-dom': '19.3.0'
+  '@types/ws': '8.18.1'
+  '@vitejs/plugin-react': '6.3.0'
+  '@vitest/coverage-v8': '5.1.0'
+  pg: '8.23.1'
+  publint: '0.3.25'
+  react: '19.3.1'
+  react-dom: '19.3.1'
+  skullet: '0.0.3'
+  streamdown: '2.8.0'
+  typedoc: '0.28.20'
+  typescript: '7.0.2'
+  typescript-api: &typescriptApi 'npm:typescript@6.0.3'
+  vite: '8.3.8'
+  vite-plus: '1.6.0'
+  wrangler: '4.164.0'
+  ws: '8.23.0'
+  zembed: '0.38.3'
+  zile: '0.0.31'
+  zod: '4.6.7'
+  zyzz: '0.0.46'
+
+# typedoc needs the JavaScript compiler API, which TypeScript 7 does not ship, and names typescript
+# as a peer, so it runs in the docs package with TypeScript 6 from this catalog.
+catalogs:
+  api:
+    typescript: '6.0.3'
+
+# zile still requires the JavaScript compiler API, which TypeScript 7 does not ship.
+packageExtensions:
+  zile:
+    dependencies:
+      typescript: *typescriptApi
+
+# wrangler's esbuild and workerd ship their binaries as optional packages, so their install scripts
+# stay off.
+allowBuilds:
+  esbuild: false
+  workerd: false
+
+minimumReleaseAgeExclude:
+  - zembed@0.38.3

@@ -1,0 +1,18 @@
+{
+  "about": "Planted bugs in src/host/hand.zig, the brain's connection to a hand, that src/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/hands_check.sh to fail.",
+  "file": "src/host/hand.zig",
+  "code": [
+    {
+      "id": "ids_from_one",
+      "breaks": "a value is the call's own, a brain that restarted or a second brain reuses the id of a reply the hand still keeps and reads it as its own",
+      "find": "        return 1 + (std.mem.readInt(u64, &bytes, .little) >> 12);\n",
+      "replace": "        return 1;\n"
+    },
+    {
+      "id": "first_flight",
+      "breaks": "a value is the call's own, a reply goes to the first request in flight instead of the one it names",
+      "find": "            if (f.id == id) break @intCast(i);\n",
+      "replace": "            if (f.id != 0) break @intCast(i);\n"
+    }
+  ]
+}

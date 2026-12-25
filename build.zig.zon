@@ -1,0 +1,15 @@
+.{
+    .name = .zeptos,
+    .version = "0.0.0",
+    .fingerprint = 0x590740c7d64ba548,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .zembed = .{
+            .url = "https://github.com/wevm/zembed/archive/6a47b72d2a007a20dbf2550fa491d367ddcbbfbf.tar.gz",
+            .hash = "zembed-0.38.3-85koY0ogHQKMdMpn4jYhj9-812QqCs-qSyF8ZuFrxMEH",
+        },
+    },
+    // A consumer's build runs build.zig, which reads each packet's tables in spec while it
+    // configures, so the package needs spec as well as src.
+    .paths = .{ "build.zig", "build.zig.zon", "src", "spec", "LICENSE-MIT", "LICENSE-APACHE" },
+}

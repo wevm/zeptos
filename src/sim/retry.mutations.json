@@ -1,0 +1,12 @@
+{
+  "about": "Planted bugs in src/engine.zig that src/sim/retry.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/retry_check.sh to fail.",
+  "file": "src/engine.zig",
+  "code": [
+    {
+      "id": "seed_ignored",
+      "breaks": "sessions retry a 429 at spread times (F11)",
+      "find": "if (cmd.retry_seed) |n| self.retry_seed = n.value;",
+      "replace": "if (cmd.retry_seed) |n| _ = n;"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 529,
+   "headers": {
+    "content-type": "application/json",
+    "retry-after-ms": "700"
+   },
+   "body": "{\"type\": \"error\", \"error\": {\"type\": \"overloaded_error\", \"message\": \"Overloaded\"}}"
+  }
+ }
+]

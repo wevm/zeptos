@@ -1,0 +1,8 @@
+{"type":"callback","id":4,"name":"weather","input":{"city":"Paris"},"freeform":false,"context":{"call_id":"c1/code-1"}}
+{"type":"callback","id":6,"name":"search-docs","input":{"query":"x"},"freeform":false,"context":{"call_id":"c1/code-2"}}
+{"type":"reply","id":1,"result":{"Ok":{"output":[{"type":"input_text","text":"Script completed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"a\nsunny in Paris\ncaught no docs match x\nhi\n"}],"success":true}}}
+{"type":"callback","id":14,"name":"weather","input":{"city":"Oslo"},"freeform":false,"context":{"call_id":"c2/code-1"}}
+{"type":"callback_cancel","id":14}
+{"type":"reply","id":2,"result":{"Err":"the call or its session was cancelled while it ran; its outcome is unknown and it was not retried"}}
+{"type":"reply","id":3,"result":{"Ok":null}}
+{"type":"reply","id":4,"result":{"Ok":{"output":[{"type":"input_text","text":"Script failed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"Script error:\nError: TOOL_NOT_AVAILABLE: no tool named \"weather\" is callable in this cell. The exec description lists the callable tools.\n    at resolve (<prelude>:285:47)\n"}],"success":false}}}

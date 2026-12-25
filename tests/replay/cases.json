@@ -1,0 +1,84 @@
+[
+  {
+    "fixture": "anthropic/hello.json",
+    "turns": [
+      {
+        "status": "completed",
+        "text": "Hello from zeptos."
+      }
+    ]
+  },
+  {
+    "fixture": "anthropic/two-turns.json",
+    "turns": [
+      {
+        "status": "completed",
+        "text": "Hello from zeptos."
+      },
+      {
+        "status": "completed",
+        "text": "Hello again."
+      }
+    ]
+  },
+  {
+    "fixture": "anthropic/three-turns.json",
+    "turns": [
+      {
+        "status": "completed",
+        "text": "Hello from zeptos."
+      },
+      {
+        "status": "completed",
+        "text": "Hello from zeptos."
+      },
+      {
+        "status": "completed",
+        "text": "Hello again."
+      }
+    ]
+  },
+  {
+    "fixture": "anthropic/rate-limit.json",
+    "note": "the 429 is retried after the wait core/retry plans (1,370 ms), so the second exchange answers the first prompt",
+    "turns": [
+      {
+        "status": "completed",
+        "text": "Hello from zeptos."
+      }
+    ]
+  },
+  {
+    "fixture": "anthropic/server-error.json",
+    "note": "the 500 is retried after 585 ms, so the second exchange answers the first prompt",
+    "turns": [
+      {
+        "status": "completed",
+        "text": "Hello from zeptos."
+      }
+    ]
+  },
+  {
+    "fixture": "anthropic/invalid.json",
+    "turns": [
+      {
+        "status": "failed",
+        "error": "HTTP 400"
+      },
+      {
+        "status": "completed",
+        "text": "Hello from zeptos."
+      }
+    ]
+  },
+  {
+    "fixture": "anthropic/tool.json",
+    "note": "the weather tool is not defined on the native replay host, so its call gets an error result, and the model still answers. The TypeScript test defines it.",
+    "turns": [
+      {
+        "status": "completed",
+        "text": "It is sunny in Paris."
+      }
+    ]
+  }
+]

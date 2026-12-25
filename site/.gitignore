@@ -1,0 +1,8 @@
+dist
+node_modules
+.wrangler
+public/zeptos.wasm
+public/zembed-core-py.wasm
+src/routeTree.gen.ts
+public/repo.json
+.dev.vars

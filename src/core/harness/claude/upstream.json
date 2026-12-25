@@ -1,0 +1,37 @@
+{
+  "tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.337.tgz",
+  "version": "2.1.337",
+  "integrity": "sha512-Wce/AADPVSsX4txVsbtajQ8dHgqUZo5JP6DskT91BUHEMsnzlO4oodZMXpc8skllMfIdj6s3sd6ClGQ6ebnOAg==",
+  "executable_sha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+  "command": "zig build capture",
+  "files": [
+    {
+      "file": "claude-code-system.json",
+      "sha256": "8ab2169f60eac1cd84111d0ec37627d27bb97e476d5e7b4e304c4fc7ee94b9ae"
+    },
+    {
+      "file": "tools.json",
+      "sha256": "de50807366a576f3c14c1c45d3d59fd6b285a0516fe141c2953841946c6d34e0"
+    },
+    {
+      "file": "bash-first.json",
+      "sha256": "54bcf5498b99c422f504472ff1878900f431b0cd3fc28b8e08438f3c09055b11"
+    },
+    {
+      "file": "compact.md",
+      "sha256": "63e2bfb4ded280d5057a66d8a034ef352a73960d97d955b990e78f04f0db1fb0"
+    },
+    {
+      "file": "structured-output.json",
+      "sha256": "33c7e768c47d928e975126b7473f028e446a5cd844257e9aaa9b8109a37d6d29"
+    },
+    {
+      "file": "mcp.json",
+      "sha256": "aafafa958995c6aab438b4d880bf531b05e065b6ab34089a170fc856da8805be"
+    },
+    {
+      "file": "hooks.json",
+      "sha256": "d003b3c8431756dcd26763d5477f16291ce0fab7b28fff7cf86a7aeda7183e16"
+    }
+  ]
+}

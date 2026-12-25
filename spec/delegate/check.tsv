@@ -1,0 +1,12 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Delegate	delegate	-
+Delegate	delegate-touch	-
+Delegate	delegate-mutation-resend	Once
+Delegate	delegate-mutation-ack-unsaved	SavedFirst
+Delegate	delegate-mutation-partial	Whole
+Delegate	delegate-mutation-rebase	NewerKept
+Delegate	delegate-mutation-stall-thaw	Settles
+Delegate	delegate-witness-conflict	WitnessConflict
+Delegate	delegate-witness-relanded	WitnessRelanded
+Delegate	delegate-witness-unknown-ran	WitnessUnknownRan

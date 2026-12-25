@@ -1,0 +1,1459 @@
+//! Runs every scenario of `scenarios.json` through the Zig SDK against `zeptos-mock`, and compares
+//! each transcript with `golden/<name>.json`. `bindings/ts/test/Scenario.ts` runs the same
+//! scenarios through the TypeScript package on the wasm engine and compares with the same
+//! goldens, so the two bindings agree whenever both pass, and a failure names the binding that
+//! drifted. Usage: scenarios ZEPTOS_MOCK TESTS_DIR ZEPTOS [NAME,...]. With
+//! `ZEPTOS_SCENARIO_FIRST_FAIL=1` the run stops at its first failure, which `tools/mutate.zig` uses
+//! to find the scenario that catches a planted bug.
+//!
+//! A transcript holds what a binding does that the other can observe: every request the mock
+//! received, in order, with its method, path, and parsed body, the outcome of each `wait` step,
+//! and every row of every scope of the store, a journal row as its record and payload text
+//! (`journalRow`) and an event as its parsed JSON.
+//! The bindings run a scenario in `/tmp/zeptos-scenarios-zig/<name>` and
+//! `/tmp/zeptos-scenarios-wsm/<name>`,
+//! paths of one length, so both suites run at once and a journal row that names its directory
+//! has the same length on both sides. Both pin `SHELL`, `TMPDIR`, and `TZ` (see `main`). Six
+//! normalizations apply to
+//! every string, the same on both sides, since each names a machine fact: the workspace's root
+//! directory reads `<root>`, today's date reads `<date>`, a command's time and a chunk or task
+//! id read `<n>` (`markers`), the kernel version, platform, and zone read `<fact>` (`facts`), a
+//! random UUID reads `<uuid>`, and an agent's random session id reads `<hex>` in its scopes,
+//! node, input, request metadata and spawn result, and on the codex harness everywhere in its own
+//! requests and scopes, whose item ids, cache key, and client metadata name it. A journal field that holds a cell's snapshot
+//! reads `<snapshot>`, since native
+//! and wasm cells write different bytes (`isSnapshot`).
+//!
+//! A step the session refuses with `Closed`, `RequestNotFound`, or `CompactionFailed` reads as
+//! `{"error": name}` in the results, and the next step runs. `storeFails` makes the store refuse
+//! appends, and the
+//! `journal-fails-*` scenarios refuse each of a turn's first eight journal appends once and then
+//! reopen the session. An event log append that fails is compared only where both bindings close
+//! at the same row (`store-fails-log`): the Zig SDK writes each event before `next` returns it,
+//! and TypeScript writes the log behind the running engine, so at other rows the turn runs on in
+//! TypeScript and the log rows differ. Both then resume the request to the same result.
+//! TypeScript appends every row an append finds waiting in one append, so the log scenarios count
+//! rows (`rows`), not appends.
+//!
+//! An `inbox` step sends from another task through `client.inbox().send`, as another process
+//! would, and records the owner's answer. The `inbox/` scopes are left out of the transcript, since
+//! their
+//! lease rows hold wall-clock deadlines. A `hand` scenario runs the tools on a native `zeptos hand`.
+//!
+//! `ZEPTOS_SCENARIO_UPDATE=1` writes each golden from this runner's transcript first. A golden is
+//! reviewed like code: it records zeptos's own behavior, and the TypeScript side checks it.
+const std = @import("std");
+const zeptos = @import("zeptos");
+
+const Scenario = struct {
+    name: []const u8,
+    note: ?[]const u8 = null,
+    fixture: []const u8,
+    mode: []const u8 = "replay",
+    provider: []const u8 = "anthropic",
+    session: struct {
+        id: []const u8,
+        model: ?[]const u8 = null,
+        hand: ?[]const u8 = null,
+        harness: ?[]const u8 = null,
+        system: ?[]const u8 = null,
+        maxTokens: ?u32 = null,
+        effort: ?[]const u8 = null,
+        outputSchema: ?std.json.Value = null,
+        maxDepth: u8 = 0,
+        /// Whether `parent` and `root` name agents in the tree's messages.
+        relativeAddressing: bool = false,
+        /// Whether each call of a cell sends its own events.
+        nestedEvents: bool = true,
+        compaction: ?struct { windowTokens: u64 } = null,
+        /// The session holds its lease and serves `inbox` steps (`spec/inbox`). Null holds it,
+        /// since the scenario's client has a store.
+        inbox: ?bool = null,
+    },
+    permissionMode: []const u8 = "bypass",
+    /// The model call deadlines, such as a short stall timeout for a stalled stream.
+    deadlines: ?struct { stallMs: ?u64 = null, attemptMs: ?u64 = null } = null,
+    /// The most model calls in one turn, the default when null.
+    modelCalls: ?u32 = null,
+    /// `allow` answers every permit in `ask` mode with allow. Without it every gated call is
+    /// denied.
+    permit: ?[]const u8 = null,
+    /// Sessions send at once, as agents do: the requests go by session (`bySession`).
+    concurrent: bool = false,
+    /// The `eager_calls` option: a model call goes out beside its journal record.
+    eagerCalls: bool = false,
+    parallelTools: bool = false,
+    /// Code Mode, through the `codeMode` and `sandbox` plugins, whose cells run in a Zembed
+    /// sandbox on both bindings. Other scenarios run direct calls with `orchestration = .direct`.
+    codeMode: bool = false,
+    /// The `trajectory()` plugin. The transcript then holds the session's ATIF trajectory with
+    /// version `0.0.0`, read once the session settles.
+    trajectory: bool = false,
+    /// The cells' step budget (`plugins.sandbox(.{ .interrupt_checks })`), the plugin's default
+    /// when null.
+    interruptChecks: ?u64 = null,
+    /// The setup scripts of the sandbox's image (`plugins.sandbox(.{ .image })`), built with
+    /// `zeptos.images.build`.
+    image: ?[]const []const u8 = null,
+    /// The files the sandbox starts with (`plugins.sandbox(.{ .files })`), by path under
+    /// `/workspace`, as text.
+    files: ?std.json.ArrayHashMap([]const u8) = null,
+    /// The store refuses `times` appends to scopes that start with `prefix` once `after` such
+    /// appends succeeded, or with `rows` once they wrote `after` rows, as a store that went away
+    /// does (`Failing`).
+    storeFails: ?struct {
+        prefix: []const u8,
+        after: u32,
+        times: u32 = std.math.maxInt(u32),
+        rows: bool = false,
+    } = null,
+    workspace: ?std.json.ArrayHashMap([]const u8) = null,
+    /// The `hand` plugin on a native `zeptos hand` named `h1` whose workspace is the root, over its
+    /// stdin and stdout (`stdio`), where it runs cells, or a WebSocket to `zeptos hand --listen`
+    /// (`listen`). The hand serves the workspace, so `workspace` then only writes the root's files.
+    hand: ?struct {
+        transport: []const u8 = "stdio",
+        ids: []const []const u8 = &.{},
+        /// What the hands in `ids` are good for, by id.
+        describe: std.json.ArrayHashMap([]const u8) = .{},
+        /// Each hand in `ids` declares its workspace, so it starts with the first tool call and
+        /// ends `idleMs` after the turn. It appends its process id to `starts` as it starts.
+        /// One in `misplaced` declares the root, which it does not report.
+        lazy: ?struct { idleMs: u32, misplaced: []const []const u8 = &.{} } = null,
+    } = null,
+    /// The `mcp` plugin on real servers: each is `zeptos-mock mcp` on a recorded fixture under
+    /// `tests/fixtures`, over its stdin and stdout (`stdio`) or over Streamable HTTP at `/mcp`
+    /// (`http`). The mock checks every message against the MCP specification.
+    mcp: ?struct {
+        transport: []const u8,
+        servers: []const struct { name: []const u8, fixture: []const u8 },
+    } = null,
+    tools: []const ToolSpec = &.{},
+    /// The MCP servers whose tools `tools` holds. A tool's `result` is then the JSON text of the
+    /// server's `CallToolResult`.
+    servers: []const zeptos.plugin.McpServer = &.{},
+    /// Hooks by Claude Code's event name, each one callback (`HookSpec`). The transcript then
+    /// records every input a callback read, in order, under `hooks`.
+    hooks: ?std.json.ArrayHashMap([]const HookSpec) = null,
+    steps: []const Step,
+};
+
+/// One hook: its matcher and the outputs, in Claude Code's shape, that its callback returns in
+/// turn, the last for every later call. A `null` output makes the callback fail.
+const HookSpec = struct {
+    matcher: []const u8 = "",
+    outputs: []const std.json.Value,
+};
+
+const ToolSpec = struct {
+    name: []const u8,
+    description: []const u8,
+    inputSchema: std.json.Value,
+    effect: []const u8 = "external",
+    result: []const u8 = "",
+    /// The results of the tool's calls in turn, the last for every later call, in place of
+    /// `result`.
+    results: []const []const u8 = &.{},
+    isError: bool = false,
+    server: []const u8 = "",
+};
+
+const Step = struct {
+    send: ?struct {
+        prompt: []const u8,
+        requestId: []const u8,
+        steer: bool = false,
+        hand: ?[]const u8 = null,
+        meta: ?std.json.Value = null,
+        attachments: []const struct { mediaType: []const u8, data: []const u8, name: []const u8 = "" } = &.{},
+    } = null,
+    wait: ?[]const u8 = null,
+    steer: ?[]const u8 = null,
+    cancel: ?struct { requestId: ?[]const u8 = null } = null,
+    compact: ?bool = null,
+    settings: ?struct { model: []const u8 } = null,
+    until: ?struct { event: []const u8, count: u32 = 1 } = null,
+    reopen: ?bool = null,
+    /// `session.yield()`, which stops the session at a safe point and closes it.
+    yield: ?bool = null,
+    /// `client.inbox().send` to the session from the same client, whose answer the results record.
+    inbox: ?struct {
+        prompt: []const u8,
+        requestId: ?[]const u8 = null,
+        steer: bool = false,
+        agent: ?u32 = null,
+        meta: ?std.json.Value = null,
+        attachments: []const struct { mediaType: []const u8, data: []const u8, name: []const u8 = "" } = &.{},
+    } = null,
+};
+
+pub fn main(init: std.process.Init) !void {
+    const gpa = init.gpa;
+    const io = init.io;
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    if (args.len < 4) {
+        std.debug.print("usage: scenarios ZEPTOS_MOCK TESTS_DIR ZEPTOS [NAME,...]\n", .{});
+        std.process.exit(2);
+    }
+    // The harnesses name the shell, the codex harness the time zone, and the workspace its task
+    // files under `TMPDIR`. Their lengths reach the token estimate of a restored history, so both
+    // bindings pin all three to what the goldens record (`bindings/ts/vite.config.ts`).
+    var environ = try init.environ_map.clone(arena);
+    try environ.put("SHELL", "/bin/bash");
+    try environ.put("TMPDIR", "/tmp");
+    try environ.put("TZ", "Etc/UTC");
+    const update = if (init.environ_map.get("ZEPTOS_SCENARIO_UPDATE")) |v| std.mem.eql(
+        u8,
+        v,
+        "1",
+    ) else false;
+    const first_fail = if (init.environ_map.get("ZEPTOS_SCENARIO_FIRST_FAIL")) |v| std.mem.eql(
+        u8,
+        v,
+        "1",
+    ) else false;
+    // `ZEPTOS_SCENARIO_SHARD=I/N` runs every Nth scenario from the Ith, so `zig build` runs N shards
+    // beside each other. Each scenario has its own directories, so shards share nothing.
+    const shard: [2]u32 = if (init.environ_map.get("ZEPTOS_SCENARIO_SHARD")) |v| parsed: {
+        const slash = std.mem.indexOfScalar(u8, v, '/') orelse return error.BadShard;
+        break :parsed .{
+            try std.fmt.parseInt(u32, v[0..slash], 10),
+            try std.fmt.parseInt(u32, v[slash + 1 ..], 10),
+        };
+    } else .{ 0, 1 };
+    if (shard[1] == 0 or shard[0] >= shard[1]) return error.BadShard;
+    const dir = try std.fs.path.join(arena, &.{ args[2], "scenarios" });
+    const text = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        try std.fs.path.join(arena, &.{ dir, "scenarios.json" }),
+        arena,
+        .limited(4 << 20),
+    );
+    const all = try std.json.parseFromSliceLeaky([]const Scenario, arena, text, .{});
+
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, args[3], arena);
+    var failed: usize = 0;
+    var ran: usize = 0;
+    // A hung scenario fails the run instead of holding it, so a planted bug that hangs a turn is
+    // caught (`AGENTS.md`, waits are bounded).
+    _ = try std.Thread.spawn(.{}, watchdog, .{io});
+    for (all, 0..) |scenario, index| {
+        if (index % shard[1] != shard[0]) continue;
+        if (args.len > 4) {
+            var names = std.mem.splitScalar(u8, args[4], ',');
+            while (names.next()) |name| {
+                if (std.mem.eql(u8, name, scenario.name)) break;
+            } else continue;
+        }
+        if (first_fail and failed > 0) break;
+        ran += 1;
+        watched.name = scenario.name;
+        _ = watched.started.fetchAdd(1, .release);
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        const actual = run(
+            gpa,
+            io,
+            scratch.allocator(),
+            &environ,
+            args[1],
+            args[2],
+            zeptos_bin,
+            scenario,
+        ) catch |err| {
+            std.debug.print("FAIL {s}: {t}\n", .{ scenario.name, err });
+            failed += 1;
+            continue;
+        };
+        const golden = try arena.print("{s}/golden/{s}.json", .{ dir, scenario.name });
+        if (update) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = golden, .data = actual });
+        const expected = std.Io.Dir.cwd().readFileAlloc(
+            io,
+            golden,
+            scratch.allocator(),
+            .limited(16 << 20),
+        ) catch |err| {
+            std.debug.print("FAIL {s}: {s}: {t}\n", .{ scenario.name, golden, err });
+            failed += 1;
+            continue;
+        };
+        if (!std.mem.eql(u8, try canonical(scratch.allocator(), expected), actual)) {
+            const out = try arena.print("/tmp/zeptos-scenarios/zig/{s}.json", .{scenario.name});
+            try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(out).?);
+            try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = actual });
+            std.debug.print(
+                "FAIL {s}: the Zig SDK's transcript differs from {s}, written to {s}\n",
+                .{ scenario.name, golden, out },
+            );
+            failed += 1;
+            continue;
+        }
+        std.debug.print("ok   {s}\n", .{scenario.name});
+    }
+    std.debug.print("{d} scenarios, {d} failed\n", .{ ran, failed });
+    if (ran == 0 or failed != 0) std.process.exit(1);
+}
+
+/// `text` parsed and written back as the runner writes a transcript, so a golden compares byte
+/// for byte with a fresh one whatever its formatting.
+fn canonical(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
+    return stringify(arena, value);
+}
+
+fn stringify(arena: std.mem.Allocator, value: std.json.Value) ![]const u8 {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try std.json.Stringify.value(value, .{ .whitespace = .indent_1 }, &out.writer);
+    try out.writer.writeByte('\n');
+    return out.written();
+}
+
+/// The scenario's tools, answered with each tool's fixed `result`.
+/// The longest a scenario may run, kcov's slowdown included, before the run fails.
+const watchdog_seconds = 120;
+
+/// The scenario that runs now, for the watchdog: `started` counts the scenarios begun.
+var watched: struct { name: []const u8 = "", started: std.atomic.Value(u32) = .init(0) } = .{};
+
+/// Ends the process when one scenario runs longer than `watchdog_seconds`.
+fn watchdog(io: std.Io) void {
+    var last: u32 = 0;
+    var idle: u32 = 0;
+    while (true) {
+        io.sleep(.fromSeconds(1), .awake) catch return;
+        const now = watched.started.load(.acquire);
+        if (now != last) {
+            last = now;
+            idle = 0;
+        } else if (now != 0) {
+            idle += 1;
+            if (idle >= watchdog_seconds) {
+                std.debug.print(
+                    "FAIL {s}: no result within {d} s\n",
+                    .{ watched.name, watchdog_seconds },
+                );
+                std.process.exit(1);
+            }
+        }
+    }
+}
+
+/// The permit of a scenario with `"permit": "allow"`: every call is allowed.
+fn allowAll(_: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
+    return null;
+}
+
+const Tools = struct {
+    specs: []const ToolSpec,
+    /// The calls each spec answered.
+    calls: []u32,
+
+    fn call(
+        ctx: ?*anyopaque,
+        c: zeptos.plugin.ToolCall,
+    ) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *Tools = @ptrCast(@alignCast(ctx.?));
+        for (self.specs, self.calls) |spec, *n| if (std.mem.eql(u8, spec.name, c.name)) {
+            defer n.* += 1;
+            if (spec.results.len == 0) return .{ .text = spec.result, .is_error = spec.isError };
+            return .{
+                .text = spec.results[@min(n.*, spec.results.len - 1)],
+                .is_error = spec.isError,
+            };
+        };
+        return error.UnknownTool;
+    }
+};
+
+/// A scenario's hook callback: it records each input it reads and returns its spec's outputs in
+/// turn.
+const Hook = struct {
+    spec: HookSpec,
+    event: []const u8,
+    calls: u32 = 0,
+    log: *std.json.Array,
+
+    fn run(
+        ctx: ?*anyopaque,
+        input: zeptos.hooks.Input,
+    ) anyerror!zeptos.hooks.Output { // tidy: vtable
+        const self: *Hook = @ptrCast(@alignCast(ctx.?));
+        const a = self.log.allocator;
+        var entry: std.json.ObjectMap = .empty;
+        try entry.put(a, "matcher", .{ .string = self.spec.matcher });
+        try entry.put(a, "hook_event_name", .{ .string = try a.dupe(u8, input.hook_event_name) });
+        inline for (.{
+            "tool_name",
+            "tool_use_id",
+            "prompt",
+            "source",
+            "last_assistant_message",
+        }) |name| {
+            if (@field(input, name).len > 0) try entry.put(
+                a,
+                name,
+                .{ .string = try a.dupe(u8, @field(input, name)) },
+            );
+        }
+        inline for (.{ "tool_input", "tool_response" }) |name| {
+            if (@field(input, name).len > 0) try entry.put(
+                a,
+                name,
+                try std.json.parseFromSliceLeaky(std.json.Value, a, @field(input, name), .{}),
+            );
+        }
+        if (std.mem.eql(u8, input.hook_event_name, "Stop")) try entry.put(
+            a,
+            "stop_hook_active",
+            .{ .bool = input.stop_hook_active },
+        );
+        try self.log.append(.{ .object = entry });
+        defer self.calls += 1;
+        const value = self.spec.outputs[@min(self.calls, self.spec.outputs.len - 1)];
+        return output(input.arena, value);
+    }
+
+    /// `value`, a hook output in Claude Code's shape, as the SDK's.
+    fn output(arena: std.mem.Allocator, value: std.json.Value) !zeptos.hooks.Output {
+        const o = switch (value) {
+            .object => |o| o,
+            else => return error.HookFailed,
+        };
+        var out: zeptos.hooks.Output = .{};
+        if (o.get("decision")) |d| out.decision = std.meta.stringToEnum(
+            zeptos.hooks.Decision,
+            d.string,
+        ) orelse return error.UnknownDecision;
+        if (o.get("reason")) |r| out.reason = r.string;
+        const specific = (o.get("hookSpecificOutput") orelse return out).object;
+        var s: zeptos.hooks.Specific = .{
+            .hook_event_name = specific.get("hookEventName").?.string,
+        };
+        if (specific.get("permissionDecision")) |d| s.permission_decision = std.meta.stringToEnum(
+            zeptos.hooks.PermissionDecision,
+            d.string,
+        ) orelse return error.UnknownDecision;
+        if (specific.get("permissionDecisionReason")) |r| s.permission_decision_reason = r.string;
+        if (specific.get("additionalContext")) |c| s.additional_context = c.string;
+        if (specific.get("updatedToolOutput")) |t| s.updated_tool_output = t.string;
+        if (specific.get("updatedInput")) |i| s.updated_input = try std.json.Stringify.valueAlloc(
+            arena,
+            i,
+            .{},
+        );
+        out.hook_specific_output = s;
+        return out;
+    }
+};
+
+/// The client's hooks for a scenario's `hooks`, whose callbacks record into `log`.
+fn scenarioHooks(
+    arena: std.mem.Allocator,
+    specs: std.json.ArrayHashMap([]const HookSpec),
+    log: *std.json.Array,
+) !zeptos.Hooks {
+    var hooks: zeptos.Hooks = .{};
+    for (specs.map.keys(), specs.map.values()) |event, list| {
+        const matchers = try arena.alloc(zeptos.hooks.Matcher, list.len);
+        for (matchers, list) |*m, spec| {
+            const hook = try arena.create(Hook);
+            hook.* = .{ .spec = spec, .event = event, .log = log };
+            const callbacks = try arena.alloc(zeptos.hooks.Callback, 1);
+            callbacks[0] = .{ .ctx = hook, .run = Hook.run };
+            m.* = .{ .matcher = spec.matcher, .hooks = callbacks };
+        }
+        if (std.mem.eql(
+            u8,
+            event,
+            "SessionStart",
+        )) hooks.session_start = matchers else if (std.mem.eql(
+            u8,
+            event,
+            "UserPromptSubmit",
+        )) hooks.user_prompt_submit = matchers else if (std.mem.eql(
+            u8,
+            event,
+            "PreToolUse",
+        )) hooks.pre_tool_use = matchers else if (std.mem.eql(
+            u8,
+            event,
+            "PostToolUse",
+        )) hooks.post_tool_use = matchers else if (std.mem.eql(
+            u8,
+            event,
+            "Stop",
+        )) hooks.stop = matchers else return error.UnknownHookEvent;
+    }
+    return hooks;
+}
+
+/// A running `zeptos-mock` recording into `record`.
+const Mock = struct {
+    child: std.process.Child,
+    url: []const u8,
+
+    fn start(
+        io: std.Io,
+        arena: std.mem.Allocator,
+        zeptos_mock: []const u8,
+        mode: []const u8,
+        fixture: []const u8,
+        record: ?[]const u8,
+    ) !Mock {
+        const with_record = [_][]const u8{ zeptos_mock, mode, fixture, "--record", record orelse "" };
+        var child = try std.process.spawn(
+            io,
+            .{
+                .argv = if (record != null) &with_record else with_record[0..3],
+                .stdin = .pipe,
+                .stdout = .pipe,
+                .stderr = .pipe,
+            },
+        );
+        var buffer: [64]u8 = undefined;
+        var reader = child.stdout.?.reader(io, &buffer);
+        const line = try reader.interface.takeDelimiterExclusive('\n');
+        const port = std.mem.trimEnd(u8, line["{\"port\":".len..], "}");
+        return .{ .child = child, .url = try arena.print("http://127.0.0.1:{s}", .{port}) };
+    }
+
+    /// Closes stdin, which ends the mock, and fails when it refused a request.
+    fn stop(self: *Mock, io: std.Io, arena: std.mem.Allocator) !void {
+        self.child.stdin.?.close(io);
+        self.child.stdin = null;
+        var buffer: [4096]u8 = undefined;
+        var reader = self.child.stderr.?.reader(io, &buffer);
+        const log = try reader.interface.allocRemaining(arena, .limited(1 << 20));
+        _ = try self.child.wait(io);
+        if (std.mem.indexOf(u8, log, "zeptos-mock: request ") != null) {
+            std.debug.print("{s}", .{log});
+            return error.MockRefusedRequest;
+        }
+    }
+};
+
+fn run(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    arena: std.mem.Allocator,
+    environ: *const std.process.Environ.Map,
+    zeptos_mock: []const u8,
+    tests: []const u8,
+    zeptos_bin: []const u8,
+    scenario: Scenario,
+) ![]const u8 {
+    // As long as the TypeScript side's `/tmp/zeptos-scenarios-wsm`, so journal rows match in length.
+    // The trace build (`zig build traces`) runs beside this one in a directory of its own.
+    const traced = std.meta.Child(@FieldType(zeptos.Session, "engine")).trace_dir != null;
+    const base = try arena.print("/tmp/zeptos-scenarios-{s}/{s}", .{
+        if (traced) "trc" else "zig",
+        scenario.name,
+    });
+    const record = try std.fs.path.join(arena, &.{ base, "record" });
+    const root_dir = try std.fs.path.join(arena, &.{ base, "root" });
+    const cwd = std.Io.Dir.cwd();
+    cwd.deleteTree(io, base) catch {};
+    try cwd.createDirPath(io, record);
+    try cwd.createDirPath(io, root_dir);
+    defer cwd.deleteTree(io, base) catch {};
+    const root = try cwd.realPathFileAlloc(io, root_dir, arena);
+    if (scenario.workspace) |files| for (files.map.keys(), files.map.values()) |name, content| {
+        const path = try std.fs.path.join(arena, &.{ root, name });
+        try cwd.createDirPath(io, std.fs.path.dirname(path).?);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = content });
+    };
+
+    var mock: Mock = try .start(
+        io,
+        arena,
+        zeptos_mock,
+        scenario.mode,
+        try std.fs.path.join(arena, &.{ tests, "fixtures", scenario.fixture }),
+        record,
+    );
+    var mock_stopped = false;
+    defer if (!mock_stopped) mock.stop(io, arena) catch {};
+
+    const key = "test-key";
+    const provider: zeptos.Provider = if (std.mem.eql(u8, scenario.provider, "anthropic"))
+        zeptos.providers.anthropic(.{ .api_key = key, .base_url = mock.url })
+    else if (std.mem.eql(u8, scenario.provider, "openai"))
+        zeptos.providers.openai(.{ .api_key = key, .base_url = mock.url })
+    else if (std.mem.eql(u8, scenario.provider, "openaiCompatible"))
+        zeptos.providers.openaiCompatible(.{ .api_key = key, .base_url = mock.url })
+    else
+        return error.UnknownProvider;
+
+    var tools: Tools = .{
+        .specs = scenario.tools,
+        .calls = try arena.alloc(u32, scenario.tools.len),
+    };
+    @memset(tools.calls, 0);
+    const definitions = try arena.alloc(zeptos.plugin.Tool, scenario.tools.len);
+    for (definitions, scenario.tools) |*d, spec| d.* = .{
+        .name = spec.name,
+        .description = spec.description,
+        .input_schema = try std.json.Stringify.valueAlloc(arena, spec.inputSchema, .{}),
+        .effect = std.meta.stringToEnum(
+            zeptos.plugin.Effect,
+            spec.effect,
+        ) orelse return error.UnknownEffect,
+        .server = spec.server,
+    };
+    var plugins: std.ArrayList(zeptos.Plugin) = .empty;
+    // A hand serves the workspace itself, so the root's files reach it through the hand.
+    if (scenario.workspace != null and scenario.hand == null) try plugins.append(
+        arena,
+        zeptos.plugins.workspace(.{ .root = root }),
+    );
+    if (scenario.codeMode) {
+        var options: zeptos.plugin.Sandbox = .{};
+        if (scenario.interruptChecks) |n| options.interrupt_checks = n;
+        if (scenario.files) |files| {
+            const seeded = try arena.alloc(zeptos.plugin.Sandbox.File, files.map.count());
+            for (seeded, files.map.keys(), files.map.values()) |*file, path, data|
+                file.* = .{ .path = path, .data = data };
+            options.files = seeded;
+        }
+        if (scenario.image) |scripts| options.image = try zeptos.images.build(
+            arena,
+            .{ .scripts = scripts },
+        );
+        try plugins.append(arena, zeptos.plugins.codeMode());
+        try plugins.append(arena, zeptos.plugins.sandbox(options));
+    }
+    var listener: ?std.process.Child = null;
+    defer if (listener) |*l| {
+        l.kill(io);
+    };
+    if (scenario.hand) |h| {
+        const stdio = std.mem.eql(u8, h.transport, "stdio");
+        if (!stdio and !std.mem.eql(u8, h.transport, "listen")) return error.UnknownTransport;
+        for (h.ids) |id| {
+            const dir = try arena.print("{s}/{s}", .{ root, id });
+            const misplaced = if (h.lazy) |lazy| for (lazy.misplaced) |other| {
+                if (std.mem.eql(u8, other, id)) break true;
+            } else false else false;
+            try plugins.append(arena, zeptos.plugins.hand(.{
+                .description = h.describe.map.get(id),
+                .id = id,
+                .command = if (h.lazy == null)
+                    try arena.print("{s} hand --stdio -C {s}", .{ zeptos_bin, dir })
+                else
+                    try arena.print(
+                        "echo $$ >> {s}/starts && exec {s} hand --stdio -C {s}",
+                        .{ dir, zeptos_bin, dir },
+                    ),
+                .idle_ms = if (h.lazy) |lazy| lazy.idleMs else null,
+                .root = root,
+                .workspace = if (h.lazy == null) null else if (misplaced) root else dir,
+            }));
+        }
+        if (h.ids.len == 0) try plugins.append(arena, zeptos.plugins.hand(if (stdio)
+            .{
+                .command = try arena.print(
+                    "{s} hand --stdio --name h1 -C {s}",
+                    .{ zeptos_bin, root },
+                ),
+                .root = root,
+            }
+        else
+            .{ .url = try listen(io, arena, zeptos_bin, root, &listener), .token = "t", .root = root }));
+    }
+    // The servers live until the client ends, and an HTTP server's mock until the transcript.
+    var mcp_mocks: std.ArrayList(Mock) = .empty;
+    defer for (mcp_mocks.items) |*m| m.stop(io, arena) catch {};
+    var servers: ?zeptos.Mcp = null;
+    defer if (servers) |*m| m.deinit();
+    if (scenario.mcp) |m| {
+        const stdio = std.mem.eql(u8, m.transport, "stdio");
+        if (!stdio and !std.mem.eql(u8, m.transport, "http")) return error.UnknownTransport;
+        const list = try arena.alloc(zeptos.mcp.Server, m.servers.len);
+        for (list, m.servers) |*server, spec| {
+            const fixture = try std.fs.path.join(arena, &.{ tests, "fixtures", spec.fixture });
+            if (stdio) {
+                server.* = .{ .name = spec.name, .command = zeptos_mock, .args = try arena.dupe(
+                    []const u8,
+                    &.{ "mcp", fixture },
+                ) };
+                continue;
+            }
+            try mcp_mocks.append(arena, try .start(io, arena, zeptos_mock, "mcp", fixture, null));
+            server.* = .{ .name = spec.name, .url = try arena.print(
+                "{s}/mcp",
+                .{mcp_mocks.items[mcp_mocks.items.len - 1].url},
+            ) };
+        }
+        servers = try zeptos.Mcp.connect(gpa, io, .{ .servers = list, .environ = environ });
+        try plugins.append(arena, servers.?.plugin());
+    }
+    if (scenario.trajectory) try plugins.append(arena, zeptos.plugins.trajectory());
+    if (definitions.len != 0) try plugins.append(
+        arena,
+        .{
+            .id = "tools",
+            .tools = definitions,
+            .run = .{ .ctx = &tools, .call = Tools.call },
+            .servers = scenario.servers,
+        },
+    );
+
+    var memory: zeptos.store.Memory = .init(gpa);
+    defer memory.deinit();
+    var failing: Failing = .{
+        .inner = memory.store(),
+        .prefix = if (scenario.storeFails) |f| f.prefix else "",
+        .after = if (scenario.storeFails) |f| f.after else std.math.maxInt(u32),
+        .times = if (scenario.storeFails) |f| f.times else 0,
+        .rows = if (scenario.storeFails) |f| f.rows else false,
+        .io = io,
+    };
+    var hook_log: std.json.Array = .init(arena);
+    const hooks: zeptos.Hooks = if (scenario.hooks) |h| try scenarioHooks(
+        arena,
+        h,
+        &hook_log,
+    ) else .{};
+    var client: zeptos.Client = try .init(gpa, io, .{
+        .providers = &.{provider},
+        .plugins = plugins.items,
+        .defaults = &.{},
+        .permission_mode = std.meta.stringToEnum(
+            zeptos.Client.PermissionMode,
+            scenario.permissionMode,
+        ) orelse return error.UnknownPermissionMode,
+        .permit = if (scenario.permit) |p| if (std.mem.eql(u8, p, "allow")) .{
+            .call = allowAll,
+        } else return error.UnknownPermit else null,
+        .parallel_tools = scenario.parallelTools,
+        .eager_calls = scenario.eagerCalls,
+        .hooks = hooks,
+        .deadlines = if (scenario.deadlines) |d| .{
+            .stall_ms = d.stallMs orelse (@FieldType(zeptos.Client.Options, "deadlines"){}).stall_ms,
+            .attempt_ms = d.attemptMs orelse (@FieldType(zeptos.Client.Options, "deadlines"){}).attempt_ms,
+        } else .{},
+        .limits = .{ .model_calls = scenario.modelCalls orelse 500 },
+        // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
+        .retry_seed = 0,
+        .store = failing.store(),
+        .environ_map = environ,
+    });
+    defer client.deinit();
+    const options: zeptos.Session.Options = .{
+        .id = scenario.session.id,
+        .model = scenario.session.model,
+        .harness = if (scenario.session.harness) |h| std.meta.stringToEnum(
+            zeptos.Session.Harness,
+            h,
+        ) orelse return error.UnknownHarness else .claude,
+        .system = scenario.session.system,
+        .max_tokens = scenario.session.maxTokens,
+        .effort = if (scenario.session.effort) |e| std.meta.stringToEnum(
+            zeptos.Session.Effort,
+            e,
+        ) orelse return error.UnknownEffort else null,
+        .output_schema = if (scenario.session.outputSchema) |s| try std.json.Stringify.valueAlloc(
+            arena,
+            s,
+            .{},
+        ) else null,
+        .max_depth = scenario.session.maxDepth,
+        .relative_addressing = scenario.session.relativeAddressing,
+        .nested_events = scenario.session.nestedEvents,
+        .hand = scenario.session.hand,
+        .orchestration = if (scenario.codeMode) null else .direct,
+        .compaction = if (scenario.session.compaction) |c| .{
+            .window_tokens = c.windowTokens,
+        } else null,
+        .inbox = scenario.session.inbox,
+        // The agents' events go to their embedded trajectories.
+        .child_events = scenario.trajectory,
+    };
+    var session = try client.session(options);
+    var session_open = true;
+    defer if (session_open) session.deinit();
+
+    var results: std.json.Array = .init(arena);
+    // How many events of each type `next` returned, for `until`.
+    var seen: std.StringHashMapUnmanaged(u32) = .empty;
+    var run_state: Run = .{
+        .arena = arena,
+        .client = &client,
+        .options = options,
+        .session = session,
+        .results = &results,
+        .seen = &seen,
+    };
+    for (scenario.steps) |step| {
+        // A step the session refuses reads as its error's name, as TypeScript's
+        // `Session.ClosedError` reads `Closed`.
+        run_state.step(step) catch |err| switch (err) {
+            error.Closed, error.RequestNotFound, error.CompactionFailed, error.QueueFull => {
+                var o: std.json.ObjectMap = .empty;
+                try o.put(arena, "error", .{ .string = @errorName(err) });
+                try results.append(.{ .object = o });
+            },
+            else => {
+                // A `reopen` that fails has closed the session already.
+                session_open = run_state.open;
+                return err;
+            },
+        };
+        session = run_state.session;
+        session_open = run_state.open;
+    }
+    // Run what is left until the session waits for nothing, as `Session.settle` does.
+    if (session.status != .closed) while (try session.next()) |_| {};
+    const folded: ?[]const u8 = if (session.trajectory()) |t| folded: {
+        var out: std.Io.Writer.Allocating = .init(arena);
+        try t.write(&out.writer, session.id, "0.0.0");
+        break :folded out.written();
+    } else null;
+    session.deinit();
+    session_open = false;
+    mock_stopped = true;
+    try mock.stop(io, arena);
+
+    var transcript: std.json.ObjectMap = .empty;
+    var requests: std.json.Array = .init(arena);
+    var n: usize = 0;
+    while (true) : (n += 1) {
+        const path = try arena.print("{s}/req-{d}.json", .{ record, n });
+        const entry_text = cwd.readFileAlloc(
+            io,
+            path,
+            arena,
+            .limited(16 << 20),
+        ) catch |err| switch (err) {
+            error.FileNotFound => break,
+            else => return err,
+        };
+        const entry = try std.json.parseFromSliceLeaky(
+            struct { method: []const u8, path: []const u8, body: []const u8 },
+            arena,
+            entry_text,
+            .{ .ignore_unknown_fields = true },
+        );
+        var request: std.json.ObjectMap = .empty;
+        try request.put(arena, "method", .{ .string = entry.method });
+        try request.put(arena, "path", .{ .string = entry.path });
+        try request.put(
+            arena,
+            "body",
+            if (entry.body.len == 0) .null else try std.json.parseFromSliceLeaky(
+                std.json.Value,
+                arena,
+                entry.body,
+                .{},
+            ),
+        );
+        try requests.append(.{ .object = request });
+    }
+    var date_buffer: [10]u8 = undefined;
+    const date = today(io, &date_buffer);
+    // Agents send at once, so their requests go by session, each session's in order, and the
+    // sessions sort by their normalized text.
+    try transcript.put(
+        arena,
+        "requests",
+        if (scenario.concurrent) try bySession(
+            arena,
+            requests,
+            root,
+            date,
+        ) else try normalize(arena, .{ .array = requests }, root, date),
+    );
+    try transcript.put(arena, "results", try normalize(arena, .{ .array = results }, root, date));
+    if (scenario.hooks != null) try transcript.put(
+        arena,
+        "hooks",
+        try normalize(arena, .{ .array = hook_log }, root, date),
+    );
+
+    // Each scope under its normalized name, sorted, and a name that normalizes alike, such as
+    // two agents' journals, ordered by its rows and numbered.
+    const Scope = struct { name: []const u8, rows: std.json.Value, text: []const u8 };
+    var scopes: std.ArrayList(Scope) = .empty;
+    var it = memory.scopes.iterator();
+    while (it.next()) |entry| {
+        // Lease rows hold wall-clock deadlines, so the inbox is compared by the answers.
+        if (std.mem.startsWith(u8, entry.key_ptr.*, "inbox/")) continue;
+        var rows: std.json.Array = .init(arena);
+        const journal = std.mem.startsWith(u8, entry.key_ptr.*, "journal/");
+        for (entry.value_ptr.items) |row| try rows.append(
+            if (journal) try journalRow(
+                arena,
+                row,
+            ) else try std.json.parseFromSliceLeaky(std.json.Value, arena, row, .{}),
+        );
+        // Agents change their nodes at once, so the order of a tree's rows varies, and its
+        // last row for each node does not.
+        if (scenario.concurrent and std.mem.startsWith(
+            u8,
+            entry.key_ptr.*,
+            "tree/",
+        )) rows = try lastByNode(arena, rows);
+        const scope = entry.key_ptr.*;
+        // An agent's own rows can name its random session id, as codex item ids do.
+        if (std.mem.lastIndexOfScalar(u8, scope, '/')) |slash| if (isHexId(scope[slash + 1 ..])) {
+            const text = try replace(arena, try compact(arena, .{ .array = rows }), scope[slash + 1 ..], "<hex>");
+            rows = (try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{})).array;
+        };
+        const normalized = try normalize(arena, .{ .array = rows }, root, date);
+        const name = for ([_][]const u8{ "journal/", "log/", "owner/" }) |prefix| {
+            if (std.mem.cutPrefix(u8, scope, prefix)) |id| {
+                if (isHexId(id)) break try arena.print("{s}<hex>", .{prefix});
+            }
+        } else (try normalize(arena, .{ .string = scope }, root, date)).string;
+        try scopes.append(
+            arena,
+            .{
+                .name = name,
+                .rows = normalized,
+                .text = try compact(arena, normalized),
+            },
+        );
+    }
+    std.mem.sort(Scope, scopes.items, {}, struct {
+        fn less(_: void, a: Scope, b: Scope) bool {
+            const order = std.mem.order(u8, a.name, b.name);
+            return order == .lt or (order == .eq and std.mem.lessThan(u8, a.text, b.text));
+        }
+    }.less);
+    var store: std.json.ObjectMap = .empty;
+    for (scopes.items, 0..) |scope, i| {
+        var same: usize = 0;
+        for (scopes.items[0..i]) |earlier| {
+            if (std.mem.eql(u8, earlier.name, scope.name)) same += 1;
+        }
+        try store.put(
+            arena,
+            if (same == 0) scope.name else try arena.print("{s}#{d}", .{ scope.name, same }),
+            scope.rows,
+        );
+    }
+    try transcript.put(arena, "store", .{ .object = store });
+    if (folded) |text| try transcript.put(arena, "trajectory", try normalize(
+        arena,
+        try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}),
+        root,
+        date,
+    ));
+    return stringify(arena, .{ .object = transcript });
+}
+
+/// The last of `rows` for each `node`, by node.
+fn lastByNode(arena: std.mem.Allocator, rows: std.json.Array) !std.json.Array {
+    var last: std.AutoArrayHashMapUnmanaged(i64, std.json.Value) = .empty;
+    for (rows.items) |row| try last.put(arena, row.object.get("node").?.integer, row);
+    const Sort = struct {
+        keys: []const i64,
+        pub fn lessThan(ctx: @This(), a: usize, b: usize) bool {
+            return ctx.keys[a] < ctx.keys[b];
+        }
+    };
+    last.sort(Sort{ .keys = last.keys() });
+    var out: std.json.Array = .init(arena);
+    try out.appendSlice(last.values());
+    return out;
+}
+
+/// `value` as JSON on one line, the key that orders sessions and scopes.
+fn compact(arena: std.mem.Allocator, value: std.json.Value) ![]const u8 {
+    return std.json.Stringify.valueAlloc(arena, value, .{});
+}
+
+/// The requests by session, each session named by `metadata.user_id` as the claude harness sends
+/// it, or by `prompt_cache_key` as the codex harness does, normalized, and sorted by their text.
+fn bySession(
+    arena: std.mem.Allocator,
+    requests: std.json.Array,
+    root: []const u8,
+    date: []const u8,
+) !std.json.Value {
+    var groups: std.StringArrayHashMapUnmanaged(std.json.Array) = .empty;
+    for (requests.items) |request| {
+        const body = request.object.get("body").?.object;
+        const session = if (body.get("prompt_cache_key")) |key| key.string else (try std.json.parseFromSliceLeaky(
+            struct { session_id: []const u8 },
+            arena,
+            body.get("metadata").?.object.get("user_id").?.string,
+            .{ .ignore_unknown_fields = true },
+        )).session_id;
+        const gop = try groups.getOrPut(arena, session);
+        if (!gop.found_existing) gop.value_ptr.* = .init(arena);
+        try gop.value_ptr.append(request);
+    }
+    // A codex agent's requests name its random session id throughout.
+    for (groups.keys(), groups.values()) |session, *group| {
+        if (!isHexId(session) or group.items[0].object.get(
+            "body",
+        ).?.object.get("prompt_cache_key") == null) continue;
+        const text = try replace(arena, try compact(arena, .{ .array = group.* }), session, "<hex>");
+        group.* = (try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{})).array;
+    }
+    const Group = struct { value: std.json.Value, text: []const u8 };
+    var sorted: std.ArrayList(Group) = .empty;
+    for (groups.values()) |group| {
+        const value = try normalize(arena, .{ .array = group }, root, date);
+        try sorted.append(arena, .{ .value = value, .text = try compact(arena, value) });
+    }
+    std.mem.sort(Group, sorted.items, {}, struct {
+        fn less(_: void, a: Group, b: Group) bool {
+            return std.mem.lessThan(u8, a.text, b.text);
+        }
+    }.less);
+    var out: std.json.Array = .init(arena);
+    for (sorted.items) |group| try out.append(group.value);
+    return .{ .array = out };
+}
+
+/// A `wait` step's outcome, with the TypeScript package's names, copied out of the session.
+/// The session a scenario's steps drive, and what they record.
+const Run = struct {
+    arena: std.mem.Allocator,
+    client: *zeptos.Client,
+    options: zeptos.Session.Options,
+    session: *zeptos.Session,
+    open: bool = true,
+    results: *std.json.Array,
+    seen: *std.StringHashMapUnmanaged(u32),
+
+    fn step(self: *Run, s: Step) !void {
+        const session = self.session;
+        if (s.send) |send| {
+            const files = try self.arena.alloc(zeptos.Session.Attachment, send.attachments.len);
+            for (files, send.attachments) |*file, a|
+                file.* = .{ .media_type = a.mediaType, .data = a.data, .name = a.name };
+            _ = try session.send(.{
+                .prompt = send.prompt,
+                .request_id = send.requestId,
+                .steer = send.steer,
+                .hand = send.hand,
+                .attachments = files,
+                .meta = send.meta,
+            });
+        } else if (s.wait) |id| {
+            try self.results.append(try outcome(self.arena, try session.wait(id)));
+        } else if (s.steer) |id| {
+            _ = try session.steer(id);
+        } else if (s.cancel) |c| {
+            _ = try session.cancel(.{ .request_id = c.requestId });
+        } else if (s.compact != null) {
+            _ = try session.compact();
+        } else if (s.settings) |settings| {
+            try session.settings(.{ .model = settings.model });
+        } else if (s.until) |u| {
+            while ((self.seen.get(u.event) orelse 0) < u.count) {
+                _ = try session.next() orelse return error.UntilNeverHappened;
+                // The wire type of the event `next` returned, as TypeScript listeners see it.
+                const head = try std.json.parseFromSliceLeaky(
+                    struct { type: []const u8 },
+                    self.arena,
+                    session.current.?,
+                    .{ .ignore_unknown_fields = true },
+                );
+                const gop = try self.seen.getOrPut(self.arena, try self.arena.dupe(u8, head.type));
+                gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
+            }
+        } else if (s.inbox) |m| {
+            // The sender waits for the owner's answer, and the owner answers only while `next`
+            // runs, so the sender runs beside this loop as another process would.
+            const files = try self.arena.alloc(zeptos.Session.Attachment, m.attachments.len);
+            for (files, m.attachments) |*file, a|
+                file.* = .{ .media_type = a.mediaType, .data = a.data, .name = a.name };
+            var sent: Sent = .{
+                .client = self.client,
+                .options = .{
+                    .session_id = self.options.id.?,
+                    .prompt = m.prompt,
+                    .request_id = m.requestId,
+                    .steer = m.steer,
+                    .agent = m.agent,
+                    .attachments = files,
+                    .meta = m.meta,
+                },
+            };
+            var sender = try self.client.io.concurrent(Sent.run, .{&sent});
+            while (!sent.done.load(.acquire)) {
+                if (session.status == .closed or
+                    try session.next() == null) try self.client.io.sleep(
+                    .fromMilliseconds(10),
+                    .awake,
+                );
+            }
+            sender.await(self.client.io);
+            var word: [32]u8 = undefined;
+            var o: std.json.ObjectMap = .empty;
+            try o.put(
+                self.arena,
+                "inbox",
+                .{ .string = try self.arena.dupe(u8, (try sent.answer).text(&word)) },
+            );
+            try self.results.append(.{ .object = o });
+        } else if (s.yield != null) {
+            try session.yield();
+        } else if (s.reopen != null) {
+            session.deinit();
+            self.open = false;
+            self.session = try self.client.session(self.options);
+            self.open = true;
+        } else return error.EmptyStep;
+    }
+};
+
+/// A `client.inbox().send` on its own task, and its answer.
+const Sent = struct {
+    client: *const zeptos.Client,
+    options: zeptos.inbox.SendOptions,
+    answer: zeptos.inbox.Error!zeptos.inbox.Answer = error.Canceled,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(self: *Sent) void {
+        self.answer = self.client.inbox().send(self.options);
+        self.done.store(true, .release);
+    }
+};
+
+/// Starts `zeptos hand --listen` on a free loopback port and returns its URL from the line the hand
+/// prints first, `hand: h1 listening on 127.0.0.1:PORT for DIR`.
+fn listen(
+    io: std.Io,
+    arena: std.mem.Allocator,
+    zeptos_bin: []const u8,
+    root: []const u8,
+    child: *?std.process.Child,
+) ![]const u8 {
+    child.* = try std.process.spawn(
+        io,
+        .{
+            .argv = &.{
+                zeptos_bin,
+                "hand",
+                "--listen",
+                "127.0.0.1:0",
+                "--name",
+                "h1",
+                "--token",
+                "t",
+                "-C",
+                root,
+            },
+            .stdin = .ignore,
+            .stdout = .ignore,
+            .stderr = .pipe,
+        },
+    );
+    var buffer: [512]u8 = undefined;
+    var reader = child.*.?.stderr.?.reader(io, &buffer);
+    const line = try reader.interface.takeDelimiterExclusive('\n');
+    const at = std.mem.indexOf(u8, line, "listening on ") orelse return error.HandDidNotListen;
+    const address = line[at + "listening on ".len ..];
+    return arena.print(
+        "ws://{s}",
+        .{address[0..(std.mem.indexOfScalar(u8, address, ' ') orelse address.len)]},
+    );
+}
+
+/// A store over `inner` that refuses `times` appends to scopes under `prefix` after `after` of
+/// them succeeded, or with `rows` after they wrote `after` rows, as the store in
+/// `bindings/ts/test/Scenario.ts` does. Rows count the same in both bindings where their appends
+/// batch rows differently, as the TypeScript event log does.
+const Failing = struct {
+    inner: zeptos.store.Store,
+    prefix: []const u8,
+    after: u32,
+    times: u32,
+    rows: bool,
+    appended: u32 = 0,
+    refused: u32 = 0,
+    io: std.Io,
+    /// An `inbox` step's sender shares the store from another task, as processes share a
+    /// database.
+    mutex: std.Io.Mutex = .init,
+
+    fn store(self: *Failing) zeptos.store.Store {
+        return .{ .ctx = self, .append = append, .read = read };
+    }
+
+    fn append(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+    ) zeptos.store.Store.Error!void {
+        const self: *Failing = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (std.mem.startsWith(u8, scope, self.prefix)) {
+            if (self.appended >= self.after and self.refused < self.times) {
+                self.refused += 1;
+                return error.Unavailable;
+            }
+            self.appended += if (self.rows) @as(u32, @intCast(rows.len)) else 1;
+        }
+        return self.inner.append(self.inner.ctx, scope, expected, rows);
+    }
+
+    fn read(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        from: u32,
+        limit: u32,
+        arena: std.mem.Allocator,
+    ) zeptos.store.Store.Error![]const []const u8 {
+        const self: *Failing = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const rows = try self.inner.read(self.inner.ctx, scope, from, limit, arena);
+        // The rows stay the memory store's, so they are copied before the lock goes.
+        const copies = try arena.alloc([]const u8, rows.len);
+        for (rows, copies) |row, *copy| copy.* = try arena.dupe(u8, row);
+        return copies;
+    }
+};
+
+fn outcome(arena: std.mem.Allocator, request: zeptos.Session.Request) !std.json.Value {
+    var o: std.json.ObjectMap = .empty;
+    try o.put(arena, "requestId", .{ .string = try arena.dupe(u8, request.id) });
+    try o.put(arena, "status", .{ .string = @tagName(request.status) });
+    if (request.result) |result| switch (result) {
+        .ok => |ok| {
+            try o.put(arena, "message", .{ .string = try arena.dupe(u8, ok.message) });
+            try o.put(arena, "model", .{ .string = try arena.dupe(u8, ok.model) });
+            try o.put(arena, "inputTokens", .{ .integer = @intCast(ok.usage.input_tokens) });
+            try o.put(arena, "outputTokens", .{ .integer = @intCast(ok.usage.output_tokens) });
+            if (ok.output) |output| try o.put(
+                arena,
+                "output",
+                try std.json.parseFromSliceLeaky(std.json.Value, arena, output, .{}),
+            );
+        },
+        .err => |e| try o.put(arena, "error", .{ .string = try arena.dupe(u8, e) }),
+    };
+    if (request.steered) try o.put(arena, "steered", .{ .bool = true });
+    return .{ .object = o };
+}
+
+/// Today's date in UTC as `YYYY-MM-DD`, the date the hosts tell the model.
+fn today(io: std.Io, buffer: *[10]u8) []const u8 {
+    const now = std.Io.Clock.real.now(io);
+    const seconds: u64 = @intCast(@divFloor(now.nanoseconds, std.time.ns_per_s));
+    const day = std.time.epoch.EpochSeconds{ .secs = seconds };
+    const year_day = day.getEpochDay().calculateYearDay();
+    const month_day = year_day.calculateMonthDay();
+    return std.fmt.bufPrint(
+        buffer,
+        "{d:0>4}-{d:0>2}-{d:0>2}",
+        .{ year_day.year, month_day.month.numeric(), month_day.day_index + 1 },
+    ) catch unreachable;
+}
+
+/// A journal row, base64 of a 16-byte record and its payload (`encodeRecord` in
+/// `src/engine.zig`), as the transcript holds it: the record after its input digest in hex, and
+/// the payload's text fields. The digest hashes the step's input, which holds the date and the
+/// root, so it is left out. A text field is a little-endian u32 length and that many bytes of
+/// UTF-8 with no zero byte, as `reply.Reader.field` reads one. The payload is read from its start,
+/// a field
+/// where one fits and a byte at a time elsewhere, so lengths and integers drop out and a
+/// normalized string reads the same at any length.
+fn journalRow(arena: std.mem.Allocator, row: []const u8) !std.json.Value {
+    const decoder = std.base64.standard.Decoder;
+    const bytes = try arena.alloc(u8, try decoder.calcSizeForSlice(row));
+    try decoder.decode(bytes, row);
+    if (bytes.len < 16) return error.ShortJournalRow;
+    const record = try arena.alloc(u8, 16);
+    _ = std.fmt.bufPrint(record, "{x}", .{bytes[8..16]}) catch unreachable;
+    var fields: std.json.Array = .init(arena);
+    const payload = bytes[16..];
+    var i: usize = 0;
+    while (i + 4 <= payload.len) {
+        const len = std.mem.readInt(u32, payload[i..][0..4], .little);
+        const end = i + 4 + len;
+        if (len > 0 and end <= payload.len and std.mem.indexOfScalar(
+            u8,
+            payload[i + 4 .. end],
+            0,
+        ) == null and std.unicode.utf8ValidateSlice(payload[i + 4 .. end])) {
+            const text = try arena.dupe(u8, payload[i + 4 .. end]);
+            for (text) |*c| if (c.* < 0x20) {
+                c.* = ' ';
+            };
+            try fields.append(.{ .string = if (isSnapshot(text)) "<snapshot>" else text });
+            i = end;
+        } else i += 1;
+    }
+    var o: std.json.ObjectMap = .empty;
+    try o.put(arena, "record", .{ .string = record });
+    try o.put(arena, "fields", .{ .array = fields });
+    return .{ .object = o };
+}
+
+/// Whether a journal field is a cell's snapshot: base64 of at least 256 bytes, which no other
+/// field is. Native and wasm cells write different snapshots, so it reads `<snapshot>`.
+fn isSnapshot(text: []const u8) bool {
+    if (text.len < 256) return false;
+    const body = std.mem.trimEnd(u8, text, "=");
+    for (body) |c| if (!std.ascii.isAlphanumeric(c) and c != '+' and c != '/') return false;
+    return true;
+}
+
+/// Text that names a time or a random id: after each marker, a run of digits, lowercase letters,
+/// `.`, and `-` reads `<n>`. Command times (`Wall time`, `duration_ms`), output chunk ids, and
+/// background task ids differ between any two runs, as does a random UUID, which reads `<uuid>`.
+/// A journaled cell's seed, start time, answer clocks, and clock readings (`seed`, `started_at`,
+/// `now`, `clock`) come from the host's entropy and wall clock, and its journaled answers hold
+/// command results with their chunk ids and times (`chunk_id`, `wall_time_seconds`). After
+/// `clock`, the run also takes `[`, `]`, and `,`, since its readings are an array of pairs.
+const markers = [_][]const u8{
+    "Chunk ID: ",
+    "Wall time: ",
+    "Wall time ",
+    "running for ",
+    "duration_ms\":",
+    "duration_ms\\\":",
+    "wall_us\":",
+    "wall_us\\\":",
+    "(ID: ",
+    "/tasks/",
+    "<task-id>",
+    "/tmp/zeptos-",
+    "\"seed\":",
+    "\"started_at\":",
+    "\"now\":",
+    "\"clock\":",
+    "\"chunk_id\":\"",
+    "\"wall_time_seconds\":",
+};
+
+/// Text that names a fact of the machine the bindings run on: after each, the run up to a line
+/// break, a backslash, `<`, or a quote reads `<fact>`. The kernel version, the platform, and the
+/// zone a host reads differ between this orb and the Linux and macOS CI runners.
+const facts = [_][]const u8{ "OS Version: ", "operating_system: ", "Platform: ", "<timezone>" };
+
+/// `value` with the machine facts replaced in every string: `root` by `<root>`, `date` by
+/// `<date>`, each run after a marker by `<n>`, and each UUID by `<uuid>`.
+fn normalize(
+    arena: std.mem.Allocator,
+    value: std.json.Value,
+    root: []const u8,
+    date: []const u8,
+) !std.json.Value {
+    return switch (value) {
+        .string => |s| .{
+            .string = try times(
+                arena,
+                try replace(arena, try replace(arena, s, root, "<root>"), date, "<date>"),
+            ),
+        },
+        .array => |a| array: {
+            var out: std.json.Array = .init(arena);
+            for (a.items) |item| try out.append(try normalize(arena, item, root, date));
+            break :array .{ .array = out };
+        },
+        .object => |o| object: {
+            var out: std.json.ObjectMap = .empty;
+            for (o.keys(), o.values()) |k, v| {
+                const child = (std.mem.eql(u8, k, "session") and o.contains("node")) or
+                    (std.mem.eql(u8, k, "session_id") and (o.contains("kind") or
+                        (o.contains("agent_id") and o.contains("mode"))));
+                if (child and v == .string and isHexId(v.string)) {
+                    try out.put(arena, k, .{ .string = "<hex>" });
+                } else try out.put(arena, k, try normalize(arena, v, root, date));
+            }
+            break :object .{ .object = out };
+        },
+        else => value,
+    };
+}
+
+fn replace(
+    arena: std.mem.Allocator,
+    s: []const u8,
+    needle: []const u8,
+    with: []const u8,
+) ![]const u8 {
+    if (std.mem.indexOf(u8, s, needle) == null) return s;
+    return std.mem.replaceOwned(u8, arena, s, needle, with);
+}
+
+fn times(arena: std.mem.Allocator, s: []const u8) ![]const u8 {
+    const metadata = "{\"device_id\":\"\",\"account_uuid\":\"\",\"session_id\":\"";
+    if (std.mem.cutPrefix(u8, s, metadata)) |tail| {
+        if (std.mem.cutSuffix(u8, tail, "\"}")) |id| {
+            if (isHexId(id)) return metadata ++ "<hex>\"}";
+        }
+    }
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    outer: while (i < s.len) {
+        if (isUuid(s[i..])) {
+            try out.appendSlice(arena, "<uuid>");
+            i += 36;
+            continue;
+        }
+        if (s[i] == '{') if (spawnSession(s[i..])) |offset| {
+            try out.appendSlice(arena, s[i..][0..offset]);
+            try out.appendSlice(arena, "<hex>");
+            i += offset + 32;
+            continue;
+        };
+        for (facts) |fact| if (std.mem.startsWith(u8, s[i..], fact)) {
+            try out.appendSlice(arena, fact);
+            i += fact.len;
+            const start = i;
+            while (i < s.len and std.mem.indexOfScalar(u8, "\n\\<\"", s[i]) == null) i += 1;
+            if (i > start) try out.appendSlice(arena, "<fact>");
+            continue :outer;
+        };
+        for (markers) |marker| if (std.mem.startsWith(u8, s[i..], marker)) {
+            try out.appendSlice(arena, marker);
+            i += marker.len;
+            const start = i;
+            const pairs = std.mem.eql(u8, marker, "\"clock\":");
+            while (i < s.len and (std.ascii.isDigit(s[i]) or std.ascii.isLower(s[i]) or
+                s[i] == '.' or s[i] == '-' or
+                (pairs and std.mem.indexOfScalar(u8, "[],", s[i]) != null))) i += 1;
+            if (i > start) try out.appendSlice(arena, "<n>");
+            continue :outer;
+        };
+        try out.append(arena, s[i]);
+        i += 1;
+    }
+    return out.items;
+}
+
+/// The offset of a child session in a spawn result, raw or nested in a cell or journal field.
+fn spawnSession(s: []const u8) ?u32 {
+    const escaped = "\\\"";
+    const nested = "\\\\" ++ escaped;
+    inline for (.{ "\"", escaped, nested, "\\\\\\\\" ++ nested }) |q| {
+        if (std.mem.cutPrefix(u8, s, "{" ++ q ++ "agent_id" ++ q ++ ":")) |tail| {
+            const rest = std.mem.trimStart(u8, tail, "0123456789");
+            if (rest.len == tail.len) return null;
+            const key = "," ++ q ++ "session_id" ++ q ++ ":" ++ q;
+            const id = std.mem.cutPrefix(u8, rest, key) orelse return null;
+            if (id.len < 32 or !isHexId(id[0..32])) return null;
+            if (!std.mem.startsWith(u8, id[32..], q ++ "," ++ q ++ "mode" ++ q ++ ":")) return null;
+            return @intCast(s.len - id.len);
+        }
+    }
+    return null;
+}
+
+fn isHexId(s: []const u8) bool {
+    if (s.len != 32) return false;
+    for (s) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
+    return true;
+}
+
+/// Whether `s` starts with a UUID in lowercase hex, 8-4-4-4-12.
+fn isUuid(s: []const u8) bool {
+    if (s.len < 36) return false;
+    for (s[0..36], 0..) |c, i| switch (i) {
+        8, 13, 18, 23 => if (c != '-') return false,
+        else => if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false,
+    };
+    return true;
+}

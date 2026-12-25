@@ -1,0 +1,81 @@
+{
+  "scripts": {
+    "bench": "node --import ./scripts/internal/resolve.ts scripts/bench.ts",
+    "bench:scale": "node --import ./scripts/internal/resolve.ts scripts/scale.ts",
+    "build": "pnpm build:wasm && zile",
+    "build:docs": "pnpm --filter zeptos-docs build",
+    "build:wasm": "node scripts/wasm.ts",
+    "changeset:version": "changeset version",
+    "check": "vp check --fix",
+    "check:types": "tsc",
+    "dev": "zile dev",
+    "example": "node --env-file-if-exists=.env --import ./scripts/internal/resolve.ts",
+    "test": "vp test",
+    "test:bun": "bun --bun run vitest run src/plugins/workspace.test.ts",
+    "test:coverage": "vp test --run --coverage",
+    "test:pack": "node --import ./scripts/internal/resolve.ts test/Pack.ts"
+  },
+  "devDependencies": {
+    "@arethetypeswrong/cli": "catalog:",
+    "@changesets/cli": "catalog:",
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "@types/ws": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "pg": "catalog:",
+    "publint": "catalog:",
+    "typescript": "catalog:",
+    "vite-plus": "catalog:",
+    "wrangler": "catalog:",
+    "ws": "catalog:",
+    "zile": "catalog:",
+    "zod": "catalog:"
+  },
+  "packageManager": "pnpm@12.18.0",
+  "[!start-pkg]": "",
+  "name": "zeptos",
+  "version": "0.0.0",
+  "license": "MIT OR Apache-2.0",
+  "description": "Durable coding agents on a Zig engine, for TypeScript",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wevm/zeptos.git",
+    "directory": "bindings/ts"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./src/index.ts",
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test-d.ts",
+    "!src/**/*.test.ts"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./channels": "./src/channels/index.ts",
+    "./hand": "./src/hand/index.ts",
+    "./lite": "./src/lite/index.ts",
+    "./login": "./src/login/index.ts",
+    "./plugins": "./src/plugins/index.ts",
+    "./providers": "./src/providers/index.ts",
+    "./transports": "./src/transports/index.ts",
+    "./voices": "./src/voices/index.ts",
+    "./zeptos-claude-code.wasm": "./src/internal/zeptos-claude-code.wasm",
+    "./zeptos-hand-server.wasm": "./src/internal/zeptos-hand-server.wasm",
+    "./zeptos-hand.wasm": "./src/internal/zeptos-hand.wasm",
+    "./zeptos-inbox.wasm": "./src/internal/zeptos-inbox.wasm",
+    "./zeptos-mcp.wasm": "./src/internal/zeptos-mcp.wasm",
+    "./zeptos-remote.wasm": "./src/internal/zeptos-remote.wasm",
+    "./zeptos-tree.wasm": "./src/internal/zeptos-tree.wasm",
+    "./zeptos-voice.wasm": "./src/internal/zeptos-voice.wasm",
+    "./zeptos-workspace.wasm": "./src/internal/zeptos-workspace.wasm",
+    "./zeptos.wasm": "./src/internal/zeptos.wasm"
+  },
+  "dependencies": {
+    "zembed": "catalog:"
+  },
+  "engines": {
+    "node": ">=23.6"
+  }
+}

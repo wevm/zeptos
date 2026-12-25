@@ -1,0 +1,7 @@
+# Lets wevm/dogcow's Verify and Release workflows read zeptos, for its submodule.
+subject_pattern: 'repo:wevm@109633172/dogcow@1493181731:(pull_request|ref:refs/heads/main|environment:production)'
+claim_pattern:
+  workflow_ref: 'wevm/dogcow/\.github/workflows/(verify|release)\.yml@.+'
+permissions:
+  contents: read
+max_ttl: 5m

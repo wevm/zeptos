@@ -1,0 +1,90 @@
+{
+  "about": "Planted bugs in src/engine.zig that src/sim/engine.zig must catch. restored_mark_stale is the bug the sim found. tools/mutate.zig applies one at a time to a copy and requires src/sim/engine_check.sh to fail.",
+  "file": "src/engine.zig",
+  "code": [
+    {
+      "id": "restored_mark_stale",
+      "breaks": "contract: the tool results go into history once",
+      "find": "        // The intent holds these segments, so a later record must not store them again.\n        self.mark = @intCast(self.history.items.len);\n",
+      "replace": ""
+    },
+    {
+      "id": "rewrite_borrowed_request",
+      "breaks": "borrow: a fetch's request stays unchanged until its close (engine.Sink)",
+      "find": "        self.sink.op(self.sink.ctx, &header, self.request.items);\n    }\n",
+      "replace": "        self.sink.op(self.sink.ctx, &header, self.request.items);\n        self.request.items[self.request.items.len - 1] = ' ';\n    }\n"
+    },
+    {
+      "id": "end_before_finished",
+      "breaks": "one end per request across crashes (J7)",
+      "find": "if (!journaled or (unrecorded and !waited)) {",
+      "replace": "if (true) {"
+    },
+    {
+      "id": "refuse_late_fetch",
+      "breaks": "late answers are dropped without an error",
+      "find": "            .fetching => {\n                if (id != self.waiting) return;",
+      "replace": "            .fetching => {\n                if (id != self.waiting) return error.Busy;"
+    },
+    {
+      "id": "steer_without_result",
+      "breaks": "every request ends",
+      "find": "        self.emitFor(request.id, .{ .result = .{ .steered = request.state == .steered } });",
+      "replace": ""
+    },
+    {
+      "id": "cancel_drops_results",
+      "breaks": "contract: every tool use has a result",
+      "find": "if (self.phase == .tools and !self.tool_reply.finished) self.carryOut(tools.step(&self.tool_reply, .cancel));",
+      "replace": ""
+    },
+    {
+      "id": "steer_unrecorded",
+      "breaks": "a steered request has a record before a crash forgets it",
+      "find": "        self.storeRequest(known);\n        self.preemptCells();\n",
+      "replace": "        self.reportEnd(known);\n        self.preemptCells();\n"
+    },
+    {
+      "id": "restore_forgets_ended",
+      "breaks": "one end per request: a restored request that a turn or an earlier record names is not queued again",
+      "find": "            if (self.findRequest(request.id)) |known| {\n                const held",
+      "replace": "            if (@as(?queue.Id, null)) |known| {\n                const held"
+    },
+    {
+      "id": "store_failure_ends_run",
+      "breaks": "one end per request: a stopped engine publishes no end",
+      "find": "        self.ending = null;\n        self.cancel_mark = null;\n        self.stopped = true;\n",
+      "replace": "        self.cancel_mark = null;\n        self.stopped = self.phase == .idle;\n        if (self.ending) |ending| {\n            self.ending = null;\n            if (!self.manual) self.emit(ending.payload);\n            return self.release(ending.outcome, true);\n        }\n        if (self.phase != .idle) self.failWith(self.broken.?);\n"
+    },
+    {
+      "id": "resume_after_cancel",
+      "breaks": "a stored cancel holds (J12)",
+      "find": "            .cancel => self.cancel(),\n            .end, .yielded => unreachable,",
+      "replace": "            .cancel => self.firstAttempt(),\n            .end, .yielded => unreachable,"
+    },
+    {
+      "id": "retrying_stale_wait",
+      "breaks": "a retry waits for its own timer, and a cancelled wait fires nothing (R5, R8)",
+      "find": "            .retrying => {\n                if (id != self.waiting) return;\n",
+      "replace": "            .retrying => {\n"
+    },
+    {
+      "id": "begin_keeps_state",
+      "breaks": "each turn starts from a new turn state, so a finished turn stays finished (L1)",
+      "find": "        self.state = .{ .max_calls = self.limits.model_calls };\n",
+      "replace": "        self.state.max_calls = self.limits.model_calls;\n"
+    },
+    {
+      "id": "cancel_leaves_tool",
+      "breaks": "cancel stops waiting for a hung tool call (F10)",
+      "find": "                if (self.reply.calls.items[i].op != 0) self.cancelTool(index);\n",
+      "replace": ""
+    },
+    {
+      "id": "cancel_leaves_hold",
+      "breaks": "cancel stops waiting for a hung hold (F10)",
+      "find": "if (self.phase == .holding or self.phase == .retrying or self.phase == .hooking or",
+      "replace": "if (self.phase == .retrying or self.phase == .hooking or"
+    }
+  ]
+}

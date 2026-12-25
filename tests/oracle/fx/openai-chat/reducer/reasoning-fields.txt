@@ -1,0 +1,10 @@
+2 thinking "The user wants "
+3 thinking "a greeting.\n"
+4 thinking "Second field."
+5 text "Hello"
+6 thinking "late"
+6 text "!"
+finish stop
+usage input=20 output=30 cache_read=null reasoning=22
+generation "chatcmpl-think"
+provider_state "{\"reasoning\":\"Second field.late\",\"reasoning_content\":\"The user wants a greeting.\\n\",\"_tool_call_ids\":[]}"

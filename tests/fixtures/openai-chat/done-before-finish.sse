@@ -1,0 +1,4 @@
+data: {"id":"chatcmpl-early","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"Half"},"finish_reason":null}]}
+
+data: [DONE]
+

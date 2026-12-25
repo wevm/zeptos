@@ -1,0 +1,1718 @@
+import Foundation
+
+/// Sessions: one agent conversation on one engine, and its log in the client's store, as
+/// `Session` in TypeScript. Every action is a static function that takes the session first, and
+/// is also an instance method.
+///
+/// The engine journals every session in the store's `journal/<id>`, one base64 row per record, and
+/// `create` with the id of a session in the store resumes it: the conversation comes back, and a
+/// request a crash cut off starts again, with a tool call it cut off ending interrupted.
+///
+/// `events` returns an `AsyncThrowingStream`, whose `onTermination` runs off the actor, so a loop
+/// that breaks removes its listeners one actor hop later. TypeScript's generator removes them
+/// before the loop's next statement.
+///
+/// On a client with `remote`, a session is this device's view of one that several devices share
+/// (`spec/follow`, `Shared.swift`). It reads its copy of the log, keeps input until the log shows
+/// it, and follows whichever process holds the lease, which may be a session of its own.
+@ZeptosActor public final class Session: Emitter<Session.EventMap> {
+  /// The events a session emits.
+  public enum EventMap {}
+
+  /// A session's lifecycle: open from `create` until `dispose`.
+  public enum Status: String, Sendable, Codable { case closed, open }
+
+  /// A request's lifecycle status.
+  public enum RequestStatus: String, Sendable, Codable {
+    case cancelled, completed, failed
+    /// Sent on this device, on a client with `remote`, and not yet in the session's log.
+    case pending
+    case queued, running
+  }
+
+  /// A prompt sent to the session, and how it ended.
+  public struct Request: Sendable, Equatable, Codable {
+    private enum CodingKeys: String, CodingKey { case requestId = "request_id", result, status }
+
+    /// The id the host sent the request with.
+    public let requestId: String
+    /// The request's result, once it finished.
+    public let result: Result?
+    /// Where the request is in its lifecycle.
+    public let status: RequestStatus
+
+    /// Creates a request, as a host restores one it saved.
+    public init(requestId: String, result: Result? = nil, status: RequestStatus) {
+      self.requestId = requestId
+      self.result = result
+      self.status = status
+    }
+  }
+
+  /// How a request ended.
+  public struct Result: Sendable, Equatable, Codable {
+    /// `completed`, `cancelled`, or `failed`.
+    public let status: RequestStatus
+    /// What a completed request answered.
+    public let ok: Ok?
+    /// Why the request failed, or `cancelled`.
+    public let error: String?
+    /// Whether the request was steered into the running request instead of running on its own.
+    public let steered: Bool
+
+    /// Creates a result, as a host restores one it saved.
+    public init(status: RequestStatus, ok: Ok? = nil, error: String? = nil, steered: Bool = false) {
+      self.status = status
+      self.ok = ok
+      self.error = error
+      self.steered = steered
+    }
+
+    /// What a completed request answered: the text of its last assistant message, its model, its
+    /// structured output when the session set `outputSchema`, and its usage.
+    public struct Ok: Sendable, Equatable, Codable {
+      public let message: String
+      public let model: String
+      public let output: JSON?
+      public let usage: Event.Usage
+
+      // An explicit JSON null is an output. Only an absent key means no structured answer.
+      public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        message = try c.decode(String.self, forKey: .message)
+        model = try c.decode(String.self, forKey: .model)
+        output = c.contains(.output) ? try c.decode(JSON.self, forKey: .output) : nil
+        usage = try c.decode(Event.Usage.self, forKey: .usage)
+      }
+
+      /// Creates an answer, as a host restores one it saved.
+      public init(message: String, model: String, output: JSON? = nil, usage: Event.Usage) {
+        self.message = message
+        self.model = model
+        self.output = output
+        self.usage = usage
+      }
+    }
+  }
+
+  /// Context compaction.
+  public struct Compaction: Sendable {
+    /// The context window, in tokens.
+    public var windowTokens: Int?
+
+    /// Creates the option.
+    public init(windowTokens: Int? = nil) { self.windowTokens = windowTokens }
+  }
+
+  /// The options of `create`.
+  public struct CreateOptions: Sendable {
+    /// Context compaction. @default the client's
+    public var compaction: Compaction?
+    /// When the session yields, in ms since the epoch. @default no deadline
+    public var deadline: Date?
+    /// The reasoning effort.
+    public var effort: String?
+    /// The default hand id. Required when the client offers multiple named hands.
+    public var hand: String?
+    /// `claude`, `plain`, `codex`, or `generic`. @default 'claude'
+    public var harness: String?
+    /// The session id. @default a random UUID
+    public var id: String?
+    /// Hold the session's lease and serve its inbox. @default true when the client has a store
+    public var inbox: Bool?
+    /// How long the lease lasts unless renewed, in ms. @default 30_000
+    public var leaseMs: Int?
+    /// The most active agents. Idle host-created threads keep their identities. @default 255
+    public var maxAgents: Int?
+    /// How many levels deep the model may start agents, on the session's harness, claude or
+    /// codex. @default 0
+    public var maxDepth: Int?
+    /// The most agents whose turns run at once. @default 64
+    public var maxDrives: Int?
+    /// The most tokens one model response may hold. @default 32_768
+    public var maxTokens: Int?
+    /// The model. @default 'claude-opus-5-5'
+    public var model: String?
+    /// Each call a Code Mode cell makes also sends `toolCall` and `toolResult`, with its `exec`
+    /// call's id as the event's `parentCallId`, for the session and its agents. @default true
+    public var nestedEvents: Bool?
+    /// `code-mode` or `direct`. @default 'code-mode' where it runs
+    public var orchestration: String?
+    /// A JSON Schema each request's answer follows.
+    public var outputSchema: JSON?
+    /// Who may act on whom in the agent tree. @default strict ancestors only
+    public var policy: JSON?
+    /// The provider's id. @default the client's first
+    public var provider: String?
+    /// The agent tools also address agents by kinship. @default false
+    public var relativeAddressing: Bool?
+    /// Stable resource and API version for recovery, for example `room/42/v1`.
+    public var resourceId: String?
+    /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's base
+    /// prompt on `codex`, and the generic prompt on `generic`. @default the harness's prompt
+    public var system: String?
+
+    /// Creates the options.
+    public init(
+      compaction: Compaction? = nil, deadline: Date? = nil, effort: String? = nil,
+      hand: String? = nil, harness: String? = nil, id: String? = nil, inbox: Bool? = nil,
+      leaseMs: Int? = nil,
+      maxAgents: Int? = nil, maxDepth: Int? = nil, maxDrives: Int? = nil, maxTokens: Int? = nil,
+      model: String? = nil, nestedEvents: Bool? = nil, orchestration: String? = nil,
+      outputSchema: JSON? = nil,
+      policy: JSON? = nil, provider: String? = nil, relativeAddressing: Bool? = nil,
+      resourceId: String? = nil, system: String? = nil
+    ) {
+      self.compaction = compaction
+      self.deadline = deadline
+      self.effort = effort
+      self.hand = hand
+      self.harness = harness
+      self.id = id
+      self.inbox = inbox
+      self.leaseMs = leaseMs
+      self.maxAgents = maxAgents
+      self.maxDepth = maxDepth
+      self.maxDrives = maxDrives
+      self.maxTokens = maxTokens
+      self.model = model
+      self.nestedEvents = nestedEvents
+      self.orchestration = orchestration
+      self.outputSchema = outputSchema
+      self.policy = policy
+      self.provider = provider
+      self.relativeAddressing = relativeAddressing
+      self.resourceId = resourceId
+      self.system = system
+    }
+  }
+
+  /// The options of `send`.
+  public struct SendOptions: Sendable {
+    /// Images and PDFs the model reads with the prompt, before its text. At most 20. The send
+    /// throws `CommandError` with code `invalid-command` for another media type or data that is
+    /// not base64.
+    public var attachments: [Attachment]
+    /// The hand for this turn. A steer defaults to the running hand.
+    public var hand: String?
+    /// The app's own data on the prompt, such as who sent it: a JSON object of at most 4 KiB. The
+    /// model never reads it, and the request's `input.accepted` event carries it.
+    public var meta: JSON?
+    /// The prompt's text.
+    public var prompt: String
+    /// The request's id. @default a random UUID
+    public var requestId: String?
+    /// Steers the prompt into the running request. @default false
+    public var steer: Bool?
+
+    /// Creates the options.
+    public init(
+      attachments: [Attachment] = [], hand: String? = nil, meta: JSON? = nil, prompt: String,
+      requestId: String? = nil, steer: Bool? = nil
+    ) {
+      self.attachments = attachments
+      self.hand = hand
+      self.meta = meta
+      self.prompt = prompt
+      self.requestId = requestId
+      self.steer = steer
+    }
+  }
+
+  /// A file sent with a prompt.
+  public struct Attachment: Sendable, Equatable {
+    /// The file's bytes as standard base64 with padding.
+    public var data: String
+    /// `image/png`, `image/jpeg`, `image/gif`, `image/webp`, or `application/pdf`.
+    public var mediaType: String
+    /// The file's name, which a PDF sends to the model.
+    public var name: String?
+
+    /// Creates the attachment.
+    public init(data: String, mediaType: String, name: String? = nil) {
+      self.data = data
+      self.mediaType = mediaType
+      self.name = name
+    }
+  }
+
+  /// The options of `move`.
+  public struct MoveOptions: Sendable {
+    /// The queued request it starts right before. Nil puts it at the back.
+    public var before: String?
+    /// The queued request to move.
+    public var requestId: String
+
+    /// Creates the options.
+    public init(before: String? = nil, requestId: String) {
+      self.before = before
+      self.requestId = requestId
+    }
+  }
+
+  /// The options of `replace`.
+  public struct ReplaceOptions: Sendable {
+    public var editId: String
+    public var prompt: String
+    public var requestId: String
+
+    /// Creates the options.
+    public init(editId: String, prompt: String, requestId: String) {
+      self.editId = editId
+      self.prompt = prompt
+      self.requestId = requestId
+    }
+  }
+
+  /// The options of `events`.
+  public struct EventsOptions: Sendable {
+    /// Yields only events after this seq.
+    public var after: Int?
+    public var requestId: String
+
+    /// Creates the options.
+    public init(after: Int? = nil, requestId: String) {
+      self.after = after
+      self.requestId = requestId
+    }
+  }
+
+  /// The options of `settings`.
+  public struct SettingsOptions: Sendable {
+    /// The model later requests run.
+    public var model: String?
+
+    /// Creates the options.
+    public init(model: String? = nil) { self.model = model }
+  }
+
+  /// The id the session's log and journal take in the store.
+  public nonisolated let id: String
+  /// The client that opened the session.
+  public let client: Client
+  /// The session's lifecycle status.
+  public private(set) var status: Status = .open
+
+  var agents: AgentTree?
+  var compacting = false
+  var disposing: Future<Void>?
+  /// What plugins still close after the session's `closed` status, such as a hand's connection.
+  /// Node keeps a process alive until they end, so `dispose` waits for them.
+  var closings: [Future<Void>] = []
+  var engine: Engine!
+  /// The device's side of a shared session, on a client with `remote`. It runs no engine.
+  var shared: Shared?
+  var hands: Set<String> = []
+  var inbox: (release: (Bool) async -> Void, stop: () async -> Void)?
+  var known: (requests: Set<String>, steered: Set<String>)?
+  var model: String
+  var requests = Requests()
+  var running: String?
+  var saving = Future<Void>(value: ())
+  var starts: [String: Int] = [:]
+  let store: Store
+  var storeFailure: Error?
+  var timer: Timer?
+  var yielding: Future<Result2<Void>>?
+  var writing = Future<Void>(value: ())
+  var namespaces: [String: any Sendable] = [:]
+  private let resourceId: String?
+
+  /// The names a plugin namespace cannot take.
+  static let reserved: Set<String> = Emitter<EventMap>.members.union([
+    "cancel", "child", "client", "compact", "dispose", "events", "get", "history", "id", "move",
+    "pending", "replace", "send", "settings", "settle", "status", "steer", "tree", "wait", "yield",
+  ])
+
+  init(id: String, client: Client, model: String, resourceId: String?, store: Store) {
+    self.id = id
+    self.client = client
+    self.model = model
+    self.resourceId = resourceId
+    self.store = store
+  }
+
+  /// The session actions of plugin `id`, as `Value`, or nil.
+  public func actions<Value>(_ id: String, as type: Value.Type = Value.self) -> Value? {
+    namespaces[id] as? Value
+  }
+
+  /// Creates a session on `client`, on its own engine. Opening the same id again returns the open
+  /// session unless `resourceId` differs. Each plugin's `config` runs once.
+  public static func create(_ client: Client, _ options: CreateOptions = .init()) async throws
+    -> Session
+  {
+    let id = options.id ?? randomUUID()
+    func reuse(_ session: Session) throws -> Session {
+      guard session.resourceId == options.resourceId else { throw CommandError(code: "unsupported") }
+      return session
+    }
+    if let open = client.sessions[id] { return try reuse(open) }
+    if client.options.remote != nil { return try await share(client, options, id: id) }
+
+    let provider =
+      options.provider == nil
+      ? client.providers.first : client.providers.first { $0.id == options.provider }
+    guard let provider else {
+      throw options.provider == nil
+        ? InvalidOptionError(option: "providers", reason: "needs at least one provider")
+        : InvalidOptionError(option: "provider", reason: "names no provider of the client")
+    }
+
+    let leaseMs = options.leaseMs ?? InboxCore.defaultLeaseMs
+    // A store the host passed may be shared with other processes, so the session holds its lease.
+    let leased = options.inbox ?? (client.options.store != nil)
+    if leased && leaseMs < 3 {
+      throw InvalidOptionError(option: "leaseMs", reason: "needs to be a whole number of at least 3")
+    }
+    let base = client.store.session?(id) ?? client.store
+    // X1: the lease first, so only its holder resumes and appends to the journal.
+    let owner =
+      leased
+      ? try await InboxCore.acquire(leaseMs: leaseMs, sessionId: id, store: base) : nil
+    if leased && owner == nil { throw LeaseHeldError(sessionId: id) }
+    let store = base.scoped(owner?.fence)
+    let journal: [String]
+    let log: [String]
+    do {
+      guard try await store.read("owner/\(id)", 0, 1).isEmpty else {
+        throw CommandError(code: "invalid-command")
+      }
+      // A session that exists in the store continues its log and its journal.
+      journal = try await readAll(store, "journal/\(id)")
+      log = try await readAll(store, "log/\(id)")
+    } catch {
+      await owner?.release(false)
+      throw error
+    }
+
+    let session = Session(
+      id: id, client: client, model: options.model ?? "claude-opus-5-5",
+      resourceId: options.resourceId, store: store)
+    let state = OpenState(journaled: journal.count, written: log.count)
+    // An owner answers a message that names a request the journal holds with it (X6).
+    if owner != nil { session.known = ([], []) }
+
+    // The requests the log ended come back, so a send of one of their ids returns it and `wait`
+    // resolves. An open one comes back only when the engine resumes it.
+    var logged: [String: String] = [:]
+    for row in log {
+      let event = Event.fromWire((try? JSON.parse(row)) ?? .object([]))
+      if session.starts[event.requestId] == nil { session.starts[event.requestId] = event.seq }
+      if case let .assistantMessage(text) = event.payload { logged[event.requestId] = text.text }
+      guard Session.endsRequest(event) else { continue }
+      // The log names a request before the journal holds it, so only its end proves the record.
+      // The engine names each open request it restores.
+      session.known?.requests.insert(event.requestId)
+      session.requests[event.requestId] = ended(event, logged[event.requestId])
+      logged[event.requestId] = nil
+    }
+
+    let configured: Plugin.Configured
+    do {
+      configured = try await Plugin.configure(
+        client.plugins, context: Plugin.Context(session: session), defaults: client.defaults)
+    } catch {
+      // The session never opens, so no later dispose releases its lease.
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw error
+    }
+    session.hands = Set(configured.hands.keys)
+    for plugin in configured.plugins {
+      if let actions = plugin.actions {
+        session.namespaces[plugin.id] = actions(Plugin.Context(session: session))
+      }
+    }
+
+    // Another create of the same id may have finished while this one awaited.
+    if let raced = client.sessions[id] {
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      return try reuse(raced)
+    }
+
+    let mcpTools = Set(configured.definitions.filter { $0.server != nil }.map(\.name))
+    let permit =
+      client.options.permit
+      ?? { _ in "No permit handler is configured, so this call was denied." }
+    let hooks = client.options.hooks
+    // Reports what an operation of an engine's host threw, and closes the session.
+    let fail: @ZeptosActor (Error) -> Void = { failure in
+      session.emit(.error, ListenerError(error: failure, event: nil))
+      Task { @ZeptosActor in await session.dispose() }
+    }
+    let named = !session.hands.isEmpty
+    let defaultHand = options.hand ?? (session.hands.count == 1 ? session.hands.first : nil)
+    let workspace = defaultHand.flatMap { configured.hands[$0] } ?? configured.workspace
+    let harness = options.harness ?? "claude"
+    let toolMs = client.options.deadlines?.toolMs ?? 900_000
+
+    // Runs a `run_on_hand` call: each step is an `sh.command` on the turn's hand or the other.
+    func offload(
+      _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String, _ own: String
+    ) async -> (error: Bool, text: String) {
+      func reach(_ hand: String) async -> String? {
+        guard let target = configured.hands[hand],
+          let catalog = try? await target.selectHand?(false)
+        else { return nil }
+        return catalog.workspace ?? target.environment.workdir
+      }
+      var count = 0
+      do {
+        return try await HandCodec.offload(
+          call.raw, own: own, here: await reach(own) ?? "", reach: reach,
+          run: { hand, input in
+            count += 1
+            return await run(
+              Engine.Call(
+                cell: false, id: "\(call.id)-\(count)", input: .null, name: "sh.command", raw: input),
+              signal, sessionId, configured.hands[hand])
+          })
+      } catch {
+        return (true, describe(error))
+      }
+    }
+
+    // Runs one call of a plugin tool or the workspace for session `sessionId`.
+    func run(
+      _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String,
+      _ workspace: Plugin.Workspace?, hand: String = ""
+    ) async -> (
+      error: Bool, text: String
+    ) {
+      let expires = monotonicMs() + toolMs
+      let dispatch: @ZeptosActor @Sendable () async throws -> Bool = {
+        if session.status == .closed || signal.aborted { return false }
+        try await owner?.held()
+        return session.status != .closed && !signal.aborted && monotonicMs() < expires
+      }
+      if call.name == configured.offload {
+        return await offload(call, signal, sessionId, hand)
+      }
+      guard let plugin = configured.tools[call.name], let tool = plugin.ops.tool else {
+        // The workspace answers every other name, with its own text for one it lacks.
+        guard let workspace else { return (true, "No tool named \(call.name) is available.") }
+        do {
+          guard try await dispatch() else { return (true, "The tool call did not start.") }
+          return try await workspace.run(
+            Plugin.Workspace.Call(
+              callId: call.operationId.map { "zeptos/code-\($0)" } ?? call.id, cell: call.cell,
+              dispatch: dispatch,
+              harness: harness == "codex" || harness == "generic" ? harness : "claude",
+              input: call.raw, model: session.model, name: call.name, receipt: call.receipt,
+              sessionId: sessionId,
+              signal: signal,
+              // A cell on a hand calls the plugin tools back through the brain.
+              tools: call.cell && !configured.tools.isEmpty
+                ? Plugin.Workspace.NestedTools(
+                  names: Array(configured.tools.keys).sorted(),
+                  run: { callId, input, name in
+                    await run(
+                      Engine.Call(
+                        cell: false, id: callId, input: (try? JSON.parse(input)) ?? .null,
+                        name: name, raw: input), signal, sessionId, workspace)
+                  }) : nil))
+        } catch {
+          return (true, describe(error))
+        }
+      }
+      do {
+        guard try await dispatch() else { return (true, "The tool call did not start.") }
+        let start = monotonicMs()
+        let value = try await tool(
+          Plugin.Context(session: session),
+          Plugin.ToolCall(
+            callId: call.id, fence: owner?.fence, input: call.input, name: call.name,
+            operationId: call.operationId,
+            requestId: sessionId == id ? (session.running ?? "") : "", sessionId: sessionId,
+            signal: signal))
+        let text = value.text
+        if !mcpTools.contains(call.name) { return (false, text) }
+        // An MCP tool's result goes to the engine in an envelope with the call's wall time.
+        let wallUs = max(0, Int((monotonicMs() - start) * 1000))
+        return (false, "{\"result\":\(text),\"wall_us\":\(wallUs)}")
+      } catch {
+        return (true, describe(error))
+      }
+    }
+
+    // The Messages deadlines: 10 minutes to the first byte, 5 minutes between bytes, and 30
+    // minutes for an attempt. A tool call has 15 minutes, past Bash's 10-minute timeout, and a
+    // permit 30.
+    let d = client.options.deadlines
+    let deadlines = Engine.Deadlines(
+      attemptMs: d?.attemptMs ?? 1_800_000, firstByteMs: d?.firstByteMs ?? 600_000,
+      permitMs: d?.permitMs ?? 1_800_000, stallMs: d?.stallMs ?? 300_000,
+      toolMs: toolMs)
+    let modelCalls = client.options.limits?.modelCalls ?? 500
+    // A throttled answer to one session holds the provider's other sessions too.
+    let limiter: Provider.Limiter = {
+      if let own = provider.limiter { return own }
+      if let shared = client.limiters.known[provider.id] { return shared }
+      let made = Provider.limiter()
+      client.limiters.known[provider.id] = made
+      return made
+    }()
+    let maxDepth = options.maxDepth ?? 0
+    let maxDrives = options.maxDrives ?? 64
+    let hand = configured.workspace?.hand
+    // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
+    // with the workspace that runs the cells' calls, or the default `codeMode()`. Asked for by a
+    // client plugin, it runs without a workspace too, and its cells call only the plugins' tools.
+    let orchestration =
+      options.orchestration ?? (configured.codeMode == .requested ? "code-mode" : nil)
+    let codeFits =
+      (harness == "claude" || harness == "codex")
+      && (workspace != nil || configured.codeMode == .default)
+    let refused: InvalidOptionError? = {
+      if named && defaultHand == nil {
+        return InvalidOptionError(option: "hand", reason: "must name a default for multiple hands")
+      }
+      if let defaultHand, !session.hands.contains(defaultHand) {
+        return InvalidOptionError(option: "hand", reason: "names no hand of the client")
+      }
+      if named && options.deadline != nil {
+        return InvalidOptionError(option: "deadline", reason: "cannot accompany named hands")
+      }
+      if maxDepth > 0 && ((harness != "claude" && harness != "codex") || workspace == nil) {
+        return InvalidOptionError(
+          option: "maxDepth", reason: "needs the claude or codex harness and the workspace plugin")
+      }
+      let hands = hand != nil || named || configured.workspace?.selectHand != nil
+      if hands && harness != "codex" && harness != "claude" {
+        return InvalidOptionError(
+          option: "harness", reason: "needs to be `codex` or `claude` with the hand plugin")
+      }
+      if orchestration == "code-mode" && harness != "codex" && harness != "claude" {
+        return InvalidOptionError(
+          option: "harness", reason: "needs to be `codex` or `claude` with Code Mode")
+      }
+      if maxDrives < 1 {
+        return InvalidOptionError(
+          option: "maxDrives", reason: "needs to be a whole number of at least 1")
+      }
+      if options.deadline != nil && maxDepth > 0 {
+        return InvalidOptionError(
+          option: "deadline", reason: "needs no agent tree")
+      }
+      if let seeded = CellModule.refused(configured.sandbox?.files ?? [:]) {
+        return InvalidOptionError(
+          option: "sandbox", reason: "needs each file at a path under /workspace: \(seeded)")
+      }
+      return nil
+    }()
+    if let refused {
+      // The session never opens, so plugins release what they opened for it.
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw refused
+    }
+
+    let cellsServed = CellModule.available
+    if orchestration == "code-mode" && !cellsServed {
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw InvalidOptionError(option: "cellModule", reason: "is required on a host that cannot read files")
+    }
+    // A default session whose host cannot run cells runs direct calls.
+    let codeMode = cellsServed && (orchestration == "code-mode" || (orchestration == nil && codeFits))
+    let cellLimits = CellModule.Limits(
+      files: configured.sandbox?.files ?? [:],
+      image: configured.sandbox?.image,
+      interruptChecks: configured.sandbox?.interruptChecks ?? 1_000_000,
+      memoryBytes: configured.sandbox?.memoryBytes ?? 64 << 20)
+
+    let compaction = options.compaction ?? client.options.compaction
+    let env = workspace?.environment
+    // The root's cells open first, so a model without a workspace learns the sandbox's tools
+    // from their declaration.
+    var rootCells = codeMode ? try CellModule.open(cellLimits) : nil
+    var declared: String?
+    if env == nil, let cells = rootCells { declared = try await CellModule.declarations(cells) }
+    let opening: [(String, JSON?)] =
+      [
+        ("type", "settings"),
+        ("harness", options.harness.map { .string($0) }),
+        ("model", options.model.map { .string($0) }),
+        ("plan", provider.plan ? .bool(true) : nil),
+        ("system", options.system.map { .string($0) }),
+        ("max_tokens", options.maxTokens.map { .number(Double($0)) }),
+        ("effort", options.effort.map { .string($0) }),
+        ("permission_mode", client.options.permissionMode.map { .string($0) }),
+        // R3: the retry jitter's seed, from entropy unless the client fixes it.
+        ("retry_seed", .number(Double(client.options.retrySeed ?? UInt32.random(in: .min ... .max)))),
+        ("parallel_tools", client.options.parallelTools.map { .bool($0) }),
+        ("eager_calls", client.options.eagerCalls == true ? .bool(true) : nil),
+        ("date", .string(Session.today())),
+        // The time zone the codex harness tells the model, as the native host reads it.
+        ("timezone", options.harness == "codex" ? .string(Session.timezone()) : nil),
+        ("context_window_tokens", compaction?.windowTokens.map { .number(Double($0)) }),
+        ("max_depth", maxDepth > 0 ? .number(Double(maxDepth)) : nil),
+        ("relative_addressing", options.relativeAddressing == true ? .bool(true) : nil),
+        ("resource_id", options.resourceId.map { .string($0) }),
+        ("orchestration", codeMode ? "code-mode" : nil),
+        ("live_deltas", configured.stream != nil ? .bool(true) : nil),
+        ("tool_input_deltas", configured.stream.map { .bool($0.toolInput ?? false) }),
+        ("nested_events", options.nestedEvents ?? true ? .bool(true) : nil),
+        (
+          "tools",
+          configured.definitions.isEmpty
+            ? nil
+            : .array(
+              configured.definitions.map { tool in
+                .object([
+                  ("name", .string(tool.name)), ("description", .string(tool.description)),
+                  ("input_schema", tool.inputSchema),
+                  ("effect", .string(tool.effect ?? "external")),
+                  ("server", tool.server.map { .string($0) }),
+                ])
+              })
+        ),
+        (
+          "servers",
+          configured.servers.isEmpty
+            ? nil
+            : .array(
+              configured.servers.map { server in
+                .object([
+                  ("name", .string(server.name)), ("instructions", .string(server.instructions ?? "")),
+                ])
+              })
+        ),
+        ("arch", env?.arch.map { .string($0) }),
+        ("is_git", env.map { .bool($0.isGit) }),
+        ("os_version", env.map { .string($0.osVersion) }),
+        ("platform", env.map { .string($0.platform) }),
+        ("shell", env.map { .string($0.shell) }),
+        ("workdir", env.map { .string($0.workdir) }),
+        // Nothing could run the harness's own tools without a workspace, so it offers none.
+        ("harness_tools", env == nil ? .bool(false) : nil),
+        ("sandbox_tools", declared.map { .string($0) }),
+        ("hand_name", hand.map { .string($0.name) }),
+        ("hand_tools", hand.map { .number(Double($0.tools)) }),
+        ("hand_workspace", hand?.workspace.map { .string($0) }),
+      ]
+
+    let messages = MessageMap()
+    let stream = configured.stream
+    var hookHost: (@ZeptosActor (String, AbortSignal) async -> String)?
+    if let hooks {
+      hookHost = { payload, signal in await Hook.run(hooks, payload: payload, signal: signal) }
+    }
+    let open: @ZeptosActor (UInt32, String, Int) throws -> Engine = { node, sessionId, journaled in
+      let root = node == 0
+      let log = session.agents?.logs[node]
+      let current = root ? state : OpenState(journaled: journaled, written: log?.written ?? 0)
+      current.workspace = configured.workspace
+      let host = try Engine.Host(
+        call: { call, signal in
+          if let tree = session.agents, AgentTree.names.contains(call.name) {
+            return await tree.call(node, call, hand: root ? current.hand : "")
+          }
+          return await run(call, signal, sessionId, current.workspace, hand: current.hand)
+        },
+        cells: try {
+          guard codeMode else { return nil }
+          // The root takes the cells opened above, and each agent opens its own.
+          if root, let cells = rootCells {
+            rootCells = nil
+            return cells
+          }
+          return try CellModule.open(cellLimits)
+        }(), deadlines: deadlines,
+        emit: { json in
+          if root {
+            session.published(json, state: state, messages: messages, stream: stream)
+          } else if let log, let wire = try? JSON.parse(json) {
+            let event = ChildLog.event(wire)
+            if stream == nil || !["assistant.delta", "tool.input.delta"].contains(event.type) {
+              session.record(json, node: node, id: sessionId, state: current)
+              log.observe(event, committing: session.writing, state: current)
+              if Session.endsRequest(event) {
+                session.writing.then { _ in session.agents?.wake() }
+              }
+            }
+            session.agents?.emit(node, json, type: event.type)
+            session.emit(.child, ChildEvent(events: [event], id: Int(node)))
+          } else {
+            session.storeFailed(BaseError("The child emitted an invalid event."))
+          }
+        },
+        fail: fail, hook: root ? hookHost : nil,
+        idle: { signal in await current.workspace?.idle?(sessionId, signal) ?? false },
+        modelCalls: modelCalls, limiter: limiter,
+        notices: { current.workspace?.notices?(sessionId) ?? [] },
+        permit: { call, signal in
+          do {
+            return try await permit(
+              Plugin.ToolCall(
+                callId: call.id, input: call.input, name: call.name,
+                requestId: root ? (session.running ?? "") : "", sessionId: sessionId,
+                signal: signal))
+          } catch { return describe(error) }
+        },
+        provider: provider, reap: { current.workspace?.reap?(sessionId) },
+        selectHand: { selector, signal in
+          // A failed or cancelled selection cannot leave another turn's workspace available.
+          current.hand = ""
+          current.workspace = nil
+          guard let target = configured.hands[selector], let select = target.selectHand,
+            let catalog = try? await select(root), !signal.aborted, session.status == .open
+          else { return nil }
+          current.hand = selector
+          current.workspace = target
+          let cwd = catalog.workspace ?? target.environment.workdir
+          return cwd
+        },
+        session: sessionId,
+        store: { records in try await append(records, node, sessionId, current) })
+      return try Engine(host: host)
+    }
+
+    func append(_ records: [[UInt8]], _ node: UInt32, _ sessionId: String, _ current: OpenState)
+      async throws
+    {
+      // Appends run in order, each against the length it expects. X1: the records land only
+      // inside the lease's term, and the engine acts on them only when the term still holds.
+      do {
+        if node != 0 {
+          await session.saving.value
+          if let failure = session.storeFailure { throw failure }
+        }
+        try await owner?.held()
+        try await store.append(
+          "journal/\(sessionId)", current.journaled, records.map(base64))
+        current.journaled += records.count
+        try await owner?.held()
+      } catch {
+        if error is Store.FenceError || error is InboxCore.LeaseLostError {
+          current.journalRefused = true
+          session.storeFailed(error)
+          throw error
+        }
+        if node != 0 {
+          session.agents?.fail(node, "the journal store failed: \(describe(error))")
+          throw error
+        }
+        state.journalRefused = true
+        // The engine stopped with its request open, as after a crash, so the session closes.
+        Task { @ZeptosActor in await session.dispose() }
+        throw error
+      }
+    }
+    do {
+      if maxDepth > 0 {
+        let saved = try await AgentTree.read(session, journal: journal, hands: session.hands)
+        if let raced = client.sessions[id] {
+          let open = try reuse(raced)
+          session.emit(.status, .closed)
+          await owner?.release(false)
+          return open
+        }
+        session.agents = try AgentTree(
+          session, options: options, defaultHand: defaultHand, settings: JSON.object(opening).text,
+          saved: saved, open: open)
+      }
+      session.engine = try open(0, id, journal.count)
+    } catch {
+      session.agents?.close()
+      session.agents = nil
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw error
+    }
+
+    let first = session.engine.command(
+      .object(
+        opening + [
+          ("default_hand", defaultHand.map { .string($0) }),
+          ("session_id", .string(id)), ("journal", .bool(true)),
+          // Only the root session runs the client's hooks.
+          ("hooks", hooks.map { hooks in .array(Hook.events(hooks).map { .string($0) }) }),
+          ("output_schema", options.outputSchema),
+        ]))
+    // The journal's rows are already base64, and the restored turn's events continue the log's
+    // seq.
+    let resumed =
+      first == "ok" && !journal.isEmpty
+      ? session.engine.command(
+        .object([
+          ("type", "resume"), ("entries", .array(journal.map { .string($0) })),
+          ("restore_queue", .bool(true)), ("seq", .number(Double(state.written))),
+        ])) : first
+    state.restoring = false
+    if resumed != "ok" {
+      session.agents?.close()
+      session.agents = nil
+      session.engine.close()
+      // The engine's host closures hold the session, so releasing the engine frees both.
+      session.engine = nil
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw CommandError(code: resumed)
+    }
+
+    if let owner { session.inbox = serveInbox(session, owner) }
+    if let deadline = options.deadline { arm(session, deadline.timeIntervalSince1970 * 1000) }
+    client.opened(session)
+    return session
+  }
+
+  /// The mutable counters of an open session's host.
+  @ZeptosActor final class OpenState {
+    var hand = ""
+    var restoring = true
+    var workspace: Plugin.Workspace?
+    var journaled: Int
+    var journalRefused = false
+    var written: Int
+    var logFailed = false
+    var unwritten: [String] = []
+
+    init(journaled: Int, written: Int) {
+      self.journaled = journaled
+      self.written = written
+    }
+  }
+
+  @ZeptosActor final class MessageMap {
+    var text: [String: String] = [:]
+  }
+
+  /// Receives one event the engine published.
+  private func published(
+    _ json: String, state: OpenState, messages: MessageMap, stream: Plugin.Stream?
+  ) {
+    let event = Event.fromWire((try? JSON.parse(json)) ?? .object([]))
+    if state.restoring, case .result = event.payload {
+      if requests[event.requestId]?.result == nil {
+        requests[event.requestId] = Session.ended(event, nil)
+      }
+      known?.requests.insert(event.requestId)
+      return
+    }
+    if state.restoring, case .queued = event.payload {
+      requests[event.requestId] = Request(requestId: event.requestId, result: nil, status: .queued)
+      known?.requests.insert(event.requestId)
+      return
+    }
+    agents?.emit(0, json, type: event.type)
+    // With `live_deltas`, the engine writes deltas with seq 0 and takes no seq for them.
+    if stream != nil, ["assistant.delta", "tool.input.delta"].contains(event.type) {
+      emit(.live, [event])
+      return
+    }
+    if known != nil {
+      known!.requests.insert(event.requestId)
+      if case let .inputAccepted(input) = event.payload, input.kind == "steer",
+        let steered = input.requestId
+      {
+        known!.steered.insert(steered)
+      }
+    }
+    record(json, node: 0, id: id, state: state)
+    if case let .assistantMessage(text) = event.payload { messages.text[event.requestId] = text.text }
+    if starts[event.requestId] == nil { starts[event.requestId] = event.seq }
+
+    emit(.events, [event])
+    // A request starts on the model a `settings` call named before it began.
+    if case let .runStarted(model) = event.payload { self.model = model }
+    if case .running = event.payload {
+      // A queued request starts once the one before it ended.
+      running = event.requestId
+      requests[event.requestId] = Request(requestId: event.requestId, result: nil, status: .running)
+      return
+    }
+    guard Session.endsRequest(event) else { return }
+    if running == event.requestId { running = nil }
+    let request = Session.ended(event, messages.text[event.requestId])
+    messages.text[event.requestId] = nil
+    // A request ends once the store holds its events.
+    if !state.journalRefused {
+      writing.then { _ in
+        if state.logFailed { return }
+        self.requests[request.requestId] = request
+        self.emit(.request, request)
+      }
+    }
+  }
+
+  static func endsRequest(_ event: Event) -> Bool {
+    switch event.payload {
+    case .runCompleted, .runFailed, .result: return true
+    default: return false
+    }
+  }
+
+  /// The request `event` ends, with `message`, its last assistant message.
+  static func ended(_ event: Event, _ message: String?) -> Request {
+    switch event.payload {
+    case let .runCompleted(model, output, usage):
+      return Request(
+        requestId: event.requestId,
+        result: Result(
+          status: .completed,
+          ok: Result.Ok(message: message ?? "", model: model, output: output, usage: usage),
+          error: nil, steered: false), status: .completed)
+    case let .runFailed(error, _, status):
+      let s = RequestStatus(rawValue: status) ?? .failed
+      return Request(
+        requestId: event.requestId,
+        result: Result(status: s, ok: nil, error: error.message, steered: false), status: s)
+    case let .result(steered):
+      // A queued request that ended without running, as the log records it.
+      return Request(
+        requestId: event.requestId,
+        result: Result(status: .cancelled, ok: nil, error: "cancelled", steered: steered),
+        status: .cancelled)
+    default:
+      return Request(requestId: event.requestId, result: nil, status: .running)
+    }
+  }
+
+  /// Today's date in UTC, as `new Date().toISOString().slice(0, 10)` writes it.
+  static func today() -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(identifier: "UTC")
+    formatter.dateFormat = "yyyy-MM-dd"
+    return formatter.string(from: Date())
+  }
+
+  /// The time zone the codex harness tells the model: `TZ`, else the zone `/etc/localtime`
+  /// links to, else the system's, as `Environment.timezone` reads it.
+  static func timezone() -> String {
+    if let tz = ProcessInfo.processInfo.environment["TZ"], !tz.isEmpty {
+      return tz.hasPrefix(":") ? String(tz.dropFirst()) : tz
+    }
+    if let link = try? FileManager.default.destinationOfSymbolicLink(atPath: "/etc/localtime"),
+      let range = link.range(of: "zoneinfo/", options: .backwards)
+    {
+      return String(link[range.upperBound...])
+    }
+    return TimeZone.current.identifier
+  }
+
+  /// Yields the session once the wall clock reaches `at`, in ms since the epoch.
+  static func arm(_ session: Session, _ at: Double) {
+    let left = at - wallMs()
+    if left <= 0 {
+      Task { @ZeptosActor in try? await session.yield() }
+      return
+    }
+    session.timer = Timer(ms: min(left, 0x7fff_ffff)) { arm(session, at) }
+  }
+
+  /// Renews the lease and runs the messages the owner claims every 100 ms until `stop`, each
+  /// answered as `zeptos exec` answers it (`src/host/inbox.zig`). Once another process holds the
+  /// lease the session disposes (X1).
+  private static func serveInbox(_ session: Session, _ owner: InboxCore.Owner) -> (
+    release: (Bool) async -> Void, stop: () async -> Void
+  ) {
+    let loop = InboxLoop()
+    let watching = AbortController()
+    func serve() {
+      let previous = loop.round
+      let next = Future<Void>()
+      loop.round = next
+      previous.then { _ in
+        Task { @ZeptosActor in
+          do {
+            let fresh = loop.landed
+            loop.landed = false
+            var claim = loop.stopped ? nil : try await owner.poll(fresh)
+            while let current = claim {
+              let answer = await answerFor(session, current.command, owner)
+              guard await session.engine?.committed() == true else { throw ClosedError() }
+              try await owner.answer(current, answer)
+              claim = try await owner.poll(true)
+            }
+          } catch is InboxCore.LeaseLostError {
+            Task { @ZeptosActor in await session.dispose() }
+          } catch {}
+          next.resolve(())
+        }
+      }
+    }
+    let ticker = Task { @ZeptosActor in
+      while !Task.isCancelled {
+        await sleep(ms: InboxCore.pollMs)
+        if Task.isCancelled { return }
+        serve()
+      }
+    }
+    serve()
+    owner.watch(watching.signal) {
+      loop.landed = true
+      serve()
+    }
+    return (
+      release: { await owner.release($0) },
+      stop: {
+        loop.stopped = true
+        watching.abort()
+        ticker.cancel()
+        await loop.round.value
+      }
+    )
+  }
+
+  @ZeptosActor private final class InboxLoop {
+    var landed = false
+    var round = Future<Void>(value: ())
+    var stopped = false
+  }
+
+  /// Runs one message's command on the session and returns its answer.
+  private static func answerFor(_ session: Session, _ command: String, _ owner: InboxCore.Owner)
+    async -> String
+  {
+    guard let head = try? JSON.parse(command), let kind = head["type"]?.string,
+      ["send", "steer", "cancel", "replace", "move", "agent"].contains(kind)
+    else { return "invalid-command" }
+    if kind == "agent" {
+      _ = owner.existing(false)
+      guard let number = head["agent"]?.number, let id = Int(exactly: number),
+        let text = head["text"]?.string
+      else { return "invalid-command" }
+      do {
+        let steer = head["steer"]?.bool == true
+        if let field = head["request_id"] {
+          guard let request = field.string else { return "invalid-command" }
+          _ = try await sendChild(session, id: id, prompt: text, requestId: request, steer: steer)
+        } else {
+          try messageChild(session, id: id, prompt: text, steer: steer)
+        }
+        return "sent"
+      } catch let error as CommandError {
+        return error.code == "conflict" ? "conflict" : "invalid-command"
+      } catch is UnknownChildError {
+        return "unknown-agent"
+      } catch let error as ChildRefusedError {
+        return ["closing", "unread-full"].contains(error.reason) ? error.reason : "refused"
+      } catch {
+        return "refused"
+      }
+    }
+    let requestId = head["request_id"]?.string
+    // X6: a send that names a request the session holds is answered with it.
+    let known = kind == "send" && requestId != nil && session.known!.requests.contains(requestId!)
+    if owner.existing(known) { return "existing" }
+    // A send goes through `send`, so the session tracks the request as one it sent.
+    let status: String = await {
+      guard kind == "send", let requestId, let text = head["text"]?.string else {
+        // The inbox stops before the engine is released, so a released engine is a closed one.
+        return session.engine?.command(head) ?? "closed"
+      }
+      do {
+        _ = try await session.send(
+          SendOptions(
+            attachments: (head["attachments"]?.array ?? []).map {
+              Attachment(
+                data: $0["data"]?.string ?? "", mediaType: $0["media_type"]?.string ?? "",
+                name: $0["name"]?.string)
+            },
+            hand: head["hand"]?.string, meta: head["meta"], prompt: text, requestId: requestId,
+            steer: head["steer"]?.bool == true))
+        return "ok"
+      } catch let error as CommandError {
+        return error.code
+      } catch {
+        return "invalid-command"
+      }
+    }()
+    if status == "ok" {
+      if kind == "send" { return session.known!.steered.contains(requestId ?? "") ? "steered" : "queued" }
+      return ["cancel": "cancelled", "move": "moved", "replace": "replaced", "steer": "steered"][kind]
+        ?? "queued"
+    }
+    if ["busy", "conflict", "not-queued", "not-running", "out-of-memory", "queue-full"].contains(status) {
+      return status
+    }
+    return "invalid-command"
+  }
+
+  /// Every row of `scope`, read a page at a time.
+  static func readAll(_ store: Store, _ scope: String) async throws -> [String] {
+    var rows: [String] = []
+    while true {
+      let next = try await store.read(scope, rows.count, page)
+      rows += next
+      if next.count < page { return rows }
+    }
+  }
+
+  private static let page = 256
+
+  func active() throws -> Session {
+    if status == .closed || storeFailure != nil { throw ClosedError() }
+    return self
+  }
+
+  /// Moves a queued request right before another queued request, or to the back without
+  /// `before`, so it starts in that place. The same move again changes nothing, so retrying it is
+  /// safe, and a session restored from its store keeps the order. Returns `moved`, or
+  /// `not-queued` when the request or the one it goes before isn't queued.
+  public static func move(_ session: Session, _ options: MoveOptions) async throws -> String {
+    if session.shared != nil {
+      if let brain = session.brain { return try await move(brain, options) }
+      let answer = try await session.ask(
+        "move", options.requestId, [("before", options.before.map { .string($0) })])
+      return answer == "moved" ? answer : "not-queued"
+    }
+    let state = try session.active()
+    let status = state.engine.command(
+      .object([
+        ("type", "move"), ("request_id", .string(options.requestId)),
+        ("before", options.before.map { .string($0) }),
+      ]))
+    if status == "ok" {
+      guard await state.engine.committed() else { throw ClosedError() }
+      return "moved"
+    }
+    if status == "not-queued" { return status }
+    throw CommandError(code: status)
+  }
+
+  /// Replaces the prompt of a queued request. Applying the same `editId` again is a no-op, and
+  /// applying it with another prompt is a conflict. Returns `replaced`, `not-queued`, or
+  /// `conflict`.
+  public static func replace(_ session: Session, _ options: ReplaceOptions) async throws -> String {
+    if session.shared != nil {
+      if let brain = session.brain { return try await replace(brain, options) }
+      let answer = try await session.ask(
+        "replace", options.requestId,
+        [("edit_id", .string(options.editId)), ("text", .string(options.prompt))])
+      return ["conflict", "replaced"].contains(answer) ? answer : "not-queued"
+    }
+    let state = try session.active()
+    let status = state.engine.command(
+      .object([
+        ("type", "replace"), ("request_id", .string(options.requestId)),
+        ("edit_id", .string(options.editId)), ("text", .string(options.prompt)),
+      ]))
+    if status == "ok" {
+      guard await state.engine.committed() else { throw ClosedError() }
+      return "replaced"
+    }
+    if status == "conflict" || status == "not-queued" { return status }
+    throw CommandError(code: status)
+  }
+
+  /// Sends a request. It starts at once when no request runs, and otherwise waits as `queued`.
+  /// With `steer`, it steers the request into the running request instead. Sending a `requestId`
+  /// the session already has returns that request. Throws `CommandError` with code `queue-full`
+  /// once 16 requests wait, and `ClosedError` once the session is disposed.
+  public static func send(_ session: Session, _ options: SendOptions) async throws -> Request {
+    let state = try session.active()
+    if state.shared != nil { return try await state.keep(options) }
+    if let hand = options.hand, !state.hands.contains(hand) {
+      throw InvalidOptionError(option: "hand", reason: "names no hand of the client")
+    }
+    let requestId = options.requestId ?? randomUUID()
+    if let sent = state.requests[requestId] {
+      if sent.result == nil, !(await state.engine.committed()) { throw ClosedError() }
+      if options.steer != true || sent.status != .queued { return sent }
+      _ = try await steer(session, requestId: requestId)
+      return state.requests[requestId] ?? sent
+    }
+
+    // Registered first: the engine may finish the request before `command` returns.
+    let starts = state.running == nil && !state.queued() && !state.compacting
+    let request = Request(requestId: requestId, result: nil, status: starts ? .running : .queued)
+    let previous = state.running
+    state.requests[requestId] = request
+    if starts { state.running = requestId }
+
+    // An immediate steer first appears on the running request. Its result waits for the journal.
+    var heard = false
+    let hear = session.on(.events) { batch in
+      for event in batch {
+        if event.requestId == requestId { heard = true }
+        if case let .inputAccepted(input) = event.payload, input.requestId == requestId { heard = true }
+      }
+    }
+    let status = state.engine.command(
+      .object([
+        ("type", "send"), ("request_id", .string(requestId)), ("text", .string(options.prompt)),
+        ("hand", options.hand.map { .string($0) }),
+        ("steer", .bool(options.steer ?? false)),
+        (
+          "attachments",
+          options.attachments.isEmpty
+            ? nil
+            : .array(
+              options.attachments.map {
+                .object([
+                  ("media_type", .string($0.mediaType)), ("data", .string($0.data)),
+                  ("name", .string($0.name ?? "")),
+                ])
+              })
+        ),
+        ("meta", options.meta),
+      ]))
+    session.off(.events, hear)
+    if status != "ok" {
+      state.requests[requestId] = nil
+      state.running = previous
+      throw CommandError(code: status)
+    }
+    if heard {
+      guard await state.engine.committed() else { throw ClosedError() }
+      return request
+    }
+    state.running = previous
+    let lost = Request(
+      requestId: requestId,
+      result: Result(status: .failed, ok: nil, error: Session.lostError, steered: false),
+      status: .failed)
+    state.requests[requestId] = lost
+    return lost
+  }
+
+  /// The error of a request whose outcome the log lost, the text the Zig SDK reports.
+  static let lostError = "the event log lost the outcome of this request"
+
+  private func queued() -> Bool { requests.values.contains { $0.status == .queued } }
+
+  static func open(_ request: Request) -> Bool { request.result == nil }
+
+  /// Steers a queued request into the running request. Returns `steered`, `not-queued`,
+  /// `not-running`, or `queue-full`.
+  public static func steer(_ session: Session, requestId: String) async throws -> String {
+    if session.shared != nil {
+      if let brain = session.brain { return try await steer(brain, requestId: requestId) }
+      let answer = try await session.ask("steer", requestId)
+      return ["not-running", "queue-full", "steered"].contains(answer) ? answer : "not-queued"
+    }
+    let state = try session.active()
+    let status = state.engine.command(.object([("type", "steer"), ("request_id", .string(requestId))]))
+    if status == "ok" {
+      guard await state.engine.committed() else { throw ClosedError() }
+      return "steered"
+    }
+    if ["not-queued", "not-running", "queue-full"].contains(status) { return status }
+    throw CommandError(code: status)
+  }
+
+  /// Resolves with a request once it finishes. Throws `RequestNotFoundError` for an id the
+  /// session lacks, and `ClosedError` once the session closes first.
+  public static func wait(_ session: Session, requestId: String) async throws -> Request {
+    if session.status == .closed { throw ClosedError() }
+    guard let request = session.requests[requestId] else {
+      throw RequestNotFoundError(requestId: requestId)
+    }
+    if !open(request) { return request }
+    return try await withCheckedThrowingContinuation { continuation in
+      var done = false
+      var onRequest: Listener?
+      var onStatus: Listener?
+      let finish = { (result: Swift.Result<Request, Error>) in
+        if done { return }
+        done = true
+        if let onRequest { session.off(.request, onRequest) }
+        if let onStatus { session.off(.status, onStatus) }
+        continuation.resume(with: result)
+      }
+      onRequest = session.on(.request) { request in
+        if request.requestId == requestId { finish(.success(request)) }
+      }
+      onStatus = session.on(.status) { status in
+        if status == .closed { finish(.failure(ClosedError())) }
+      }
+    }
+  }
+
+  /// Iterates a request's events from the log and then live, ending after its last.
+  public static func events(_ session: Session, _ options: EventsOptions) throws
+    -> AsyncThrowingStream<Event, Error>
+  {
+    let state = try session.active()
+    let requestId = options.requestId
+    if state.requests[requestId] == nil { throw RequestNotFoundError(requestId: requestId) }
+    return AsyncThrowingStream { continuation in
+      // The producer waits on the waker, which a consumer that stops iterating also wakes.
+      let waker = Waker()
+      let task = Task { @ZeptosActor in
+        var queue: [Event] = []
+        var buffered: [Event] = []
+        var buffering = true
+        var closed = false
+        var last = options.after ?? -1
+        let onEvents = session.on(.events) { batch in
+          let mine = batch.filter { $0.requestId == requestId }
+          if buffering { buffered += mine } else { queue += mine }
+          waker.wake?()
+        }
+        let onRequest = session.on(.request) { request in
+          if request.requestId == requestId { waker.wake?() }
+        }
+        let onStatus = session.on(.status) { status in
+          if status == .closed {
+            closed = true
+            waker.wake?()
+          }
+        }
+        defer {
+          session.off(.events, onEvents)
+          session.off(.request, onRequest)
+          session.off(.status, onStatus)
+        }
+        do {
+          if let start = state.starts[requestId] {
+            // Every event published before the listener is in the store once these appends
+            // settle.
+            await state.writing.value
+            var from = start
+            while true {
+              let rows = try await session.client.store.read("log/\(session.id)", from, page)
+              for row in rows {
+                let event = Event.fromWire((try? JSON.parse(row)) ?? .object([]))
+                if event.requestId == requestId { queue.append(event) }
+              }
+              if rows.count < page { break }
+              from += page
+            }
+          }
+          queue += buffered
+          buffered = []
+          buffering = false
+          while !Task.isCancelled {
+            if !queue.isEmpty {
+              let event = queue.removeFirst()
+              // The log and the live events overlap, and both run in seq order.
+              if event.seq <= last { continue }
+              last = event.seq
+              continuation.yield(event)
+              if endsRequest(event) { break }
+            } else if let request = state.requests[requestId], !open(request) {
+              break
+            } else if closed {
+              throw ClosedError()
+            } else {
+              await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                waker.wake = {
+                  waker.wake = nil
+                  resume.resume()
+                }
+              }
+            }
+          }
+          continuation.finish()
+        } catch {
+          continuation.finish(throwing: error)
+        }
+      }
+      continuation.onTermination = { _ in
+        Task { @ZeptosActor in
+          task.cancel()
+          waker.wake?()
+        }
+      }
+    }
+  }
+
+  /// Reads a request.
+  public static func get(_ session: Session, requestId: String) -> Request? {
+    session.requests[requestId]
+  }
+
+  /// Cancels every queued and running request, the queued ones first, and returns them.
+  public static func cancel(_ session: Session) async throws -> [Request] {
+    let state = try session.active()
+    // The queued requests first, so none starts when the running one ends.
+    let open = state.requests.values.filter(open)
+    let pending = open.filter { $0.status != .running } + open.filter { $0.status == .running }
+    if state.shared != nil {
+      for request in pending { try await state.cancelShared(request) }
+      return pending
+    }
+    for request in pending { try state.cancelRequest(request.requestId) }
+    guard await state.engine.committed() else { throw ClosedError() }
+    return pending
+  }
+
+  /// Cancels the request `requestId`, and returns it as it was.
+  /// Reports `busy` until an interrupted turn's named hand confirms the workspace.
+  public static func cancel(_ session: Session, requestId: String) async throws -> Request? {
+    let state = try session.active()
+    let request = state.requests[requestId]
+    if let request, open(request), state.shared != nil {
+      try await state.cancelShared(request)
+    } else if let request, open(request) {
+      try state.cancelRequest(requestId)
+      guard await state.engine.committed() else { throw ClosedError() }
+    }
+    return request
+  }
+
+  private func cancelRequest(_ requestId: String) throws {
+    let status = engine.command(.object([("type", "cancel"), ("request_id", .string(requestId))]))
+    // The engine may have ended it already, with the store write of its end still pending.
+    if status != "ok" && status != "not-queued" { throw CommandError(code: status) }
+  }
+
+  /// Compacts the conversation into a summary. Returns `compacted`, or `busy` while a request
+  /// runs. Throws `CompactionError` when the summary fails.
+  public static func compact(_ session: Session) async throws -> String {
+    if session.shared != nil { return try await compact(session.leading()) }
+    let state = try session.active()
+    let requestId = randomUUID()
+    let settled = Future<String?>()
+    let onEvents = session.on(.events) { events in
+      for event in events where event.requestId == requestId {
+        if case .modelCompactionCompleted = event.payload { settled.resolve(nil) }
+        if case let .modelCompactionFailed(_, error) = event.payload { settled.resolve(error) }
+      }
+    }
+    let onStatus = session.on(.status) { _ in settled.resolve("closed") }
+    defer {
+      state.compacting = false
+      session.off(.events, onEvents)
+      session.off(.status, onStatus)
+    }
+    let status = state.engine.command(.object([("type", "compact"), ("request_id", .string(requestId))]))
+    // `no-run`: history holds nothing to summarize besides an earlier summary.
+    if status == "busy" { return "busy" }
+    if status == "no-run" { return "compacted" }
+    if status != "ok" { throw CommandError(code: status) }
+    state.compacting = true
+    let error = await settled.value
+    if error == "closed" { throw ClosedError() }
+    if let error { throw CompactionError(reason: error) }
+    // The summary event precedes the finished record that releases the queue.
+    guard await state.engine.committed() else { throw ClosedError() }
+    await state.writing.value
+    return "compacted"
+  }
+
+  /// Changes settings for later requests.
+  public static func settings(_ session: Session, _ options: SettingsOptions) async throws {
+    let state = try session.leading()
+    guard let model = options.model else { return }
+    let status = state.engine.command(.object([("type", "switch"), ("model", .string(model))]))
+    if status != "ok" { throw CommandError(code: status) }
+  }
+
+  /// Resolves once no request runs and the store holds every event.
+  public static func settle(_ session: Session) async throws {
+    let state = try session.active()
+    while true {
+      _ = try state.active()
+      let unfinished = state.requests.values.filter(open)
+      if unfinished.isEmpty {
+        if let tree = state.agents, !tree.quiet {
+          await tree.changed.value
+          continue
+        }
+        await state.writing.value
+        await state.saving.value
+        _ = try state.active()
+        if !state.writing.isSettled || !state.saving.isSettled || state.agents?.quiet == false
+          || state.requests.values.contains(where: open)
+        {
+          continue
+        }
+        if let pump = state.agents?.evictIdle() {
+          await pump.value
+          continue
+        }
+        return
+      }
+      for request in unfinished { _ = try await wait(session, requestId: request.requestId) }
+    }
+  }
+
+  /// Closes the engine once the records it asked to store reach the store, and releases the
+  /// lease last. A second call settles with the first.
+  public static func dispose(_ session: Session) async {
+    if let disposing = session.disposing { return await disposing.value }
+    let disposing = Future<Void>()
+    session.disposing = disposing
+    let cut = session.requests.values.contains { $0.result == nil }
+    session.status = .closed
+    session.timer?.cancel()
+    if let shared = session.shared {
+      await shared.close()
+      session.emit(.status, .closed)
+      return disposing.resolve(())
+    }
+    // The inbox stops first, so no message runs on a closing engine.
+    await session.inbox?.stop()
+    // The records the engine asked to store reach the store, so a cancel holds (J12).
+    await session.engine.drain()
+    await session.agents?.drainEngines()
+    session.agents?.close()
+    session.agents = nil
+    session.engine.close()
+    await session.writing.value
+    await session.saving.value
+    // The lease goes last, so no process resumes before every record landed (J12, X1).
+    await session.inbox?.release(cut)
+    // The engine's host closures, the inbox, and the timer hold the session, so releasing them
+    // frees it once the client drops it.
+    session.engine = nil
+    session.inbox = nil
+    session.timer = nil
+    session.emit(.status, .closed)
+    for closing in session.closings { await closing.value }
+    session.closings = []
+    disposing.resolve(())
+  }
+
+  /// Stops the session at a safe point and disposes it.
+  public static func yieldSession(_ session: Session) async throws {
+    if let yielding = session.yielding { return try await yielding.value.get() }
+    let state = try session.active()
+    if state.shared != nil {
+      if let brain = state.brain { try await yieldSession(brain) }
+      return await dispose(session)
+    }
+    let status = state.engine.command(.object([("type", "yield")]))
+    if status != "ok" { throw CommandError(code: status) }
+    let running = state.running
+    let yielding = Future<Result2<Void>>()
+    session.yielding = yielding
+    // The engine stops at the request's `run.yielded`, or after its end, once the store holds
+    // its events.
+    if let running {
+      let stopped = Future<Void>()
+      let a = session.on(.events) { events in
+        if events.contains(where: { $0.type == "run.yielded" }) { stopped.resolve(()) }
+      }
+      let b = session.on(.request) { request in
+        if request.requestId == running { stopped.resolve(()) }
+      }
+      let c = session.on(.status) { next in if next == .closed { stopped.resolve(()) } }
+      await stopped.value
+      session.off(.events, a)
+      session.off(.request, b)
+      session.off(.status, c)
+    }
+    await dispose(session)
+    yielding.resolve(.success(()))
+  }
+
+  public func cancel() async throws -> [Request] { try await Session.cancel(self) }
+  public func cancel(requestId: String) async throws -> Request? {
+    try await Session.cancel(self, requestId: requestId)
+  }
+  public func compact() async throws -> String { try await Session.compact(self) }
+  public func dispose() async { await Session.dispose(self) }
+  public func events(_ options: EventsOptions) throws -> AsyncThrowingStream<Event, Error> {
+    try Session.events(self, options)
+  }
+  public func get(requestId: String) -> Request? { Session.get(self, requestId: requestId) }
+  public func move(_ options: MoveOptions) async throws -> String { try await Session.move(self, options) }
+  public func replace(_ options: ReplaceOptions) async throws -> String {
+    try await Session.replace(self, options)
+  }
+  public func send(_ options: SendOptions) async throws -> Request { try await Session.send(self, options) }
+  public func settings(_ options: SettingsOptions) async throws { try await Session.settings(self, options) }
+  public func settle() async throws { try await Session.settle(self) }
+  public func steer(requestId: String) async throws -> String {
+    try await Session.steer(self, requestId: requestId)
+  }
+  public func wait(requestId: String) async throws -> Request {
+    try await Session.wait(self, requestId: requestId)
+  }
+  public func yield() async throws { try await Session.yieldSession(self) }
+
+  /// A step refused because the session is closed.
+  public struct ClosedError: ZeptosError {
+    public let name = "Session.ClosedError"
+    public let shortMessage = "The session is closed."
+  }
+
+  /// The engine refused a command, with its status as `code`.
+  public struct CommandError: ZeptosError {
+    public let name = "Session.CommandError"
+    /// The engine's status in kebab-case, such as `queue-full`, or `pending-full` once 64 inputs
+    /// of a shared session wait.
+    public let code: String
+    public var shortMessage: String { "The engine refused the command (\(code))." }
+  }
+
+  /// A compaction failed.
+  public struct CompactionError: ZeptosError {
+    public let name = "Session.CompactionError"
+    public let reason: String
+    public var shortMessage: String { "The compaction failed (\(reason))." }
+  }
+
+  /// An option the session cannot take.
+  public struct InvalidOptionError: ZeptosError {
+    public let name = "Session.InvalidOptionError"
+    public let shortMessage: String
+
+    init(option: String, reason: String) { shortMessage = "The option `\(option)` \(reason)." }
+  }
+
+  /// Another process holds the session's lease.
+  public struct LeaseHeldError: ZeptosError {
+    public let name = "Session.LeaseHeldError"
+    public let sessionId: String
+    public var shortMessage: String {
+      "Another process holds the lease of session \"\(sessionId)\"."
+    }
+  }
+
+  /// The session has no request of this id.
+  public struct RequestNotFoundError: ZeptosError {
+    public let name = "Session.RequestNotFoundError"
+    public let requestId: String
+    public var shortMessage: String { "The session has no request \"\(requestId)\"." }
+  }
+}
+
+/// A result whose failure is any error, which a `Future` carries.
+typealias Result2<Value> = Swift.Result<Value, Error>
+
+extension EventKey where Map == Session.EventMap, Value == [Event] {
+  /// Events the engine published, in seq order.
+  public static var events: Self { .init("events") }
+  /// Live deltas, each with seq 0, with the `stream()` plugin.
+  public static var live: Self { .init("live") }
+}
+
+extension EventKey where Map == Session.EventMap, Value == Session.Request {
+  /// A request finished, and the store holds all of its events.
+  public static var request: Self { .init("request") }
+}
+
+extension EventKey where Map == Session.EventMap, Value == Session.Status {
+  /// The session's status changed.
+  public static var status: Self { .init("status") }
+}
+
+extension EventKey where Map == Session.EventMap, Value == ListenerError {
+  /// A listener threw, or with `event` nil, an operation of the session's host threw.
+  public static var error: Self { .init("error") }
+}
+
+/// The resume of a producer that waits for its next event.
+@ZeptosActor final class Waker {
+  var wake: (() -> Void)?
+}
+
+/// A session's requests by id, in the order each id first arrived, as a JavaScript `Map`
+/// keeps them, so `cancel()` returns them in the order TypeScript does.
+struct Requests {
+  private var ids: [String] = []
+  private var items: [String: Session.Request] = [:]
+
+  subscript(_ id: String) -> Session.Request? {
+    get { items[id] }
+    set {
+      if newValue == nil {
+        if items.removeValue(forKey: id) != nil { ids.removeAll { $0 == id } }
+        return
+      }
+      if items.updateValue(newValue!, forKey: id) == nil { ids.append(id) }
+    }
+  }
+
+  /// The requests in arrival order.
+  var values: [Session.Request] { ids.compactMap { items[$0] } }
+}

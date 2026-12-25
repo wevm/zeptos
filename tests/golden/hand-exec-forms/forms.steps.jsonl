@@ -1,0 +1,8 @@
+{"send":{"type":"request","id":1,"operation":{"Call":{"name":"exec_command","input":{"cmd":"echo hi"},"context":{"model":"m","session_id":"s","call_id":"c1","turn_id":"s:1","output_token_budget":100000,"instruction_revision":null,"host_context":null}}},"compact":true,"output_prefix":true,"resumable":true},"wait":1}
+{"send":{"type":"resume","pending":[1]},"wait":1}
+{"send":{"type":"request","id":2,"operation":{"Call":{"name":"exec_command","input":{"cmd":"true"},"context":{"model":"m","session_id":"s","call_id":"c2","turn_id":"s:1","output_token_budget":100000,"instruction_revision":null,"host_context":null}}},"compact":true,"output_prefix":true,"resumable":true},"wait":1}
+{"send":{"type":"resume","pending":[2]},"wait":1}
+{"send":{"type":"request","id":3,"operation":{"Call":{"name":"exec_command","input":{"cmd":"echo hi"},"context":{"model":"m","session_id":"s","call_id":"c3","turn_id":"s:1","output_token_budget":100000,"instruction_revision":null,"host_context":null}}},"compact":true,"resumable":true},"wait":1}
+{"send":{"type":"resume","pending":[3]},"wait":1}
+{"send":{"type":"request","id":4,"operation":{"Call":{"name":"exec_command","input":{"cmd":"echo hi"},"context":{"model":"m","session_id":"s","call_id":"c4","turn_id":"s:1","output_token_budget":100000,"instruction_revision":null,"host_context":null}}},"output_prefix":true,"resumable":true},"wait":1}
+{"send":{"type":"resume","pending":[4]},"wait":1}

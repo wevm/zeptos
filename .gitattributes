@@ -1,0 +1,6 @@
+# Markdown that models read, not people: the prompts each harness sends, captured from Claude Code
+# and Codex CLI or written for zeptos, and the task instructions of the evals. The
+# writing-docs pack of Uphill skips files marked here, as GitHub Linguist does.
+src/core/harness/*/*.md linguist-documentation=false
+src/core/harness/*/README.md linguist-documentation
+evals/tasks/*/instruction.md linguist-documentation=false

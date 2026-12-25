@@ -1,0 +1,72 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\":\"chatcmpl-zc1\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc1\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_zcShell\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"c\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc1\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"ommand\\\":\\\"echo hi\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc1\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: {\"id\":\"chatcmpl-zc1\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5,\"total_tokens\":35}}\n\ndata: [DONE]\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\":\"chatcmpl-zc2\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc2\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_zcWrite\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"notes.txt\\\",\\\"cont\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc2\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"ent\\\":\\\"old line\\\\nsecond\\\\n\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc2\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: {\"id\":\"chatcmpl-zc2\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5,\"total_tokens\":35}}\n\ndata: [DONE]\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\":\"chatcmpl-zc3\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc3\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_zcEdit\",\"type\":\"function\",\"function\":{\"name\":\"edit_file\",\"arguments\":\"{\\\"path\\\":\\\"notes.txt\\\",\\\"old_string\\\":\\\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc3\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"old line\\\",\\\"new_string\\\":\\\"new line\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc3\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: {\"id\":\"chatcmpl-zc3\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5,\"total_tokens\":35}}\n\ndata: [DONE]\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_zcRead\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"n\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"otes.txt\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_zcGlob\",\"type\":\"function\",\"function\":{\"name\":\"glob_files\",\"arguments\":\"{\\\"pattern\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"\\\":\\\"*.txt\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":2,\"id\":\"call_zcGrep\",\"type\":\"function\",\"function\":{\"name\":\"grep_files\",\"arguments\":\"{\\\"patter\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":2,\"function\":{\"arguments\":\"n\\\":\\\"new\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: {\"id\":\"chatcmpl-zc4\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5,\"total_tokens\":35}}\n\ndata: [DONE]\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\":\"chatcmpl-zc5\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Do\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc5\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ne.\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-zc5\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-zc5\",\"object\":\"chat.completion.chunk\",\"model\":\"custom-chat\",\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5,\"total_tokens\":35}}\n\ndata: [DONE]\n\n"
+  }
+ }
+]

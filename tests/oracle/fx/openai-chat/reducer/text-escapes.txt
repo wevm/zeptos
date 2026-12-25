@@ -1,0 +1,6 @@
+1 text "tab\there \"q\" \\ é 日本 "
+2 text "😀 é\n"
+finish stop
+usage input=null output=null cache_read=null reasoning=null
+generation "chatcmpl-escape"
+provider_state null

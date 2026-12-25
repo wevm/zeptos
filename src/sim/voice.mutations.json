@@ -1,0 +1,120 @@
+{
+  "about": "Planted bugs in src/voice/conversation.zig that src/sim/voice.zig must catch. answer_first, drop_tail, gemini_idle_first, gemini_cancel_silent, answer_any_request, and a dropped prompt line are the voice's canaries, and flush_after_close is a bug the sim found. tools/mutate.zig applies one at a time to a copy and requires src/sim/voice_check.sh to fail.",
+  "file": "src/voice/conversation.zig",
+  "code": [
+    {
+      "id": "answer_first",
+      "breaks": "Answers: spoken under the oldest delegation, not the newest",
+      "find": "try self.append(\"session.commentary.append\", ids[ids.len - 1], outcome.text());",
+      "replace": "try self.append(\"session.commentary.append\", ids[0], outcome.text());"
+    },
+    {
+      "id": "drop_tail",
+      "breaks": "Spoken whole: the last append of a text is dropped",
+      "find": "        while (rest.len > 0) {\n            const n = chunkLength(rest);",
+      "replace": "        while (rest.len > chunkLength(rest)) {\n            const n = chunkLength(rest);"
+    },
+    {
+      "id": "offset_inclusive",
+      "breaks": "Prompts: a line that starts at the offset joins the prompt",
+      "find": "if (line.start_ms >= offset_ms) {",
+      "replace": "if (line.start_ms > offset_ms) {"
+    },
+    {
+      "id": "answer_any_request",
+      "breaks": "Answers: an end answers delegations that wait on another request",
+      "find": ".request => |r| std.mem.eql(u8, r, request_id),",
+      "replace": ".request => |r| r.len + request_id.len > 0,"
+    },
+    {
+      "id": "steer_unmapped",
+      "breaks": "Answers: a steered prompt keeps waiting on the request it was sent as",
+      "find": "if (p.waiting != .request or !std.mem.eql(u8, p.waiting.request, s.from)) continue;",
+      "replace": "if (p.waiting != .request or s.from.len > 0) continue;"
+    },
+    {
+      "id": "answer_sending",
+      "breaks": "Answers: an end answers a prompt the host still sends",
+      "find": ".sending => false,\n                .next => true,",
+      "replace": ".sending => true,\n                .next => true,"
+    },
+    {
+      "id": "no_outbox",
+      "breaks": "Order: sends go out before session.started",
+      "find": "        if (!self.started) {\n            try self.outbox.ensureUnusedCapacity",
+      "replace": "        if (false) {\n            try self.outbox.ensureUnusedCapacity"
+    },
+    {
+      "id": "send_while_closing",
+      "breaks": "Order: sends go out after the close",
+      "find": "        if (self.state != .open) return;\n        if (!self.started) {",
+      "replace": "        if (self.state == .ended) return;\n        if (!self.started) {"
+    },
+    {
+      "id": "flush_after_close",
+      "breaks": "Order: sends held for session.started go out after a close that came first",
+      "find": "                for (self.outbox.items) |held| self.gpa.free(held);\n                self.outbox.clearRetainingCapacity();\n                self.state = .closing;",
+      "replace": "                self.state = .closing;"
+    },
+    {
+      "id": "split_character",
+      "breaks": "Appends: a cut lands inside a UTF-8 sequence",
+      "find": "while (end > 0 and rest[end] & 0xC0 == 0x80) end -= 1;",
+      "replace": "while (end > max_append_bytes and rest[end] & 0xC0 == 0x80) end -= 1;"
+    },
+    {
+      "id": "history_unbounded",
+      "breaks": "History: the whole thread so far goes out when the voice starts",
+      "find": "if (history.len <= max_history_bytes) return history;",
+      "replace": "if (history.len > 0) return history;"
+    },
+    {
+      "id": "history_oldest",
+      "breaks": "History: the oldest blocks of a long thread go out, not the newest",
+      "find": "    if (std.mem.indexOfPos(u8, history, start, \"\\n\\n\")) |i| return history[i..];\n",
+      "replace": "    if (start > 0) return history[0..room];\n"
+    },
+    {
+      "id": "gemini_idle_first",
+      "breaks": "Spoken whole: Gemini speaks the oldest call's response, not the newest",
+      "find": "const scheduling = if (i + 1 == ids.len) \"WHEN_IDLE\" else \"SILENT\";",
+      "replace": "const scheduling = if (i == 0) \"WHEN_IDLE\" else \"SILENT\";"
+    },
+    {
+      "id": "gemini_turn_complete",
+      "breaks": "Appends: Gemini context completes a turn, which interrupts the voice",
+      "find": "\"{f}}}]}}],\\\"turnComplete\\\":false}}}}\",",
+      "replace": "\"{f}}}]}}],\\\"turnComplete\\\":true}}}}\","
+    },
+    {
+      "id": "gemini_no_fallback",
+      "breaks": "Prompts: a Gemini call without user words drops its request argument",
+      "find": "if (prompt.items.len == 0) try prompt.appendSlice(",
+      "replace": "if (false) try prompt.appendSlice("
+    },
+    {
+      "id": "gemini_cancel_silent",
+      "breaks": "Answers: a Gemini cancel does not settle its delegation",
+      "find": "try self.act(.{ .settled = .{ .ids = ids, .outcome = .{ .failed = cancelled } } });",
+      "replace": "if (ids.len == 0) try self.act(.{ .settled = .{ .ids = ids, .outcome = .{ .failed = cancelled } } });"
+    },
+    {
+      "id": "gemini_cancelled_route_answers",
+      "breaks": "Answers: a route cancelled in the host's hands still waits for an answer",
+      "find": "        if (p.cancelled) {\n",
+      "replace": "        if (false) {\n"
+    },
+    {
+      "id": "gemini_close_waits",
+      "breaks": "One end: a Gemini close waits for a close event that never comes",
+      "find": "if (self.dialect == .gemini) try self.finish(\"client_closed\");",
+      "replace": "if (self.dialect == .gemini) {}"
+    },
+    {
+      "id": "gemini_setup_ignored",
+      "breaks": "Order: Gemini's setupComplete does not start the session",
+      "find": "if (message.setupComplete != null) try self.start();",
+      "replace": "_ = message.setupComplete;"
+    }
+  ]
+}

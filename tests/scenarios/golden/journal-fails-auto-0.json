@@ -1,0 +1,38 @@
+{
+ "requests": [],
+ "results": [
+  {
+   "error": "Closed"
+  },
+  {
+   "error": "Closed"
+  },
+  {
+   "error": "RequestNotFound"
+  }
+ ],
+ "store": {
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "go"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "custom-claude"
+    }
+   }
+  ]
+ }
+}

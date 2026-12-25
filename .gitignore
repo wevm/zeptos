@@ -1,0 +1,8 @@
+.zig-cache/
+zig-out/
+*_TTrace_*
+states/
+node_modules/
+__pycache__/
+.uphill/
+zig-pkg/

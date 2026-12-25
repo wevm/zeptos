@@ -1,0 +1,6 @@
+{"type":"reply","id":1,"result":{"Ok":{"output":"Script running with cell ID 1\nWall time 0.3 seconds\nOutput:\n","success":true}}}
+{"type":"reply","id":2,"result":{"Ok":null}}
+{"type":"reply","id":3,"result":{"Ok":{"output":"Script failed\nWall time 0.0 seconds\nOutput:\nexec cell 1 not found","success":false}}}
+{"type":"reply","id":4,"result":{"Err":"the call or its session was cancelled while it ran; its outcome is unknown and it was not retried"}}
+{"type":"reply","id":5,"result":{"Ok":null}}
+{"type":"reply","id":6,"result":{"Ok":{"output":[{"type":"input_text","text":"Script terminated\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"Nested calls that had not returned when the script was terminated were abandoned: 1 exec_command. Whether each took effect is unknown. Check what each one did before you call it again."}],"success":true}}}

@@ -1,0 +1,825 @@
+//! One assistant reply, assembled from the Messages reducer's outputs into the bytes that go
+//! into history: the content blocks as JSON (text, thinking with its signature, redacted
+//! thinking, tool_use), the escaped text ranges for `assistant.message`, and the tool calls.
+//! Then, once the calls have run, the user message of `tool_result` blocks in call order.
+//!
+//! Text is escaped once, as it arrives, and every later use splices the escaped bytes. The
+//! buffers are kept across replies, so a reply no longer than an earlier one allocates nothing.
+//! Shapes follow the reviewed golden `tests/golden/claude-direct-bash`:
+//! `{"type":"tool_result","tool_use_id":...,"content":"...","is_error":false}`, where `is_error`
+//! is present on an error and on every Bash result, and absent otherwise.
+const std = @import("std");
+const core = @import("core");
+const json = core.json;
+const messages = core.protocol.anthropic_messages;
+const responses = core.protocol.openai_responses;
+
+pub const Range = struct {
+    start: u32,
+    end: u32,
+
+    pub fn of(self: Range, bytes: []const u8) []const u8 {
+        return bytes[self.start..self.end];
+    }
+};
+
+pub const Call = struct {
+    /// Escaped, inside `content`. A Responses call's `call_id`.
+    id: Range,
+    name: Range,
+    /// The raw input JSON object, inside `content`. A Responses call's `arguments`, escaped
+    /// inside their string, which `inputOf` reads back.
+    input: Range,
+    /// The host operation running or permitting it, or 0.
+    op: u64 = 0,
+    /// The result text, escaped, inside `results`.
+    result: Range = .{ .start = 0, .end = 0 },
+    /// The call failed, was denied, or was interrupted.
+    is_error: bool = false,
+    /// Its journal step, once begun: it acts or replays once the journal lets it.
+    step: ?u32 = null,
+    /// A `StructuredOutput` call the engine answers itself on its next `poll`.
+    local: bool = false,
+    /// The result is a JSON value, a Code Mode `exec` call's output, not escaped text.
+    raw: bool = false,
+    /// The tool the call names, inside `keys`, when it differs from `name`: a namespaced
+    /// Responses call's host tool. `toolName` reads it.
+    key: ?Range = null,
+};
+
+/// Reads a journal payload: little-endian integers and fields of a u32 length and its bytes.
+/// Every read checks its bounds, since a payload comes from a store outside the process.
+pub const Reader = struct {
+    bytes: []const u8,
+    /// At most `bytes.len`, and every read refuses a payload of 4 GiB or more, so it fits a u32.
+    at: u32 = 0,
+
+    pub fn int(r: *Reader, comptime T: type) error{Corrupt}!T {
+        const n = @sizeOf(T);
+        // The engine writes no record of 4 GiB, so a larger payload is not its own.
+        if (r.bytes.len > std.math.maxInt(u32)) return error.Corrupt;
+        std.debug.assert(r.at <= r.bytes.len);
+        if (r.bytes.len - r.at < n) return error.Corrupt;
+        defer r.at += n;
+        return std.mem.readInt(T, r.bytes[r.at..][0..n], .little);
+    }
+
+    pub fn field(r: *Reader) error{Corrupt}![]const u8 {
+        const n = try r.int(u32);
+        std.debug.assert(r.at <= r.bytes.len);
+        if (r.bytes.len - r.at < n) return error.Corrupt;
+        defer r.at += n;
+        return r.bytes[r.at..][0..n];
+    }
+};
+
+pub const Error = error{ OutOfMemory, TooLarge, TooManyCalls, InvalidStream };
+
+const Block = enum {
+    none,
+    text,
+    thinking,
+    thinking_signature,
+    tool_use,
+    message,
+    function_call,
+    custom_tool_call,
+};
+
+pub const Reply = struct {
+    gpa: std.mem.Allocator,
+    max_bytes: u32,
+    max_calls: u16,
+    /// The content blocks, comma separated, without the enclosing array.
+    content: std.ArrayList(u8) = .empty,
+    texts: std.ArrayList(Range) = .empty,
+    calls: std.ArrayList(Call) = .empty,
+    results: std.ArrayList(u8) = .empty,
+    /// The calls' `key` names.
+    keys: std.ArrayList(u8) = .empty,
+    block: Block = .none,
+    blocks: u32 = 0,
+    input_start: u32 = 0,
+    /// The open Responses function call's `call_id`, written after its arguments.
+    call_id: std.ArrayList(u8) = .empty,
+
+    pub fn deinit(self: *Reply) void {
+        self.content.deinit(self.gpa);
+        self.texts.deinit(self.gpa);
+        self.calls.deinit(self.gpa);
+        self.results.deinit(self.gpa);
+        self.keys.deinit(self.gpa);
+        self.call_id.deinit(self.gpa);
+    }
+
+    pub fn reset(self: *Reply) void {
+        self.content.clearRetainingCapacity();
+        self.texts.clearRetainingCapacity();
+        self.calls.clearRetainingCapacity();
+        self.results.clearRetainingCapacity();
+        self.keys.clearRetainingCapacity();
+        self.block = .none;
+        self.blocks = 0;
+    }
+
+    pub fn empty(self: *const Reply) bool {
+        return self.blocks == 0;
+    }
+
+    /// Feeds one reducer output. Returns the escaped bytes a text output added, for the
+    /// `assistant.delta` event, or null.
+    pub fn accept(self: *Reply, output: messages.Output) Error!?[]const u8 {
+        switch (output) {
+            .text => |t| {
+                if (t.text.len == 0) return null;
+                if (self.block != .text) {
+                    try self.close();
+                    try self.open("{\"type\":\"text\",\"text\":\"");
+                    self.block = .text;
+                    try self.texts.append(self.gpa, .{ .start = self.len(), .end = self.len() });
+                }
+                const before = self.len();
+                try self.escaped(t.text);
+                self.texts.items[self.texts.items.len - 1].end = self.len();
+                return self.content.items[before..];
+            },
+            .thinking => |t| {
+                if (self.block != .thinking) {
+                    try self.close();
+                    try self.open("{\"type\":\"thinking\",\"thinking\":\"");
+                    self.block = .thinking;
+                }
+                try self.escaped(t.text);
+            },
+            .signature => |s| {
+                if (self.block != .thinking and self.block != .thinking_signature) {
+                    try self.close();
+                    try self.open("{\"type\":\"thinking\",\"thinking\":\"");
+                    self.block = .thinking;
+                }
+                if (self.block == .thinking) {
+                    try self.raw("\",\"signature\":\"");
+                    self.block = .thinking_signature;
+                }
+                try self.escaped(s.signature);
+            },
+            .redacted_thinking => |r| {
+                try self.close();
+                try self.open("{\"type\":\"redacted_thinking\",\"data\":");
+                try self.string(r.data);
+                try self.raw("}");
+            },
+            .tool_start => |t| {
+                try self.close();
+                if (self.calls.items.len == self.max_calls) return error.TooManyCalls;
+                try self.open("{\"type\":\"tool_use\",\"id\":\"");
+                const id_start = self.len();
+                try self.escaped(t.id);
+                const id_end = self.len();
+                try self.raw("\",\"name\":\"");
+                const name_start = self.len();
+                try self.escaped(t.name);
+                const name_end = self.len();
+                try self.raw("\",\"input\":");
+                self.input_start = self.len();
+                try self.calls.append(
+                    self.gpa,
+                    .{
+                        .id = .{ .start = id_start, .end = id_end },
+                        .name = .{ .start = name_start, .end = name_end },
+                        .input = undefined,
+                    },
+                );
+                self.block = .tool_use;
+            },
+            .tool_input => |t| {
+                if (self.block != .tool_use) return error.InvalidStream;
+                try self.raw(t.partial_json);
+            },
+            .block_stop => try self.close(),
+            // The engine takes a server summary itself, and it never joins a reply.
+            .none, .finished, .failed, .compaction => {},
+        }
+        return null;
+    }
+
+    /// Closes the open block. A reply cut off mid-block is closed the same way.
+    pub fn close(self: *Reply) Error!void {
+        switch (self.block) {
+            .none => {},
+            .text => try self.raw("\"}"),
+            .thinking => try self.raw("\",\"signature\":\"\"}"),
+            .thinking_signature => try self.raw("\"}"),
+            .tool_use => {
+                // A tool with no input streams no delta: its input is the empty object.
+                if (self.len() == self.input_start) try self.raw("{}");
+                // The input goes back compact, as a JSON writer prints the parsed value, so
+                // whitespace the model streamed between tokens goes.
+                var end = self.input_start;
+                var quoted = false;
+                var escape = false;
+                for (self.content.items[self.input_start..]) |c| {
+                    if (!quoted and std.ascii.isWhitespace(c)) continue;
+                    if (quoted) {
+                        if (escape) escape = false else if (c == '\\') escape =
+                            true else if (c == '"') quoted = false;
+                    } else if (c == '"') quoted = true;
+                    self.content.items[end] = c;
+                    end += 1;
+                }
+                self.content.items.len = end;
+                self.calls.items[self.calls.items.len - 1].input = .{
+                    .start = self.input_start,
+                    .end = self.len(),
+                };
+                try self.raw("}");
+            },
+            // A Responses item cut off by `response.incomplete` closes with what streamed.
+            .message, .function_call, .custom_tool_call => _ = try self.acceptResponses(
+                .{ .item_done = .{ .index = 0, .rest = "" } },
+            ),
+        }
+        self.block = .none;
+    }
+
+    /// Feeds one Responses reducer output, into output items as Codex CLI sends them back
+    /// (`ResponseItem`, `tests/golden/codex-direct-exec`): a message
+    /// `{"type":"message","id":...,"role":"assistant","content":[{"type":"output_text","text":...,
+    /// "annotations":[]}],"status":"completed"}`, a function call
+    /// `{"type":"function_call","id":...,
+    /// "name":...,"arguments":"...","call_id":...,"status":"completed"}`, a custom tool call
+    /// `{"type":"custom_tool_call","id":...,"status":"completed","call_id":...,"name":...,
+    /// "input":"..."}` (`tests/golden/codex-known-apply-patch`), and a reasoning item
+    /// `{"type":"reasoning","id":...,"summary":[{"type":"summary_text","text":...}],
+    /// "encrypted_content":...}`. Returns the escaped text a text output added, or null.
+    pub fn acceptResponses(self: *Reply, output: responses.Output) Error!?[]const u8 {
+        switch (output) {
+            .item_start => |item| switch (item.kind) {
+                .message => {
+                    try self.open("{\"type\":\"message\",\"id\":");
+                    try self.string(item.id);
+                    try self.raw(
+                        ",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\"" ++
+                            ":\"",
+                    );
+                    self.block = .message;
+                    try self.texts.append(self.gpa, .{ .start = self.len(), .end = self.len() });
+                },
+                .function_call => {
+                    if (self.calls.items.len == self.max_calls) return error.TooManyCalls;
+                    try self.open("{\"type\":\"function_call\",\"id\":");
+                    try self.string(item.id);
+                    try self.raw(",\"name\":\"");
+                    const name_start = self.len();
+                    try self.escaped(item.name);
+                    const name_end = self.len();
+                    // Codex CLI writes a namespaced call's `namespace` right after its name, where
+                    // `namespaceOf` reads it back, also from a reply the journal restores.
+                    if (item.namespace.len > 0) {
+                        try self.raw("\",\"namespace\":\"");
+                        try self.escaped(item.namespace);
+                    }
+                    try self.raw("\",\"arguments\":\"");
+                    self.input_start = self.len();
+                    self.call_id.clearRetainingCapacity();
+                    try self.call_id.appendSlice(self.gpa, item.call_id);
+                    try self.calls.append(
+                        self.gpa,
+                        .{
+                            .id = undefined,
+                            .name = .{ .start = name_start, .end = name_end },
+                            .input = undefined,
+                        },
+                    );
+                    self.block = .function_call;
+                },
+                // Codex CLI's field order for a custom tool call: the call id is known at the
+                // start, so only the input is left open.
+                .custom_tool_call => {
+                    if (self.calls.items.len == self.max_calls) return error.TooManyCalls;
+                    try self.open("{\"type\":\"custom_tool_call\",\"id\":");
+                    try self.string(item.id);
+                    try self.raw(",\"status\":\"completed\",\"call_id\":\"");
+                    const id_start = self.len();
+                    try self.escaped(item.call_id);
+                    const id_end = self.len();
+                    try self.raw("\",\"name\":\"");
+                    const name_start = self.len();
+                    try self.escaped(item.name);
+                    const name_end = self.len();
+                    try self.raw("\",\"input\":\"");
+                    self.input_start = self.len();
+                    try self.calls.append(
+                        self.gpa,
+                        .{
+                            .id = .{ .start = id_start, .end = id_end },
+                            .name = .{ .start = name_start, .end = name_end },
+                            .input = undefined,
+                        },
+                    );
+                    self.block = .custom_tool_call;
+                },
+                .reasoning => unreachable,
+            },
+            .text => |t| {
+                if (self.block != .message) return error.InvalidStream;
+                if (t.text.len == 0) return null;
+                const before = self.len();
+                try self.escaped(t.text);
+                self.texts.items[self.texts.items.len - 1].end = self.len();
+                return self.content.items[before..];
+            },
+            .arguments => |a| {
+                if (self.block != .function_call and
+                    self.block != .custom_tool_call) return error.InvalidStream;
+                try self.escaped(a.delta);
+            },
+            .item_done => |d| switch (self.block) {
+                .message => {
+                    // Text that came only with the finished item is shown whole.
+                    const before = self.len();
+                    try self.escaped(d.rest);
+                    const after = self.len();
+                    self.texts.items[self.texts.items.len - 1].end = after;
+                    try self.raw("\",\"annotations\":[]}],\"status\":\"completed\"}");
+                    self.block = .none;
+                    if (before != after) return self.content.items[before..after];
+                },
+                .function_call => {
+                    try self.escaped(d.rest);
+                    const call = &self.calls.items[self.calls.items.len - 1];
+                    call.input = .{ .start = self.input_start, .end = self.len() };
+                    try self.raw("\",\"call_id\":\"");
+                    const id_start = self.len();
+                    try self.escaped(self.call_id.items);
+                    call.id = .{ .start = id_start, .end = self.len() };
+                    try self.raw("\",\"status\":\"completed\"}");
+                    self.block = .none;
+                },
+                .custom_tool_call => {
+                    try self.escaped(d.rest);
+                    self.calls.items[self.calls.items.len - 1].input = .{
+                        .start = self.input_start,
+                        .end = self.len(),
+                    };
+                    try self.raw("\"}");
+                    self.block = .none;
+                },
+                else => return error.InvalidStream,
+            },
+            .reasoning => |r| {
+                try self.open("{\"type\":\"reasoning\",\"id\":");
+                try self.string(r.id);
+                try self.raw(",\"summary\":[");
+                for (r.summary, 0..) |part, i| {
+                    try self.raw(
+                        if (i > 0) ",{\"type\":\"summary_text\",\"text\":" else "{\"type\":\"summary_text\",\"text\":",
+                    );
+                    try self.string(part.value);
+                    try self.raw("}");
+                }
+                try self.raw("]");
+                if (r.encrypted_content) |e| {
+                    try self.raw(",\"encrypted_content\":");
+                    try self.string(e);
+                }
+                try self.raw("}");
+            },
+            .none, .finished, .failed, .compaction => {},
+        }
+        return null;
+    }
+
+    /// A Responses call's arguments as the JSON text the model wrote, unescaped into `out`, and
+    /// `{}` for empty arguments, so a tool reads an object as it does from Messages.
+    pub fn inputOf(
+        self: *const Reply,
+        call: Call,
+        out: *std.ArrayList(u8),
+    ) error{ OutOfMemory, InvalidStream }!void {
+        const escaped_input = call.input.of(self.content.items);
+        if (escaped_input.len == 0) return out.appendSlice(self.gpa, "{}");
+        try out.ensureUnusedCapacity(self.gpa, escaped_input.len);
+        // The input is a `Range` of content, whose u32 bounds keep `i` within a u32.
+        var i: u32 = 0;
+        while (i < escaped_input.len) : (i += 1) {
+            const c = escaped_input[i];
+            if (c != '\\') {
+                out.appendAssumeCapacity(c);
+                continue;
+            }
+            // `json.Out.escaped` wrote every escape, so each is one of its forms.
+            i += 1;
+            if (i == escaped_input.len) return error.InvalidStream;
+            switch (escaped_input[i]) {
+                '"', '\\', '/' => |e| out.appendAssumeCapacity(e),
+                'n' => out.appendAssumeCapacity('\n'),
+                'r' => out.appendAssumeCapacity('\r'),
+                't' => out.appendAssumeCapacity('\t'),
+                'b' => out.appendAssumeCapacity(8),
+                'f' => out.appendAssumeCapacity(12),
+                'u' => {
+                    if (escaped_input.len - i < 5) return error.InvalidStream;
+                    const unit = std.fmt.parseInt(
+                        u8,
+                        escaped_input[i + 1 .. i + 5],
+                        16,
+                    ) catch return error.InvalidStream;
+                    out.appendAssumeCapacity(unit);
+                    i += 4;
+                },
+                else => return error.InvalidStream,
+            }
+        }
+    }
+
+    /// The Responses `function_call_output` items, one per call in call order, comma-joined:
+    /// `{"type":"function_call_output","id":...,"call_id":...,"output":...}`, with
+    /// `custom_tool_call_output` and a `ctco_` id for a freeform call.
+    pub fn writeOutputs(
+        self: *const Reply,
+        out: *std.ArrayList(u8),
+        session_id: []const u8,
+        segment: u32,
+    ) error{OutOfMemory}!void {
+        for (self.calls.items, 0..) |call, i| {
+            if (i > 0) try out.append(self.gpa, ',');
+            // A freeform call answers with `custom_tool_call_output` (`ResponseItem`). The
+            // codex catalog's one freeform tool is `apply_patch`, and a host tool cannot take a
+            // catalog name, so the name tells, also for a reply restored from the journal.
+            // In Code Mode, `exec` is freeform too, and its output a string or an item array.
+            const name = call.name.of(self.content.items);
+            const custom = std.mem.eql(u8, name, "apply_patch") or std.mem.eql(u8, name, "exec");
+            try out.appendSlice(
+                self.gpa,
+                if (custom) "{\"type\":\"custom_tool_call_output\",\"id\":" else "{\"type\":\"function_call_output\",\"id\":",
+            );
+            try out.ensureUnusedCapacity(self.gpa, session_id.len * 6 + 48);
+            var id: json.Out = .{ .buffer = out.allocatedSlice(), .len = @intCast(out.items.len) };
+            core.harness.codex.writeOutputId(
+                &id,
+                if (custom) "ctco_" else "fco_",
+                session_id,
+                segment,
+                i,
+            ) catch unreachable;
+            out.items.len = id.len;
+            try out.appendSlice(self.gpa, ",\"call_id\":\"");
+            try out.appendSlice(self.gpa, call.id.of(self.content.items));
+            if (call.raw) {
+                try out.appendSlice(self.gpa, "\",\"output\":");
+                try out.appendSlice(self.gpa, call.result.of(self.results.items));
+                try out.append(self.gpa, '}');
+                continue;
+            }
+            try out.appendSlice(self.gpa, "\",\"output\":\"");
+            try out.appendSlice(self.gpa, call.result.of(self.results.items));
+            try out.appendSlice(self.gpa, "\"}");
+        }
+    }
+
+    /// The reply's Responses output items, comma-joined, for history.
+    pub fn writeItems(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        try out.appendSlice(self.gpa, self.content.items);
+    }
+
+    /// `{"role":"assistant","content":[...]}`.
+    pub fn writeMessage(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        try out.appendSlice(self.gpa, "{\"role\":\"assistant\",\"content\":[");
+        try out.appendSlice(self.gpa, self.content.items);
+        try out.appendSlice(self.gpa, "]}");
+    }
+
+    /// Whether the reply has text or tool calls, which a Chat Completions assistant message needs.
+    /// A reply with neither, such as one of reasoning alone, sends no assistant message.
+    pub fn hasChatMessage(self: *const Reply) bool {
+        return self.texts.items.len > 0 or self.calls.items.len > 0;
+    }
+
+    /// The reply as a Chat Completions assistant message: `content` is the text blocks joined, or
+    /// null without text, and each call's `arguments` is its input as a string. Reasoning is not
+    /// sent back.
+    pub fn writeChatMessage(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        std.debug.assert(self.hasChatMessage());
+        try out.appendSlice(self.gpa, "{\"role\":\"assistant\",\"content\":");
+        if (self.texts.items.len == 0) try out.appendSlice(self.gpa, "null") else {
+            try out.append(self.gpa, '"');
+            for (self.texts.items) |range| try out.appendSlice(
+                self.gpa,
+                range.of(self.content.items),
+            );
+            try out.append(self.gpa, '"');
+        }
+        if (self.calls.items.len > 0) {
+            try out.appendSlice(self.gpa, ",\"tool_calls\":[");
+            for (self.calls.items, 0..) |call, i| {
+                try out.appendSlice(self.gpa, if (i > 0) ",{\"id\":\"" else "{\"id\":\"");
+                try out.appendSlice(self.gpa, call.id.of(self.content.items));
+                try out.appendSlice(self.gpa, "\",\"type\":\"function\",\"function\":{\"name\":\"");
+                try out.appendSlice(self.gpa, call.name.of(self.content.items));
+                try out.appendSlice(self.gpa, "\",\"arguments\":");
+                const input = call.input.of(self.content.items);
+                try out.ensureUnusedCapacity(self.gpa, input.len * 6 + 2);
+                var arguments: json.Out = .{
+                    .buffer = out.allocatedSlice(),
+                    .len = @intCast(out.items.len),
+                };
+                arguments.string(input) catch unreachable;
+                out.items.len = arguments.len;
+                try out.appendSlice(self.gpa, "}}");
+            }
+            try out.append(self.gpa, ']');
+        }
+        try out.append(self.gpa, '}');
+    }
+
+    /// One Chat Completions `tool` message per call, in call order, comma-joined:
+    /// `{"role":"tool","content":...,"tool_call_id":...}`.
+    pub fn writeToolMessages(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        for (self.calls.items, 0..) |call, i| {
+            try out.appendSlice(
+                self.gpa,
+                if (i > 0) ",{\"role\":\"tool\",\"content\":\"" else "{\"role\":\"tool\",\"conte" ++
+                    "nt\":\"",
+            );
+            try out.appendSlice(self.gpa, call.result.of(self.results.items));
+            try out.appendSlice(self.gpa, "\",\"tool_call_id\":\"");
+            try out.appendSlice(self.gpa, call.id.of(self.content.items));
+            try out.appendSlice(self.gpa, "\"}");
+        }
+    }
+
+    /// The reply as a journal payload: its block count, text ranges, calls, then its content.
+    pub fn writeStored(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        const words = 3 + 2 * self.texts.items.len + 6 * self.calls.items.len;
+        try out.ensureUnusedCapacity(self.gpa, words * 4 + self.content.items.len);
+        const put = struct {
+            fn put(list: *std.ArrayList(u8), value: u32) void {
+                var bytes: [4]u8 = undefined;
+                std.mem.writeInt(u32, &bytes, value, .little);
+                list.appendSliceAssumeCapacity(&bytes);
+            }
+        }.put;
+        put(out, self.blocks);
+        // Each text block is a `Range` of content with u32 bounds, so the count fits a u32.
+        put(out, @intCast(self.texts.items.len));
+        for (self.texts.items) |t| {
+            put(out, t.start);
+            put(out, t.end);
+        }
+        std.debug.assert(self.calls.items.len <= self.max_calls);
+        put(out, @intCast(self.calls.items.len));
+        for (self.calls.items) |c| for ([_]Range{ c.id, c.name, c.input }) |range| {
+            put(out, range.start);
+            put(out, range.end);
+        };
+        out.appendSliceAssumeCapacity(self.content.items);
+    }
+
+    /// Restores a reply `writeStored` wrote, as a closed reply with no results.
+    pub fn readStored(self: *Reply, bytes: []const u8) error{ Corrupt, OutOfMemory }!void {
+        self.reset();
+        errdefer self.reset();
+        var r: Reader = .{ .bytes = bytes };
+        const blocks = try r.int(u32);
+        const texts = try r.int(u32);
+        if (texts > (bytes.len - r.at) / 8) return error.Corrupt;
+        const text_at = r.at;
+        r.at += texts * 8;
+        const calls = try r.int(u32);
+        if (calls > self.max_calls or calls > (bytes.len - r.at) / 24) return error.Corrupt;
+        const call_at = r.at;
+        const content = bytes[call_at + calls * 24 ..];
+        if (content.len > self.max_bytes) return error.Corrupt;
+        // The check above bounds the content by `max_bytes`, a u32.
+        const bound: u32 = @intCast(content.len);
+        try self.content.appendSlice(self.gpa, content);
+        r = .{ .bytes = bytes, .at = text_at };
+        for (0..texts) |_| try self.texts.append(self.gpa, try readRange(&r, bound));
+        r.at = call_at;
+        for (0..calls) |_| try self.calls.append(self.gpa, .{
+            .id = try readRange(&r, bound),
+            .name = try readRange(&r, bound),
+            .input = try readRange(&r, bound),
+        });
+        self.blocks = blocks;
+    }
+
+    fn readRange(r: *Reader, bound: u32) error{Corrupt}!Range {
+        const range: Range = .{ .start = try r.int(u32), .end = try r.int(u32) };
+        if (range.start > range.end or range.end > bound) return error.Corrupt;
+        return range;
+    }
+
+    /// A Responses call's `namespace`, escaped, or empty. `acceptResponses` writes it right after
+    /// the call's name.
+    pub fn namespaceOf(self: *const Reply, call: Call) []const u8 {
+        const marker = "\",\"namespace\":\"";
+        const after = self.content.items[call.name.end..];
+        if (!std.mem.startsWith(u8, after, marker)) return "";
+        const value = after[marker.len..];
+        // The value lies in content, which `Range`'s u32 bounds address.
+        var at: u32 = 0;
+        while (at < value.len and value[at] != '"') : (at += 1) {
+            if (value[at] == '\\') at += 1;
+        }
+        std.debug.assert(at <= value.len);
+        return value[0..@min(at, value.len)];
+    }
+
+    /// Names the tool call `index` runs, `parts` joined, in place of its name.
+    pub fn setKey(self: *Reply, index: u16, parts: []const []const u8) error{OutOfMemory}!void {
+        std.debug.assert(index < self.calls.items.len);
+        const start: u32 = @intCast(self.keys.items.len);
+        for (parts) |part| try self.keys.appendSlice(self.gpa, part);
+        self.calls.items[index].key = .{ .start = start, .end = @intCast(self.keys.items.len) };
+        std.debug.assert(self.keys.items.len >= start);
+    }
+
+    /// The tool a call runs: its `key`, or else its name.
+    pub fn toolName(self: *const Reply, call: Call) []const u8 {
+        if (call.key) |key| return key.of(self.keys.items);
+        return self.text(call.name);
+    }
+
+    pub fn text(self: *const Reply, range: Range) []const u8 {
+        return range.of(self.content.items);
+    }
+
+    /// Stores the result text of call `index`, escaped. At most `max_bytes` across the reply.
+    pub fn setResult(self: *Reply, index: u16, result: []const u8) Error!void {
+        std.debug.assert(index < self.calls.items.len);
+        const start: u32 = @intCast(self.results.items.len);
+        try self.results.ensureUnusedCapacity(self.gpa, result.len * 6);
+        var out: json.Out = .{
+            .buffer = self.results.allocatedSlice(),
+            .len = @intCast(self.results.items.len),
+        };
+        out.escaped(result) catch unreachable;
+        if (out.len > self.max_bytes) return error.TooLarge;
+        self.results.items.len = out.len;
+        self.calls.items[index].result = .{ .start = start, .end = @intCast(out.len) };
+        self.calls.items[index].raw = false;
+    }
+
+    /// Sets a call's result to the JSON value `value`, written as it is.
+    pub fn setRaw(self: *Reply, index: u16, value: []const u8) Error!void {
+        std.debug.assert(index < self.calls.items.len);
+        const start: u32 = @intCast(self.results.items.len);
+        if (start + value.len > self.max_bytes) return error.TooLarge;
+        try self.results.appendSlice(self.gpa, value);
+        self.calls.items[index].result = .{
+            .start = start,
+            .end = @intCast(self.results.items.len),
+        };
+        self.calls.items[index].raw = true;
+    }
+
+    /// `{"role":"user","content":[{"type":"tool_result",...},...]}`, one block per call in call
+    /// order.
+    pub fn writeResults(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        try out.appendSlice(self.gpa, "{\"role\":\"user\",\"content\":[");
+        for (self.calls.items, 0..) |call, i| {
+            const err = call.is_error;
+            if (i > 0) try out.append(self.gpa, ',');
+            try out.appendSlice(self.gpa, "{\"type\":\"tool_result\",\"tool_use_id\":\"");
+            try out.appendSlice(self.gpa, call.id.of(self.content.items));
+            // A Code Mode `exec` or `wait` result is a JSON string or a block array.
+            if (call.raw) {
+                try out.appendSlice(self.gpa, "\",\"content\":");
+                try out.appendSlice(self.gpa, call.result.of(self.results.items));
+                try out.appendSlice(self.gpa, if (err) ",\"is_error\":true}" else "}");
+                continue;
+            }
+            try out.appendSlice(self.gpa, "\",\"content\":\"");
+            try out.appendSlice(self.gpa, call.result.of(self.results.items));
+            const bash = std.mem.eql(u8, call.name.of(self.content.items), "Bash");
+            try out.appendSlice(
+                self.gpa,
+                if (err) "\",\"is_error\":true}" else if (bash) "\",\"is_error\":false}" else "\"}",
+            );
+        }
+        try out.appendSlice(self.gpa, "]}");
+    }
+
+    fn len(self: *const Reply) u32 {
+        return @intCast(self.content.items.len);
+    }
+
+    fn open(self: *Reply, head: []const u8) Error!void {
+        if (self.blocks > 0) try self.raw(",");
+        self.blocks += 1;
+        try self.raw(head);
+    }
+
+    fn raw(self: *Reply, bytes: []const u8) Error!void {
+        if (self.content.items.len + bytes.len > self.max_bytes) return error.TooLarge;
+        try self.content.appendSlice(self.gpa, bytes);
+    }
+
+    fn string(self: *Reply, bytes: []const u8) Error!void {
+        try self.raw("\"");
+        try self.escaped(bytes);
+        try self.raw("\"");
+    }
+
+    fn escaped(self: *Reply, bytes: []const u8) Error!void {
+        // Escaping grows text at most sixfold. The buffer doubles and is kept across replies.
+        const need = self.content.items.len + bytes.len * 6;
+        if (need > self.content.capacity) try self.content.ensureTotalCapacity(
+            self.gpa,
+            @max(need, self.content.capacity * 2, 4096),
+        );
+        var out: json.Out = .{
+            .buffer = self.content.allocatedSlice(),
+            .len = @intCast(self.content.items.len),
+        };
+        out.escaped(bytes) catch unreachable;
+        if (out.len > self.max_bytes) return error.TooLarge;
+        self.content.items.len = out.len;
+    }
+};
+
+const testing = std.testing;
+
+test "text, thinking with a signature, and a streamed tool call assemble into valid content" {
+    var reply: Reply = .{ .gpa = testing.allocator, .max_bytes = 1 << 20, .max_calls = 4 };
+    defer reply.deinit();
+    const outputs = [_]messages.Output{
+        .{ .thinking = .{ .index = 0, .text = "let me \"think\"" } },
+        .{ .signature = .{ .index = 0, .signature = "sig" } },
+        .{ .block_stop = 0 },
+        .{ .text = .{ .index = 1, .text = "Run" } },
+        .{ .text = .{ .index = 1, .text = "ning\n" } },
+        .{ .block_stop = 1 },
+        .{ .tool_start = .{ .index = 2, .id = "toolu_1", .name = "Bash" } },
+        .{ .tool_input = .{ .index = 2, .partial_json = "{\"command\":" } },
+        .{ .tool_input = .{ .index = 2, .partial_json = "\"ls\"}" } },
+        .{ .block_stop = 2 },
+        .{ .tool_start = .{ .index = 3, .id = "toolu_2", .name = "TaskStop" } },
+        .{ .block_stop = 3 },
+    };
+    var deltas: std.ArrayList(u8) = .empty;
+    defer deltas.deinit(testing.allocator);
+    for (outputs) |o| if (try reply.accept(o)) |d| try deltas.appendSlice(testing.allocator, d);
+    try testing.expectEqualStrings("Running\\n", deltas.items);
+    try reply.setResult(0, "file\n");
+    try reply.setResult(1, "no task");
+    var message: std.ArrayList(u8) = .empty;
+    defer message.deinit(testing.allocator);
+    try reply.writeMessage(&message);
+    try message.append(testing.allocator, ',');
+    reply.calls.items[1].is_error = true;
+    try reply.writeResults(&message);
+
+    // Parse with std.json, an independent reader, and compare values.
+    const WireBlock = struct { type: []const u8, text: ?[]const u8 = null, thinking: ?[]const u8 =
+        null,
+        signature: ?[]const u8 = null, id: ?[]const u8 = null, name: ?[]const u8 =
+            null,
+        input: ?std.json.Value = null, tool_use_id: ?[]const u8 = null, content: ?[]const u8 =
+            null,
+        is_error: ?bool = null };
+    const Message = struct { role: []const u8, content: []const WireBlock };
+    const wrapped = try std.mem.concat(testing.allocator, u8, &.{ "[", message.items, "]" });
+    defer testing.allocator.free(wrapped);
+    const parsed = try std.json.parseFromSlice([]const Message, testing.allocator, wrapped, .{});
+    defer parsed.deinit();
+    const assistant = parsed.value[0].content;
+    try testing.expectEqualStrings("let me \"think\"", assistant[0].thinking.?);
+    try testing.expectEqualStrings("sig", assistant[0].signature.?);
+    try testing.expectEqualStrings("Running\n", assistant[1].text.?);
+    try testing.expectEqualStrings("ls", assistant[2].input.?.object.get("command").?.string);
+    try testing.expectEqual(@as(u32, 0), assistant[3].input.?.object.count());
+    const results = parsed.value[1].content;
+    try testing.expectEqualStrings("toolu_1", results[0].tool_use_id.?);
+    try testing.expectEqualStrings("file\n", results[0].content.?);
+    try testing.expectEqual(false, results[0].is_error.?);
+    try testing.expectEqualStrings("toolu_2", results[1].tool_use_id.?);
+    try testing.expectEqual(true, results[1].is_error.?);
+    try testing.expectEqual(@as(u32, 2), reply.calls.items.len);
+
+    // A successful result of any tool but Bash carries no `is_error` at all.
+    reply.calls.items[1].is_error = false;
+    message.clearRetainingCapacity();
+    try reply.writeResults(&message);
+    try testing.expectEqualStrings(
+        \\{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"file\n","is_error":false},{"type":"tool_result","tool_use_id":"toolu_2","content":"no task"}]}
+    , message.items);
+}
+
+test "the call limit and the byte limit are typed errors" {
+    var reply: Reply = .{ .gpa = testing.allocator, .max_bytes = 64, .max_calls = 1 };
+    defer reply.deinit();
+    _ = try reply.accept(.{ .tool_start = .{ .index = 0, .id = "a", .name = "b" } });
+    try testing.expectError(
+        error.TooManyCalls,
+        reply.accept(.{ .tool_start = .{ .index = 1, .id = "c", .name = "d" } }),
+    );
+    reply.reset();
+    const big: [100]u8 = @splat('x');
+    try testing.expectError(
+        error.TooLarge,
+        reply.accept(.{ .text = .{ .index = 0, .text = &big } }),
+    );
+}

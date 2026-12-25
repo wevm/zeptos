@@ -1,0 +1,6 @@
+1 text "Hello"
+2 text " from zeptos."
+finish stop
+usage input=40 output=6 cache_read=null reasoning=null
+generation null
+provider_state null

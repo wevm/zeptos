@@ -1,0 +1,141 @@
+{
+  "about": "Planted bugs, one or more per law of spec/follow/DESIGN.md, in src/core/follow.zig, and for F2 in the holder's core. Each in src/core/follow.zig must be caught by the lab, and each by the integration check in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/core/follow.zig",
+  "code": [
+    {
+      "id": "never_resend",
+      "breaks": "F1",
+      "find": "if (message.ended) state.entries[i].sent = null;",
+      "replace": "if (false) state.entries[i].sent = null;",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "never_wake",
+      "breaks": "F1",
+      "find": "return if (at != null and now.current) .wake else .none;",
+      "replace": "return .none;",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "admit_again",
+      "breaks": "F2, the holder admits a request the journal holds",
+      "find": "return if (handle.known) .existing else .admit;",
+      "replace": "return .admit;",
+      "file": "src/core/inbox.zig",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "send_ahead",
+      "breaks": "F3",
+      "find": "if (!entry.admitted) return @intCast(i);",
+      "replace": "if (!entry.admitted and entry.sent == null) return @intCast(i);",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "old_message",
+      "breaks": "F7",
+      "find": "            if (!entry.sending) return .none;\n",
+      "replace": "",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "drop_on_answer",
+      "breaks": "F4",
+      "find": "    if (!entry.admitted or !entry.shown) return .none;",
+      "replace": "    if (!entry.admitted) return .none;",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "drop_on_row",
+      "breaks": "F5",
+      "find": "    if (!entry.admitted or !entry.shown) return .none;",
+      "replace": "    if (!entry.shown) return .none;",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "copy_past_gap",
+      "breaks": "F6",
+      "find": "if (rows.from > state.copied) return .{ .read = state.copied };",
+      "replace": "if (rows.from > state.copied) return .{ .copy = .{ .skip = 0 } };",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "copy_held_rows",
+      "breaks": "F6",
+      "find": "const skip = state.copied - rows.from;",
+      "replace": "const skip: u32 = 0;",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "old_refusal",
+      "breaks": "F7",
+      "find": "if (entry.sent == message.seq and !entry.admitted) break @intCast(i);",
+      "replace": "if ((entry.sent == message.seq or message.status == .refused) and !entry.admitted) break @intCast(i);",
+      "unreachable": "A device reports only the message on its way (src/remote/device.zig, answer), so no host asks about an older one. The lab probes it."
+    },
+    {
+      "id": "deny_sent",
+      "breaks": "F7",
+      "find": "            if (!state.entries[i].fresh) return .none;\n            assert(state.entries[i].sent == null);\n",
+      "replace": "",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "deny_admitted",
+      "breaks": "F7",
+      "find": "                if (entry.admitting) entry.fresh = false;\n",
+      "replace": "",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    },
+    {
+      "id": "no_cap",
+      "breaks": "F8",
+      "find": "if (state.count >= state.limit) return .pending_full;",
+      "replace": "if (state.count >= max_pending) return .pending_full;",
+      "unreachable": "A device counts the inputs its store holds first, and an input the core refused stays there until its row lands (src/remote/device.zig, add). The lab probes it, and the mutation no_limit of src/sim/follow_device.mutations.json plants the bug in both places."
+    },
+    {
+      "id": "never_rescue",
+      "breaks": "F9",
+      "find": "    if (now.cut) return .wake;\n",
+      "replace": "    if (now.cut and at != null) return .wake;\n",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
+    }
+  ]
+}

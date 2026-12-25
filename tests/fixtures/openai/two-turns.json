@@ -1,0 +1,157 @@
+[
+  {
+    "request": {
+      "body": null,
+      "method": "GET",
+      "path": "/v1/responses"
+    },
+    "socket": [
+      {
+        "sent": [
+          {
+            "type": "response.created",
+            "response": {
+              "id": "resp_1",
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "msg_1",
+              "role": "assistant",
+              "status": "in_progress",
+              "content": []
+            }
+          },
+          {
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "item_id": "msg_1",
+            "content_index": 0,
+            "delta": "Hello from"
+          },
+          {
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "item_id": "msg_1",
+            "content_index": 0,
+            "delta": " zeptos."
+          },
+          {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "msg_1",
+              "role": "assistant",
+              "status": "completed",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "Hello from zeptos.",
+                  "annotations": []
+                }
+              ]
+            }
+          },
+          {
+            "type": "response.completed",
+            "response": {
+              "id": "resp_1",
+              "status": "completed",
+              "model": "gpt-6.1-sol",
+              "output": [],
+              "usage": {
+                "input_tokens": 1200,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 6,
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                },
+                "total_tokens": 1206
+              }
+            }
+          }
+        ]
+      },
+      {
+        "sent": [
+          {
+            "type": "response.created",
+            "response": {
+              "id": "resp_2",
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "msg_2",
+              "role": "assistant",
+              "status": "in_progress",
+              "content": []
+            }
+          },
+          {
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "item_id": "msg_2",
+            "content_index": 0,
+            "delta": "Hello "
+          },
+          {
+            "type": "response.output_text.delta",
+            "output_index": 0,
+            "item_id": "msg_2",
+            "content_index": 0,
+            "delta": "again."
+          },
+          {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "msg_2",
+              "role": "assistant",
+              "status": "completed",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "Hello again.",
+                  "annotations": []
+                }
+              ]
+            }
+          },
+          {
+            "type": "response.completed",
+            "response": {
+              "id": "resp_2",
+              "status": "completed",
+              "model": "gpt-6.1-sol",
+              "output": [],
+              "usage": {
+                "input_tokens": 1300,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 3,
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                },
+                "total_tokens": 1303
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

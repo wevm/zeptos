@@ -1,0 +1,16 @@
+{
+  "client": { "name": "zeptos", "version": "0.0.0" },
+  "lists": ["tools/list", "prompts/list", "resources/list"],
+  "calls": [
+    { "name": "echo", "arguments": { "message": "hi" } },
+    { "name": "get-sum", "arguments": { "a": 2, "b": 3 } },
+    { "name": "get-sum", "arguments": { "a": "two", "b": 3 } },
+    { "name": "get-tiny-image", "arguments": {} },
+    { "name": "get-structured-content", "arguments": { "location": "Chicago" } },
+    { "name": "get-annotated-message", "arguments": { "messageType": "error", "includeImage": false } },
+    { "name": "get-resource-links", "arguments": { "count": 2 } },
+    { "name": "get-resource-reference", "arguments": { "resourceType": "Text", "resourceId": 1 } },
+    { "name": "get-header-params", "arguments": { "region": "us-west1" } },
+    { "name": "no-such-tool", "arguments": {} }
+  ]
+}

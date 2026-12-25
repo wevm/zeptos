@@ -1,0 +1,5 @@
+{
+  "output": "Wall time: {seconds} seconds\nOutput:",
+  "unsupported_call": "unsupported call: {namespace}{name}",
+  "all_tools": "{description}\n\n{instructions}\n\n{declaration}"
+}

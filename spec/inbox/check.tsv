@@ -1,0 +1,21 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Inbox	inbox	-
+Inbox	inbox-tight	-
+Inbox	inbox-crashy	-
+Inbox	inbox-expiry	-	deep
+Inbox	inbox-big	-
+Inbox	inbox-mutation-ignore-lease	OneOwner
+Inbox	inbox-mutation-withdraw-claimed	TakenOnce
+Inbox	inbox-mutation-newest-first	ClaimsInOrder
+Inbox	inbox-mutation-release-busy	QuietRelease
+Inbox	inbox-mutation-release-queued	QuietRelease
+Inbox	inbox-mutation-admit-again	AdmittedOnce
+Inbox	inbox-mutation-no-cap	InboxBounded
+Inbox	inbox-mutation-never-acquire	EveryMessageEnds
+Inbox	inbox-witness-lost	WitnessLost
+Inbox	inbox-witness-withdraw	WitnessWithdraw
+Inbox	inbox-witness-full	WitnessFull
+Inbox	inbox-mutation-act-after-expiry	OneOwner
+Inbox	inbox-mutation-unfenced-persist	AdmittedOnce
+Inbox	inbox-witness-takeover	WitnessTakeover

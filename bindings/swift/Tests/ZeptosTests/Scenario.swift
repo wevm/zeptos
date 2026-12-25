@@ -1,0 +1,774 @@
+import Foundation
+import enum Zembed.Images
+
+@testable import Zeptos
+
+/// Runs the scenarios of `tests/scenarios/scenarios.json` through the Swift binding, as
+/// `zig build scenarios` runs them through the Zig SDK and `bindings/ts/test/Scenario.ts` through
+/// the wasm engine, and writes each one's transcript in the same shape, so all three bindings
+/// check against the same goldens in `tests/scenarios/golden`. The transcript and its
+/// normalizations are described in `tests/scenarios/scenarios.zig`. A transcript that differs
+/// from its golden is written to `/tmp/zeptos-scenarios/swift/<name>.json`.
+enum Scenario {
+  /// The repository root, four directories above this file.
+  static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent()
+
+  /// Every scenario, parsed.
+  static let all: [JSON] = {
+    let url = root.appendingPathComponent("tests/scenarios/scenarios.json")
+    let data = (try? Data(contentsOf: url)) ?? Data()
+    return (try? JSON.parse([UInt8](data)))?.array ?? []
+  }()
+
+  /// The names of every scenario but those with a Zembed `sandbox`, since Zembed has no Swift
+  /// surface for the Swift binding to pass one through.
+  static let names: [String] = all.filter { $0["sandbox"] == nil }.compactMap { $0["name"]?.string }
+
+  /// The scenario named `name`.
+  static func named(_ name: String) -> JSON {
+    all.first { $0["name"]?.string == name } ?? .null
+  }
+
+  static let zeptos = root.appendingPathComponent("zig-out/bin/zeptos").path
+
+  /// Read the address that `zeptos hand` bound, as the Zig scenario runner does.
+  static func listen(_ process: Process, workdir: String) throws -> String {
+    let stderr = Pipe()
+    process.executableURL = URL(fileURLWithPath: zeptos)
+    process.arguments = [
+      "hand", "--listen", "127.0.0.1:0", "--name", "h1", "--token", "t", "-C", workdir,
+    ]
+    process.standardError = stderr
+    try process.run()
+    var line = Data()
+    while line.count < 512 {
+      let byte = stderr.fileHandleForReading.readData(ofLength: 1)
+      if byte.isEmpty || byte.first == 10 { break }
+      line.append(byte)
+    }
+    let words = String(decoding: line, as: UTF8.self).split(separator: " ")
+    guard let address = words.first(where: { $0.hasPrefix("127.0.0.1:") }) else {
+      throw BaseError("The hand did not listen.")
+    }
+    return "ws://\(address)"
+  }
+
+  /// The golden transcript of `name`, parsed.
+  static func golden(_ name: String) throws -> JSON {
+    let url = root.appendingPathComponent("tests/scenarios/golden/\(name).json")
+    return try JSON.parse([UInt8](try Data(contentsOf: url)))
+  }
+
+  /// Writes a transcript that differs from its golden.
+  static func write(_ name: String, _ transcript: JSON) {
+    let dir = "/tmp/zeptos-scenarios/swift"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try? (transcript.text(indent: 1) + "\n").write(
+      toFile: "\(dir)/\(name).json", atomically: true, encoding: .utf8)
+  }
+
+  /// A running `zeptos-mock`.
+  final class Mock: @unchecked Sendable {
+    let process = Process()
+    let stdin = Pipe()
+    let url: String
+    private let lock = NSLock()
+    private var refusedLines: [String] = []
+
+    /// `zeptos-sim` is the same mock with its queue at `/zeptos-sim/queue`.
+    init(fixture: String, mode: String, record: String?, issuer: Bool = false, zeptosSim: Bool = false)
+      throws
+    {
+      let name = zeptosSim ? "zeptos-sim" : "zeptos-mock"
+      let path =
+        ProcessInfo.processInfo.environment[zeptosSim ? "ZEPTOS_SIM" : "ZEPTOS_MOCK"]
+        ?? root.appendingPathComponent("zig-out/bin/\(name)").path
+      process.executableURL = URL(fileURLWithPath: path)
+      process.arguments = [
+        mode, root.appendingPathComponent("tests/fixtures/\(fixture)").path,
+      ] + (record.map { ["--record", $0] } ?? []) + (issuer ? ["--issuer"] : [])
+      let stdout = Pipe()
+      let stderr = Pipe()
+      process.standardInput = stdin
+      process.standardOutput = stdout
+      process.standardError = stderr
+      try process.run()
+      // The mock prints `{"port":N}` first.
+      var line: [UInt8] = []
+      while true {
+        let byte = stdout.fileHandleForReading.readData(ofLength: 1)
+        if byte.isEmpty || byte.first == 10 { break }
+        line.append(byte.first!)
+      }
+      let port = (try? JSON.parse(line))?["port"]?.int ?? 0
+      url = "http://127.0.0.1:\(port)"
+      // The mock logs each request it refused as `zeptos-mock: request <n>: `.
+      // At the end of the stream the handler fires with no data until it is cleared.
+      stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        let data = handle.availableData
+        if data.isEmpty {
+          handle.readabilityHandler = nil
+          return
+        }
+        let text = String(decoding: data, as: UTF8.self)
+        for row in text.split(separator: "\n") where row.hasPrefix("\(name): request ") {
+          self?.lock.lock()
+          self?.refusedLines.append(String(row))
+          self?.lock.unlock()
+        }
+      }
+    }
+
+    var refused: [String] {
+      lock.lock()
+      defer { lock.unlock() }
+      return refusedLines
+    }
+
+    /// Closes the mock's stdin, which ends it, and waits up to 10 s for it to exit.
+    /// `waitUntilExit` hung on a blocked cooperative thread after the mock had exited, so this
+    /// polls `waitpid`, which reports the exit or that Foundation already reaped the process.
+    func close() {
+      try? stdin.fileHandleForWriting.close()
+      let pid = process.processIdentifier
+      var status: Int32 = 0
+      for _ in 0..<1000 where waitpid(pid, &status, WNOHANG) == 0 { usleep(10_000) }
+    }
+  }
+
+  /// The client store that forwards to a memory store, remembers each scope written, and refuses
+  /// appends as `storeFails` says, as the Zig runner's `Failing` does.
+  @ZeptosActor final class Recording {
+    let memory = Store.memory()
+    var scopes = Set<String>()
+    var appended = 0
+    var refused = 0
+
+    func store(_ fails: JSON?) -> Store {
+      let memory = self.memory
+      return Store.from(
+        append: { scope, expected, rows in
+          if let fails, let prefix = fails["prefix"]?.string, scope.hasPrefix(prefix) {
+            let after = fails["after"]?.int ?? 0
+            let times = fails["times"]?.int ?? Int.max
+            if self.appended >= after && self.refused < times {
+              self.refused += 1
+              throw BaseError("unavailable")
+            }
+            self.appended += fails["rows"]?.bool == true ? rows.count : 1
+          }
+          self.scopes.insert(scope)
+          try await memory.append(scope, expected, rows)
+        },
+        read: { scope, from, limit in try await memory.read(scope, from, limit) })
+    }
+  }
+
+  @ZeptosActor final class Counts {
+    var seen: [String: Int] = [:]
+    var calls: [String: Int] = [:]
+    var hooks: [JSON] = []
+    var admissions: Future<Void>?
+    var notify: () -> Void = {}
+  }
+
+  /// Pins the machine facts the token estimate of a restored history reads, as the Zig runner
+  /// and the TypeScript suite pin them. A suite that compares native `zeptos` with Swift pins them
+  /// before either runs, since the first scenario sets them for the whole process.
+  static func pin() {
+    setenv("SHELL", "/bin/bash", 1)
+    setenv("TMPDIR", "/tmp", 1)
+    setenv("TZ", "Etc/UTC", 1)
+  }
+
+  /// Runs `scenario` and returns its transcript.
+  @ZeptosActor static func run(_ scenario: JSON) async throws -> JSON {
+    pin()
+    let name = scenario["name"]?.string ?? ""
+    // The scenario running now, for a run that hangs.
+    try? name.write(toFile: "/tmp/zeptos-scenarios-swf.current", atomically: true, encoding: .utf8)
+    // As long as the Zig side's `/tmp/zeptos-scenarios-zig`, so journal rows match in length.
+    let base = "/tmp/zeptos-scenarios-swf/\(name)"
+    let record = "\(base)/record"
+    let fm = FileManager.default
+    try? fm.removeItem(atPath: base)
+    try fm.createDirectory(atPath: record, withIntermediateDirectories: true)
+    try fm.createDirectory(atPath: "\(base)/root", withIntermediateDirectories: true)
+    // `realpath`, as the workspace resolves its root. Foundation's `resolvingSymlinksInPath` drops
+    // the `/private` that `/tmp` resolves to on macOS.
+    let workdir: String = {
+      guard let resolved = realpath("\(base)/root", nil) else { return "\(base)/root" }
+      defer { free(resolved) }
+      return String(cString: resolved)
+    }()
+    for (file, content) in scenario["workspace"]?.entries ?? [] {
+      let path = "\(workdir)/\(file)"
+      try fm.createDirectory(
+        atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+      try (content.string ?? "").write(toFile: path, atomically: true, encoding: .utf8)
+    }
+
+    let mock = try Mock(
+      fixture: scenario["fixture"]?.string ?? "", mode: scenario["mode"]?.string ?? "replay",
+      record: record)
+    let baseUrl = mock.url
+    let provider: Provider = {
+      switch scenario["provider"]?.string {
+      case "openai": return openai(.init(apiKey: "test-key", baseUrl: baseUrl))
+      case "openaiCompatible":
+        return openaiCompatible(.init(apiKey: "test-key", baseUrl: baseUrl))
+      default: return anthropic(.init(apiKey: "test-key", baseUrl: baseUrl))
+      }
+    }()
+
+    let recording = Recording()
+    let counts = Counts()
+    let specs = scenario["tools"]?.array ?? []
+    var plugins: [Plugin] = []
+    // The plugin asks for Code Mode, as the Zig runner's does, so a session without a workspace
+    // runs it too.
+    let checks = scenario["interruptChecks"]?.int
+    if scenario["codeMode"]?.bool == true || checks != nil {
+      let image = try scenario["image"]?.array.map { try Images.build($0.compactMap(\.string)) }
+      plugins.append(codeMode())
+      let files = scenario["files"]?.entries.map { entries in
+        Dictionary(uniqueKeysWithValues: entries.map { ($0.0, Array(($0.1.string ?? "").utf8)) })
+      }
+      plugins.append(sandbox(.init(files: files, image: image, interruptChecks: checks)))
+    }
+    // A hand serves the workspace itself, so the root's files reach it through the hand.
+    let listener = Process()
+    defer { if listener.isRunning { listener.terminate() } }
+    if let target = scenario["hand"] {
+      if let ids = target["ids"]?.array {
+        for id in ids.compactMap(\.string) {
+          let command = "\(zeptos) hand --stdio -C \(workdir)/\(id)"
+          let description = target["describe"]?[id]?.string
+          guard let lazy = target["lazy"] else {
+            plugins.append(
+              try hand(
+                .init(command: command, description: description, id: id, root: workdir)))
+            continue
+          }
+          let misplaced = lazy["misplaced"]?.array?.contains { $0.string == id } == true
+          plugins.append(
+            try hand(
+              .init(
+                command: "echo $$ >> \(workdir)/\(id)/starts && exec \(command)",
+                description: description, id: id,
+                idleMs: lazy["idleMs"]?.number, root: workdir,
+                workspace: misplaced ? workdir : "\(workdir)/\(id)")))
+        }
+      } else if target["transport"]?.string == "listen" {
+        let url = try listen(listener, workdir: workdir)
+        plugins.append(try hand(.init(root: workdir, token: "t", url: url)))
+      } else {
+        let command = "\(zeptos) hand --stdio --name h1 -C \(workdir)"
+        plugins.append(try hand(.init(command: command, root: workdir)))
+      }
+    } else if scenario["workspace"] != nil {
+      plugins.append(try workspace(.init(root: workdir)))
+    }
+    // Each MCP server is `zeptos-mock mcp` on a recorded fixture, over stdio or Streamable HTTP.
+    var mcpMocks: [Mock] = []
+    defer { for mock in mcpMocks { mock.close() } }
+    if let spec = scenario["mcp"] {
+      let stdio = spec["transport"]?.string == "stdio"
+      var servers: [Mcp.Server] = []
+      for server in spec["servers"]?.array ?? [] {
+        let name = server["name"]?.string ?? ""
+        let fixture = server["fixture"]?.string ?? ""
+        if stdio {
+          let path =
+            ProcessInfo.processInfo.environment["ZEPTOS_MOCK"]
+            ?? root.appendingPathComponent("zig-out/bin/zeptos-mock").path
+          let file = root.appendingPathComponent("tests/fixtures/\(fixture)").path
+          servers.append(.init(args: ["mcp", file], command: path, name: name))
+        } else {
+          let served = try Mock(fixture: fixture, mode: "mcp", record: nil)
+          mcpMocks.append(served)
+          servers.append(.init(name: name, url: "\(served.url)/mcp"))
+        }
+      }
+      plugins.append(mcp(.init(servers: servers)))
+    }
+    if scenario["trajectory"]?.bool == true { plugins.append(trajectory()) }
+
+    if !specs.isEmpty {
+      plugins.append(
+        tools(
+          .init(
+            call: { call in
+              guard let spec = specs.first(where: { $0["name"]?.string == call.name }) else {
+                throw BaseError("UnknownTool")
+              }
+              let n = counts.calls[call.name] ?? 0
+              counts.calls[call.name] = n + 1
+              let result: String = {
+                if let results = spec["results"]?.array {
+                  return results[min(n, results.count - 1)].string ?? ""
+                }
+                return spec["result"]?.string ?? ""
+              }()
+              if spec["isError"]?.bool == true { throw BaseError(result) }
+              return .text(result)
+            },
+            definitions: specs.map { spec in
+              Plugin.Tool(
+                description: spec["description"]?.string ?? "",
+                effect: spec["effect"]?.string ?? "external",
+                inputSchema: spec["inputSchema"] ?? .object([]), name: spec["name"]?.string ?? "",
+                server: spec["server"]?.string)
+            },
+            servers: scenario["servers"]?.array.map { list in
+              list.map {
+                Plugin.McpServer(
+                  instructions: $0["instructions"]?.string, name: $0["name"]?.string ?? "")
+              }
+            })))
+    }
+
+    let allow: @ZeptosActor @Sendable (Plugin.ToolCall) async throws -> String? = { _ in nil }
+    let deadlines = scenario["deadlines"].map {
+      Client.Deadlines(attemptMs: $0["attemptMs"]?.number, stallMs: $0["stallMs"]?.number)
+    }
+    let client = try Client.Lite.create(
+      .init(
+        deadlines: deadlines, eagerCalls: scenario["eagerCalls"]?.bool ?? false,
+        hooks: scenario["hooks"].map { hooks(for: $0, counts) },
+        limits: scenario["modelCalls"]?.int.map { Client.Limits(modelCalls: $0) },
+        parallelTools: scenario["parallelTools"]?.bool ?? false,
+        permissionMode: scenario["permissionMode"]?.string ?? "bypass",
+        permit: scenario["permit"]?.string == "allow" ? allow : nil, plugins: plugins,
+        providers: [provider],
+        // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
+        retrySeed: 0, store: recording.store(scenario["storeFails"])))
+
+    let s = scenario["session"] ?? .object([])
+    let sessionOptions = Session.CreateOptions(
+      compaction: s["compaction"].map { Session.Compaction(windowTokens: $0["windowTokens"]?.int) },
+      effort: s["effort"]?.string, hand: s["hand"]?.string,
+      harness: s["harness"]?.string ?? "claude", id: s["id"]?.string,
+      inbox: s["inbox"]?.bool, maxDepth: s["maxDepth"]?.int, maxTokens: s["maxTokens"]?.int,
+      model: s["model"]?.string, nestedEvents: s["nestedEvents"]?.bool,
+      orchestration: scenario["codeMode"]?.bool == true ? nil : "direct",
+      outputSchema: s["outputSchema"], relativeAddressing: s["relativeAddressing"]?.bool,
+      system: s["system"]?.string)
+    func open() async throws -> Session {
+      let session = try await client.session.create(sessionOptions)
+      session.on(.events) { events in
+        for event in events { counts.seen[event.type, default: 0] += 1 }
+        counts.notify()
+      }
+      return session
+    }
+    var session = try await open()
+
+    var results: [JSON] = []
+    let steps = scenario["steps"]?.array ?? []
+    for (index, step) in steps.enumerated() {
+      try? "\(name) step \(index)".write(
+        toFile: "/tmp/zeptos-scenarios-swf.current", atomically: true, encoding: .utf8)
+      do {
+        if let send = step["send"] {
+          // The Zig runner admits consecutive sends before `next` can answer a prompt hook.
+          // A Swift hook can otherwise race the caller when the first admission commits.
+          let more = index + 1 < steps.count && steps[index + 1]["send"] != nil
+          if more && counts.admissions == nil { counts.admissions = Future() }
+          defer {
+            if !more {
+              counts.admissions?.resolve(())
+              counts.admissions = nil
+            }
+          }
+          _ = try await session.send(
+            .init(
+              attachments: (send["attachments"]?.array ?? []).map {
+                .init(
+                  data: $0["data"]?.string ?? "", mediaType: $0["mediaType"]?.string ?? "",
+                  name: $0["name"]?.string)
+              },
+              hand: send["hand"]?.string, meta: send["meta"], prompt: send["prompt"]?.string ?? "",
+              requestId: send["requestId"]?.string,
+              steer: send["steer"]?.bool))
+        } else if let wait = step["wait"]?.string {
+          results.append(outcome(try await session.wait(requestId: wait)))
+        } else if let steer = step["steer"]?.string {
+          _ = try await session.steer(requestId: steer)
+        } else if let cancel = step["cancel"] {
+          if let requestId = cancel["requestId"]?.string {
+            _ = try await session.cancel(requestId: requestId)
+          } else {
+            _ = try await session.cancel()
+          }
+        } else if step["compact"] != nil {
+          _ = try await session.compact()
+        } else if let settings = step["settings"] {
+          try await session.settings(.init(model: settings["model"]?.string))
+        } else if let inbox = step["inbox"] {
+          let answer = try await client.inbox.send(
+            .init(
+              agent: inbox["agent"]?.int,
+              attachments: (inbox["attachments"]?.array ?? []).map {
+                .init(
+                  data: $0["data"]?.string ?? "", mediaType: $0["mediaType"]?.string ?? "",
+                  name: $0["name"]?.string)
+              },
+              meta: inbox["meta"], prompt: inbox["prompt"]?.string ?? "",
+              requestId: inbox["requestId"]?.string, sessionId: s["id"]?.string ?? "",
+              steer: inbox["steer"]?.bool))
+          results.append(.object([("inbox", .string(answer))]))
+        } else if let until = step["until"] {
+          let event = until["event"]?.string ?? ""
+          let count = until["count"]?.int ?? 1
+          await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            counts.notify = {
+              if !resumed && (counts.seen[event] ?? 0) >= count {
+                resumed = true
+                done.resume()
+              }
+            }
+            counts.notify()
+          }
+        } else if step["yield"] != nil {
+          try await session.yield()
+        } else if step["reopen"] != nil {
+          await session.dispose()
+          session = try await open()
+        }
+      } catch {
+        guard let refusal = refusal(error) else { throw error }
+        results.append(.object([("error", .string(refusal))]))
+      }
+    }
+    try? "\(name) settle".write(toFile: "/tmp/zeptos-scenarios-swf.current", atomically: true, encoding: .utf8)
+    if session.status != .closed { try await session.settle() }
+    let folded = try await session.actions("trajectory", as: Trajectory.Actions.self)?.get(
+      version: "0.0.0")
+    await session.dispose()
+    await client.dispose()
+    mock.close()
+
+    var requests: [JSON] = []
+    for index in 0... {
+      guard let data = fm.contents(atPath: "\(record)/req-\(index).json"),
+        let entry = try? JSON.parse([UInt8](data))
+      else { break }
+      let body = entry["body"]?.string ?? ""
+      requests.append(
+        .object([
+          ("method", entry["method"] ?? .null), ("path", entry["path"] ?? .null),
+          ("body", body.isEmpty ? .null : ((try? JSON.parse(body)) ?? .null)),
+        ]))
+    }
+
+    let date = Session.today()
+    let fix = { (value: JSON) in normalize(value, workdir: workdir, date: date) }
+    // Each scope under its normalized name, sorted, and a name that normalizes alike ordered by
+    // its rows and numbered. Lease rows hold wall-clock deadlines, so the inbox is compared by the
+    // answers.
+    var scoped: [(name: String, rows: JSON, text: String)] = []
+    for scope in recording.scopes where !scope.hasPrefix("inbox/") {
+      // An agent's own rows can name its random session id, as codex item ids do.
+      let own = scope.range(of: #"/[0-9a-f]{32}$"#, options: .regularExpression).map {
+        String(scope[$0].dropFirst())
+      }
+      let all = try await recording.memory.read(scope, 0, Int.max).map { row in
+        scope.hasPrefix("journal/") ? journalRow(row) : ((try? JSON.parse(row)) ?? .null)
+      }.map { row in
+        own.flatMap { try? JSON.parse(row.text.replacingOccurrences(of: $0, with: "<hex>")) } ?? row
+      }
+      let rows = fix(
+        scenario["concurrent"]?.bool == true && scope.hasPrefix("tree/")
+          ? lastByNode(all) : .array(all))
+      let name = scope.replacingOccurrences(
+        of: #"^(journal|log|owner)/[0-9a-f]{32}$"#, with: "$1/<hex>", options: .regularExpression)
+      scoped.append((fix(.string(name)).string ?? name, rows, rows.text))
+    }
+    scoped.sort { ($0.name, $0.text) < ($1.name, $1.text) }
+    var saved: [(String, JSON)] = []
+    for (index, scope) in scoped.enumerated() {
+      let same = scoped[..<index].filter { $0.name == scope.name }.count
+      saved.append((same == 0 ? scope.name : "\(scope.name)#\(same)", scope.rows))
+    }
+    try? fm.removeItem(atPath: base)
+    for served in mcpMocks { served.close() }
+    let refused = mock.refused + mcpMocks.flatMap(\.refused)
+    if !refused.isEmpty {
+      throw BaseError("zeptos-mock refused requests", details: refused.joined(separator: "\n"))
+    }
+
+    return .object([
+      (
+        "requests",
+        scenario["concurrent"]?.bool == true ? bySession(requests, fix) : fix(.array(requests))
+      ),
+      ("results", fix(.array(results))),
+      ("hooks", scenario["hooks"] != nil ? fix(.array(counts.hooks)) : nil),
+      ("store", .object(saved)),
+      ("trajectory", folded.map(fix)),
+    ])
+  }
+
+  /// The client's hooks for a scenario's `hooks`, whose callbacks record into `counts.hooks`.
+  @ZeptosActor static func hooks(for specs: JSON, _ counts: Counts) -> Hook.Hooks {
+    var hooks: Hook.Hooks = [:]
+    for (event, list) in specs.entries ?? [] {
+      guard let key = Hook.Event(rawValue: event) else { continue }
+      hooks[key] = (list.array ?? []).map { spec in
+        let state = HookCalls()
+        let outputs = spec["outputs"]?.array ?? []
+        let matcher = spec["matcher"]?.string
+        return Hook.Matcher(
+          hooks: [
+            { input, _ in
+              await counts.admissions?.value
+              counts.hooks.append(Scenario.record(matcher ?? "", input))
+              let output = outputs.isEmpty ? JSON.null : outputs[min(state.calls, outputs.count - 1)]
+              state.calls += 1
+              if output == .null { throw BaseError("The scenario fails this hook.") }
+              return Scenario.output(output)
+            }
+          ], matcher: matcher)
+      }
+    }
+    return hooks
+  }
+
+  @ZeptosActor final class HookCalls { var calls = 0 }
+
+  /// A hook output in Claude Code's shape from its JSON.
+  static func output(_ json: JSON) -> Hook.Output {
+    let specific = json["hookSpecificOutput"].map { s in
+      Hook.SpecificOutput(
+        additionalContext: s["additionalContext"]?.string,
+        hookEventName: Hook.Event(rawValue: s["hookEventName"]?.string ?? "") ?? .PreToolUse,
+        permissionDecision: s["permissionDecision"]?.string,
+        permissionDecisionReason: s["permissionDecisionReason"]?.string,
+        updatedInput: s["updatedInput"], updatedToolOutput: s["updatedToolOutput"]?.string)
+    }
+    return Hook.Output(
+      decision: json["decision"]?.string, hookSpecificOutput: specific,
+      reason: json["reason"]?.string)
+  }
+
+  /// A hook's input in Claude Code's field names, in the order the Zig runner writes them.
+  static func record(_ matcher: String, _ input: Hook.Input) -> JSON {
+    var entry: [(String, JSON?)] = [
+      ("matcher", .string(matcher)), ("hook_event_name", .string(input.hookEventName.rawValue)),
+    ]
+    func string(_ key: String, _ value: String) {
+      if !value.isEmpty { entry.append((key, .string(value))) }
+    }
+    switch input {
+    case let .preToolUse(toolInput, toolName, toolUseId):
+      string("tool_name", toolName)
+      string("tool_use_id", toolUseId)
+      entry.append(("tool_input", toolInput))
+    case let .postToolUse(toolInput, toolName, toolResponse, toolUseId):
+      string("tool_name", toolName)
+      string("tool_use_id", toolUseId)
+      entry.append(("tool_input", toolInput))
+      entry.append(("tool_response", toolResponse))
+    case let .userPromptSubmit(prompt): string("prompt", prompt)
+    case let .sessionStart(source): string("source", source)
+    case let .stop(last, active):
+      string("last_assistant_message", last)
+      entry.append(("stop_hook_active", .bool(active)))
+    }
+    return .object(entry)
+  }
+
+  /// The last of `rows` for each `node`, by node.
+  static func lastByNode(_ rows: [JSON]) -> JSON {
+    var last: [Int: JSON] = [:]
+    for row in rows { last[row["node"]?.int ?? 0] = row }
+    return .array(last.keys.sorted().map { last[$0]! })
+  }
+
+  /// The requests by session, as `bySession` in `tests/scenarios/scenarios.zig` sorts them: by
+  /// `metadata.user_id` on the claude harness and `prompt_cache_key` on the codex harness.
+  static func bySession(_ requests: [JSON], _ fix: (JSON) -> JSON) -> JSON {
+    var order: [String] = []
+    var groups: [String: [JSON]] = [:]
+    for request in requests {
+      let user = request["body"]?["metadata"]?["user_id"]?.string ?? ""
+      let session =
+        request["body"]?["prompt_cache_key"]?.string
+        ?? (try? JSON.parse(user))?["session_id"]?.string ?? ""
+      if groups[session] == nil { order.append(session) }
+      groups[session, default: []].append(request)
+    }
+    // A codex agent's requests name its random session id throughout.
+    let hex = #"^[0-9a-f]{32}$"#
+    return .array(
+      order.map { session -> JSON in
+        let group = JSON.array(groups[session]!)
+        guard session.range(of: hex, options: .regularExpression) != nil,
+          groups[session]![0]["body"]?["prompt_cache_key"] != nil,
+          let named = try? JSON.parse(group.text.replacingOccurrences(of: session, with: "<hex>"))
+        else { return fix(group) }
+        return fix(named)
+      }.map { ($0, $0.text) }.sorted { $0.1 < $1.1 }.map(\.0))
+  }
+
+  /// A `wait` step's outcome, in the shape `tests/scenarios/scenarios.zig` writes.
+  static func outcome(_ request: Session.Request) -> JSON {
+    if let ok = request.result?.ok {
+      return .object([
+        ("requestId", .string(request.requestId)), ("status", .string(request.status.rawValue)),
+        ("message", .string(ok.message)), ("model", .string(ok.model)),
+        ("inputTokens", .number(Double(ok.usage.inputTokens))),
+        ("outputTokens", .number(Double(ok.usage.outputTokens))), ("output", ok.output),
+      ])
+    }
+    return .object([
+      ("requestId", .string(request.requestId)), ("status", .string(request.status.rawValue)),
+      ("error", request.result?.error.map { .string($0) }),
+      ("steered", request.result?.steered == true ? .bool(true) : nil),
+    ])
+  }
+
+  /// A journal row as `journalRow` in `tests/scenarios/scenarios.zig` reads it.
+  static func journalRow(_ row: String) -> JSON {
+    let bytes = [UInt8](Data(base64Encoded: row) ?? Data())
+    guard bytes.count >= 16 else { return .object([("record", ""), ("fields", [])]) }
+    let payload = Array(bytes[16...])
+    var fields: [JSON] = []
+    var i = 0
+    while i + 4 <= payload.count {
+      let length =
+        Int(payload[i]) | Int(payload[i + 1]) << 8 | Int(payload[i + 2]) << 16
+        | Int(payload[i + 3]) << 24
+      let end = i + 4 + length
+      if length > 0, end <= payload.count, !payload[(i + 4)..<end].contains(0),
+        let text = String(bytes: payload[(i + 4)..<end], encoding: .utf8)
+      {
+        // Control characters read as spaces, as the Zig runner writes them. A cell's snapshot
+        // differs between engines, so it reads `<snapshot>`.
+        let field = String(
+          String.UnicodeScalarView(text.unicodeScalars.map { $0.value < 0x20 ? " " : $0 }))
+        let snapshot =
+          field.utf16.count >= 256
+          && field.range(of: "^[A-Za-z0-9+/]+=*$", options: .regularExpression) != nil
+        fields.append(.string(snapshot ? "<snapshot>" : field))
+        i = end
+      } else {
+        i += 1
+      }
+    }
+    let record = bytes[8..<16].map { String(format: "%02x", $0) }.joined()
+    return .object([("record", .string(record)), ("fields", .array(fields))])
+  }
+
+  /// The Zig SDK's name for each error a step may end with.
+  static func refusal(_ error: Error) -> String? {
+    switch error {
+    case is Session.ClosedError: return "Closed"
+    case let error as Session.CommandError where error.code == "queue-full": return "QueueFull"
+    case is Session.CompactionError: return "CompactionFailed"
+    case is Session.RequestNotFoundError: return "RequestNotFound"
+    default: return nil
+    }
+  }
+
+  static let markers = [
+    "Chunk ID: ", "Wall time: ", "Wall time ", "running for ", "duration_ms\":",
+    "duration_ms\\\":", "wall_us\":", "wall_us\\\":", "(ID: ", "/tasks/", "<task-id>",
+    "/tmp/zeptos-", "\"seed\":", "\"started_at\":", "\"now\":", "\"clock\":", "\"chunk_id\":\"",
+    "\"wall_time_seconds\":",
+  ]
+  static let facts = ["OS Version: ", "operating_system: ", "Platform: ", "<timezone>"]
+
+  // Each quote in a spawn result has the same escape depth inside a cell or journal.
+  static func spawnSessions(_ text: String) -> String {
+    text.replacingOccurrences(
+      of: #"(\{(\\*")agent_id\2:[0-9]+,\2session_id\2:\2)[0-9a-f]{32}(?=\2,\2mode\2:)"#,
+      with: "$1<hex>", options: .regularExpression)
+  }
+
+  /// `value` with `workdir` read as `<root>`, `date` as `<date>`, the temporary directory as
+  /// `/tmp`, and `times` applied.
+  static func normalize(_ value: JSON, workdir: String, date: String) -> JSON {
+    switch value {
+    case let .string(text):
+      var out = text.replacingOccurrences(of: workdir, with: "<root>")
+      out = out.replacingOccurrences(of: date, with: "<date>")
+      let tmp = NSTemporaryDirectory().hasSuffix("/")
+        ? String(NSTemporaryDirectory().dropLast()) : NSTemporaryDirectory()
+      out = out.replacingOccurrences(of: tmp, with: "/tmp")
+      if out.contains("session_id") {
+        out = out.replacingOccurrences(
+          of: #"^(\{"device_id":"","account_uuid":"","session_id":")[0-9a-f]{32}"\}$"#,
+          with: #"$1<hex>"}"#, options: .regularExpression)
+        out = spawnSessions(out)
+      }
+      return .string(times(out))
+    case let .array(items): return .array(items.map { normalize($0, workdir: workdir, date: date) })
+    case let .object(entries):
+      return .object(entries.map { key, item in
+        let child = (key == "session" && value["node"] != nil)
+          || (key == "session_id" && (value["kind"] != nil
+            || (value["agent_id"] != nil && value["mode"] != nil)))
+        if child, item.string?.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
+          return (key, .string("<hex>"))
+        }
+        return (key, normalize(item, workdir: workdir, date: date))
+      })
+    default: return value
+    }
+  }
+
+  /// `text` with the run after each marker read as `<n>`, and each UUID as `<uuid>`.
+  static func times(_ text: String) -> String {
+    let chars = Array(text.unicodeScalars)
+    var out = String.UnicodeScalarView()
+    var i = 0
+    func starts(_ prefix: String, at index: Int) -> Bool {
+      let p = Array(prefix.unicodeScalars)
+      guard index + p.count <= chars.count else { return false }
+      return Array(chars[index..<index + p.count]) == p
+    }
+    func isHex(_ c: Unicode.Scalar) -> Bool { ("0"..."9").contains(c) || ("a"..."f").contains(c) }
+    outer: while i < chars.count {
+      if i + 36 <= chars.count {
+        let slice = chars[i..<i + 36]
+        let shape = slice.enumerated().allSatisfy { index, c in
+          [8, 13, 18, 23].contains(index) ? c == "-" : isHex(c)
+        }
+        if shape {
+          out.append(contentsOf: "<uuid>".unicodeScalars)
+          i += 36
+          continue
+        }
+      }
+      for fact in facts where starts(fact, at: i) {
+        out.append(contentsOf: fact.unicodeScalars)
+        i += fact.unicodeScalars.count
+        let start = i
+        while i < chars.count, !"\n\\<\"".unicodeScalars.contains(chars[i]) { i += 1 }
+        if i > start { out.append(contentsOf: "<fact>".unicodeScalars) }
+        continue outer
+      }
+      for marker in markers where starts(marker, at: i) {
+        out.append(contentsOf: marker.unicodeScalars)
+        i += marker.unicodeScalars.count
+        let start = i
+        // A run of clock readings is an array of pairs, so it also takes `[`, `]`, and `,`.
+        let pairs = marker == "\"clock\":"
+        while i < chars.count,
+          ("0"..."9").contains(chars[i]) || ("a"..."z").contains(chars[i]) || chars[i] == "."
+            || chars[i] == "-" || (pairs && "[],".unicodeScalars.contains(chars[i]))
+        { i += 1 }
+        if i > start { out.append(contentsOf: "<n>".unicodeScalars) }
+        continue outer
+      }
+      out.append(chars[i])
+      i += 1
+    }
+    return String(out)
+  }
+}

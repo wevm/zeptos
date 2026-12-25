@@ -1,0 +1,13 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "zeptos",
+  "compatibility_date": "2026-09-21",
+  "compatibility_flags": ["nodejs_compat"],
+  "main": "./src/entry.server.ts",
+  "observability": { "enabled": true },
+  "routes": [{ "custom_domain": true, "pattern": "zeptos.sh" }],
+  // Each address may send 20 model requests a minute through the landing agent's proxy.
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } },
+  ],
+}

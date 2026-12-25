@@ -1,0 +1,72 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"in_progress\", \"output\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_0\", \"call_id\": \"call_00Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"echo\", \"arguments\": \"{\\\"message\\\": \\\"hi\\\"}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_0\", \"call_id\": \"call_00Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"echo\", \"arguments\": \"{\\\"message\\\": \\\"hi\\\"}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_1\", \"call_id\": \"call_01Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_sum\", \"arguments\": \"{\\\"a\\\": 2, \\\"b\\\": 3}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_1\", \"call_id\": \"call_01Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_sum\", \"arguments\": \"{\\\"a\\\": 2, \\\"b\\\": 3}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 2, \"item\": {\"type\": \"function_call\", \"id\": \"fc_2\", \"call_id\": \"call_02Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_sum\", \"arguments\": \"{\\\"a\\\": \\\"two\\\", \\\"b\\\": 3}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 2, \"item\": {\"type\": \"function_call\", \"id\": \"fc_2\", \"call_id\": \"call_02Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_sum\", \"arguments\": \"{\\\"a\\\": \\\"two\\\", \\\"b\\\": 3}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 3, \"item\": {\"type\": \"function_call\", \"id\": \"fc_3\", \"call_id\": \"call_03Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_tiny_image\", \"arguments\": \"{}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 3, \"item\": {\"type\": \"function_call\", \"id\": \"fc_3\", \"call_id\": \"call_03Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_tiny_image\", \"arguments\": \"{}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 4, \"item\": {\"type\": \"function_call\", \"id\": \"fc_4\", \"call_id\": \"call_04Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_structured_content\", \"arguments\": \"{\\\"location\\\": \\\"Chicago\\\"}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 4, \"item\": {\"type\": \"function_call\", \"id\": \"fc_4\", \"call_id\": \"call_04Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_structured_content\", \"arguments\": \"{\\\"location\\\": \\\"Chicago\\\"}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 5, \"item\": {\"type\": \"function_call\", \"id\": \"fc_5\", \"call_id\": \"call_05Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_annotated_message\", \"arguments\": \"{\\\"messageType\\\": \\\"error\\\", \\\"includeImage\\\": false}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 5, \"item\": {\"type\": \"function_call\", \"id\": \"fc_5\", \"call_id\": \"call_05Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_annotated_message\", \"arguments\": \"{\\\"messageType\\\": \\\"error\\\", \\\"includeImage\\\": false}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 6, \"item\": {\"type\": \"function_call\", \"id\": \"fc_6\", \"call_id\": \"call_06Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_resource_links\", \"arguments\": \"{\\\"count\\\": 2}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 6, \"item\": {\"type\": \"function_call\", \"id\": \"fc_6\", \"call_id\": \"call_06Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_resource_links\", \"arguments\": \"{\\\"count\\\": 2}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 7, \"item\": {\"type\": \"function_call\", \"id\": \"fc_7\", \"call_id\": \"call_07Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_resource_reference\", \"arguments\": \"{\\\"resourceType\\\": \\\"Text\\\", \\\"resourceId\\\": 1}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 7, \"item\": {\"type\": \"function_call\", \"id\": \"fc_7\", \"call_id\": \"call_07Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"get_resource_reference\", \"arguments\": \"{\\\"resourceType\\\": \\\"Text\\\", \\\"resourceId\\\": 1}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 8, \"item\": {\"type\": \"function_call\", \"id\": \"fc_8\", \"call_id\": \"call_08Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"no_such_tool\", \"arguments\": \"{}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 8, \"item\": {\"type\": \"function_call\", \"id\": \"fc_8\", \"call_id\": \"call_08Mcp\", \"namespace\": \"mcp__alpha\", \"name\": \"no_such_tool\", \"arguments\": \"{}\", \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 9, \"item\": {\"type\": \"function_call\", \"id\": \"fc_9\", \"call_id\": \"call_09Mcp\", \"namespace\": \"mcp__beta\", \"name\": \"echo\", \"arguments\": \"{\\\"message\\\": \\\"hi\\\"}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 9, \"item\": {\"type\": \"function_call\", \"id\": \"fc_9\", \"call_id\": \"call_09Mcp\", \"namespace\": \"mcp__beta\", \"name\": \"echo\", \"arguments\": \"{\\\"message\\\": \\\"hi\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 40, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 12, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 52}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"in_progress\", \"output\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 40, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 12, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 52}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"in_progress\", \"output\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 40, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 12, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 52}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"in_progress\", \"output\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 40, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 12, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 52}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"in_progress\", \"output\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 40, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 12, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 52}}}\n\n"
+  }
+ }
+]

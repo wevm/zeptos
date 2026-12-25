@@ -1,0 +1,1 @@
+{"type": "object", "properties": {"city": {"type": "string", "pattern": "^[A-Z]"}}}

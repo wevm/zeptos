@@ -1,0 +1,22 @@
+# spec	config	expect	[deep]
+# deep: a row at large bounds, which `zig build spec -Dfull` checks on main and nightly, and `verify` leaves out.
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Cells	cells	-
+Cells	cells-wide	-	deep
+Cells	cells-deep	-	deep
+Cells	cells-mutation-observe-twice	OneObserver
+Cells	cells-mutation-resolve-while-busy	OneOperation
+Cells	cells-mutation-take-twice	EndTakenOnce
+Cells	cells-mutation-ended-as-running	YieldsRunning
+Cells	cells-mutation-drop-ended	EndKept
+Cells	cells-mutation-keep-nested	EndedQuiet
+Cells	cells-mutation-end-keeps-cells	TurnEndCloses
+Cells	cells-mutation-no-cap	CellsBounded
+Cells	cells-mutation-no-pump	ResolvePumped
+Cells	cells-mutation-forget-timer	EveryCallAnswered
+Cells	cells-mutation-no-queue	QueueFair
+Cells	cells-mutation-newest-first	QueueFair
+Cells	cells-mutation-wait-forever	EveryCallAnswered
+Cells	cells-witness-ended-waits	WitnessEndedWaits
+Cells	cells-witness-hold	WitnessHold
+Cells	cells-witness-queued	WitnessQueued

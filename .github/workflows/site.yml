@@ -1,0 +1,71 @@
+name: Site
+on:
+  push:
+    branches: [main]
+    # The site reads the README, the examples, and the wasm engine that the Zig sources build.
+    paths:
+      - .github/workflows/site.yml
+      - README.md
+      - bindings/ts/pnpm-lock.yaml
+      - bindings/ts/src/**
+      - build.zig
+      - examples/**
+      - site/**
+      - src/**
+  workflow_dispatch:
+
+# Deploys run one at a time, and a newer push waits for the one before it.
+concurrency:
+  cancel-in-progress: false
+  group: site
+
+jobs:
+  # Builds zeptos.wasm and the site, then deploys the Worker to zeptos.sh. Needs the repository
+  # secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. The model proxy reads the Worker
+  # secret ANTHROPIC_API_KEY, set once with `wrangler secret put ANTHROPIC_API_KEY` in site/.
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: site
+
+      - name: Install pnpm
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: site/package.json
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Build wasm
+        run: node bindings/ts/scripts/wasm.ts
+
+      # Vite resolves zeptos/lite from the binding's source, outside the site workspace.
+      - name: Install runtime
+        working-directory: bindings/ts
+        run: pnpm --filter zeptos install --prod --frozen-lockfile
+
+      - name: Install dependencies
+        working-directory: site
+        run: pnpm install --frozen-lockfile
+
+      - name: Build site
+        working-directory: site
+        run: pnpm build
+
+      - name: Deploy Worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        working-directory: site
+        run: pnpm exec wrangler deploy

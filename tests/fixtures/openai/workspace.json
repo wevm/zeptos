@@ -1,0 +1,186 @@
+[
+  {
+    "request": {
+      "body": null,
+      "method": "GET",
+      "path": "/v1/responses"
+    },
+    "socket": [
+      {
+        "sent": [
+          {
+            "type": "response.created",
+            "response": {
+              "id": "resp_1",
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": "custom_tool_call",
+              "id": "ctc_1",
+              "call_id": "call_1",
+              "name": "apply_patch",
+              "input": "*** Begin Patch\n*** Add File: hello.txt\n+hello from codex\n*** Delete File: old.txt\n*** End Patch\n",
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+              "type": "custom_tool_call",
+              "id": "ctc_1",
+              "call_id": "call_1",
+              "name": "apply_patch",
+              "input": "*** Begin Patch\n*** Add File: hello.txt\n+hello from codex\n*** Delete File: old.txt\n*** End Patch\n",
+              "status": "completed"
+            }
+          },
+          {
+            "type": "response.completed",
+            "response": {
+              "id": "resp_1",
+              "status": "completed",
+              "model": "gpt-6.1-sol",
+              "output": [],
+              "usage": {
+                "input_tokens": 1001,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 10,
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                },
+                "total_tokens": 1011
+              }
+            }
+          }
+        ]
+      },
+      {
+        "sent": [
+          {
+            "type": "response.created",
+            "response": {
+              "id": "resp_2",
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": "function_call",
+              "id": "fc_2",
+              "call_id": "call_2",
+              "name": "exec_command",
+              "arguments": "{\"cmd\": \"cat hello.txt\"}",
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+              "type": "function_call",
+              "id": "fc_2",
+              "call_id": "call_2",
+              "name": "exec_command",
+              "arguments": "{\"cmd\": \"cat hello.txt\"}",
+              "status": "completed"
+            }
+          },
+          {
+            "type": "response.completed",
+            "response": {
+              "id": "resp_2",
+              "status": "completed",
+              "model": "gpt-6.1-sol",
+              "output": [],
+              "usage": {
+                "input_tokens": 1002,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 10,
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                },
+                "total_tokens": 1012
+              }
+            }
+          }
+        ]
+      },
+      {
+        "sent": [
+          {
+            "type": "response.created",
+            "response": {
+              "id": "resp_3",
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "msg_3",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "hello.txt says hello.",
+                  "annotations": []
+                }
+              ],
+              "status": "in_progress"
+            }
+          },
+          {
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": {
+              "type": "message",
+              "id": "msg_3",
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "output_text",
+                  "text": "hello.txt says hello.",
+                  "annotations": []
+                }
+              ],
+              "status": "completed"
+            }
+          },
+          {
+            "type": "response.completed",
+            "response": {
+              "id": "resp_3",
+              "status": "completed",
+              "model": "gpt-6.1-sol",
+              "output": [],
+              "usage": {
+                "input_tokens": 1003,
+                "input_tokens_details": {
+                  "cached_tokens": 0
+                },
+                "output_tokens": 10,
+                "output_tokens_details": {
+                  "reasoning_tokens": 0
+                },
+                "total_tokens": 1013
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

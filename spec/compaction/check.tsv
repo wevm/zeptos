@@ -1,0 +1,30 @@
+# spec	config	expect	[deep]
+# deep: a row at large bounds, which `zig build spec -Dfull` checks on main and nightly, and `verify` leaves out.
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Compaction	compaction	-
+Compaction	compaction-tight	-
+Compaction	compaction-wide	-
+Compaction	compaction-deep	-	deep
+Compaction	compaction-mutation-start-mid-batch	StartsAtBoundary
+Compaction	compaction-mutation-drop-kept	SummaryThenLater
+Compaction	compaction-mutation-reorder-kept	SummaryThenLater
+Compaction	compaction-mutation-split-pair	CutKeepsPairs
+Compaction	compaction-mutation-replace-before-summary	FailureKeepsHistory
+Compaction	compaction-mutation-compact-twice	OncePerTrigger
+Compaction	compaction-mutation-no-rapid-cap	RapidCompactionsCapped
+Compaction	compaction-mutation-recover-twice	RecoveryOnce
+Compaction	compaction-mutation-skip-due	CompactsWhenDue
+Compaction	compaction-mutation-drop-steer	SteerSurvivesCompaction
+Compaction	compaction-mutation-stuck-summarizing	CompactionEnds
+Compaction	compaction-mutation-no-fallback	FallbackOnFailure
+Compaction	compaction-mutation-recovery-asks-provider	RecoveryLocal
+Compaction	compaction-mutation-skip-switch	ReadableHead
+Compaction	compaction-witness-kept-round	WitnessKeptRound
+Compaction	compaction-witness-failed-summary	WitnessFailedSummary
+Compaction	compaction-witness-cap-holds	WitnessCapHolds
+Compaction	compaction-witness-block	WitnessBlock
+Compaction	compaction-witness-fallback	WitnessFallback
+Compaction	compaction-witness-steer-after-summary	WitnessSteerAfterSummary
+Compaction	compaction-witness-switch	WitnessSwitch
+Compaction	compaction-witness-notice-kept	WitnessNoticeKept
+Compaction	compaction-mutation-commit-any	CommitShrinks

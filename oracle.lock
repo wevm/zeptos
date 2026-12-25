@@ -1,0 +1,9 @@
+# Oracle pins. Each row: name, source, revision or version, and binary sha256 or npm integrity where a binary is used, else none.
+# `zig build capture` installs the claude-code and codex packages from their rows and checks their integrity.
+# `zig build record-mcp` does the same for the two mcp-everything rows, whose source is the npm package name.
+fx         https://github.com/vercel-labs/fx         1ed36dddc3dd25ccc94058116834dd34a07baee6   2cf4be240b42826d01c055913638bb879d1bb48afd80b7f3a3f21b15b2701296
+tla2tools  https://github.com/tlaplus/tlaplus        v1.8.0                                     7e53aa636dac8a3cb0533f343115c0548e03fc0ce5edc7739becf58d3d0fb84f
+claude-code https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.337.tgz 2.1.337 sha512-Wce/AADPVSsX4txVsbtajQ8dHgqUZo5JP6DskT91BUHEMsnzlO4oodZMXpc8skllMfIdj6s3sd6ClGQ6ebnOAg==
+codex      https://registry.npmjs.org/@openai/codex/-/codex-0.178.0-linux-x64.tgz                         rust-v0.178.0 sha512-B/+rnXGqC65TJO29PE38R2W/q+fdUe3l/+EMtStML5l2+0RHWO++8U2nOYMz26CYIeXO4b/m6eQluGbi9Upb+g==
+mcp-everything        @modelcontextprotocol/server-everything 2.4.1     sha512-ADZnzwGZcUoM8GhF0e0LGkYQ1quGdxoN4SR25sXChk485k+NnKFgy8RmLR8uIuqOC7rDS+OFiQsMK3v4lMTdMw==
+mcp-everything-legacy @modelcontextprotocol/server-everything 2026.1.26 sha512-RIEXAQuKZeXZqFzJMqLDlzmMmG5sjq2uhS/VqzF4HIZ3w1V73YcWf+UXkxJueJuHMBO3Z8ceBrQ5wI6o/plZ+Q==

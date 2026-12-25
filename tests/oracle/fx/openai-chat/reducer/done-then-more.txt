@@ -1,0 +1,5 @@
+1 text "ok"
+finish stop
+usage input=null output=null cache_read=null reasoning=null
+generation "chatcmpl-after"
+provider_state null

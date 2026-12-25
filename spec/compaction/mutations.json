@@ -1,0 +1,170 @@
+{
+  "about": "Planted bugs in src/core/compaction.zig, one or more per law of spec/compaction/DESIGN.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/core/compaction.zig",
+  "code": [
+    {
+      "id": "start_mid_batch",
+      "breaks": "C1",
+      "find": "    if (state.open != 0) return .none;\n",
+      "replace": "",
+      "unreachable": "the engine sends the boundary event only from nextCall, which runs after the last result of a batch, so no boundary arrives with a tool call open (compact-batch runs two parallel calls in the due reply)"
+    },
+    {
+      "id": "drop_kept",
+      "breaks": "C2",
+      "find": "    return history[0 .. 1 + kept.len];",
+      "replace": "    return history[0..kept.len];",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-auto"
+      ]
+    },
+    {
+      "id": "reorder_kept",
+      "breaks": "C2",
+      "find": "    @memmove(history[1..][0..kept.len], kept);\n",
+      "replace": "    @memmove(history[1..][0..kept.len], kept);\n    std.mem.reverse(T, history[1..][0..kept.len]);\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-auto"
+      ]
+    },
+    {
+      "id": "split_pair",
+      "breaks": "C3",
+      "find": "return start(state, .auto, state.anchor, b.steers);",
+      "replace": "return start(state, .auto, state.anchor + 1, b.steers);",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-auto"
+      ]
+    },
+    {
+      "id": "count_each_result",
+      "breaks": "C3",
+      "find": "            if (state.open == 0) state.len += 1;\n",
+      "replace": "            state.len += 1;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-after-batch"
+      ]
+    },
+    {
+      "id": "replace_before_summary",
+      "breaks": "C4",
+      "find": "    state.cut = cut;\n",
+      "replace": "    state.cut = cut;\n    state.len = 1 + (state.len - cut) + steers;\n    state.summary = true;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-refused"
+      ]
+    },
+    {
+      "id": "compact_twice",
+      "breaks": "C7",
+      "find": "    if (state.fresh) return false;\n",
+      "replace": "",
+      "unreachable": "the commit sets the round to start at 1, right after the summary, and summarizable refuses a cut with only the summary before it, so the boundary applySummary sends cannot compact again (compact-twice keeps a round above the threshold)"
+    },
+    {
+      "id": "no_rapid_cap",
+      "breaks": "C8",
+      "find": "    if (state.rapid >= rapid_limit and state.rounds < rapid_rounds) return false;\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-rapid"
+      ]
+    },
+    {
+      "id": "recover_twice",
+      "breaks": "C9",
+      "find": "            if (state.recovered) return fail(state);\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-overflow-twice"
+      ]
+    },
+    {
+      "id": "skip_due",
+      "breaks": "C10",
+      "find": "state.estimate +| b.tokens >= t else false",
+      "replace": "state.estimate +| b.tokens > t else false",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-due"
+      ]
+    },
+    {
+      "id": "reserve_off_by_one",
+      "breaks": "C10",
+      "find": "    return window - reserved_tokens;",
+      "replace": "    return window - (reserved_tokens - 1);",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact"
+      ]
+    },
+    {
+      "id": "drop_steer",
+      "breaks": "C11",
+      "find": "fn commit(state: *State, s: Summary) Plan {\n    const steers = state.held;\n",
+      "replace": "fn commit(state: *State, s: Summary) Plan {\n    const steers: u8 = 0;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-steer"
+      ]
+    },
+    {
+      "id": "stuck_summarizing",
+      "breaks": "C15",
+      "find": "    state.phase = if (state.mode == .manual) .idle else .tools;\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-auto"
+      ]
+    },
+    {
+      "id": "no_fallback",
+      "breaks": "C16",
+      "find": "            if (state.asking == .provider) {\n                state.asking = .local;\n                return .local;\n            }\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-compact-fallback"
+      ]
+    },
+    {
+      "id": "recovery_asks_provider",
+      "breaks": "C17",
+      "find": "    state.asking = if (state.provider and mode != .recovery) .provider else .local;",
+      "replace": "    state.asking = if (state.provider) .provider else .local;",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-overflow"
+      ]
+    },
+    {
+      "id": "skip_switch",
+      "breaks": "C18",
+      "find": "    if (state.foreign) return start(state, .switch_model, state.anchor, b.steers);\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-switch-compaction"
+      ]
+    },
+    {
+      "id": "always_shrinks",
+      "breaks": "C19",
+      "find": "    return s.summary < s.replaced;\n",
+      "replace": "    _ = s;\n    return true;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=generic-overflow"
+      ]
+    }
+  ]
+}

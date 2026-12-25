@@ -1,0 +1,16 @@
+schema_version = "1.4"
+
+[metadata]
+description = "Three independent modules, each with its own spec, which a tree can split across agents. Run with --max-depth 0 and 2. Rewards: one per module."
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "shared"
+
+[agent]
+timeout_sec = 600.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"

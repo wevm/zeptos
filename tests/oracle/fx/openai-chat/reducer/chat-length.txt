@@ -1,0 +1,9 @@
+1 text "Sure"
+2 text ","
+3 text " here"
+4 text "'s"
+5 text " a"
+finish length
+usage input=38 output=5 cache_read=37 reasoning=null
+generation "chatcmpl-130"
+provider_state null

@@ -1,0 +1,21 @@
+# spec	config	expect	[deep]
+# deep: a row at large bounds, which `zig build spec -Dfull` checks on main and nightly, and `verify` leaves out.
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Queue	queue	-
+Queue	queue-tight	-
+Queue	queue-wide	-	deep
+Queue	queue-big	-
+Queue	queue-deep	-	deep
+Queue	queue-mutation-start-while-running	OneRunning
+Queue	queue-mutation-newest-first	StartsInOrder
+Queue	queue-mutation-resend-enqueues	OneSlotPerId
+Queue	queue-mutation-steer-and-run	PromptReadOnce
+Queue	queue-mutation-complete-with-pending	NoLostSteer
+Queue	queue-mutation-run-cancelled	CancelledNeverRuns
+Queue	queue-mutation-no-cap	QueueBounded
+Queue	queue-mutation-stuck-after-finish	EveryRequestEnds
+Queue	queue-witness-steer-read	WitnessSteerRead
+Queue	queue-witness-queue-full	WitnessQueueFull
+Queue	queue-mutation-no-steer-cap	SteersBounded
+Queue	queue-witness-steer-cap	WitnessSteerCap
+Queue	queue-witness-steer-past-full-queue	WitnessSteerPastFullQueue

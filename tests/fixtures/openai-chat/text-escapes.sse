@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-escape","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"tab\there \"q\" \\ é 日本 "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-escape","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{"content":"\ud83d\ude00 \u00e9\n"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-escape","object":"chat.completion.chunk","created":1794300000,"model":"gpt-4.1-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+

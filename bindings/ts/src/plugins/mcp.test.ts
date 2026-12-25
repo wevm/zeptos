@@ -1,0 +1,134 @@
+/**
+ * MCP servers on the wasm engine: the recorded exchange `zeptos/mcp-claude.json` makes ten calls to
+ * two `zeptos-mock mcp` servers, `alpha` (the reference server, which speaks the 2026-07-28 era) and
+ * `beta` (the legacy one, which refuses discovery). Their tool definitions and results must equal
+ * what `zeptos --mcp-config` sends against the same servers, which `tests/golden/mcp-claude` records,
+ * over stdio and over HTTP. The servers go in the replay case's order, `beta` first, so the engine
+ * must sort what it sorts. Without the plugin the calls fail.
+ * @module
+ */
+import * as Fs from 'node:fs/promises'
+import * as Os from 'node:os'
+import * as Path from 'node:path'
+import { Client, type Plugin } from 'zeptos'
+import { mcp } from 'zeptos/plugins'
+import { anthropic } from 'zeptos/providers'
+import * as Replay from '../../test/Replay.js'
+
+const root = new URL('../../../../', import.meta.url).pathname
+const mock = process.env.ZEPTOS_MOCK ?? `${root}zig-out/bin/zeptos-mock`
+
+type Tool = { name: string }
+type Result = { content: unknown; is_error?: boolean; tool_use_id: string; type: string }
+type Body = {
+  messages: readonly { content: readonly Result[]; role: string }[]
+  tools: readonly Tool[]
+}
+
+/** The MCP tool definitions of a first request and the tool results of the second. */
+function mcpParts(first: Body, second: Body) {
+  return {
+    results: second.messages.at(-1)!.content,
+    tools: first.tools.filter((tool) => tool.name.startsWith('mcp__')),
+  }
+}
+
+/** Runs the exchange with `plugins`, and returns the answer and the two requests' MCP parts. */
+async function run(plugins: readonly Plugin.Plugin[]) {
+  const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-mcp-'))
+  try {
+    const server = await Replay.start({ fixture: 'zeptos/mcp-claude.json', record })
+    const client = Client.create({
+      plugins,
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
+    })
+    // The recorded exchange calls the tools directly, so Code Mode is off.
+    const session = await client.session.create({
+      model: 'claude-opus-5-5',
+      orchestration: 'direct',
+    })
+    const request = await session.send({ prompt: 'ping', requestId: 'r1' })
+    const finished = await session.wait(request)
+    await client.dispose()
+    await server.close()
+    const first = (await Replay.request(record, 0)).body as Body
+    const second = (await Replay.request(record, 1)).body as Body
+    return { finished, ...mcpParts(first, second) }
+  } finally {
+    await Fs.rm(record, { force: true, recursive: true })
+  }
+}
+
+/** The parts `zeptos --mcp-config` sent, which `tests/golden/mcp-claude` records. */
+async function golden() {
+  const read = async (name: string) =>
+    (
+      JSON.parse(await Fs.readFile(`${root}tests/golden/mcp-claude/${name}`, 'utf8')) as {
+        body: Body
+      }
+    ).body
+  return mcpParts(await read('req-0.json'), await read('req-1.json'))
+}
+
+describe('mcp', () => {
+  test('offers stdio servers and sends what zeptos sends', async () => {
+    const outcome = await run([
+      mcp({
+        servers: [
+          {
+            args: ['mcp', `${root}tests/fixtures/mcp/legacy-stdio.json`],
+            command: mock,
+            name: 'beta',
+          },
+          {
+            args: ['mcp', `${root}tests/fixtures/mcp/everything-stdio.json`],
+            command: mock,
+            name: 'alpha',
+          },
+        ],
+      }),
+    ])
+    const expected = await golden()
+
+    expect(outcome.finished.result?.ok?.message).toBe('Done.')
+    expect(outcome.tools).toStrictEqual(expected.tools)
+    expect(outcome.results).toStrictEqual(expected.results)
+  })
+
+  test('offers HTTP servers and sends what zeptos sends', async () => {
+    const alpha = await Replay.start({ fixture: 'mcp/everything-http.json', mode: 'mcp' })
+    const beta = await Replay.start({ fixture: 'mcp/legacy-http.json', mode: 'mcp' })
+    const outcome = await run([
+      mcp({
+        servers: [
+          { name: 'beta', url: `${beta.url}/mcp` },
+          { name: 'alpha', url: `${alpha.url}/mcp` },
+        ],
+      }),
+    ])
+    const expected = await golden()
+
+    expect(outcome.finished.result?.ok?.message).toBe('Done.')
+    expect(outcome.tools).toStrictEqual(expected.tools)
+    expect(outcome.results).toStrictEqual(expected.results)
+  })
+
+  test('fails each call without the plugin', async () => {
+    const outcome = await run([])
+
+    expect(outcome.tools).toStrictEqual([])
+    expect(outcome.results.every((result) => result.is_error === true)).toBe(true)
+  })
+
+  test('fails the session when a server cannot start', async () => {
+    const client = Client.create({
+      plugins: [mcp({ servers: [{ command: `${root}zig-out/bin/no-such-server`, name: 'gone' }] })],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: 'http://127.0.0.1:9' })],
+    })
+
+    await expect(client.session.create({ model: 'claude-opus-5-5' })).rejects.toMatchObject({
+      name: 'Mcp.ConnectError',
+      reason: 'connect-failed',
+    })
+  })
+})

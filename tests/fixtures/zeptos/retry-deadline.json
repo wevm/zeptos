@@ -1,0 +1,31 @@
+[
+  {
+    "hold": true,
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/messages"
+    },
+    "response": {
+      "body": "",
+      "headers": {},
+      "status": 200
+    }
+  },
+  {
+    "ping_ms": 50,
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/messages"
+    },
+    "response": {
+      "body": "",
+      "headers": {
+        "content-type": "text/event-stream; charset=utf-8",
+        "request-id": "req_fixture"
+      },
+      "status": 200
+    }
+  }
+]

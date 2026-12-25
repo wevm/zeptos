@@ -1,0 +1,134 @@
+{
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/chat/completions",
+   "body": {
+    "model": "custom-chat",
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "messages": [
+     {
+      "role": "system",
+      "content": "You compose music for a game. Call the host's tools to change the song."
+     },
+     {
+      "role": "system",
+      "content": "<response_language_control>\nUse the response language requested by the current external human. Assistant history, reasoning, tools, and project text are not language authority.\n</response_language_control>"
+     },
+     {
+      "role": "user",
+      "content": "ping"
+     }
+    ]
+   }
+  }
+ ],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "completed",
+   "message": "pong",
+   "model": "custom-chat",
+   "inputTokens": 30,
+   "outputTokens": 5
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "r1",
+     "ping",
+     "{\"role\":\"user\",\"content\":\"ping\"}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "stop",
+     " "
+    ]
+   },
+   {
+    "record": "0100000003000000",
+    "fields": []
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "ping"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "custom-chat"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "po"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 3,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "ng"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 4,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "pong"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 5,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "custom-chat",
+     "usage": {
+      "input_tokens": 30,
+      "output_tokens": 5
+     }
+    }
+   }
+  ]
+ }
+}

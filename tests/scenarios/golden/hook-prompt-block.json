@@ -1,0 +1,74 @@
+{
+ "requests": [],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "failed",
+   "error": "UserPromptSubmit operation blocked by hook:\nPrompts about ping are blocked."
+  }
+ ],
+ "hooks": [
+  {
+   "matcher": "",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "ping"
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000004020000",
+    "fields": [
+     "r1",
+     "ping"
+    ]
+   },
+   {
+    "record": "0000000004010000",
+    "fields": [
+     "r1",
+     "ping"
+    ]
+   },
+   {
+    "record": "0000000003000000",
+    "fields": []
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "ping"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "claude-opus-5-5"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "run.failed",
+    "payload": {
+     "status": "failed",
+     "model": "claude-opus-5-5",
+     "error": {
+      "message": "UserPromptSubmit operation blocked by hook:\nPrompts about ping are blocked."
+     }
+    }
+   }
+  ]
+ }
+}

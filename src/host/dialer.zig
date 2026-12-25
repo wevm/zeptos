@@ -1,0 +1,104 @@
+//! Connections on macOS, where a late cancel signal breaks the connect of Zig 0.17.1.
+//!
+//! `std.Io.Threaded` interrupts a canceled call with a signal, which can arrive after that call
+//! ended. When it interrupts the thread's next `connect`, `posixConnect` calls `connect` again.
+//! macOS keeps connecting after the interrupt, so the second call finds the socket connected and
+//! fails with `EISCONN`. A Debug program then panics with `programmer bug caused syscall error:
+//! ISCONN`, and a release build loses the connection. Linux restarts the call.
+const std = @import("std");
+const builtin = @import("builtin");
+
+const Io = std.Io;
+const Threaded = Io.Threaded;
+const net = Io.net;
+const posix = std.posix;
+const assert = std.debug.assert;
+
+/// How long one wait for the socket lasts before it looks for a cancel again.
+const poll_ms = 50;
+
+/// `io` with a connect that a signal does not break. Any other `Io` than `std.Io.Threaded`, such as
+/// a simulation's, and any other system than Darwin keep their own.
+pub fn over(io: Io) Io {
+    if (comptime !builtin.os.tag.isDarwin()) return io;
+    if (!std.meta.eql(io.vtable.*, standard)) return io;
+    return .{ .userdata = io.userdata, .vtable = &patched };
+}
+
+const standard: Io.VTable = Threaded.io(undefined).vtable.*;
+const patched: Io.VTable = blk: {
+    var vtable = standard;
+    vtable.netConnectIp = connect;
+    break :blk vtable;
+};
+
+/// Connects a socket that does not block and waits for it, so no signal interrupts a `connect`.
+fn connect(
+    userdata: ?*anyopaque,
+    address: *const net.IpAddress,
+    options: net.IpAddress.ConnectOptions,
+) net.IpAddress.ConnectError!net.Socket {
+    if (options.timeout != .none) return error.OptionUnsupported;
+    const io: Io = .{ .userdata = userdata, .vtable = &standard };
+    try io.checkCancel();
+    const family = Threaded.posixAddressFamily(address);
+    const mode, const protocol =
+        try Threaded.posixSocketModeProtocol(family, options.mode, options.protocol);
+    const opened = std.c.socket(family, mode, protocol);
+    if (opened < 0) return failure(posix.errno(opened));
+    const fd: posix.fd_t = opened;
+    errdefer Threaded.closeFd(fd);
+    _ = std.c.fcntl(fd, std.c.F.SETFD, @as(c_int, std.c.FD_CLOEXEC));
+    const flags = std.c.fcntl(fd, std.c.F.GETFL, @as(c_int, 0));
+    const nonblock: c_int = @bitCast(@as(u32, @bitCast(posix.O{ .NONBLOCK = true })));
+    if (flags < 0) return error.Unexpected;
+    if (std.c.fcntl(fd, std.c.F.SETFL, flags | nonblock) < 0) return error.Unexpected;
+
+    var storage: Threaded.PosixAddress = undefined;
+    var len = Threaded.addressToPosix(address, &storage);
+    switch (posix.errno(std.c.connect(fd, &storage.any, len))) {
+        .SUCCESS, .ISCONN => {},
+        .INPROGRESS, .INTR, .ALREADY => try writable(io, fd),
+        else => |code| return failure(code),
+    }
+
+    // The reader and the writer of the stream block, as on every other socket of `Threaded`.
+    if (std.c.fcntl(fd, std.c.F.SETFL, flags) < 0) return error.Unexpected;
+    if (std.c.getsockname(fd, &storage.any, &len) != 0) return error.Unexpected;
+    return .{ .handle = fd, .address = Threaded.addressFromPosix(&storage) };
+}
+
+/// Returns once the connect of `fd` ended, or with its error. The system bounds the connect.
+fn writable(io: Io, fd: posix.fd_t) net.IpAddress.ConnectError!void {
+    var fds = [_]std.c.pollfd{.{ .fd = fd, .events = std.c.POLL.OUT, .revents = 0 }};
+    while (true) {
+        // A signal ends the wait early, which only looks for the cancel sooner.
+        const ready = std.c.poll(&fds, fds.len, poll_ms);
+        try io.checkCancel();
+        if (ready > 0) break;
+    }
+    var code: c_int = 0;
+    var size: posix.socklen_t = @sizeOf(c_int);
+    if (std.c.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, &code, &size) != 0)
+        return error.Unexpected;
+    assert(size == @sizeOf(c_int));
+    if (code != 0) return failure(@fromBackingInt(@as(u16, @intCast(code))));
+}
+
+fn failure(code: posix.E) net.IpAddress.ConnectError {
+    return switch (code) {
+        .ACCES, .PERM => error.AccessDenied,
+        .ADDRNOTAVAIL => error.AddressUnavailable,
+        .AFNOSUPPORT => error.AddressFamilyUnsupported,
+        .CONNREFUSED => error.ConnectionRefused,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .HOSTUNREACH => error.HostUnreachable,
+        .MFILE => error.ProcessFdQuotaExceeded,
+        .NETDOWN => error.NetworkDown,
+        .NETUNREACH => error.NetworkUnreachable,
+        .NFILE => error.SystemFdQuotaExceeded,
+        .NOBUFS, .NOMEM => error.SystemResources,
+        .TIMEDOUT => error.Timeout,
+        else => error.Unexpected,
+    };
+}

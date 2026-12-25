@@ -1,0 +1,5 @@
+module CZeptos {
+  header "zeptos.h"
+  link "zeptos"
+  export *
+}

@@ -1,0 +1,5 @@
+2 text "Done."
+finish stop
+usage input=1200 output=9 cache_read=1024 reasoning=4
+generation "chatcmpl-usage"
+provider_state null

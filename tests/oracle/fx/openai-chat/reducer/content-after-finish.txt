@@ -1,0 +1,2 @@
+1 text "ok"
+error InconsistentFinishReason at 3

@@ -1,0 +1,16 @@
+schema_version = "1.4"
+
+[metadata]
+description = "Create hello.py that prints hi. The smoke task for Harbor adapters, which zeptos-mock answers from evals/workspace/fixtures/write-file.json."
+
+[verifier]
+timeout_sec = 120.0
+environment_mode = "shared"
+
+[agent]
+timeout_sec = 300.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"

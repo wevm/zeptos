@@ -1,0 +1,12 @@
+{
+  "name": "zeptos-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "typedoc"
+  },
+  "devDependencies": {
+    "typedoc": "catalog:",
+    "typescript": "catalog:api"
+  }
+}

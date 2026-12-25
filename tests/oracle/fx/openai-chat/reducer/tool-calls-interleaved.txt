@@ -1,0 +1,8 @@
+1 text "Checking all three."
+call 0 id "call_a" name "read_file" arguments "{\"path\":\"a\"}"
+call 1 id "call_b" name "shell" arguments "{\"command\":\"pwd\"}"
+call 2 id "call_c" name "read_file" arguments "{\"path\":\"c\"}"
+finish tool_calls
+usage input=300 output=60 cache_read=null reasoning=null
+generation "chatcmpl-parallel"
+provider_state null
