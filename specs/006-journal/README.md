@@ -183,8 +183,15 @@ keep any subset of its pages. The host therefore reads a bad frame by what follo
 `zeptos exec --resume ID --salvage` keeps the frames before the damage. It first copies the whole file
 to `<name>.corrupt`.
 
-The rule has one blind spot. A flipped bit in the last acknowledged append looks like a torn tail, and
-the host drops that append.
+The rule has two blind spots. A flipped bit in the last acknowledged append looks like a torn tail, and
+the host drops that append. A torn append that lost its head and whose payload holds the bytes of a
+whole frame looks like damage, and the host refuses the file. Salvage then loses no acknowledged
+record. If the head survives, the host trusts its length and searches only after the payload.
+
+An open must not return a record that a power loss can still take. A process that died before its sync
+left the last frame in the page cache alone. A failed sync is worse, since the kernel marks the pages
+clean and a later sync skips them. The host therefore writes the last frame again, then syncs the file
+and its directory before `open` returns.
 
 ### Checkpoints
 
