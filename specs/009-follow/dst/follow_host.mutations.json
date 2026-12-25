@@ -11,8 +11,8 @@
     {
       "id": "device_unfenced",
       "breaks": "fence, a process that stalled past the device's lease still writes its store",
-      "find": "        const landed = if (local.append_fenced) |fenced|",
-      "replace": "        const landed = if (if (false) local.append_fenced else null) |fenced|"
+      "find": "        local.append_fenced.?(local.ctx, scope, at, rows, fence) catch",
+      "replace": "        _ = fence;\n        local.append(local.ctx, scope, at, rows) catch"
     },
     {
       "id": "send_unconfirmed",

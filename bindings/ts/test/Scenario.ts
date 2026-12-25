@@ -697,6 +697,10 @@ const markers = [
   '"clock":',
   '"chunk_id":"',
   '"wall_time_seconds":',
+  // A file time in nanoseconds, which a delegated command's landing sets. An older one is 0.
+  'time\\":1',
+  // A reply holds its request id, a random number of 15 or 16 digits.
+  'remote frame of ',
 ]
 
 /** The facts of `tests/scenarios/scenarios.zig`, each followed by a fact of the machine. */

@@ -66,7 +66,7 @@ pub const Brain = struct {
 pub const Options = struct {
     /// The session.
     id: []const u8,
-    /// The device's own store.
+    /// The device's own store, with `append_fenced`.
     local: Store,
     /// The store that every device shares.
     remote: Store,
@@ -130,6 +130,7 @@ pub const Follower = struct {
     pub fn init(gpa: Allocator, io: std.Io, options: Options) Error!Follower {
         assert(options.id.len > 0);
         assert(options.pending_limit > 0);
+        assert(options.local.append_fenced != null);
         var me: [32]u8 = undefined;
         randomHex(io, &me);
         const device = try open(gpa, &me, options);
@@ -387,11 +388,8 @@ pub const Follower = struct {
     fn write(f: *Follower, scope: []const u8, at: u32, rows: []const []const u8) Error!bool {
         const local = f.options.local;
         const owner = &f.owner.?;
-        const landed = if (local.append_fenced) |fenced|
-            fenced(local.ctx, scope, at, rows, .{ .scope = owner.scope, .owner = owner.log.me })
-        else
-            local.append(local.ctx, scope, at, rows);
-        landed catch |err| switch (err) {
+        const fence: Store.Fence = .{ .scope = owner.scope, .owner = owner.log.me };
+        local.append_fenced.?(local.ctx, scope, at, rows, fence) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Unavailable => return error.StoreUnavailable,
             error.Conflict => return false,

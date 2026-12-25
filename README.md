@@ -366,7 +366,7 @@ The Zig form is `client.inbox().send(.{ ... })`. Examples: [`inbox.ts`](./bindin
 
 ### Shared sessions
 
-A client with `remote` keeps each session in two stores: its own, which the app reads and writes at once, and the remote one, which every device shares. `send` shows a prompt as `pending` and saves it before the network answers, also offline and across a restart. The prompt runs once.
+A client with `remote` keeps each session in two stores: its own, which the app reads and writes at once, and the remote one, which every device shares. `send` shows a prompt as `pending` and saves it before the network answers, also offline and across a restart. The prompt runs once. Both stores need `appendFenced`, which every built-in store has.
 
 One process at a time runs a session: a device with providers, or the server while no device does. The `server()` plugin serves any store with `appendFenced`, such as Postgres, SQLite, or a Durable Object, through a web-standard `fetch` handler for Bun, Deno, or a Worker:
 

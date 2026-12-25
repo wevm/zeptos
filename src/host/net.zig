@@ -203,8 +203,10 @@ const Stream = struct {
         while (stream.len == 0) {
             if (stream.end) |end| return if (end) |err| .{ .failed = err } else .end;
             // A canceled wait ends as a missed deadline, as `within` returns null for it.
-            stream.filled.waitTimeout(io, &stream.mutex, .{ .deadline = deadline }) catch
+            stream.filled.waitTimeout(io, &stream.mutex, .{ .deadline = deadline }) catch |err| {
+                if (err == error.Canceled) io.recancel();
                 return .timeout;
+            };
         }
         const n: u32 = @intCast(@min(buffer.len, stream.len));
         const first = @min(n, ring_bytes - stream.start);
@@ -608,7 +610,10 @@ pub const Net = struct {
         }
 
         // A throttled answer to any session on this provider holds this request too.
-        if (self.limiter) |l| l.ready(self.io) catch return error.RequestFailed;
+        if (self.limiter) |l| l.ready(self.io) catch {
+            self.io.recancel();
+            return error.RequestFailed;
+        };
         const url = try std.mem.concat(self.gpa, u8, &.{
             self.provider.base_url, self.provider.base_path, path,
         });

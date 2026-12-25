@@ -343,12 +343,10 @@ function sync(
         await remote.append(scope, expected, rows)
         landed(scope, rows, expected)
       },
-      ...(remote.appendFenced && {
-        async appendFenced(scope, expected, rows, fence) {
-          await remote.appendFenced!(scope, expected, rows, fence)
-          landed(scope, rows, expected)
-        },
-      }),
+      async appendFenced(scope, expected, rows, fence) {
+        await remote.appendFenced!(scope, expected, rows, fence)
+        landed(scope, rows, expected)
+      },
     }
   }
 

@@ -222,7 +222,9 @@
     // 11,648 bytes over the budget, mostly the reducer in `openai_chat.zig` (2026-12-25).
     // Reasoning members that arrive late, and an echo sized by what it writes: +1,024 bytes, plus
     // 1 KiB (2026-12-25).
-    .zeptos_bytes = 15_911_632,
+    // Each member of a reasoning detail kept once, and the fixes of `main` at fc1d6a4: 2,304 bytes
+    // over the budget. CI measured 15,913,936 at d6bd49b, plus 1 KiB (2026-12-25).
+    .zeptos_bytes = 15_914_960,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -326,7 +328,8 @@
     // Late reasoning members add 662 bytes, as zeptos_bytes above.
     // A resumed turn reads the enforcement message or the Stop hook's reason of each replayed
     // hold: +1,276 bytes (2026-12-25, replayed holds).
-    .wasm_bytes = 686_608,
+    // The calls of a reply that was cut off have results: +402 bytes (2026-12-25, unrun calls).
+    .wasm_bytes = 687_017,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -392,7 +395,8 @@
     // A thawed nested call's comparison without `base`: 33 bytes (the brain's
     // sandbox).
     // Reports of ended nested calls add 193 bytes (nested events).
-    .hand_server_wasm_bytes = 198_659,
+    // The bound on a reply's length adds 2 bytes (long replies).
+    .hand_server_wasm_bytes = 198_661,
     // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
     // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
     // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read
@@ -771,7 +775,8 @@
     // The `zeptos_*` exports add 10 bytes, as wasm_bytes above.
     // Chat replies and reasoning sent back add 550 bytes, as zeptos_bytes above.
     // Replayed holds add 1,264 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 416_497,
+    // Results for unrun calls add 338 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 416_836,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -839,7 +844,8 @@
     // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
     // Nested events add 4,241 bytes, as wasm_bytes above.
     // Chat replies and reasoning sent back add 392 bytes, as zeptos_bytes above.
-    .wasm_openai_bytes = 493_434,
+    // Results for unrun calls add 214 bytes, as wasm_bytes above.
+    .wasm_openai_bytes = 493_825,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1005,7 +1011,8 @@
     // The `zeptos_*` exports and the generic texts naming zeptos add 61 bytes, as wasm_bytes above.
     // Chat replies and reasoning sent back add 12,213 bytes, as zeptos_bytes above.
     // Late reasoning members add 669 bytes, as zeptos_bytes above.
-    .wasm_chat_bytes = 229_400,
+    // Results for unrun calls add 308 bytes, as wasm_bytes above.
+    .wasm_chat_bytes = 229_567,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

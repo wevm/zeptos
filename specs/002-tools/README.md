@@ -100,6 +100,11 @@ result before it decides again.
 A reply with more than `Limits.tool_calls` calls, 64 by default, fails the turn before any call
 starts. So do results past `Limits.result_bytes`, 8 MiB across the reply, once they arrive.
 
+A reply that ends for another reason than its calls, such as the output limit, fails the turn and
+runs none of them. Every complete call still receives a result, `This tool call did not run, since
+the reply that asked for it ended early.` A provider refuses a request that leaves a call without
+one. For the same reason, a turn that fails during a batch first interrupts its open calls.
+
 ### Cancellation
 
 A cancel moves every call that is not done to `interrupted` and finishes the reply in the same step.
