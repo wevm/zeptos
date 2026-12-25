@@ -34,6 +34,7 @@ zig build coverage -Dkcov=kcov    # line coverage of src under kcov, in zig-out/
 ZEPTOS_REPLAY_UPDATE=1 zig build replay   # record tests/golden from the current zeptos, then review the diff
 zig build providers               # write each binding's provider index from src/core/providers.zig
 zig build providers -Dmodels=LIST # import src/core/providers.zig first, from tools/providers/list.ts
+zig build providers-check         # the weekly update's tools on inputs with a known outcome
 zig build addresses               # post an empty request without a key to each listed provider
 zig build capture                 # capture Claude Code's and Codex CLI's prompts and tools into src/core/harness
 zig build record-mcp              # record the reference MCP servers into tests/fixtures/mcp for zeptos-mock mcp

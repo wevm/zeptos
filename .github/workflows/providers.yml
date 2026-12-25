@@ -89,16 +89,7 @@ jobs:
           REVISION: ${{ needs.list.outputs.revision }}
         run: |
           if git diff --quiet; then exit 0; fi
-          {
-            echo 'The provider list moved, and this imports it. Users send their keys to these addresses, so read each one that changed. Close and reopen the pull request to run Verify, since a workflow opened it.'
-            echo
-            echo '```diff'
-            git diff -U0 -- src/core/providers.zig | grep -E '^[-+] *(pub const |\.base_url|\.\{ \.protocol|\.key_env|\.id)' || true
-            echo '```'
-            echo
-            cat "$RUNNER_TEMP/addresses.md"
-          } > "$RUNNER_TEMP/body.md"
-          sed -i -E "/^models /s/[0-9a-f]{40}/$REVISION/" oracle.lock
+          "$ZIG" build providers-pull -- "$REVISION" "$RUNNER_TEMP/addresses.md" "$RUNNER_TEMP/body.md"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git switch -c provider-list

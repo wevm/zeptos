@@ -1,4 +1,5 @@
-//! Reports the listed addresses that do not answer as a model API: `addresses [FILE]`, in Markdown.
+//! Reports the listed addresses that do not answer as a model API, in Markdown:
+//! `addresses [--through URL] [FILE]`.
 //!
 //! Each address of `src/core/providers.zig` takes one POST of `{}` without a key. An API refuses it
 //! with 400, 401, 402, 403, or 422. Any other status, or none within `deadline_ms`, is a row of the
@@ -6,6 +7,8 @@
 //! 404, and an address that answers is no proof that a turn runs there.
 //!
 //! An address with a `${NAME}` of the caller's account, or on this machine, is not tried.
+//!
+//! `--through` sends each request to `URL/HOST/PATH` instead, as `check.zig` runs the tool.
 const std = @import("std");
 const catalog = @import("core").catalog;
 const within = @import("host").login.within;
@@ -29,8 +32,12 @@ const Address = struct {
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
-    if (args.len > 2) return error.Usage;
+    var args = (try init.minimal.args.toSlice(arena))[1..];
+    const through: []const u8 = if (args.len > 1 and std.mem.eql(u8, args[0], "--through")) url: {
+        defer args = args[2..];
+        break :url args[1];
+    } else "";
+    if (args.len > 1) return error.Usage;
 
     var addresses: std.ArrayList(Address) = .empty;
     for (catalog.providers.all) |d| {
@@ -42,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
     var next: std.atomic.Value(u32) = .init(0);
     var group: std.Io.Group = .init;
     for (0..workers) |_|
-        try group.concurrent(init.io, work, .{ init.gpa, init.io, addresses.items, &next });
+        try group.concurrent(init.io, work, .{ init.gpa, init.io, addresses.items, &next, through });
     try group.await(init.io);
 
     var out: std.Io.Writer.Allocating = .init(arena);
@@ -62,8 +69,8 @@ pub fn main(init: std.process.Init) !void {
             .{a.status},
         );
     };
-    if (args.len == 2)
-        try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[1], .data = out.written() })
+    if (args.len == 1)
+        try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[0], .data = out.written() })
     else
         try std.Io.File.stdout().writeStreamingAll(init.io, out.written());
 }
@@ -92,16 +99,29 @@ fn work(
     io: std.Io,
     addresses: []Address,
     next: *std.atomic.Value(u32),
+    through: []const u8,
 ) std.Io.Cancelable!void {
     for (0..addresses.len) |_| {
         const i = next.fetchAdd(1, .monotonic);
         if (i >= addresses.len) return;
-        const answer = within(io, deadline_ms, post, .{ gpa, io, addresses[i].url }) orelse continue;
+        const answer = within(
+            io,
+            deadline_ms,
+            post,
+            .{ gpa, io, addresses[i].url, through },
+        ) orelse continue;
         addresses[i].status = answer catch 0;
     }
 }
 
-fn post(gpa: std.mem.Allocator, io: std.Io, url: []const u8) !u32 {
+fn post(gpa: std.mem.Allocator, io: std.Io, address: []const u8, through: []const u8) !u32 {
+    std.debug.assert(std.mem.startsWith(u8, address, "https://"));
+    const url = if (through.len == 0) try gpa.dupe(u8, address) else try std.mem.concat(
+        gpa,
+        u8,
+        &.{ through, "/", address["https://".len..] },
+    );
+    defer gpa.free(url);
     var client: std.http.Client = .{ .allocator = gpa, .io = io };
     defer client.deinit();
     var body: std.Io.Writer.Discarding = .init(&.{});

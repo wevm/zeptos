@@ -433,11 +433,24 @@ pub fn build(b: *std.Build) void {
         written.addArg("--check");
         tidy.dependOn(&written.step);
     }
-    const addresses = b.addRunArtifact(devTool(b, "providers-addresses", "tools/providers/addresses.zig", &.{ core_import, .{ .name = "host", .module = host } }));
+    const addresses_exe = devTool(b, "providers-addresses", "tools/providers/addresses.zig", &.{ core_import, .{ .name = "host", .module = host } });
+    const addresses = b.addRunArtifact(addresses_exe);
     addresses.setCwd(b.path("."));
     addresses.addPassthruArgs();
     addresses.has_side_effects = true;
     b.step("addresses", "Post an empty request without a key to each listed provider, and report the silent ones").dependOn(&addresses.step);
+    const pull_exe = devTool(b, "providers-pull", "tools/providers/pull.zig", &.{});
+    const pull = b.addRunArtifact(pull_exe);
+    pull.setCwd(b.path("."));
+    pull.addPassthruArgs();
+    pull.has_side_effects = true;
+    b.step("providers-pull", "Pin the list an import read, and write its pull request's text").dependOn(&pull.step);
+    const providers_check_run = parallel(b.addRunArtifact(devTool(b, "providers-check", "tools/providers/check.zig", &.{})));
+    providers_check_run.addArtifactArg(devTool(b, "providers-import", "tools/providers/import.zig", &.{core_import}));
+    providers_check_run.addArtifactArg(addresses_exe);
+    providers_check_run.addArtifactArg(pull_exe);
+    const providers_check = b.step("providers-check", "Run the tools of the weekly provider update on inputs with a known outcome");
+    providers_check.dependOn(&providers_check_run.step);
 
     // Spec, lab, mutate, trace.
     const graph_mod = b.createModule(.{ .root_source_file = b.path("tools/graph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -1294,7 +1307,7 @@ pub fn build(b: *std.Build) void {
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
     // of their own (AGENTS.md, Commands).
     const verify = b.step("verify", "Compile everything and run the integration checks, in under 5 minutes");
-    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, recordings, examples, eval_step }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples, eval_step }) |s| verify.dependOn(s);
 
     // Line coverage of `src` under kcov (tools/coverage.zig): the unit tests, the SDK's tests,
     // replay, and the scenarios, each built with LLVM, and every `zeptos` and `zeptos-counted` they
