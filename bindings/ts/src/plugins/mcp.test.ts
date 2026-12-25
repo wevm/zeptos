@@ -120,6 +120,27 @@ describe('mcp', () => {
     expect(outcome.results.every((result) => result.is_error === true)).toBe(true)
   })
 
+  test('opens a server that sends no instructions', async () => {
+    const client = Client.create({
+      plugins: [
+        mcp({
+          servers: [
+            {
+              args: ['mcp', `${root}tests/fixtures/mcp/quiet-stdio.json`],
+              command: mock,
+              name: 'quiet',
+            },
+          ],
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: 'http://127.0.0.1:9' })],
+    })
+    const session = await client.session.create({ id: 'quiet', model: 'claude-opus-5-5' })
+
+    expect(session.id).toBe('quiet')
+    await client.dispose()
+  })
+
   test('fails the session when a server cannot start', async () => {
     const client = Client.create({
       plugins: [mcp({ servers: [{ command: `${root}zig-out/bin/no-such-server`, name: 'gone' }] })],

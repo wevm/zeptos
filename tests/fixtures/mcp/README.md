@@ -1,6 +1,6 @@
 # MCP exchanges recorded from the reference server
 
-`zeptos-mock mcp FIXTURE` replays these files as an MCP server (`tools/mock/README.md`). `zig build record-mcp` writes them with `tools/mcp_record.zig`, which runs each pinned server and sends it the requests in `script.json`. Every file here except `script.json` comes from the recorder.
+`zeptos-mock mcp FIXTURE` replays these files as an MCP server (`tools/mock/README.md`). `zig build record-mcp` writes them with `tools/mcp_record.zig`, which runs each pinned server and sends it the requests in `script.json`. Every file here except `script.json` and `quiet-stdio.json` comes from the recorder.
 
 | Server | `oracle.lock` row | Package | Eras it answers |
 | --- | --- | --- | --- |
@@ -14,3 +14,5 @@ Both packages come from modelcontextprotocol/servers under the MIT license. The 
 - **`legacy-stdio.json`, `legacy-http.json`:** the server refuses `server/discover`, with `-32601` on stdio and with HTTP 400 and `-32000` `Server not initialized` over HTTP, then answers the legacy era. These are the refusals a client falls back on.
 
 Each file holds `transport` and `exchanges`. An exchange holds its `era`, the `request` sent, the `response`, the `notifications` the server sent before it, and over HTTP the `status` and `content_type`. The text of `get-resource-reference` names the time the server started, so each recording differs there and nowhere else.
+
+- **`quiet-stdio.json`:** written by hand, a modern server that sends no `instructions`, which the reference server always sends.

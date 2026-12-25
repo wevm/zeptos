@@ -1,0 +1,30 @@
+[
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zc1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_zc1\", \"call_id\": \"call_zcCell\", \"name\": \"exec\", \"input\": \"await tools.fs.writeFile('/workspace/step.pl', `print join(\\\" \\\", sort glob(\\\"* */*\\\")), \\\"\\\\n\\\";\\nsub put { open my $f, \\\">\\\", $_[0]; print $f $_[1]; close $f }\\nunlink \\\"erase.txt\\\", \\\"swap\\\", \\\"turn/t.txt\\\"; rmdir \\\"turn\\\";\\nmkdir \\\"swap\\\"; put(\\\"swap/s.txt\\\", \\\"s\\\\n\\\"); put(\\\"turn\\\", \\\"file\\\\n\\\");\\nput(\\\"hall/b.txt\\\", \\\"b\\\\n\\\"); put(\\\"drop.txt\\\", \\\"back\\\\n\\\");\\n`);\\nawait tools.sh.exec(`rm drop.txt gone.txt; echo edited > edit.txt; echo x > erase.txt\\necho new > parts/new.txt; ln -s new.txt parts/link; chmod 750 parts; mv room hall\\nmkdir bin turn; chmod 700 bin; echo f > swap; echo t > turn/t.txt`);\\nconst r = await tools.sh.exec(`perl step.pl\\nls -l parts | cut -c1-10; ls -ld bin parts | cut -c1-10\\nfind . -type f | sort; cat drop.txt edit.txt hall/a.txt parts/link turn; ls gone.txt erase.txt room`);\\ntext(r.stdout + r.stderr);\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_zc1\", \"call_id\": \"call_zcCell\", \"name\": \"exec\", \"input\": \"await tools.fs.writeFile('/workspace/step.pl', `print join(\\\" \\\", sort glob(\\\"* */*\\\")), \\\"\\\\n\\\";\\nsub put { open my $f, \\\">\\\", $_[0]; print $f $_[1]; close $f }\\nunlink \\\"erase.txt\\\", \\\"swap\\\", \\\"turn/t.txt\\\"; rmdir \\\"turn\\\";\\nmkdir \\\"swap\\\"; put(\\\"swap/s.txt\\\", \\\"s\\\\n\\\"); put(\\\"turn\\\", \\\"file\\\\n\\\");\\nput(\\\"hall/b.txt\\\", \\\"b\\\\n\\\"); put(\\\"drop.txt\\\", \\\"back\\\\n\\\");\\n`);\\nawait tools.sh.exec(`rm drop.txt gone.txt; echo edited > edit.txt; echo x > erase.txt\\necho new > parts/new.txt; ln -s new.txt parts/link; chmod 750 parts; mv room hall\\nmkdir bin turn; chmod 700 bin; echo f > swap; echo t > turn/t.txt`);\\nconst r = await tools.sh.exec(`perl step.pl\\nls -l parts | cut -c1-10; ls -ld bin parts | cut -c1-10\\nfind . -type f | sort; cat drop.txt edit.txt hall/a.txt parts/link turn; ls gone.txt erase.txt room`);\\ntext(r.stdout + r.stderr);\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zc1\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zc3\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zc3\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_zc3\", \"content_index\": 0, \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zc3\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zc3\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  }
+]

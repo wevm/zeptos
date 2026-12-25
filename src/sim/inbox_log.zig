@@ -16,10 +16,10 @@
 //! two windows around a journal append, but not while a call runs: a paused process's child keeps
 //! running, which no lease fences.
 //!
-//! Faults: every process's wall clock is skewed by up to an eighth of the term, an owner's wall
-//! clock may step back by up to an hour once it holds the lease (`Sim.stepClock`), and in half
-//! the seeds a process now and then cannot reach the store for up to two terms, as a partition
-//! does.
+//! Faults: the wall clocks of two processes differ by up to a quarter of the term, less the time an
+//! owner needs to notice that its margin passed. An owner's wall clock may step back by up to an
+//! hour once it holds the lease (`Sim.stepClock`), and in half the seeds a process now and then
+//! cannot reach the store for up to two terms, as a partition does.
 //!
 //! Checks, each read from the rows with `std.json` and the writer and time of each append, not
 //! from `log.zig`'s own state:
@@ -379,6 +379,10 @@ fn journalLength(w: *World, store: Store) ?u32 {
     }
 }
 
+/// How often the drive loop holds the lease while a call runs (`callDeadline` in
+/// `src/host/drive.zig`), so a call outlives the last check that passed by as much.
+const tick_ms = 100;
+
 /// One tool call as a session runs it (`append` and the drive loop in `src/sdk/session.zig`).
 /// Returns false once the session closes: its lease is gone or the journal refused a record.
 fn call(w: *World, p: *Proc, owner: *sdk.inbox.Owner, store: Store, known: *u32) bool {
@@ -397,7 +401,7 @@ fn call(w: *World, p: *Proc, owner: *sdk.inbox.Owner, store: Store, known: *u32)
     w.note("p{d} starts its call", .{p.id});
     var left = w.rng.random().uintLessThan(u32, 3 * w.lease_ms);
     const ok = while (left > 0) {
-        const slice = @min(left, 100);
+        const slice = @min(left, tick_ms);
         sleepMs(io, slice);
         left -= slice;
         // The drive loop holds the lease every 100 ms while a call runs, and a lost lease stops
@@ -665,9 +669,10 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         .{ seed, count, w.lease_ms, w.limit, w.latency_ms, w.store_faults },
     );
     const io = sim.io();
-    // Every machine's wall clock is off by up to an eighth of the term, within the owner's skew
-    // margin of a quarter.
-    const skew_ms: i96 = w.lease_ms / 8;
+    // The owner's margin of a quarter of the term covers the skew of two clocks and the time from a
+    // passed check to the end of the next one, which may append, read, and append again
+    // (`specs/008-inbox`, Lease timing).
+    const skew_ms: i96 = (w.lease_ms / 4 - tick_ms - 4 * w.latency_ms) / 2;
     for (procs) |p| try sim.stepClock(
         p.id,
         (faults.random().intRangeAtMost(i96, -skew_ms, skew_ms)) * std.time.ns_per_ms,

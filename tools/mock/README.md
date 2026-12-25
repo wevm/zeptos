@@ -87,6 +87,7 @@ Failure fixtures (`stall`, `cut`, `ping_ms`, `hold`) and refusals are not jitter
 | `cut: N` (`cut.json`) | Sends the same head and first N bytes as one chunk, then closes the connection without the last chunk, so the client reads a truncated stream. |
 | `ping_ms: N` | Sends the same head, then the first `stall` bytes if set, then an SSE `ping` event every N ms and nothing else until the client closes. It is a stream that never stalls and never ends, which only an attempt deadline stops. |
 | `hold: true` | Sends nothing and holds the connection until the client closes it. |
+| `unread: true` | In replay mode, reads the request's head, leaves its body unread, and sends nothing. A body larger than the socket's buffers never leaves the client whole. |
 | `delay_ms: N` | Waits N ms before it answers, in any mode. An agent script uses it to order one session's answer after another's turn ends, since a fixture's bytes cannot. |
 | non-200 status (`rate-limit.json` 429, `server-error.json` 500) | Sent as recorded with its headers and JSON body. The next request takes the next exchange, which models the retry. |
 | `socket` exchanges (`openai/*.json`, including `drop.json`) | zeptos-mock serves no WebSockets. Such an exchange loads, but zeptos-mock answers a request that reaches it with 500 `exchange N recorded a socket, which zeptos-mock does not serve`. So `drop` has no implementation. |
