@@ -4393,6 +4393,7 @@ pub const Engine = struct {
             .auto,
         );
         self.reply.reset();
+        self.reply.drop_blank = !self.on(.generic);
         self.error_body.clearRetainingCapacity();
         self.error_head_len = 0;
         if (self.summarizing) |*s| {
@@ -4713,6 +4714,16 @@ pub const Engine = struct {
             "out of memory for the reply",
             .{},
         ) else self.fail("the reply exceeded {d} bytes", .{self.limits.reply_bytes});
+        // `Reply.close` wrote `{}` for an input that is no JSON object. A reply cut off in a call
+        // may hold one, and a whole reply may not.
+        if (reason == .tool_calls) for (self.reply.calls.items) |call| if (call.malformed)
+            return self.fail("invalid model stream: a tool input is not a JSON object", .{});
+        // A provider refuses history in which two calls share an id. `limits.tool_calls` bounds
+        // both loops.
+        for (self.reply.calls.items, 0..) |call, i| for (self.reply.calls.items[0..i]) |earlier| {
+            if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)))
+                return self.fail("invalid model stream: two tool calls share an id", .{});
+        };
         if (self.journal_on) {
             // The reply is the model step's result, which rides with the next record.
             self.beginStore() catch return self.fail("out of memory for a journal record", .{});

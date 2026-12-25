@@ -40,6 +40,9 @@ pub const Call = struct {
     step: ?u32 = null,
     /// A `StructuredOutput` call the engine answers itself on its next `poll`.
     local: bool = false,
+    /// A Responses call whose arguments are not one JSON value, or a Messages or Chat Completions
+    /// call whose input is not a JSON object, which `close` wrote as `{}`.
+    malformed: bool = false,
     /// The result is a JSON value, a Code Mode `exec` call's output, not escaped text.
     raw: bool = false,
     /// The tool the call names, inside `keys`, when it differs from `name`: a namespaced
@@ -73,6 +76,27 @@ pub const Reader = struct {
     }
 };
 
+/// Whether escaped text holds only white space, as JavaScript's `trim` reads it.
+fn blank(text: []const u8) bool {
+    std.debug.assert(text.len <= std.math.maxInt(u32));
+    const spaces = [_][]const u8{
+        " ",        "\\n",      "\\r",      "\\t",      "\\f",      "\\u000b",
+        "\u{a0}",   "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}",
+        "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}",
+        "\u{200a}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}",
+        "\u{feff}",
+    };
+    var rest = text;
+    while (rest.len > 0) {
+        const len = for (spaces) |space| {
+            if (std.mem.startsWith(u8, rest, space)) break space.len;
+        } else return false;
+        std.debug.assert(len > 0);
+        rest = rest[len..];
+    }
+    return true;
+}
+
 pub const Error = error{ OutOfMemory, TooLarge, TooManyCalls, InvalidStream };
 
 const Block = enum {
@@ -100,6 +124,11 @@ pub const Reply = struct {
     block: Block = .none,
     blocks: u32 = 0,
     input_start: u32 = 0,
+    /// Drops a text block that holds only white space, which the Messages API streams and then
+    /// refuses in a later request's history.
+    drop_blank: bool = false,
+    /// Where the open block starts in `content`, before its comma.
+    block_start: u32 = 0,
     /// The open Responses function call's `call_id`, written after its arguments.
     call_id: std.ArrayList(u8) = .empty,
 
@@ -207,7 +236,13 @@ pub const Reply = struct {
     pub fn close(self: *Reply) Error!void {
         switch (self.block) {
             .none => {},
-            .text => try self.raw("\"}"),
+            .text => if (self.drop_blank and blank(self.texts.getLast().of(self.content.items))) {
+                std.debug.assert(self.blocks > 0);
+                std.debug.assert(self.block_start < self.len());
+                self.content.items.len = self.block_start;
+                self.blocks -= 1;
+                _ = self.texts.pop();
+            } else try self.raw("\"}"),
             .thinking => try self.raw("\",\"signature\":\"\"}"),
             .thinking_signature => try self.raw("\"}"),
             .tool_use => {
@@ -228,7 +263,18 @@ pub const Reply = struct {
                     end += 1;
                 }
                 self.content.items.len = end;
-                self.calls.items[self.calls.items.len - 1].input = .{
+                const input = self.content.items[self.input_start..];
+                const call = &self.calls.items[self.calls.items.len - 1];
+                // The input goes into history as JSON, not text, so a reply cut off inside it
+                // would break every later request.
+                if (!std.mem.startsWith(u8, input, "{") or
+                    !try std.json.validate(self.gpa, input))
+                {
+                    self.content.items.len = self.input_start;
+                    try self.raw("{}");
+                    call.malformed = true;
+                }
+                call.input = .{
                     .start = self.input_start,
                     .end = self.len(),
                 };
@@ -707,6 +753,7 @@ pub const Reply = struct {
     }
 
     fn open(self: *Reply, head: []const u8) Error!void {
+        self.block_start = self.len();
         if (self.blocks > 0) try self.raw(",");
         self.blocks += 1;
         try self.raw(head);
