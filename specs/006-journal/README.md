@@ -346,7 +346,7 @@ since a law can fail along separate paths.
 - **J2. The store holds records in the order the core made them.** Inv `InOrder`. Mutation `spec:land_out_of_order`, `code:accept_out_of_order`. Test `zig:src/core/journal.zig#a log out of order is refused`.
 - **J3. A tool call, external or safe, top-level or nested in a cell, runs only after the store holds its intent.** Inv `IntentBeforeEffect`. Mutation `spec:safe_without_intent`, `code:safe_without_intent`, and `spec:act_before_intent`, `code:act_before_intent`, and `spec:eager_tool`, `code:eager_tool`, and `spec:nested_without_intent`, `code:nested_without_intent`. Test `scenario:tool-ask-none`.
 - **J4. A tool call, external or safe, top-level or nested, runs at most once across every crash and takeover, and one a crash cut off ends interrupted.** Inv `ToolAtMostOnce`. Mutation `spec:rerun_external`, `code:rerun_external`, and `spec:nested_no_interrupt`, `code:nested_no_interrupt`, and `spec:takeover_running` with the SDK fence's mutations in `specs/008-inbox/dst/inbox_log_owner.mutations.json`. Test `scenario:store-fails-log-resume`.
-- **J5. The core replays a step whose outcome the store holds, never runs it again, so a stored reply reaches the turn without another model call.** Inv `StoredOutcomeReplayed`. Mutation `spec:rerun_completed`, `code:rerun_completed`. Test `scenario:journal-fails-parallel`.
+- **J5. The core replays a step whose outcome the store holds, never runs it again, so a stored reply reaches the turn without another model call.** Inv `StoredOutcomeReplayed`. Mutation `spec:rerun_completed`, `code:rerun_completed`, `spec:skip_outcomes`, `code:skip_outcomes`, and `code:nested_hides_outcome`. Test `scenario:journal-fails-parallel`.
 - **J6. The core replays a record only for the input it records, and other input refuses the turn. A model call with no reply is the exception: the engine sends it again with the new input.** Inv `ChangedStepRefused`. Mutation `spec:replay_changed_input`, `code:replay_changed_input`. Test `lab:journal`.
 - **J7. A turn has one finished record, the last one.** Inv `FinishedIsLast`. Mutation `spec:finish_twice`, `code:finish_twice`. Test `lab:journal`.
 - **J8. Every turn ends, finished or refused, whatever crashes it meets.** Property `TurnEnds` under weak fairness of the store, the running process, and restarts. Mutation `spec:resume_stuck`, `code:resume_stuck`. Test `scenario:store-fails-log-resume`.
@@ -355,11 +355,12 @@ since a law can fail along separate paths.
 - **J11. A yield cuts nothing: without a crash, every step runs at most once and no call ends interrupted, whatever yields come between.** Inv `YieldCutsNothing`. Mutation `spec:yield_unsafe`, `code:yield_unsafe`. Test `scenario:yield-cell`.
 - **J12. No step acts after the turn's cancel, in this process or after a restart, and a restart that finds the cancelling record ends the turn.** Inv `CancelHolds`. Mutation `spec:resume_after_cancel`, `code:resume_after_cancel`. Test `scenario:cancel-store-fails`.
 - **J13. A process yields only after a model call of its own replied, so each yield moves the turn on.** Inv `YieldMovesOn`. Mutation `spec:yield_first`, `code:yield_first`. Test `scenario:yield-resume`.
-- **J14. A turn writes its finished record only once every step with an intent has its outcome.** Inv `OutcomeBeforeFinish`. Mutation `spec:outcome_before_finish`, `code:finish_open`. Test `lab:journal`.
+- **J14. A turn writes its finished record only once every step with an intent has its outcome.** A turn that ends while a restart still replays its stored steps first gives each of them its outcome. While the log holds a later model call it writes none, and the next open goes on with the turn. Inv `OutcomeBeforeFinish`. Mutation `spec:outcome_before_finish`, `code:finish_open`, `spec:finish_unreplayed`, `code:finish_unreplayed`, and `spec:fail_unreplayed`, `code:skip_none`. Test `lab:journal`.
 - **J15. Each turn reports its end once: the next turn begins only after the finished record of the turn before is stored.** Inv `TurnsInOrder`. Mutation `spec:next_turn_early`, `code:next_turn_early`. Test `scenario:two-turns`.
 - **J16. A request whose queued record the store holds runs as a turn, whatever crashes follow.** Property `QueuedRuns`. Mutation `spec:forget_queued`, `code:forget_queued`, and `code:replay_blocked`. Test `scenario:queue-restart`.
 - **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`. Status: pending jxom approval.
 
+| `journal-cells-late` | 1 nested call of the batch's last step, 2 crashes | 29,117 |
 J8 and J16 assume weak fairness: an action that stays possible eventually happens. The store
 acknowledges records, and a running process begins, acts, observes its cell and finishes. A crashed process
 restarts. The model bounds the number of crashes, so neither law covers a process that crashes forever.
@@ -417,11 +418,13 @@ closing model call.
 | `journal-cells-lab` | 2 nested calls, 1 crash | 283,767 |
 | `journal-batch-final` | Last batch of 3 tools, 2 crashes | 9,000 |
 | `journal-turns` | 3 requests of 2 steps, 2 crashes | 66,032 |
-| `journal-cancel` | 1 cancel, 2 crashes | 8,115 |
-| `journal-cancel-big` | 1 cancel, 3 crashes | 21,058 |
-| `journal-cancel-cells` | 1 cancel, 1 nested call, 1 crash | 37,368 |
+| `journal-cancel` | 1 cancel, 2 crashes | 15,779 |
+| `journal-cancel-big` | 1 cancel, 3 crashes | 49,955 |
+| `journal-cancel-cells` | 1 cancel, 1 nested call, 1 crash | 56,950 |
+| `journal-fail` | A failure in each process, 1 cancel, 2 crashes | 45,460 |
+| `journal-fail-cells` | A failure in each process, 1 nested call, 2 crashes | 133,103 |
 | `journal-yield` | 2 yields, 1 nested call, no crash | 1,743 |
-| `journal-eager` | 1 cancel, 1 yield, 2 crashes, eager calls | 11,896 |
+| `journal-eager` | 1 cancel, 1 yield, 2 crashes, eager calls | 26,134 |
 
 No config violates a law. `journal-eager` leaves out J11 to J13, and it has one turn and no cell.
 
@@ -437,7 +440,7 @@ that takes an append at any row.
 
 ### Core and engine
 
-The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edge of eight graphs, plus
+The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edge of ten graphs, plus
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
@@ -448,7 +451,19 @@ other nine, and the table states why for each.
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen
 the session and compare every later request. Every binding must produce the same transcript.
 
-### File and drive
+The [crash sweep](../../tests/scenarios/sweep.zig) needs no golden. It runs a shared scenario once, then
+again for each append to its store, with the process dead at that append. The append is lost in one run
+and landed in the next. A new session opens on the same store, and the client sends its requests again.
+
+Each run must end every request as the first run did, run no command or tool more often, and send the
+same model calls. The module comment names what a crash may change. Main runs a quarter of the crashes on
+each push.
+
+### Proof
+
+The model stops at four steps and three crashes. [Journal.lean](lean/Journal.lean) proves J3, J4, J5, J7,
+J9, J12 and J14 for every number of steps, every batch size and any sequence of crashes. A crash there
+keeps any records past the acknowledged ones, as a torn group of appends does.
 
 The [store simulation](../../src/sim/store.zig) runs the real file code on a model of a drive. A power loss
 keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
@@ -479,9 +494,15 @@ zig build spec lab -Dpackets=journal -Dfull -Dtla2tools="$TLA2TOOLS_JAR"
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=journal
 
-# Simulate the file and the twice-crashed cell, then plant the file's bugs.
-zig build sim -Dsim=store,sandbox
-zig build mutate -Dpackets=sim-store -Dtla2tools="$TLA2TOOLS_JAR"
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=journal -Dlean="$LEAN"
+
+# Crash one scenario at each end of every append, or all of them at every 50th.
+zig build sweep -Dscenario=codex-cells -Dsweep=0/1
+zig build sweep -Dsweep=0/50
+
+# Simulate the twice-crashed cell.
+zig build sim -Dsim=sandbox
 ```
 
 ## References

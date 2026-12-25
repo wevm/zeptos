@@ -1,0 +1,120 @@
+{
+  "about": "Planted bugs in the Lean model of the journal. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/006-journal/lean/Journal.lean",
+  "code": [
+    {
+      "id": "act_before_intent",
+      "breaks": "J3",
+      "find": "0 else s.made + 1, b.kind, .wait⟩ with",
+      "replace": "0 else s.made, b.kind, .wait⟩ with"
+    },
+    {
+      "id": "nested_before_intent",
+      "breaks": "J3",
+      "find": "let n : Nest := ⟨s.nested, k, s.made + 1, .wait⟩",
+      "replace": "let n : Nest := ⟨s.nested, k, s.made, .wait⟩"
+    },
+    {
+      "id": "rerun_external",
+      "breaks": "J4",
+      "find": "      else if b.kind.call then\n        if s.cancelling",
+      "replace": "      else if b.kind ≠ .safe then\n        if s.cancelling"
+    },
+    {
+      "id": "reuse_ordinal",
+      "breaks": "J4",
+      "find": "nests := s.nests, nested := s.nested,\n",
+      "replace": "nests := s.nests, nested := 0,\n"
+    },
+    {
+      "id": "miss_interrupted",
+      "breaks": "J5",
+      "find": "(r.type = .result || r.type = .interrupted) && r.kind ≠ .nested",
+      "replace": "r.type = .result && r.kind ≠ .nested"
+    },
+    {
+      "id": "write_after_finish",
+      "breaks": "J7",
+      "find": "  | .finish => ({ s with made := s.made + 1, stage := .close }",
+      "replace": "  | .finish => ({ s with made := s.made + 1 }"
+    },
+    {
+      "id": "next_batch_early",
+      "breaks": "J9",
+      "find": "else decide (0 < s.cap) && settled s.slots",
+      "replace": "else decide (0 < s.cap)"
+    },
+    {
+      "id": "batch_too_wide",
+      "breaks": "J9",
+      "find": "decide (s.slots.length < s.cap)",
+      "replace": "decide (s.slots.length ≤ s.cap)"
+    },
+    {
+      "id": "act_after_cancel",
+      "breaks": "J12",
+      "find": "      if s.cancelling then (s, .cancel)\n      else ({ push",
+      "replace": "      if false then (s, .cancel)\n      else ({ push"
+    },
+    {
+      "id": "resend_after_cancel",
+      "breaks": "J12",
+      "find": "        if s.cancelling then (push s ⟨b.input, s.made, b.kind, .act⟩, .cancel)",
+      "replace": "        if false then (push s ⟨b.input, s.made, b.kind, .act⟩, .cancel)"
+    },
+    {
+      "id": "nest_after_cancel",
+      "breaks": "J12",
+      "find": "decide (k < s.step) && !s.cancelling",
+      "replace": "decide (k < s.step)"
+    },
+    {
+      "id": "refuse_after_cancel",
+      "breaks": "J12",
+      "find": "      if s.cancelling ∧ t = .intent then none",
+      "replace": "      if s.cancelling then none"
+    },
+    {
+      "id": "finish_open_nested",
+      "breaks": "J14",
+      "find": "openCount s.nests = 0 && replayed s",
+      "replace": "replayed s"
+    },
+    {
+      "id": "finish_unreplayed",
+      "breaks": "J14",
+      "find": "openCount s.nests = 0 && replayed s",
+      "replace": "openCount s.nests = 0"
+    },
+    {
+      "id": "forget_cut",
+      "breaks": "J10",
+      "find": "      cut := openCount s.nests, cancelling",
+      "replace": "      cut := 0, cancelling"
+    },
+    {
+      "id": "recover_forgets",
+      "breaks": "J10",
+      "find": "endNest { s with cut := s.cut - 1 } i .interrupted",
+      "replace": "endNest s i .interrupted"
+    },
+    {
+      "id": "skip_outcomes",
+      "breaks": "J5",
+      "find": "if (outcomeOf s s.step).isSome then .done else .act",
+      "replace": "if (outcomeOf s s.step).isSome then .act else .act"
+    },
+    {
+      "id": "skip_waits",
+      "breaks": "J12",
+      "find": "if (outcomeOf s s.step).isSome then .done else .act",
+      "replace": "if (outcomeOf s s.step).isSome then .done else .wait"
+    },
+    {
+      "id": "skip_before_cut",
+      "breaks": "J10",
+      "find": "  | .skip => s.phase = .running && s.stage = .steps && s.cut = 0",
+      "replace": "  | .skip => s.phase = .running && s.stage = .steps"
+    }
+  ]
+}

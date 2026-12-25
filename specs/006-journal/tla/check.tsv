@@ -20,6 +20,7 @@ Journal	journal-mutation-next-batch-early	BatchInOrder
 Journal	journal-mutation-interrupt-once	BatchInOrder
 Journal	journal-witness-results-any-order	WitnessResultsAnyOrder
 Journal	journal-witness-batch-interrupted	WitnessBatchInterrupted
+Journal	journal-cells-late	-
 Journal	journal-cells	-	deep
 Journal	journal-mutation-nested-without-intent	IntentBeforeEffect
 Journal	journal-mutation-nested-no-interrupt	ToolAtMostOnce
@@ -37,6 +38,13 @@ Journal	journal-deep	-	deep
 Journal	journal-mutation-yield-unsafe	YieldCutsNothing
 Journal	journal-mutation-yield-first	YieldMovesOn
 Journal	journal-mutation-resume-after-cancel	CancelHolds
+Journal	journal-mutation-finish-unreplayed	OutcomeBeforeFinish
+Journal	journal-fail	-
+Journal	journal-fail-cells	-
+Journal	journal-mutation-fail-unreplayed	OutcomeBeforeFinish
+Journal	journal-mutation-skip-outcomes	StoredOutcomeReplayed
+Journal	journal-witness-fail-skips	WitnessFailSkips
+Journal	journal-witness-cancel-while-replaying	WitnessCancelWhileReplaying
 Journal	journal-witness-cancel-after-crash	WitnessCancelAfterCrash
 Journal	journal-witness-finish-after-yield	WitnessFinishAfterYield
 Journal	journal-mutation-takeover-running	ToolAtMostOnce

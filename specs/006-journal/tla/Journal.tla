@@ -49,13 +49,20 @@
 (*                                                                         *)
 (* With Cancels the host may cancel the turn once: a cancelling record     *)
 (* goes out at once, no step acts after it, each step that acts gets an   *)
-(* outcome once the record is stored, and the turn finishes. A restart    *)
+(* outcome once the record is stored, and the turn finishes. A process    *)
+(* cancelled while it still replays first takes what is stored. A restart *)
 (* that reads the record replays what is stored, ends each tool call a    *)
 (* crash cut off interrupted, gives a model call with no reply the       *)
 (* outcome of no reply, and begins no other step. With MaxYields > 0 the  *)
 (* host may stop the process at a safe point, before a model call after   *)
 (* one that replied in this process acts, with every record stored and    *)
 (* nothing else open. A restart then continues the turn.                  *)
+(*                                                                         *)
+(* With Fails a process may give up the turn, as when the provider        *)
+(* refuses a call or the host lowered a limit. Each step the log holds    *)
+(* then gets its outcome and the turn finishes. While the log holds a     *)
+(* later model call the process stops instead, as it has no history for   *)
+(* that call.                                                             *)
 (*                                                                         *)
 (* With Turns > 1 the host may send up to Turns - 1 more requests while a *)
 (* turn runs. Each writes a queued record, and each runs as a turn of its *)
@@ -64,9 +71,9 @@
 (* restart splits the stored log at its finished records, resumes the     *)
 (* first turn without one, and then runs every queued request it holds.   *)
 (***************************************************************************)
-EXTENDS Naturals, Sequences
+EXTENDS Naturals, Sequences, FiniteSets
 
-CONSTANTS Kinds, Share, MaxCrashes, Drift, Bug, Nested, Cancels, MaxYields, Turns, Eager
+CONSTANTS Kinds, Share, MaxCrashes, Drift, Bug, Nested, Cancels, MaxYields, Turns, Eager, Fails
 
 \* The turn the configs check, as `Kinds <- TurnKinds` and `Share <- TurnShare`, since a
 \* config cannot write a sequence: a model call, an external tool and a safe tool that share
@@ -86,15 +93,18 @@ Bugs == {"none", "truncate_on_resume", "land_out_of_order", "act_before_intent",
          "resume_stuck", "safe_without_intent", "next_batch_early", "interrupt_once",
          "nested_without_intent", "nested_no_interrupt", "rerun_cell", "nested_late",
          "yield_unsafe", "yield_first", "resume_after_cancel", "takeover_running",
-         "next_turn_early", "forget_queued", "eager_tool"}
+         "next_turn_early", "forget_queued", "eager_tool", "finish_unreplayed",
+         "fail_unreplayed", "skip_outcomes"}
 
 ASSUME /\ Kinds \in Seq({"model", "external", "safe"}) /\ Len(Kinds) \in 1..4
        /\ Share \in Seq(BOOLEAN) /\ Len(Share) = Len(Kinds)
        /\ \A k \in 1..Len(Kinds) : Kinds[k] = "model" => ~Share[k]
        /\ MaxCrashes \in 0..3 /\ Drift \in BOOLEAN /\ Bug \in Bugs /\ Nested \in 0..2
        /\ Cancels \in BOOLEAN /\ MaxYields \in 0..2 /\ Turns \in 1..3 /\ Eager \in BOOLEAN
-       \* Several turns are checked without cells, cancels, or yields, which are per turn.
-       /\ Turns > 1 => Nested = 0 /\ ~Cancels /\ MaxYields = 0
+       /\ Fails \in BOOLEAN
+       \* Several turns are checked without cells, cancels, yields, or failures, which are per
+       \* turn.
+       /\ Turns > 1 => Nested = 0 /\ ~Cancels /\ MaxYields = 0 /\ ~Fails
 
 S       == Len(Kinds)
 Steps   == 1..S
@@ -106,6 +116,10 @@ Records == [step : 1..(S + 1), type : Types, input : Inputs, nest : 0..Nested]
 Nests   == 1..Nested
 \* The step that starts the cell: the external tool, which shares its batch with the safe one.
 CellStep == 2
+\* A config whose cell starts in the safe tool, the last step of its batch, as
+\* `CellStep <- LateCell`: its nested calls may write their records before the step before it has
+\* its outcome.
+LateCell == 3
 Phases  == {"running", "finished", "refused"}
 Stages  == {"steps", "close"}
 \* A step's phase in this process: not begun, begun and acting once its records are stored, the
@@ -154,7 +168,7 @@ VARIABLES
     resumed,  \* this process thawed the cell from the snapshot of a stored nested intent
     renest,   \* a nested call began while the log held its intent (history)
     replied,  \* a model step acted in this process
-    stop,     \* this process cancelled the turn, so it begins no more steps
+    stop,     \* why this process begins no new steps: "no", "cancel", or "fail"
     yields,
     early,    \* a process yielded before a model step of its own replied (history)
     cut,      \* a restart gave a call the interrupted outcome (history)
@@ -193,7 +207,7 @@ Init == /\ alive = TRUE /\ phase = "running" /\ next = 1
         /\ crashes = 0
         /\ ns = [n \in Nests |-> "wait"] /\ nbar = [n \in Nests |-> 0]
         /\ nruns = [n \in Nests |-> 0] /\ cell = FALSE /\ resumed = FALSE /\ renest = FALSE
-        /\ replied = FALSE /\ stop = FALSE /\ yields = 0 /\ early = FALSE /\ cut = FALSE
+        /\ replied = FALSE /\ stop = "no" /\ yields = 0 /\ early = FALSE /\ cut = FALSE
         /\ late = FALSE /\ stray = FALSE /\ turn = 1 /\ reports = [t \in 1..Turns |-> 0]
 
 Rec(k, t) == [step |-> k, type |-> t, input |-> IF k <= S THEN input[k] ELSE 1, nest |-> 0]
@@ -213,6 +227,9 @@ Land == /\ alive /\ Len(stored) < Len(made)
         /\ UNCHANGED <<alive, phase, next, sp, bar, stage, made, input, runs, rerun, changed,
                        crashes>> /\ UNCHANGED nvars
 
+\* This process began every step the log holds a record of.
+BegunAll == \A k \in Steps : k >= next => Intent(made, k) = {} /\ Outcome(made, k) = {}
+
 \* The turn begins step `next`, which joins the open batch, or else starts a new batch once
 \* every step before it has its outcome. Planted next_batch_early starts the new batch at once.
 \*
@@ -227,6 +244,8 @@ Land == /\ alive /\ Len(stored) < Len(made)
 \* planted resume_stuck waits on it forever, planted interrupt_once gives a batch only one
 \* interrupted record, and planted safe_without_intent runs a safe tool with no intent, so a
 \* crash runs it again.
+\*
+\* A cancel stops new steps alone: a process that still replays begins the steps its log holds.
 Begin ==
     LET k   == next
         out == Outcome(made, k)
@@ -242,7 +261,8 @@ Begin ==
         \* acting, and a step with nothing stored does not begin.
         Held == Cancelling(made) /\ out = {} /\ Bug # "resume_after_cancel"
                 /\ (int = {} \/ Kinds[k] = "model")
-    IN /\ alive /\ phase = "running" /\ stage = "steps" /\ k <= S /\ ~stop
+    IN /\ alive /\ phase = "running" /\ stage = "steps" /\ k <= S
+       /\ stop = "no" \/ (stop = "cancel" /\ ~BegunAll)
        /\ Joins(k) \/ AllDone \/ Bug = "next_batch_early"
        /\ int # {} \/ ~Held
        /\ IF Held
@@ -288,7 +308,7 @@ Begin ==
 \* external call before its intent is stored. Step CellStep starts the cell, whose nested calls
 \* may run on after the step's result, as after a yield.
 Act == \E k \in Steps :
-       /\ alive /\ phase = "running" /\ sp[k] = "act"
+       /\ alive /\ phase = "running" /\ sp[k] = "act" /\ stop # "fail"
        /\ ~Cancelling(made) \/ Bug = "resume_after_cancel"
        /\ Len(stored) >= bar[k] \/ (Bug = "act_before_intent" /\ Kinds[k] = "external")
        /\ replied' = (replied \/ Kinds[k] = "model") /\ late' = (late \/ Cancelling(made))
@@ -303,7 +323,7 @@ Act == \E k \in Steps :
 
 \* The cell step's observation ends, at the cell's end or its yield, and makes the step's result.
 \* The cell may run on.
-Observe == /\ alive /\ phase = "running" /\ sp[CellStep] = "watch" /\ ~stop
+Observe == /\ alive /\ phase = "running" /\ sp[CellStep] = "watch" /\ stop = "no"
            /\ Write(Rec(CellStep, "result")) /\ sp' = [sp EXCEPT ![CellStep] = "done"]
            /\ UNCHANGED <<alive, phase, next, bar, stage, stored, input, runs, rerun, changed,
                           crashes>> /\ UNCHANGED nvars
@@ -315,7 +335,8 @@ Observe == /\ alive /\ phase = "running" /\ sp[CellStep] = "watch" /\ ~stop
 \* holds. Planted nested_without_intent runs it with no intent, and planted rerun_cell lets the
 \* thawed cell begin a call whose intent the log holds.
 NBegin == \E n \in Nests :
-          /\ alive /\ phase = "running" /\ stage = "steps" /\ ns[n] = "wait" /\ ~stop
+          /\ alive /\ phase = "running" /\ stage = "steps" /\ ns[n] = "wait"
+          /\ stop = "no"
           /\ \A m \in 1..(n - 1) : ns[m] # "wait" \/ NIntent(made, m) # {}
           /\ cell \/ (resumed /\ next > CellStep)
           /\ NIntent(made, n) = {} \/ Bug = "rerun_cell"
@@ -332,7 +353,8 @@ NBegin == \E n \in Nests :
 
 \* Nested call n runs and makes its result, stored later with the next record.
 NAct == \E n \in Nests :
-        /\ alive /\ phase = "running" /\ ns[n] = "act" /\ Len(stored) >= nbar[n] /\ ~stop
+        /\ alive /\ phase = "running" /\ ns[n] = "act" /\ Len(stored) >= nbar[n]
+        /\ stop = "no"
         /\ nruns' = [nruns EXCEPT ![n] = nruns[n] + 1]
         /\ Write(NRec(n, "result")) /\ ns' = [ns EXCEPT ![n] = "done"]
         /\ UNCHANGED <<alive, phase, next, sp, bar, stage, stored, input, runs, rerun, changed,
@@ -344,7 +366,7 @@ NAct == \E n \in Nests :
 \* ends interrupted, since it may or may not have run.
 NCancel == \E n \in Nests :
            /\ alive /\ phase = "running" /\ stage = "steps"
-           /\ (next = S + 1 /\ AllDone) \/ stop
+           /\ (next = S + 1 /\ AllDone) \/ stop # "no"
            /\ ns[n] = "act"
            /\ Write(NRec(n, "interrupted")) /\ ns' = [ns EXCEPT ![n] = "done"]
            /\ UNCHANGED <<alive, phase, next, sp, bar, stage, stored, input, runs, rerun, changed,
@@ -352,15 +374,15 @@ NCancel == \E n \in Nests :
                           early, cut, late,
                           stray, turn, reports>>
 
-\* This process began every step the log holds a record of.
-BegunAll == \A k \in Steps : k >= next => Intent(made, k) = {} /\ Outcome(made, k) = {}
-
 \* After the last step has its outcome the turn writes its finished record, and reports the
 \* end only once that record is stored, and only once no nested call runs. Planted finish_twice
 \* can write it again. Planted nested_late writes the interrupted record of a nested call a crash
-\* cut off here, instead of at the restart.
+\* cut off here, instead of at the restart. Planted finish_unreplayed writes the finished record
+\* of a cancelled turn before this process began every step the log holds.
 Finish == /\ alive /\ phase = "running" /\ stage = "steps" /\ AllDone
-          /\ next = S + 1 \/ (Cancelling(made) /\ BegunAll)
+          /\ \/ next = S + 1
+             \/ Cancelling(made) /\ (BegunAll \/ Bug = "finish_unreplayed")
+             \/ stop = "fail"
           /\ Cancelling(made) => Cancelling(stored)
           /\ \A n \in Nests : ns[n] # "act"
           /\ IF Bug = "nested_late" /\ Interrupts(made) # <<>>
@@ -416,28 +438,65 @@ Takeover == /\ alive /\ phase = "running" /\ crashes < MaxCrashes
                            cut, late, turn,
                            reports>>
 
-\* The host cancels the turn once this process began a step and every step the log holds a
-\* record of, as the engine begins a resumed turn's steps within its resume command until one
-\* must act. The cancelling record goes out at once, and this process begins and acts on no
-\* more steps.
-Cancel == /\ Cancels /\ alive /\ phase = "running" /\ stage = "steps" /\ next > 1
-          /\ BegunAll
-          /\ ~Cancelling(made)
-          /\ Write([step |-> next, type |-> "cancelling", input |-> 1, nest |-> 0]) /\ stop' = TRUE
+\* The host cancels the turn once the turn holds a record. After a restart the cancel may come
+\* before this process began every step the log holds a record of, as when the host cancels
+\* while a replayed step waits for a permit or a hook. The cancelling record goes out at once,
+\* and this process begins and acts on no more steps.
+Cancel == /\ Cancels /\ alive /\ phase = "running" /\ stage = "steps" /\ made # <<>>
+          /\ ~Cancelling(made) /\ stop = "no"
+          /\ Write([step |-> next, type |-> "cancelling", input |-> 1, nest |-> 0])
+          /\ stop' = "cancel"
           /\ UNCHANGED <<alive, phase, next, sp, bar, stage, stored, input, runs, rerun, changed,
                          crashes, ns, nbar, nruns, cell, resumed, renest, replied, yields, early,
                          cut, late, stray,
                          turn, reports>>
 
-\* Once the cancelling record is stored, a step whose intent is stored and that acts, or
-\* observes its cell, gets an outcome without acting: no reply for a model call, the
-\* interrupted text as a tool call's result.
+\* The run fails: the provider refuses a call for good, or a result passes a limit the host lowered
+\* since the last process. Each step the log holds past `next` begins without acting: one with a
+\* stored outcome is done, and one without gets its outcome from `Abandon`. The finished record
+\* then follows them all.
+\*
+\* A later model call in the log is different, since no process has its history before it replays
+\* the steps ahead of it. A finished record would name a step before the last stored one, and no
+\* restart could read the log. The process stops instead, which the model counts as a crash. The
+\* next one goes on with the turn.
+\*
+\* Planted fail_unreplayed finishes with the log's steps left out, and planted skip_outcomes gives
+\* a second outcome to a step that has one.
+Fail ==
+    LET held  == {k \in Steps : k >= next /\ Intent(made, k) # {}}
+        later == \E k \in held : Kinds[k] = "model"
+    IN /\ Fails /\ alive /\ phase = "running" /\ stage = "steps" /\ made # <<>> /\ stop # "fail"
+       /\ ~(next = S + 1 /\ AllDone)
+       /\ IF Bug = "fail_unreplayed"
+          THEN stop' = "fail" /\ UNCHANGED <<alive, next, sp, bar, crashes>>
+          ELSE IF later
+          THEN /\ crashes < MaxCrashes /\ crashes' = crashes + 1 /\ alive' = FALSE
+               /\ UNCHANGED <<next, sp, bar, stop>>
+          ELSE /\ stop' = "fail" /\ next' = next + Cardinality(held)
+               /\ sp' = [k \in Steps |-> IF k \notin held THEN sp[k]
+                                        ELSE IF Outcome(made, k) = {} \/ Bug = "skip_outcomes"
+                                        THEN "act" ELSE "done"]
+               /\ bar' = [k \in Steps |-> IF k \in held THEN 0 ELSE bar[k]]
+               /\ UNCHANGED <<alive, crashes>>
+       /\ UNCHANGED <<phase, stage, made, stored, input, runs, rerun, changed>>
+       /\ UNCHANGED <<ns, nbar, nruns, cell, resumed, renest, replied, yields, early, cut, late,
+                      stray, turn, reports>>
+
+\* Once the cancelling record is stored, or the run failed, a step whose intent is stored and that
+\* acts, or observes its cell, gets an outcome without acting: no reply for a model call, the
+\* interrupted text as a tool call's result. The module counts a failed model call as a reply. No
+\* step begins after it, so no yield reads the count.
 Abandon == \E k \in Steps :
-           /\ alive /\ phase = "running" /\ Cancelling(stored) /\ sp[k] \in {"act", "watch"}
-           /\ Len(stored) >= bar[k] /\ (stop \/ Kinds[k] = "model")
+           /\ alive /\ phase = "running" /\ sp[k] \in {"act", "watch"}
+           /\ Cancelling(stored) \/ (stop = "fail" /\ ~Cancelling(made))
+           /\ Len(stored) >= bar[k] /\ (stop # "no" \/ Kinds[k] = "model")
            /\ Write(Rec(k, "result")) /\ sp' = [sp EXCEPT ![k] = "done"]
            /\ UNCHANGED <<alive, phase, next, bar, stage, stored, input, runs, rerun, changed,
-                          crashes>> /\ UNCHANGED nvars
+                          crashes>>
+           /\ replied' = (replied \/ (Kinds[k] = "model" /\ ~Cancelling(made)))
+           /\ UNCHANGED <<ns, nbar, nruns, cell, resumed, renest, stop, yields, early, cut, late,
+                          stray, turn, reports>>
 
 \* The host stops the process at a safe point: model step k may act, a model step replied in
 \* this process, every record is stored, no other step acts or observes its cell, no nested call
@@ -490,7 +549,7 @@ Resume == /\ ~alive
           \* J10: every nested intent carries the cell's snapshot or its replay, so a stored one
           \* resumes the cell.
           /\ resumed' = \E n \in Nests : NIntent(stored', n) # {}
-          /\ replied' = FALSE /\ stop' = FALSE
+          /\ replied' = FALSE /\ stop' = "no"
           /\ cut' = (cut \/ \E i \in (Len(stored') + 1)..Len(made') : made'[i].type = "interrupted")
           /\ UNCHANGED <<changed, crashes, nruns, renest, yields, early, late, stray, reports>>
 
@@ -498,7 +557,7 @@ Resume == /\ ~alive
 Done == phase \in {"finished", "refused"} /\ UNCHANGED vars
 
 Next == Land \/ Begin \/ Act \/ Observe \/ NBegin \/ NAct \/ NCancel \/ Finish \/ Close \/ Crash \/ Resume
-        \/ Takeover \/ Cancel \/ Abandon \/ Yield \/ Send \/ Done
+        \/ Takeover \/ Cancel \/ Fail \/ Abandon \/ Yield \/ Send \/ Done
 
 \* The store keeps acknowledging, a running process keeps stepping, and a crashed one
 \* restarts.
@@ -514,7 +573,7 @@ TypeOK == /\ alive \in BOOLEAN /\ phase \in Phases /\ next \in 1..(S + 1)
           /\ runs \in [Steps -> Nat] /\ rerun \in [Steps -> BOOLEAN] /\ changed \in BOOLEAN
           /\ crashes \in 0..MaxCrashes
           /\ ns \in [Nests -> StepPhases] /\ nbar \in [Nests -> Nat] /\ nruns \in [Nests -> Nat]
-          /\ cell \in BOOLEAN /\ replied \in BOOLEAN /\ stop \in BOOLEAN
+          /\ cell \in BOOLEAN /\ replied \in BOOLEAN /\ stop \in {"no", "cancel", "fail"}
           /\ resumed \in BOOLEAN /\ renest \in BOOLEAN
           /\ yields \in 0..MaxYields /\ early \in BOOLEAN /\ cut \in BOOLEAN /\ late \in BOOLEAN
           /\ stray \in BOOLEAN /\ turn \in 1..Turns /\ reports \in [1..Turns -> Nat]
@@ -540,8 +599,12 @@ ToolAtMostOnce ==
     /\ phase = "finished" => \A n \in Nests : ~Open(stored, n)
     /\ ~stray
 
-\* J5. A step whose outcome is stored is replayed, never run again.
-StoredOutcomeReplayed == \A k \in Steps : ~rerun[k]
+\* J5. A step whose outcome is stored is replayed, never run again, so a turn's log holds one
+\* outcome for each step.
+StoredOutcomeReplayed ==
+    \A k \in Steps : ~rerun[k] /\ Cardinality(
+        {i \in DOMAIN TL(made) : /\ TL(made)[i].nest = 0 /\ TL(made)[i].step = k
+                                 /\ TL(made)[i].type \in {"result", "interrupted"}}) <= 1
 
 \* J6. A record is replayed only for the input it was made for.
 ChangedStepRefused == ~changed
@@ -605,6 +668,12 @@ WitnessTurnsAfterCrash == ~(phase = "finished" /\ crashes > 0 /\ NFinished(store
 
 \* A turn cancelled before a crash ends cancelled after it.
 WitnessCancelAfterCrash == ~(phase = "finished" /\ crashes > 0 /\ Cancelling(stored))
+\* A turn cancelled while it replays ends after another restart.
+WitnessCancelWhileReplaying ==
+    ~(phase = "finished" /\ \E i \in DOMAIN stored : /\ stored[i].type = "cancelling"
+          /\ \E j \in 1..(i - 1) : stored[j].nest = 0 /\ stored[j].step >= stored[i].step)
+\* A run that fails while it replays a batch gives the batch's cut off call its outcome.
+WitnessFailSkips == ~(stop = "fail" /\ \E k \in Steps : k > 1 /\ sp[k] = "act" /\ bar[k] = 0)
 \* A turn finishes after a yield.
 WitnessFinishAfterYield == ~(phase = "finished" /\ yields > 0)
 

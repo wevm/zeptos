@@ -179,6 +179,20 @@
       ]
     },
     {
+      "id": "skip_outcomes",
+      "breaks": "J5",
+      "find": "            state.slots[r.step - state.batch].phase = .done;\n            continue;",
+      "replace": "            continue;",
+      "unreachable": "a run fails in its last replayed batch only on a result past `result_bytes`, which the C ABI alone sets, or without memory, and no integration test does either"
+    },
+    {
+      "id": "skip_none",
+      "breaks": "J14",
+      "find": "            skip(state);\n            return .none;",
+      "replace": "            return .none;",
+      "unreachable": "a run fails in its last replayed batch only on a result past `result_bytes`, which the C ABI alone sets, or without memory, and no integration test does either"
+    },
+    {
       "id": "next_turn_early",
       "breaks": "J15",
       "file": "src/engine.zig",

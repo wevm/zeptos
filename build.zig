@@ -81,7 +81,9 @@ const packets = [_]Packet{
             .{ .config = "journal-wide", .args = &.{}, .deep = true },
             // The walk reads a 1.23 GB graph and peaks at 2.5 GB.
             .{ .config = "journal-cells-lab", .args = &.{}, .deep = true, .rss = 3 << 30 },
+            .{ .config = "journal-cells-late", .args = &.{} },
             .{ .config = "journal-cancel", .args = &.{} },
+            .{ .config = "journal-fail", .args = &.{} },
             .{ .config = "journal-yield", .args = &.{} },
             .{ .config = "journal-cancel-cells", .args = &.{} },
             .{ .config = "journal-eager", .args = &.{} },
@@ -166,6 +168,7 @@ const lean_proofs = [_]Proof{
     .{ .name = "retry", .packet = "retry", .dir = "specs/003-retry", .core = "src/core/retry.zig" },
     .{ .name = "queue", .packet = "queue", .dir = "specs/004-queue", .core = "src/core/queue.zig" },
     .{ .name = "compaction", .packet = "compaction", .dir = "specs/005-compaction", .core = "src/core/compaction.zig" },
+    .{ .name = "journal", .packet = "journal", .dir = "specs/006-journal", .core = "src/core/journal.zig" },
     .{ .name = "follow", .packet = "follow", .dir = "specs/009-follow", .core = "src/core/follow.zig" },
     .{ .name = "inbox", .packet = "inbox", .dir = "specs/008-inbox", .core = "src/core/inbox.zig" },
     .{
