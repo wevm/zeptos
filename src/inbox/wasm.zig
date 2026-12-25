@@ -160,7 +160,7 @@ export fn zi_next(log: ?*const Log) u64 {
     return ((log orelse return 0).next() catch return 0) orelse 0;
 }
 
-export fn zi_claim_row(log: ?*const Log, seq: u64) ?*Result {
+export fn zi_claim_row(log: ?*Log, seq: u64) ?*Result {
     return result(0, 0, (log orelse return null).claimRow(seq) catch return null);
 }
 

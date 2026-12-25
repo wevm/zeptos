@@ -119,6 +119,9 @@ pub const Log = struct {
     mine: ?Seq = null,
     /// The message this owner claimed and has not answered.
     claiming: ?Seq = null,
+    /// The message this owner last made a claim row for, until `claimed` reads it. Its append may
+    /// land and lose its reply.
+    trying: ?Seq = null,
     /// Another process wrote a lease row after this one took the lease, so this one no longer
     /// holds it, whatever the clock says (X1).
     taken: bool = false,
@@ -245,7 +248,8 @@ pub const Log = struct {
         self.settled = 0;
         var kept: u32 = 0;
         for (self.messages.items) |m| {
-            const keep = m.status == .queued or m.seq == self.mine or m.seq == self.claiming;
+            const keep = m.status == .queued or m.seq == self.mine or m.seq == self.claiming or
+                m.seq == self.trying;
             if (keep) {
                 self.messages.items[kept] = m;
                 kept += 1;
@@ -339,8 +343,17 @@ pub const Log = struct {
         return true;
     }
 
-    /// The oldest message that waits, which the owner claims next (X3), or null.
+    /// The message whose claim landed without the owner learning so (X5).
+    fn unread(self: *const Log) ?Seq {
+        const seq = self.trying orelse return null;
+        for (self.messages.items) |m| if (m.seq == seq and m.status == .claimed) return seq;
+        return null;
+    }
+
+    /// The oldest message that waits, which the owner claims next (X3), or null. A message whose
+    /// claim landed without a reply comes first, and a second claim row for it changes nothing.
     pub fn next(self: *const Log) error{OutOfMemory}!?Seq {
+        if (self.unread()) |seq| return seq;
         var seqs: std.ArrayList(Seq) = .empty;
         defer seqs.deinit(self.gpa);
         for (self.messages.items) |m| if (m.status == .queued) try seqs.append(self.gpa, m.seq);
@@ -353,33 +366,46 @@ pub const Log = struct {
     }
 
     /// The claim row for `seq`, which the caller frees.
-    pub fn claimRow(self: *const Log, seq: Seq) error{OutOfMemory}![]u8 {
+    pub fn claimRow(self: *Log, seq: Seq) error{OutOfMemory}![]u8 {
+        self.trying = seq;
         return self.gpa.print("{{\"claim\":{d}}}", .{seq});
     }
 
     /// After its claim row was ingested: whether this process holds the claim of `seq`, which
     /// another process's withdraw may have taken first, and the command it runs. An empty
     /// command means the message's row lies before the log's base, so the host reads row
-    /// `seq - 1` and passes it to `body`.
+    /// `seq - 1` and passes it to `body`. The claim is this owner's to answer only then, so a read
+    /// that fails leaves it to the next `next`.
     pub fn claimed(self: *Log, seq: Seq) ?[]const u8 {
-        const m = self.find(seq) orelse return null;
-        if (m.status != .claimed) return null;
-        _ = Core.step(&self.state, .{ .listed = &.{seq} });
+        const m = self.find(seq);
+        if (m == null or m.?.status != .claimed) {
+            self.trying = null;
+            return null;
+        }
+        const command = m.?.command orelse return "";
+        self.take(seq);
+        return command;
+    }
+
+    /// This owner answers `seq` from here on.
+    fn take(self: *Log, seq: Seq) void {
+        assert(self.claiming == null);
+        self.trying = null;
         self.claiming = seq;
-        return m.command orelse "";
+        _ = Core.step(&self.state, .{ .listed = &.{seq} });
     }
 
     /// The command of claimed message `seq` from its row, which the host read at `seq - 1`.
     /// Empty when the row holds no message.
     pub fn body(self: *Log, seq: Seq, row: []const u8) error{OutOfMemory}![]const u8 {
         const m = self.find(seq) orelse return "";
-        if (m.command) |c| return c;
+        assert(m.command == null);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        const r = json.parse(Row, arena.allocator(), row) catch return "";
-        if (r.msg.bytes.len == 0) return "";
-        m.command = try self.gpa.dupe(u8, r.msg.bytes);
-        return m.command.?;
+        const message = if (json.parse(Row, arena.allocator(), row)) |r| r.msg.bytes else |_| "";
+        if (message.len > 0) m.command = try self.gpa.dupe(u8, message);
+        self.take(seq);
+        return m.command orelse "";
     }
 
     /// Whether the owner answers a claimed message with the request the journal holds (X6),
@@ -411,6 +437,7 @@ pub const Log = struct {
     /// Whether the owner may release the lease: nothing claimed is unanswered and nothing waits
     /// (X4). True moves the core to done, and the host appends `leaseRow(0)`.
     pub fn quiet(self: *Log) bool {
+        if (self.unread() != null) return false;
         return Core.step(&self.state, .{ .quiet = .{ .unclaimed = self.unclaimed() } }) == .release;
     }
 
