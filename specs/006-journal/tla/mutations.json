@@ -369,6 +369,16 @@
       ]
     },
     {
+      "id": "rerun_summary",
+      "breaks": "J21",
+      "find": "        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n        state.step += 1;\n        return .{ .replay = o };",
+      "replace": "        if (b.kind == .compact) {\n            state.slots[offset] = .{ .kind = b.kind, .input = b.input, .barrier = state.made, .phase = .wait };\n            state.step += 1;\n            if (!ready(state, state.slots[offset])) return .none;\n            state.slots[offset].phase = .act;\n            return .{ .run = k };\n        }\n        state.slots[offset] = .{ .kind = b.kind, .input = b.input, .phase = .done };\n        state.step += 1;\n        return .{ .replay = o };",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-auto-4"
+      ]
+    },
+    {
       "id": "nested_hides_outcome",
       "breaks": "J5",
       "find": "        if (r.type == .cancelling or r.kind == .nested) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k) continue;\n",
@@ -384,6 +394,83 @@
       "find": "        .barrier = if (state.eager and b.kind.call()) 0 else state.made + 1,",
       "replace": "        .barrier = if (state.eager) 0 else state.made + 1,",
       "unreachable": "a tool step acts only on an acknowledgement, and both hosts store the reply before it and its intent in one append that succeeds or fails whole, as for act_before_intent"
+    },
+    {
+      "id": "rebuild_context",
+      "breaks": "J18",
+      "file": "src/engine.zig",
+      "find": "        if (r.type != .intent or !r.kind.call()) return;\n        const mark",
+      "replace": "        if (r.type != .intent or !r.kind.call() or r.step > 0) return;\n        const mark",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-hook-context"
+      ]
+    },
+    {
+      "id": "nested_unstored",
+      "breaks": "J19",
+      "file": "src/engine.zig",
+      "find": "        self.sendRecord(id, self.store_buf.items, op);\n        self.beginNests();\n",
+      "replace": "        self.sendRecord(id, self.store_buf.items, op);\n        self.beginNests();\n        const early = self.receipts.pop().?;\n        defer self.gpa.free(early.result);\n        _ = self.answerNested(early.op, early.result[0], early.result[1..]) catch {};\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-cell-two-3"
+      ]
+    },
+    {
+      "id": "steer_again",
+      "breaks": "J20",
+      "file": "src/engine.zig",
+      "find": "                (record.type == .intent and record.kind == .model and record.step != 0))\n",
+      "replace": "                false)\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-steer-read"
+      ]
+    },
+    {
+      "id": "steer_before_summary_lost",
+      "breaks": "J20",
+      "file": "src/engine.zig",
+      "find": "(record.type == .intent and record.kind == .model and record.step != 0)",
+      "replace": "(record.type == .intent and record.kind.call() and record.step != 0)",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-steer"
+      ]
+    },
+    {
+      "id": "steer_before_mark",
+      "breaks": "J18",
+      "file": "src/engine.zig",
+      "find": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.traceSync();\n        self.boundary(self.pendingSteers());\n    }\n\n    /// The estimates",
+      "replace": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.mark = @intCast(self.history.items.len);\n        self.traceSync();\n        self.boundary(self.pendingSteers());\n    }\n\n    /// The estimates",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-steer-read"
+      ]
+    },
+    {
+      "id": "start_as_resume",
+      "breaks": "J22",
+      "file": "src/engine.zig",
+      "find": "if (self.prompts > 0) \"\\\"source",
+      "replace": "if (self.jbytes > 0) \"\\\"source",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-prompt-crash"
+      ]
+    },
+    {
+      "id": "late_call_reruns",
+      "breaks": "J4",
+      "find": "        if (b.kind.call()) {\n            const slot = &state.slots[offset];",
+      "replace": "        if (b.kind.call() or (b.kind == .external and state.step > 4)) {\n            const slot = &state.slots[offset];",
+      "check": [
+        "sweep",
+        "-Dscenario=generic-tools",
+        "-Dsweep=0/1"
+      ]
     },
     {
       "id": "no_report",
