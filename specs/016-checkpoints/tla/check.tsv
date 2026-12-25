@@ -11,6 +11,8 @@ Checkpoints	checkpoints-mutation-torn-returned	WholeAppends
 Checkpoints	checkpoints-mutation-torn-as-corrupt	TornOpens
 Checkpoints	checkpoints-mutation-damage-as-torn	DamageRefused
 Checkpoints	checkpoints-mutation-checkpoint-as-torn	DamageRefused
+Checkpoints	checkpoints-mutation-seal-ignored	DamageRefused
+Checkpoints	checkpoints-mutation-seal-early	TornOpens
 Checkpoints	checkpoints-mutation-stuck-open	OpensAgain
 Checkpoints	checkpoints-mutation-no-copy	CopyKept
 Checkpoints	checkpoints-mutation-copy-unsynced	CopyKept
@@ -20,3 +22,5 @@ Checkpoints	checkpoints-witness-torn-tail	WitnessTornTail
 Checkpoints	checkpoints-witness-unanswered-kept	WitnessUnansweredKept
 Checkpoints	checkpoints-witness-salvaged	WitnessSalvaged
 Checkpoints	checkpoints-witness-skipped	WitnessSkipped
+Checkpoints	checkpoints-witness-seal-refuses	WitnessSealRefuses
+Checkpoints	checkpoints-witness-lost-seal	WitnessLostSeal

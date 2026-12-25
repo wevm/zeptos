@@ -40,7 +40,13 @@ first frame that is not. What follows that frame decides:
 | A | B | C cut                 nothing valid follows: drop C, keep A and B
 
 | A | B changed | C |           a valid frame follows: refuse the file
+
+| A | B changed | seal          the seal follows: refuse the file
 ```
+
+The **seal** covers the last frame. After the sync of a frame, the host writes 12 more bytes: a mark, their
+own offset in the file, and a checksum of both. It does not sync them, and the next append overwrites
+them. A seal that an open finds proves that every frame before it was synced.
 
 **Proposition 1.** If only crashes and power losses touched the file, and no record contains the bytes of
 a frame, then an open drops at most an append that was never acknowledged.
@@ -50,11 +56,11 @@ therefore holds every earlier frame whole, and only the last frame can be incomp
 valid, it is the last one, so no valid frame follows and the open drops it. Its sync never returned, so
 the host never acknowledged it. ∎
 
-**Proposition 2.** If a bit changed in an acknowledged frame and another frame follows it, the open
-refuses the file.
+**Proposition 2.** If a bit changed in an acknowledged frame and another frame or the seal follows it, the
+open refuses the file.
 
 *Proof.* The checksums are CRC-32, which detects every change of one bit, so the frame is not valid. The
-frame after it was written whole and is valid. The open finds it and refuses the file. ∎
+frame or the seal after it was written whole and is valid. The open finds it and refuses the file. ∎
 
 ## Reading a file after a crash
 
@@ -116,8 +122,11 @@ checkpoint can come early, and the proposition then holds for the others.
 
 ## Alternatives
 
-**A mark after each append.** A second write could confirm that an append was synced. The open could then
-detect a changed bit in the last append too. It doubles the syncs of each step.
+**A synced seal.** A sync of the seal would keep it through every power loss. It doubles the syncs of each
+step.
+
+**A seal in the write of its append.** This saves a write. A power loss can keep the seal and lose a part of
+the append, and the open would then refuse a file that only a power loss touched.
 
 **Checkpoints at a fixed interval.** This rule is simpler. With a checkpoint after every turn, a session of
 $n$ turns of equal size writes on the order of $n^2$ bytes. With a longer interval, an open may have to
@@ -129,8 +138,8 @@ replace.
 
 ## Limits
 
-**The last append.** A bit that changes in the last acknowledged append looks like a cut one. The open
-drops that append without a message.
+**A lost seal.** A power loss can take the seal of the last append. If a bit in that append then changes
+before the next open, the append looks like a cut one. The open drops it without a message.
 
 **Records that contain a frame.** A tool may print a journal file, so a record can hold a frame's bytes. If
 a power loss removes the head of that append and keeps the rest, the open refuses the file. The
@@ -149,7 +158,7 @@ Four checks cover the propositions:
 - **Comparison.** The proof speaks about a copy of the file code. A test gives 3,200 files to the copy and
   to the code, and both must return the same records.
 - **Model.** [Checkpoints.tla](../tla/Checkpoints.tla) checks the order of writes, syncs, and renames over
-  143,911 states, with up to five appends and four faults. Thirteen variants, such as one that leaves out
+  349,675 states, with up to five appends and four faults. Fifteen variants, such as one that leaves out
   a sync, must each fail, and they do.
 - **Simulation.** The real file code runs on a model of a drive that keeps or loses each 32-byte page of
   an unsynced write. The full run covers 2,000 random schedules.
