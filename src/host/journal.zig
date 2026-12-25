@@ -9,20 +9,23 @@
 //! without the header is version 0, which framed each entry alone: `open` reads it and rewrites
 //! it as version 1.
 //!
+//! A 12-byte seal ends the file once its last frame is on the drive: 4 bytes of 0xff, the seal's own
+//! offset, and the CRC-32 of those 8 bytes. It has the form of a frame's head with a length no file
+//! holds, so a host from before the seal drops it as a cut append. The next append overwrites it.
+//!
 //! Torn and corrupt: only the last append can be cut, since every append syncs before the next
 //! one starts. A crash may leave any part of it on disk, cut short, extended with zeros, or with
 //! its pages in any order (ext4 and XFS write a file's pages unordered before a sync). So a bad
 //! frame with no valid frame after it is the cut append, which was never answered: `open` drops
-//! it and the next append overwrites it. A bad frame followed by a valid one is corruption of an
-//! answered append, and `open` refuses the file with `Corrupt`. With `salvage` it keeps the
+//! it and the next append overwrites it. A bad frame followed by a valid one, or by a seal, is
+//! corruption of an answered append, and `open` refuses the file with `Corrupt`. With `salvage` it keeps the
 //! frames before the bad one instead, and copies the whole file to `<name>.corrupt` first, or to
 //! `<name>.corrupt.N` when an earlier salvage left a copy there.
 //!
-//! The cost of that rule: a flipped bit in the last answered append reads as a cut append, so
-//! `open` drops its entries. Telling the two apart needs a write after the last append, and the
-//! store has none. A checkpoint is the exception: its frame is synced before the rename that names
-//! the file, so no crash cuts it, and `open` refuses a bad one that starts the file with `Corrupt`.
-//! Most sessions rest as one checkpoint, and dropping it would drop the whole session.
+//! `append` writes the seal after its sync and syncs it no more, so a step still costs one sync. A
+//! power loss may take the seal, and a flipped bit in the last answered append then reads as a cut
+//! append. A checkpoint's file holds its seal before the rename that names it, so no crash cuts
+//! either. `open` refuses a bad checkpoint that starts the file even after a cut append took its seal.
 //!
 //! Durability: `append` writes every entry it is given with one positional write and then
 //! syncs the file once, and the drive loop answers the `store` operations only after the sync.
@@ -57,6 +60,9 @@ const builtin = @import("builtin");
 
 /// The first bytes of a version 1 file: the name and the version.
 const magic = "zeptosJ\x01";
+
+/// The bytes of a seal.
+const seal_len = 12;
 
 /// The most copies of a damaged file that salvages keep beside it.
 const max_copies = 1000;
@@ -226,7 +232,8 @@ pub const Journal = struct {
         }
         const valid = try parse(gpa, bytes, magic.len, 1, mode == .salvage, entries);
         j.end = valid.end;
-        if (valid.end < bytes.len) {
+        const whole = valid.sealed and valid.end + seal_len == bytes.len;
+        if (valid.end < bytes.len and !whole) {
             if (mode == .salvage) try j.keepCopy(bytes);
             // A torn frame was never answered. Its bytes go, so an append shorter than it leaves
             // no tail that a later open reads as a frame (`src/sim/store.zig`).
@@ -237,6 +244,7 @@ pub const Journal = struct {
         const replaced = valid.last == magic.len and entries.items.len > first and
             isCheckpoint(entries.items[first]);
         try j.settle(if (replaced) &.{} else bytes[@intCast(valid.last)..@intCast(valid.end)]);
+        if (!whole) j.seal();
         return j;
     }
 
@@ -254,6 +262,15 @@ pub const Journal = struct {
         syncFile(self.io, file) catch |err|
             return if (err == error.Canceled) error.Canceled else error.Unavailable;
         try self.syncName();
+    }
+
+    /// Writes the seal after the last frame, which the drive holds. No sync follows. A file without
+    /// one reads the same, so a failed write fails nothing.
+    fn seal(self: *Journal) void {
+        std.debug.assert(self.end >= magic.len);
+        const bytes = sealFor(self.end);
+        self.file.?.writePositionalAll(self.io, &bytes, self.end) catch |err|
+            if (err == error.Canceled) self.io.recancel();
     }
 
     /// A journal with no file that keeps each appended entry in `kept`.
@@ -313,6 +330,7 @@ pub const Journal = struct {
                 const written = try writeFrame(self.io, file, self.end, "", entries);
                 try syncFile(self.io, file);
                 self.end += written;
+                self.seal();
             }
         } else if (self.store) |store| {
             // A scope holds fewer than 2^32 entries, as `external` checks when it loads one.
@@ -338,7 +356,7 @@ pub const Journal = struct {
         kept.shrinkRetainingCapacity(copy.len);
     }
 
-    /// Starts the file again with the header and `entries`: writes `<name>.tmp`, syncs it,
+    /// Starts the file again with the header, `entries` and a seal: writes `<name>.tmp`, syncs it,
     /// renames it over the journal, and syncs the directory, so a crash leaves the old file or
     /// the new one.
     fn replace(self: *Journal, entries: []const []const u8) AppendError!void {
@@ -356,6 +374,8 @@ pub const Journal = struct {
                 return if (err == error.Canceled) error.Canceled else error.WriteFailed;
             break :written magic.len;
         };
+        file.writePositionalAll(self.io, &sealFor(written), written) catch |err|
+            return if (err == error.Canceled) error.Canceled else error.WriteFailed;
         try syncFile(self.io, file);
         dir.rename(tmp, dir, self.name, self.io) catch return error.WriteFailed;
         try syncDir(self.io, dir);
@@ -609,11 +629,30 @@ fn frameAt(bytes: []const u8, at: u64, version: u8) ?u64 {
     return at + 12 + len;
 }
 
-/// Where the valid frames of a file end, and where the last of them starts, or `end` for none.
-const Valid = struct { last: u64, end: u64 };
+/// The seal of a file whose last frame ends at `at`.
+fn sealFor(at: u64) [seal_len]u8 {
+    var bytes: [seal_len]u8 = @splat(0xff);
+    std.mem.writeInt(u32, bytes[4..8], @truncate(at), .little);
+    std.mem.writeInt(u32, bytes[8..12], Crc.hash(bytes[0..8]), .little);
+    return bytes;
+}
+
+/// Whether a seal lies at `at` in `bytes`. One that a tool result printed names another offset.
+fn sealedAt(bytes: []const u8, at: u64) bool {
+    std.debug.assert(at <= bytes.len);
+    if (bytes.len - at < seal_len) return false;
+    const found = bytes[@intCast(at)..][0..seal_len];
+    // A search asks at every byte, so most answers compute no CRC.
+    return found[0] == 0xff and std.mem.eql(u8, found, &sealFor(at));
+}
+
+/// Where the valid frames of a file end, where the last of them starts, or `end` for none, and
+/// whether a seal follows them.
+const Valid = struct { last: u64, end: u64, sealed: bool };
 
 /// Reads the frames of `version` from `start` in `bytes` into `entries` and returns the extent
-/// of the valid ones. A bad frame with a valid one after it is `Corrupt`, unless `salvage`.
+/// of the valid ones. A bad frame with a valid one or a seal after it is `Corrupt`, unless
+/// `salvage`.
 fn parse(
     gpa: std.mem.Allocator,
     bytes: []const u8,
@@ -647,10 +686,12 @@ fn parse(
         last = at;
         at = end;
     }
-    if (salvage) return .{ .last = last, .end = at };
+    // What follows a seal is an append that a crash cut.
+    const sealed = sealedAt(bytes, at);
+    if (salvage or sealed) return .{ .last = last, .end = at, .sealed = sealed };
     // `replace` syncs a checkpoint's frame before the file has its name, so no crash cut it.
     if (version == 1 and at == start and wasCheckpoint(bytes[at..])) return error.Corrupt;
-    // Only the last append can be cut, so a valid frame after a bad one means an answered
+    // Only the last append can be cut, so a valid frame or a seal after a bad one means an answered
     // append went bad. A head whose CRC holds gives the frame's real length, so the search starts
     // after it: the payload may hold the bytes of a frame, as a tool result that printed a
     // journal does.
@@ -660,8 +701,9 @@ fn parse(
         if (Crc.hash(head[0..8]) == std.mem.readInt(u32, head[8..12], .little))
             p = at + 12 + std.mem.readInt(u32, head[0..4], .little);
     }
-    while (p < bytes.len) : (p += 1) if (frameAt(bytes, p, version) != null) return error.Corrupt;
-    return .{ .last = last, .end = at };
+    while (p < bytes.len) : (p += 1)
+        if (frameAt(bytes, p, version) != null or sealedAt(bytes, p)) return error.Corrupt;
+    return .{ .last = last, .end = at, .sealed = false };
 }
 
 const testing = std.testing;
@@ -701,12 +743,15 @@ test "entries come back in order after a reopen, framed one append per frame" {
     );
     defer testing.allocator.free(raw);
     try testing.expectEqualStrings("zeptosJ\x01", raw[0..8]);
-    try testing.expectEqual(@as(u64, 8 + 25 + 27), raw.len);
+    try testing.expectEqual(@as(u64, 8 + 25 + 27 + 12), raw.len);
     try testing.expectEqual(@as(u32, 13), std.mem.readInt(u32, raw[8..12], .little));
     try testing.expectEqual(@as(u32, 0x08954e4d), std.mem.readInt(u32, raw[12..16], .little));
     try testing.expectEqual(@as(u32, 0xefb01cff), std.mem.readInt(u32, raw[16..20], .little));
     try testing.expectEqual(@as(u32, 5), std.mem.readInt(u32, raw[20..24], .little));
     try testing.expectEqualStrings("first", raw[24..29]);
+    try testing.expectEqual(@as(u32, 0xffffffff), std.mem.readInt(u32, raw[60..64], .little));
+    try testing.expectEqual(@as(u32, 60), std.mem.readInt(u32, raw[64..68], .little));
+    try testing.expectEqual(@as(u32, 0x4502b8e6), std.mem.readInt(u32, raw[68..72], .little));
     var j = try Journal.open(
         testing.allocator,
         testing.io,

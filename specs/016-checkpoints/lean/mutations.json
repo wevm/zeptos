@@ -47,19 +47,19 @@
     {
       "id": "torn_as_corrupt",
       "breaks": "P3",
-      "find": "  if !salvage && damaged crc appends.isEmpty rest then none",
-      "replace": "  if !salvage && !rest.isEmpty then none"
+      "find": "  if !salvage && !isSeal crc (header + kept) rest && damaged crc appends.isEmpty (header + kept) rest\n",
+      "replace": "  if !salvage && !isSeal crc (header + kept) rest && !rest.isEmpty\n"
     },
     {
       "id": "salvage_refuses",
       "breaks": "P5",
-      "find": "  if !salvage && damaged crc appends.isEmpty rest then none",
-      "replace": "  if damaged crc appends.isEmpty rest then none"
+      "find": "  if !salvage && !isSeal crc (header + kept) rest && damaged crc appends.isEmpty (header + kept) rest\n",
+      "replace": "  if !isSeal crc (header + kept) rest && damaged crc appends.isEmpty (header + kept) rest\n"
     },
     {
       "id": "damage_as_torn",
       "breaks": "P4",
-      "find": "  first && wasCheckpoint b ||\n    (List.range b.length).any fun i => decide (after crc b ≤ i) && (readFrame crc (b.drop i)).isSome",
+      "find": "  first && wasCheckpoint b ||\n    (List.range b.length).any fun i => decide (after crc b ≤ i) && answered crc (at_ + i) (b.drop i)",
       "replace": "  first && wasCheckpoint b"
     },
     {
@@ -77,8 +77,26 @@
     {
       "id": "keep_torn_tail",
       "breaks": "P3",
-      "find": "some (appends.flatten, b.length - rest.length)",
-      "replace": "some (appends.flatten, b.length)"
+      "find": "  else some (appends.flatten, kept)",
+      "replace": "  else some (appends.flatten, b.length)"
+    },
+    {
+      "id": "seal_ignored",
+      "breaks": "P4",
+      "find": "  (readFrame crc b).isSome || isSeal crc at_ b",
+      "replace": "  (readFrame crc b).isSome"
+    },
+    {
+      "id": "seal_misplaced",
+      "breaks": "P4",
+      "find": "answered crc (at_ + i) (b.drop i)\n",
+      "replace": "answered crc at_ (b.drop i)\n"
+    },
+    {
+      "id": "seal_names_length",
+      "breaks": "P3",
+      "find": "  let head := u32 endless ++ u32 at_\n",
+      "replace": "  let head := u32 0 ++ u32 at_\n"
     },
     {
       "id": "checkpoint_each_turn",

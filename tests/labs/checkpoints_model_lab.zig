@@ -1,7 +1,8 @@
 //! Compares the journal file of `src/host/journal.zig` with the model in
 //! `specs/016-checkpoints/lean/Checkpoints.lean`. Each case is a file: the real `append` writes it,
-//! and the real `open` reads it whole, cut, zeroed, extended or with flipped bits, with and without
-//! `salvage`. The model must write the same bytes, return the same records and keep the same length.
+//! and the real `open` reads it whole, without its seal, cut, zeroed, extended, with an append cut over
+//! its seal or with flipped bits, with and without `salvage`. The model must write the same bytes,
+//! return the same records and keep the same length.
 //!
 //! Usage: checkpoints_model_lab LEAN Checkpoints.lean
 const std = @import("std");
@@ -15,6 +16,8 @@ const assert = std.debug.assert;
 const header = "zeptosJ\x01";
 const name = "lab.journal";
 const max_file = 1 << 16;
+/// The bytes of the seal, which ends each file that `append` or `open` leaves.
+const seal_len = 12;
 
 const Lab = struct {
     arena: std.mem.Allocator,
@@ -83,8 +86,20 @@ const Lab = struct {
         const zeros: [48]u8 = @splat(0);
         const copy = try std.mem.concat(gpa, u8, &.{ file, zeros[0..l.below(48)] });
         const keep = copy[0..len];
-        if (len == 0) return if (l.random.boolean()) copy else keep;
-        switch (l.below(6)) {
+        assert(len >= seal_len);
+        const end = len - seal_len;
+        switch (l.below(9)) {
+            // A file that lost its seal, or whose host wrote none, with and without a flipped bit.
+            6, 7 => |n| {
+                if (n == 7 and end > 0) keep[l.below(end)] ^= @as(u8, 1) << l.random.int(u3);
+                return keep[0..end];
+            },
+            // An append of the first records again, cut inside its head or soon after it.
+            8 => {
+                const cut = @min(l.below(40), end);
+                const rest = copy[@min(len, end + cut)..len];
+                return std.mem.concat(gpa, u8, &.{ copy[0..end], copy[0..cut], rest });
+            },
             0 => return copy[0..l.below(len)],
             1 => {
                 keep[l.below(len)] ^= @as(u8, 1) << l.random.int(u3);
@@ -123,8 +138,9 @@ const Lab = struct {
             return l.expected.writeAll("refused\n");
         };
         defer j.deinit();
-        const kept = try j.file.?.length(l.io) - header.len;
-        if (kept < file.len) l.dropped += 1 else l.whole += 1;
+        // An open leaves a seal after the frames it kept.
+        const kept = try j.file.?.length(l.io) - header.len - seal_len;
+        if (kept + seal_len < file.len) l.dropped += 1 else l.whole += 1;
         try l.expected.print("{d} ", .{kept});
         for (records.items) |r| try l.expected.print("{x},", .{r});
         try l.expected.writeByte('\n');
