@@ -240,7 +240,7 @@ The host can create children itself, through `child.create`, and talk to them di
 D-9 outside the model. **It is pending jxom approval.**
 
 - **Receipt.** `create_id` names a creation, and the tree saves it before the child's first drive. A repeat with the same ID and prompt returns the same child, and a repeat with another prompt or other options conflicts.
-- **Ownership.** The root owns the child through `owner/<child>`, and `log/<child>` keeps its committed events, also after a close.
+- **Ownership.** The root owns the child through `owner/<child>`, and `log/<child>` keeps its committed events, also after a close. A restart logs the end of a turn that the log lost ([J17](../006-journal/README.md)). The log ends a turn before the row in `tree/<root>` does.
 - **Recipients.** A prompt can name 1 to 16 recipients for its result: the host, the parent or other agents.
 - **Withdrawal.** A withdrawal removes the named prompt from the child's mail. After delivery, the child's engine decides a cancel by request ID.
 - **Close.** No agent can close such a child or an ancestor of it. The same holds for a child that an agent spawned in the foreground.

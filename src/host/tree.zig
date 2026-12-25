@@ -153,6 +153,8 @@ const Slot = struct {
     stopped: bool = false,
     owned: bool = false,
     history_rows: u32 = 0,
+    /// The last run in the child's log, when an earlier process logged no end of it.
+    unended: ?Unended = null,
     /// The running child's workspace, kicked to stop a Bash wait.
     workspace: ?*Workspace = null,
     /// The node's drive loop runs, from taking its mail until its engine is idle.
@@ -167,6 +169,48 @@ const Slot = struct {
     /// journal.
     restored: bool = false,
     cold: bool = false,
+};
+
+/// A run that a child's log starts and does not end.
+pub const Unended = struct {
+    request_id: []const u8,
+    model: []const u8,
+
+    /// Reads one row of the log. `gpa` owns the run's texts.
+    pub fn read(run: *?Unended, gpa: std.mem.Allocator, row: []const u8) error{OutOfMemory}!void {
+        const kind = eventTypeStart(row);
+        if (!std.mem.startsWith(u8, kind, "run.")) return;
+        if (std.mem.startsWith(u8, kind, "run.steered\"")) return;
+        deinit(run, gpa);
+        if (!std.mem.startsWith(u8, kind, "run.started\"")) return;
+        const Started = struct { request_id: []const u8, payload: struct { model: []const u8 } };
+        const lax: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+        const parsed = std.json.parseFromSlice(Started, gpa, row, lax) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory;
+        defer parsed.deinit();
+        const id = try gpa.dupe(u8, parsed.value.request_id);
+        errdefer gpa.free(id);
+        run.* = .{ .request_id = id, .model = try gpa.dupe(u8, parsed.value.payload.model) };
+    }
+
+    pub fn deinit(run: *?Unended, gpa: std.mem.Allocator) void {
+        const old = run.* orelse return;
+        gpa.free(old.request_id);
+        gpa.free(old.model);
+        run.* = null;
+    }
+
+    /// Asks `e`, which resumed, for the end that its journal may hold. A run that goes on, or
+    /// that the journal never held, has none, and the engine refuses.
+    fn report(run: Unended, e: *engine.Engine) void {
+        const command = std.json.Stringify.valueAlloc(e.gpa, .{
+            .type = "report",
+            .request_id = run.request_id,
+            .model = run.model,
+        }, .{}) catch return;
+        defer e.gpa.free(command);
+        e.command(command) catch return;
+    }
 };
 
 /// A child's session: its engine and the host parts its operations use. It lives on the heap
@@ -280,6 +324,7 @@ pub const Tree = struct {
         t.group.await(t.io) catch {};
         t.table.deinit();
         t.ready.deinit(t.gpa);
+        for (t.slots) |*slot| Unended.deinit(&slot.unended, t.gpa);
         t.gpa.free(t.slots);
         t.gpa.destroy(t);
     }
@@ -464,10 +509,17 @@ pub const Tree = struct {
     }
 
     /// The SDK replays the log before resumeChildren. A checkpoint can shorten only the journal.
-    pub fn restoreCursor(t: *Tree, id: Id, rows: u32) void {
+    /// The tree takes `unended`, whose texts its allocator owns, and `resumeChildren` ends it.
+    /// Returns whether it does, which a closed child never does.
+    pub fn restoreCursor(t: *Tree, id: Id, rows: u32, unended: ?Unended) bool {
         std.debug.assert(t.slots[id].restored);
         std.debug.assert(!t.slots[id].driving);
+        std.debug.assert(t.slots[id].unended == null);
         t.slots[id].history_rows = rows;
+        t.slots[id].unended = unended;
+        // The root waits for the turn or its end, also when the turn is a conversation's.
+        t.slots[id].busy = unended != null and !t.slots[id].stopped;
+        return t.slots[id].busy;
     }
 
     /// Appends child `id`'s journal entries to `entries`, or none when it has no journal yet.
@@ -792,9 +844,12 @@ pub const Tree = struct {
         const cold = t.slots[id].cold;
         const virgin = t.table.agents[id].virgin;
         const rows = t.slots[id].history_rows;
+        var unended = t.slots[id].unended;
+        t.slots[id].unended = null;
         // Set once at spawn and freed with the table, which outlives every child's session.
         const model = t.table.agents[id].model;
         t.mutex.unlock(t.io);
+        defer Unended.deinit(&unended, gpa);
         const live = gpa.create(Live) catch return null;
         live.* = .{
             .host = .{ .tree = t, .id = id, .session = session, .queue = .{ .gpa = gpa } },
@@ -894,7 +949,11 @@ pub const Tree = struct {
         t.mutex.unlock(t.io);
         if (!restored) return live;
         const e = live.engine.?;
-        if (live.entries.items.len > 0 and !resumeFrom(e, live.entries.items, live.host.rows)) return live;
+        if (live.entries.items.len > 0) {
+            if (!resumeFrom(e, live.entries.items, live.host.rows)) return live;
+            // The log ends a finished turn before the child does anything else (J17).
+            if (unended) |run| run.report(e);
+        }
         if (live.entries.items.len == 0) {
             t.mutex.lockUncancelable(t.io);
             defer t.mutex.unlock(t.io);
@@ -938,6 +997,7 @@ pub const Tree = struct {
             t.mutex.lockUncancelable(t.io);
             defer t.mutex.unlock(t.io);
             t.slots[id].driving = false;
+            t.slots[id].busy = false;
             return t.failLocked(id, "the host cannot open the agent's session");
         };
         while (true) {
@@ -947,6 +1007,8 @@ pub const Tree = struct {
                 const slot = &t.slots[id];
                 const a = &t.table.agents[id];
                 slot.live = live;
+                if (slot.busy) t.broadcast();
+                slot.busy = false;
                 // Only this drive clears the flag, or a stop that finds the node not driving.
                 std.debug.assert(slot.driving);
                 if (a.close) return t.stopLocked(id);
@@ -1044,6 +1106,7 @@ pub const Tree = struct {
             if (live.engine != null) t.engines -= 1;
             live.free(t.gpa);
         }
+        Unended.deinit(&slot.unended, t.gpa);
         slot.* = .{ .stopped = true, .restored = slot.restored };
         t.broadcast();
     }

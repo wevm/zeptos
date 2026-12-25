@@ -62,7 +62,7 @@ pub fn storeError(
 
 pub const child_prefix = "host-message-id-";
 
-fn publicId(id: []const u8) []const u8 {
+pub fn publicId(id: []const u8) []const u8 {
     return if (std.mem.startsWith(u8, id, child_prefix)) id[child_prefix.len..] else id;
 }
 

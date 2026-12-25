@@ -161,7 +161,12 @@ export type Host = {
 }
 
 type Page = { depth?: number | undefined; limit?: number | undefined; start: number }
-type Resume = { entries: readonly string[]; seq: number }
+type Resume = {
+  entries: readonly string[]
+  seq: number
+  /** The run that the child's log starts and does not end. */
+  unended?: { model: string; requestId: string } | undefined
+}
 
 type Exports = {
   memory: WebAssembly.Memory
@@ -308,6 +313,7 @@ export declare namespace open {
           journals: ReadonlyMap<number, readonly string[]>
           rows: readonly string[]
           seq: ReadonlyMap<number, number>
+          unended: ReadonlyMap<number, { model: string; requestId: string }>
         }
       | undefined
     /** The root's engine, opened after the tree. */
@@ -564,7 +570,7 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     // A restored child resumes from its journal, and a turn the stop cut off goes on, its
     // `run.started` emitted before the command returns. One with no journal yet starts its task
     // again.
-    const { entries, seq } = resume
+    const { entries, seq, unended } = resume
     if (entries.length || seq) {
       const status = engine.command({ type: 'resume', entries, seq })
       if (status !== 'ok') {
@@ -572,6 +578,10 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
         return undefined
       }
     }
+    // The log ends a finished turn before the child does anything else (J17). A run that goes on,
+    // or that the journal never held, has no end, and the engine refuses.
+    if (unended)
+      engine.command({ model: unended.model, request_id: unended.requestId, type: 'report' })
     if (entries.length === 0) exports.zt_retask(handle, node)
     else if (!busy.has(node)) exports.zt_resumed(handle, node)
     return engine
@@ -604,7 +614,8 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
           continue
         }
         const entries = saved.journals.get(node.id) ?? []
-        restored.set(node.id, { entries, seq: saved.seq.get(node.id) ?? 0 })
+        const unended = saved.unended.get(node.id)
+        restored.set(node.id, { entries, seq: saved.seq.get(node.id) ?? 0, unended })
         admit(node.id)
       }
   }

@@ -38,11 +38,14 @@ extension Session {
     state.unwritten.append(json)
     guard state.unwritten.count == 1 else { return }
     let previous = writing
+    // The row that creates a child lands before its first event. A later tree row waits for the
+    // log, so the log ends a turn before the tree does.
+    let saving = saving
     writing = Future.run {
       await previous.value
       let rows = state.unwritten
       state.unwritten = []
-      if node != 0 { await self.saving.value }
+      if node != 0 { await saving.value }
       guard self.storeFailure == nil else {
         state.logFailed = true
         return
@@ -78,6 +81,8 @@ extension EventKey where Map == Session.EventMap, Value == Session.HistoryNotice
   var count = 0
   var written = 0
   var partial = false
+  /// The run that the log starts and does not end, once restored, by its name in the engine.
+  var unended: (model: String, request: String)?
   var prompts: [[UInt8]: (text: String, steer: Bool, completion: JSON)] = [:]
   var refused: [[UInt8]: String] = [:]
   private var requests: [[UInt8]: Session.Request] = [:]
@@ -144,6 +149,8 @@ extension EventKey where Map == Session.EventMap, Value == Session.HistoryNotice
       requests[key] = request
       return
     }
+    // The outcome counts once the log holds it. After a restart the request still reads as lost.
+    start(event.requestId, .running)
     committing.then { _ in
       if state?.logFailed != true { self.requests[key] = request }
     }
@@ -174,7 +181,16 @@ extension EventKey where Map == Session.EventMap, Value == Session.HistoryNotice
     }
     let rows = try await Session.readAll(store, "log/\(id)")
     written = rows.count
-    for row in rows { observe(Self.event(try JSON.parse(row))) }
+    for row in rows {
+      let wire = try JSON.parse(row)
+      let event = Self.event(wire)
+      observe(event)
+      switch event.payload {
+      case let .runStarted(model): unended = wire["request_id"]?.string.map { (model, $0) }
+      case .runCompleted, .runFailed: unended = nil
+      default: break
+      }
+    }
     stopped()
     let markers = try await store.read("partial/\(id)", 0, 1)
     partial = !markers.isEmpty

@@ -1557,14 +1557,16 @@ pub const Session = struct {
                     }
                 }
             }
-            const cursor = try self.restoreLog(session, store, id);
+            var unended: ?host.tree.Unended = null;
+            errdefer host.tree.Unended.deinit(&unended, session.gpa);
+            const cursor = try self.restoreLog(session, store, .{ .id = id, .unended = &unended });
             if (self.replayed == null) {
                 // These children ended idle. Any open turn belongs to a concurrent wake,
                 // whose drive owns the cursor and will publish its remaining events.
                 self.replayed = cursor;
+                host.tree.Unended.deinit(&unended, session.gpa);
                 return;
             }
-            session.agents.?.restoreCursor(id, cursor);
             if (cursor == 0) {
                 const journal = try arena.print("journal/{s}", .{self.session_id});
                 const marker = try arena.print("partial/{s}", .{self.session_id});
@@ -1573,14 +1575,23 @@ pub const Session = struct {
                 if (prior.len != 0 and flags.len == 0)
                     store.append(store.ctx, marker, 0, &.{"true"}) catch |e| return storeError(e);
             }
-            // Only a resumed engine can announce a surviving turn. Never resend an admission.
+            // The child's engine resumes the turn that the log left open, or logs its end. Never
+            // resend an admission.
+            const resumes = session.agents.?.restoreCursor(id, cursor, unended);
+            const kept = if (resumes) pages.publicId(unended.?.request_id) else "";
             var it = self.requests.valueIterator();
             while (it.next()) |held| if (held.request.status.open()) {
+                if (std.mem.eql(u8, held.request.id, kept)) continue;
                 held.request = ChildRequest.unknown(held.request.id);
             };
         }
 
-        fn restoreLog(self: *ChildState, session: *Session, store: Store, id: u32) RestoreError!u32 {
+        fn restoreLog(
+            self: *ChildState,
+            session: *Session,
+            store: Store,
+            node: struct { id: u32, unended: *?host.tree.Unended },
+        ) RestoreError!u32 {
             var scratch = std.heap.ArenaAllocator.init(session.gpa);
             defer scratch.deinit();
             const arena = scratch.allocator();
@@ -1596,8 +1607,9 @@ pub const Session = struct {
                         error.OutOfMemory => error.OutOfMemory,
                         error.InvalidEvent => error.StoreUnavailable,
                     };
-                    mapChild(&event, id);
+                    mapChild(&event, node.id);
                     try self.observe(session.data.allocator(), event);
+                    try host.tree.Unended.read(node.unended, session.gpa, row);
                     cursor = std.math.add(u32, cursor, 1) catch return error.StoreUnavailable;
                 }
             }
