@@ -280,7 +280,7 @@ jobs:
           - { name: 'Mutations · sim voice 1', args: 'mutate -Dpackets=sim-voice -Dmutate-shard=0/3' }
           - { name: 'Mutations · sim voice 2', args: 'mutate -Dpackets=sim-voice -Dmutate-shard=1/3' }
           - { name: 'Mutations · sim voice 3', args: 'mutate -Dpackets=sim-voice -Dmutate-shard=2/3' }
-          - { name: 'Mutations · sim inbox store', args: 'mutate -Dpackets=sim-inbox,sim-store' }
+          - { name: 'Mutations · sim inbox store files', args: 'mutate -Dpackets=sim-inbox,sim-store,sim-files' }
           - { name: 'Mutations · sim tree hands retry', args: 'mutate -Dpackets=sim-tree,sim-hands,sim-retry' }
           - { name: 'Mutations · sim offload', args: 'mutate -Dpackets=sim-offload' }
           - { name: 'Mutations · follow', args: 'mutate -Dpackets=follow,sim-follow' }

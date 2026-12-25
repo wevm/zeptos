@@ -304,12 +304,14 @@ and along 1,000 random walks. Eight planted faults in the core fail it. Five of 
 simulation or scenario. The hosts decide the other three a second time, so no host reaches those
 faults.
 
-Two simulations run the shipped host code under a seeded scheduler:
+Two simulations run the shipped host code under a seeded scheduler, and a third runs the store of
+`zeptos serve` on a model of a drive:
 
 | Simulation | Code under test | Faults | Seeds | Planted faults |
 | --- | --- | --- | --- | --- |
 | [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes | 2,000 | 11 |
 | [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$ | 1,000 | 7 |
+| [`files`](../../src/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, and power losses that keep any pages of a write and any unsynced name | 2,000 | 15 |
 
 The initial clocks in `inbox_log` differ by at most $T/4$, so it does not test a larger lead.
 The [follow simulation](../009-follow/README.md#verification) steps clocks past the margin.
@@ -330,9 +332,9 @@ zig build spec lab trace mutate -Dpackets=inbox -Dtla2tools="$TLA2TOOLS_JAR"
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=inbox
 
-# Run both simulations, then plant their bugs.
-zig build sim -Dsim=inbox,inbox_log
-zig build mutate -Dpackets=sim-inbox,sim-inbox_log -Dtla2tools="$TLA2TOOLS_JAR"
+# Run the simulations, then plant their bugs.
+zig build sim -Dsim=inbox,inbox_log,files
+zig build mutate -Dpackets=sim-inbox,sim-inbox_log,sim-files -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
 ## References
@@ -342,7 +344,7 @@ zig build mutate -Dpackets=sim-inbox,sim-inbox_log -Dtla2tools="$TLA2TOOLS_JAR"
 - [Rows](../../src/inbox/log.zig): `Log`, `holder`, `mayLease`, `probe`, `leaseRow`
 - [Zig SDK](../../src/sdk/inbox.zig): `send`, `Owner`, `acquire`, `hold`, `quit`, and in TypeScript [`Inbox`](../../bindings/ts/src/Inbox.ts)
 - [Prompt queue](../004-queue/README.md), [journal](../006-journal/README.md), [shared sessions](../009-follow/README.md) and [agent tree](../010-tree/README.md)
-- [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [files](dst/inbox.mutations.json), the [log](dst/inbox_log.mutations.json) and the [owner](dst/inbox_log_owner.mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [files](dst/inbox.mutations.json), the [log](dst/inbox_log.mutations.json), the [owner](dst/inbox_log_owner.mutations.json) and the [store server's files](dst/files.mutations.json)
 
 jxom approved X1 to X7 on 2026-11-19. The expiry, the takeover and the fenced append changed X1, X5
 and X6, and jxom approved them on 2026-12-07. A change to a law reopens its model, its code and its
