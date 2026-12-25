@@ -554,10 +554,14 @@ const World = struct {
             },
             .permit => permit: {
                 const allowed = !o.hung and r.uintLessThan(u8, 4) != 0;
-                if (!stale) w.host.permitAnswered(o.payload, allowed);
+                const reason: []const u8 = if (allowed)
+                    ""
+                else if (o.hung)
+                    "the permit passed its deadline of 900 s"
+                else if (id % 2 == 0) "not on this machine" else "";
+                if (!stale) w.host.permitAnswered(o.payload, allowed, reason);
                 w.note("answer permit {d}: {}", .{ id, allowed });
-                if (allowed) break :permit .{ 0, "" };
-                break :permit .{ 1, if (o.hung) "the permit passed its deadline of 900 s" else "" };
+                break :permit .{ @intFromBool(!allowed), reason };
             },
             .hook => hook: {
                 if (stale) break :hook .{ 0, "[{\"decision\":\"block\",\"reason\":\"late\"}]" };
@@ -1136,7 +1140,7 @@ fn runSeed(faults: []const exchange.Exchange, seed: u64, trace: bool, quiet: boo
 /// Seeds that reach an order of events few others do, as a turn that fails in the last batch it
 /// replays. Each is the first seed that a planted bug of `engine.mutations.json` fails, so
 /// a run from seed 0 adds them. When `mutate` misses a bug after an edit here, find its seed again.
-const rare = [_]u64{ 342, 1290, 94029642, 104039503 };
+const rare = [_]u64{ 342, 1290, 94029642, 104039503, 8112 };
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());

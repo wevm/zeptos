@@ -317,7 +317,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_01Echo",
-        "content": "The user denied this tool call.",
+        "content": "PreToolUse:Bash hook error: Not this one.",
         "is_error": true
        },
        {
@@ -540,7 +540,9 @@
    },
    {
     "record": "0100000000010000",
-    "fields": []
+    "fields": [
+     "PreToolUse:Bash hook error: Not this one."
+    ]
    },
    {
     "record": "0100000002010000",
@@ -549,7 +551,7 @@
    {
     "record": "0200000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Echo\",\"content\":\"The user denied this tool call.\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_02Echo\",\"content\":\"The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\",\"is_error\":true}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Echo\",\"content\":\"PreToolUse:Bash hook error: Not this one.\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_02Echo\",\"content\":\"The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\",\"is_error\":true}]}"
     ]
    },
    {

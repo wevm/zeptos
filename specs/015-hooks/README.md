@@ -106,10 +106,13 @@ caused, and the engine reads the verdict from there:
 | The log holds | Verdict of the call |
 | --- | --- |
 | Its intent | It was allowed. The intent also holds the input that a hook rewrote and the context that it added |
-| No intent, but one of a later call or a later model call | It was denied |
+| No intent, but one of a later call | It was denied. The later intent holds the reason and the context of the hooks |
+| No intent, but a later model call | It was denied, and that call's history holds the reason |
 | Neither | Unknown, so the hooks and the permit are asked again |
 
-The second row relies on order: an allowed call's intent never lands after a later call's. A result
+The second row relies on order: an allowed call's intent never lands after a later call's. Each
+intent therefore holds the denials that no earlier record holds. The record of a cancel holds the
+rest, since nobody answers after a cancel. A result
 whose PostToolUse hooks had answered is asked about again only while no model call holds that answer.
 
 No record can rule out that a hook runs twice. The process can end after the callback ran and before
@@ -135,15 +138,16 @@ invariants.
 - **K8. A cancel ends the turn whichever hook it waits for, and a call whose tool answered keeps its result.** Inv `CancelEnds`. Mutation `spec:cancel_waits_for_hook`, `code:cancel_waits_for_hook`, `code:hook_cancel_unsent`, `code:held_result_lost`, `code:cancelled_replay_ends`. Test `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`, `zig:src/sdk/test.zig#a cancel while a PostToolUse hook answers keeps the result the tool gave`, `zig:src/sdk/test.zig#a turn cancelled while it takes its results from its log keeps them for the next prompt`. Status: pending jxom approval.
 - **K9. Every turn ends.** Property `TurnEnds` under weak fairness of the host's answers. Mutation `spec:lost_stop_answer`, `code:lost_stop_answer`. Test `scenario:hook-fails`. Status: pending jxom approval.
 - **K10. The model reads a SessionStart text once, however many processes add it.** Inv `SessionReadOnce`. Mutation `spec:session_context_again`, `code:session_context_again`. Test `scenario:hook-prompt-reopen`. Status: pending jxom approval.
+- **K11. A denial that the log shows keeps its result and the context that its hooks added.** Inv `DenialKept`. Mutation `spec:denial_reason_lost`, `code:denial_not_stored`, `code:denial_context_lost`, `code:denial_lost_at_cancel`. Test `scenario:hook-restart-3`, `scenario:hook-deny-restart`, `zig:src/sdk/test.zig#a denial keeps its reason when the process ends after the cancelling record`. Status: pending jxom approval.
 
 K9 assumes that the host answers every hook, permit and call. A hook's deadline in the host turns a
 callback that hangs into a failed one.
 
 ## Alternatives
 
-**Store a record for each verdict.** A resume would read every denial with its reason. Each gated call
-would then cost one more append before it could run, and older journals would still lack the record.
-The intents already settle who was asked, and only the reason of a denial is lost.
+**Store a record for each verdict.** Each gated call would cost one more append before it could run.
+The next intent settles who was asked, and it can hold the denials before it for no extra append. A
+denial with no intent after it is asked again, which repeats a question and loses nothing.
 
 **Fail closed.** A broken hook would deny the call. One bug in a logging callback would then stop
 every tool of every session. Claude Code ignores a failed hook, and hosts port their hooks from it.
@@ -170,7 +174,7 @@ cancel and a crash at every step. The world answers each hook in every way its e
 
 Five witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
 hooks are asked again, a call held back behind another's verdict, the eighth block, and a
-SessionStart text that a second process adds. Ten planted
+SessionStart text that a second process adds. Eleven planted
 faults in the model each violate their law.
 
 No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
@@ -178,7 +182,7 @@ host does. It walks every edge of the three graphs, 270,076 in all. After each s
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
-Twenty planted faults in the engine each fail the integration test that their check names. The lab
+Twenty-four planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
 
 [Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:
@@ -196,7 +200,7 @@ core each fail the comparison.
 
 The [engine simulation](../../src/sim/engine.zig) draws the events, the permission mode and the answers
 for each seed. It crashes at every record, gives some answers twice or never, and checks K1 to K4
-against its own account of each call.
+and K11 against its own account of each call.
 
 The scenarios compare every request, hook input and journal row between the Zig and TypeScript hosts.
 `hook-restart-2` to `hook-restart-7` refuse each append of one batch in turn.
@@ -210,7 +214,6 @@ The model leaves out:
 
 Known gaps:
 
-- A denial's reason is lost when a restart comes before the next model call. The model then reads `The user denied this tool call.`
 - Every text that hooks added in a round is lost on a cancel.
 
 ```sh

@@ -476,21 +476,26 @@ const CallHook = struct {
     emit: bool = true,
     /// The resumed log answers for the hooks and the permit, on the next `poll`.
     logged: ?Verdict = null,
+    /// The denied call's result, owned, until a record holds it.
+    denied: ?[]u8 = null,
     parts: std.ArrayList(u8) = .empty,
 
     fn reset(self: *CallHook, gpa: std.mem.Allocator) void {
         if (self.input) |b| gpa.free(b);
         if (self.result) |b| gpa.free(b);
+        if (self.denied) |b| gpa.free(b);
         self.parts.deinit(gpa);
         self.* = .{};
     }
 };
 
 /// What a resumed turn's log says of a tool call that would meet its hooks or its permit again:
-/// it began, with its intent at this index, or it was denied.
-const Verdict = union(enum) { ran: u32, denied };
+/// it began, with its intent at this index, or it was denied, as the later call's intent at this
+/// index says.
+const Verdict = union(enum) { ran: u32, denied: u32 };
 
-/// The result text of a denied call whose denial came without a reason.
+/// The result text of a denied call whose denial came without a reason, or of one a journal from
+/// before intents held denials names.
 const denied_text = "The user denied this tool call.";
 
 /// A Code Mode cell's nested call under hooks: the tool operation the cell waits on, the hook
@@ -5189,8 +5194,7 @@ pub const Engine = struct {
             const info = self.toolInfo(self.reply.toolName(call));
             // An unknown tool is unsafe and, when asking, gated: the host decides what it does.
             const effect: claude.Effect = if (info) |i| i.effect else .external;
-            if (comptime serves(.claude)) hook.reset(self.gpa);
-            hook.logged = null;
+            hook.reset(self.gpa);
             hook.permit = (if (info) |i| i.gated else false) or
                 (self.permission_mode == .ask and effect != .none);
             // T2: calls that only read share a batch without `parallel_tools`. PreToolUse hooks
@@ -5295,16 +5299,23 @@ pub const Engine = struct {
     /// has an intent, which names its input, or holds the call when a PreToolUse hook replaced the
     /// input. Calls begin in call order and a call waiting for its verdict holds back the ones
     /// after it, so a later call's intent or a later model call's without this call's means it was
-    /// denied.
+    /// denied. The intent of the next call that ran holds the denial.
     fn verdictOf(self: *Engine, index: u16) error{OutOfMemory}!?Verdict {
         if (!self.journal_on or self.jlog.len == 0) return null;
         std.debug.assert(self.jlog.len == self.jpayloads.len);
         if (try self.intentOf(index)) |at| return .{ .ran = at };
-        if (self.laterCall()) return .denied;
         for (index + 1..self.reply.calls.items.len) |later|
-            if (try self.intentOf(@intCast(later)) != null) return .denied;
-        // J12: after a cancel no one answers. The call's step finds no record and ends the turn.
-        return if (self.jstate.cancelling) .{ .ran = no_intent } else null;
+            if (try self.intentOf(@intCast(later))) |at| return .{ .denied = at };
+        // That call's stored history holds the denial.
+        if (self.laterCall()) return .{ .denied = no_intent };
+        if (!self.jstate.cancelling) return null;
+        // J12: after a cancel no one answers. Its record holds the denials that no intent holds, and
+        // the step of any other call finds no record and ends the turn.
+        for (self.jlog, self.jpayloads, 0..) |record, stored, at| {
+            if (record.type != .cancelling) continue;
+            if (storedDenial(stored, index) != null) return .{ .denied = @intCast(at) };
+        }
+        return .{ .ran = no_intent };
     }
 
     /// Whether a result meets no hook. J12: a turn its log says was cancelled waits for none. Neither
@@ -5322,7 +5333,7 @@ pub const Engine = struct {
         return false;
     }
 
-    /// `Verdict.ran` of a call without an intent.
+    /// The index in a `Verdict` when no tool call's intent says more.
     const no_intent = std.math.maxInt(u32);
 
     /// The index in the resumed log of the intent call `index` began with, or null. Earlier steps
@@ -5348,11 +5359,17 @@ pub const Engine = struct {
         return @intCast(fixed + self.reply.text(call.id).len + self.reply.toolName(call).len);
     }
 
-    /// The first call of the batch whose verdict the log holds and `poll` has yet to take.
+    /// The next call of the batch whose verdict the log holds and `poll` has yet to take. Denied
+    /// calls go first: after a cancel, the first call that ran ends the turn, and a denial not taken
+    /// by then would read as interrupted.
     fn loggedCall(self: *const Engine) ?u16 {
-        for (self.call_hooks[0..self.reply.calls.items.len], 0..) |hook, i|
-            if (hook.logged != null) return @intCast(i);
-        return null;
+        var ran: ?u16 = null;
+        for (self.call_hooks[0..self.reply.calls.items.len], 0..) |hook, i| {
+            const verdict = hook.logged orelse continue;
+            if (verdict == .denied) return @intCast(i);
+            if (ran == null) ran = @intCast(i);
+        }
+        return ran;
     }
 
     /// Takes the verdict the log holds for call `index`. Its events went out before the restart.
@@ -5368,17 +5385,97 @@ pub const Engine = struct {
                 const input = stored[self.callHead(index) .. end - 1];
                 hook.input = self.gpa.dupe(u8, input) catch
                     return self.fail("out of memory for a hook answer", .{});
-                if (end < stored.len) hook.parts.appendSlice(self.gpa, stored[end + 1 ..]) catch
+                hook.parts.appendSlice(self.gpa, storedParts(stored)) catch
                     return self.fail("out of memory for a hook answer", .{});
             },
-            // The next model step's stored history holds the reason the model read.
-            .denied => self.reply.setResult(index, denied_text) catch |err|
-                return self.resultFailed(err),
+            .denied => |at| {
+                // A journal from before records held denials has none here.
+                const none: Denial = .{ .index = index };
+                const denial = if (at == no_intent)
+                    none
+                else
+                    storedDenial(self.jpayloads[at], index) orelse none;
+                self.reply.setResult(index, denial.text) catch |err| return self.resultFailed(err);
+                hook.parts.appendSlice(self.gpa, denial.parts) catch
+                    return self.fail("out of memory for a hook answer", .{});
+            },
         }
         const allowed = verdict == .ran;
         self.carryOut(
             tools.step(&self.tool_reply, .{ .permitted = .{ .index = index, .allowed = allowed } }),
         );
+    }
+
+    /// The hook texts a call's stored intent holds, escaped. JSON holds no NUL, so one ends the
+    /// call, and neither do they, so another ends them.
+    fn storedParts(stored: []const u8) []const u8 {
+        const call = std.mem.indexOfScalar(u8, stored, 0) orelse return "";
+        const rest = stored[call + 1 ..];
+        return rest[0 .. std.mem.indexOfScalar(u8, rest, 0) orelse rest.len];
+    }
+
+    /// A denied call that the intent of a later one or the cancelling record holds: its place in
+    /// the reply, its result, and the hook texts it adds to the round, escaped.
+    const Denial = struct { index: u32, text: []const u8 = denied_text, parts: []const u8 = "" };
+
+    /// Reads the denials that follow the hook texts in a stored intent. In a cancelling record they
+    /// follow no call and no texts.
+    fn denialsIn(stored: []const u8) reply_mod.Reader {
+        const parts = storedParts(stored);
+        const call = std.mem.indexOfScalar(u8, stored, 0) orelse stored.len;
+        // `checkPayloads` refuses a payload of 4 GiB.
+        return .{ .bytes = stored, .at = @intCast(@min(call + parts.len + 2, stored.len)) };
+    }
+
+    fn readDenial(r: *reply_mod.Reader) error{Corrupt}!Denial {
+        return .{ .index = try r.int(u32), .text = try r.field(), .parts = try r.field() };
+    }
+
+    /// The denial of call `index` that `stored` holds, or null.
+    fn storedDenial(stored: []const u8, index: u16) ?Denial {
+        var r = denialsIn(stored);
+        while (r.at < r.bytes.len) {
+            // `checkPayloads` read them all.
+            const denial = readDenial(&r) catch unreachable;
+            if (denial.index == index) return denial;
+        }
+        return null;
+    }
+
+    /// Writes what a restart cannot learn again into call `index`'s intent: the input a PreToolUse
+    /// hook replaced, the context it added, and the denials of earlier calls that no intent holds
+    /// yet. A resume asks no hook and no permit again about any of these calls.
+    fn writeVerdicts(self: *Engine, index: u16) error{OutOfMemory}!void {
+        const hook = &self.call_hooks[index];
+        const denials = self.unstoredDenial(index);
+        if (hook.input == null and hook.parts.items.len == 0 and !denials) return;
+        try self.writeCall(self.reply.calls.items[index]);
+        try self.store_buf.appendSlice(self.gpa, self.segment.items);
+        if (hook.parts.items.len == 0 and !denials) return;
+        try self.store_buf.append(self.gpa, 0);
+        try self.store_buf.appendSlice(self.gpa, hook.parts.items);
+        if (denials) try self.writeDenials(index);
+    }
+
+    /// Whether one of the reply's first `n` calls was denied and no record holds that yet.
+    fn unstoredDenial(self: *const Engine, n: u32) bool {
+        for (self.call_hooks[0..n]) |hook| if (hook.denied != null) return true;
+        return false;
+    }
+
+    /// Writes the denials of the reply's first `n` calls that no record holds yet, after a NUL.
+    fn writeDenials(self: *Engine, n: u32) error{OutOfMemory}!void {
+        try self.store_buf.append(self.gpa, 0);
+        for (self.call_hooks[0..n], 0..) |*hook, i| {
+            const text = hook.denied orelse continue;
+            var index: [4]u8 = undefined;
+            std.mem.writeInt(u32, &index, @intCast(i), .little);
+            try self.store_buf.appendSlice(self.gpa, &index);
+            try self.writeBytes(text);
+            try self.writeBytes(hook.parts.items);
+            self.gpa.free(text);
+            hook.denied = null;
+        }
     }
 
     /// Begins the journal steps of the batch's calls that may run, in call order, so their
@@ -5554,16 +5651,12 @@ pub const Engine = struct {
         const call = self.reply.calls.items[index];
         switch (self.calls[index].phase) {
             .permitting => {
-                const allowed = status == 0;
-                if (!allowed) {
-                    const reason = if (bytes.len > 0) bytes else denied_text;
-                    self.reply.setResult(index, reason) catch |err| return self.resultFailed(err);
-                    self.emitTool(call, .result, "failed", reason);
-                }
+                if (status != 0)
+                    return self.denyCall(index, if (bytes.len > 0) bytes else denied_text);
                 self.carryOut(
                     tools.step(
                         &self.tool_reply,
-                        .{ .permitted = .{ .index = index, .allowed = allowed } },
+                        .{ .permitted = .{ .index = index, .allowed = true } },
                     ),
                 );
             },
@@ -5844,8 +5937,12 @@ pub const Engine = struct {
         }
     }
 
-    /// Call `index` does not run: `text` is its result.
+    /// Call `index` does not run: `text` is its result, which the next intent holds. A resume finds
+    /// malformed arguments again in the reply, so no record holds theirs.
     fn denyCall(self: *Engine, index: u16, text: []const u8) void {
+        const stores = self.journal_on and !self.reply.calls.items[index].malformed;
+        if (stores) self.call_hooks[index].denied = self.gpa.dupe(u8, text) catch
+            return self.fail("out of memory for a tool result", .{});
         self.reply.setResult(index, text) catch |err| return self.resultFailed(err);
         self.emitTool(self.reply.calls.items[index], .result, "failed", text);
         self.carryOut(
@@ -7646,6 +7743,8 @@ pub const Engine = struct {
                 .append => |r| {
                     self.beginStore() catch
                         return self.storeFailed("out of memory for a journal record");
+                    self.writeCancelled() catch
+                        return self.storeFailed("out of memory for a journal record");
                     self.sendStore(r);
                     self.cancel_mark = self.jstate.made;
                 },
@@ -7688,6 +7787,15 @@ pub const Engine = struct {
             },
             .cancelled,
         );
+    }
+
+    /// Writes the denials of the open batch that no intent holds into the cancelling record, since a
+    /// restart from it asks no one again.
+    fn writeCancelled(self: *Engine) error{OutOfMemory}!void {
+        const n: u32 = @intCast(self.reply.calls.items.len);
+        if (self.phase != .tools or !self.unstoredDenial(n)) return;
+        try self.store_buf.append(self.gpa, 0);
+        try self.writeDenials(n);
     }
 
     /// J12: a cancel during a replay. The cancelling record is made, so the turn takes the outcomes
@@ -8122,23 +8230,8 @@ pub const Engine = struct {
                     ) catch return self.storeFailed("out of memory for a journal record");
                     self.mark = @intCast(self.history.items.len);
                 } else if (self.phase == .tools) {
-                    // The input a PreToolUse hook replaced and the context it added are nowhere
-                    // else, and a resume runs no hook again for a call that began. JSON holds no
-                    // NUL, so one ends the call.
-                    const index = self.callOfStep(r.step);
-                    const hook = &self.call_hooks[index];
-                    if (hook.input != null or hook.parts.items.len > 0) {
-                        self.writeCall(self.reply.calls.items[index]) catch
-                            return self.storeFailed("out of memory for a journal record");
-                        self.store_buf.appendSlice(self.gpa, self.segment.items) catch
-                            return self.storeFailed("out of memory for a journal record");
-                        if (hook.parts.items.len > 0) {
-                            self.store_buf.append(self.gpa, 0) catch
-                                return self.storeFailed("out of memory for a journal record");
-                            self.store_buf.appendSlice(self.gpa, hook.parts.items) catch
-                                return self.storeFailed("out of memory for a journal record");
-                        }
-                    }
+                    self.writeVerdicts(self.callOfStep(r.step)) catch
+                        return self.storeFailed("out of memory for a journal record");
                 }
                 self.sendStore(r);
             },
@@ -8948,8 +9041,15 @@ pub const Engine = struct {
                     .external, .safe, .nested => if (payload.len == 0 or
                         payload[0] > 1) return error.Corrupt,
                 },
-                .interrupted => {},
-                .cancelling => if (payload.len != 0) return error.Corrupt,
+                .interrupted, .cancelling => {},
+            }
+            // The denials that `writeVerdicts` and `writeCancelled` wrote.
+            if (record.type == .cancelling or
+                (record.type == .intent and !record.kind.call() and record.kind != .nested))
+            {
+                if (payload.len > std.math.maxInt(u32)) return error.Corrupt;
+                var denials = denialsIn(payload);
+                while (denials.at < denials.bytes.len) _ = try readDenial(&denials);
             }
             // A nested call's intent holds its cell's id, then its tool operation.
             if (record.kind == .nested and record.type == .intent) {

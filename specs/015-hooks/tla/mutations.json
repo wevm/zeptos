@@ -75,8 +75,8 @@
     {
       "id": "resume_forgets_denial",
       "breaks": "K4",
-      "find": "            if (try self.intentOf(@intCast(later)) != null) return .denied;\n",
-      "replace": "            if (try self.intentOf(@intCast(later)) != null) return null;\n",
+      "find": "return .{ .denied = at };\n        // That",
+      "replace": "{\n                _ = at;\n                return null;\n            };\n        // That",
       "check": [
         "scenarios",
         "-Dscenario=hook-restart-3"
@@ -202,11 +202,41 @@
     {
       "id": "context_not_stored",
       "breaks": "K4",
-      "find": "                if (end < stored.len) hook.parts.appendSlice",
-      "replace": "                if (end > stored.len) hook.parts.appendSlice",
+      "find": "                hook.parts.appendSlice(self.gpa, storedParts(stored)) catch",
+      "replace": "                hook.parts.appendSlice(self.gpa, \"\") catch",
       "check": [
         "scenarios",
         "-Dscenario=hook-context-restart"
+      ]
+    },
+    {
+      "id": "denial_not_stored",
+      "breaks": "K11",
+      "find": "        const denials = self.unstoredDenial(index);",
+      "replace": "        const denials = false;",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-restart-3"
+      ]
+    },
+    {
+      "id": "denial_context_lost",
+      "breaks": "K11",
+      "find": "            try self.writeBytes(hook.parts.items);",
+      "replace": "            try self.writeBytes(\"\");",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-deny-restart"
+      ]
+    },
+    {
+      "id": "denial_lost_at_cancel",
+      "breaks": "K11",
+      "find": "        if (self.phase != .tools or !self.unstoredDenial(n)) return;",
+      "replace": "        if (self.phase == .tools or !self.unstoredDenial(n)) return;",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a denial keeps its reason"
       ]
     }
   ]

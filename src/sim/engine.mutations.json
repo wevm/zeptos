@@ -175,6 +175,12 @@
       "breaks": "a resumed turn whose log ends with a cancel ends cancelled (J12)",
       "find": "if (self.phase != .selecting and self.logGoesOn(.step)) return",
       "replace": "if (self.phase != .selecting and self.replaying()) return"
+    },
+    {
+      "id": "denial_taken_too_late",
+      "breaks": "a denied call reads its own reason after a cancel and a crash (specs/015-hooks K11)",
+      "find": "            if (verdict == .denied) return @intCast(i);\n",
+      "replace": ""
     }
   ]
 }
