@@ -1,0 +1,96 @@
+{
+  "about": "Planted bugs in the Lean model of the agent tree. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/010-tree/lean/Tree.lean",
+  "code": [
+    {
+      "id": "deeper",
+      "breaks": "E1",
+      "find": "  else if t.limits.depth ≤ parent.depth then refuse t .too_deep",
+      "replace": "  else if t.limits.depth < parent.depth then refuse t .too_deep"
+    },
+    {
+      "id": "reuse_last_id",
+      "breaks": "E1",
+      "find": "with count := t.count + 1 }, .created t.count)",
+      "replace": "with count := t.count + 1 }, .created (t.count - 1))"
+    },
+    {
+      "id": "unread_past_cap",
+      "breaks": "E2",
+      "find": "    else if t.limits.unread ≤ node.unread then refuse t .unread_full",
+      "replace": "    else if t.limits.unread < node.unread then refuse t .unread_full"
+    },
+    {
+      "id": "newest_first",
+      "breaks": "E2",
+      "find": ".take (rest.foldl min first))",
+      "replace": ".take (rest.foldl max first))"
+    },
+    {
+      "id": "admit_known",
+      "breaks": "E3",
+      "find": "if known then .existing else .admit",
+      "replace": "if known then .admit else .existing"
+    },
+    {
+      "id": "recover_confirmed",
+      "breaks": "E3",
+      "find": "    else if id = 0 ∨ node.revision ≤ node.routed then (t, .none)\n",
+      "replace": "    else if id = 0 ∨ node.revision ≤ node.routed + 1 then (t, .none)\n"
+    },
+    {
+      "id": "confirm_latest",
+      "breaks": "E3",
+      "find": "routed := max node.routed (min revision node.revision) }",
+      "replace": "routed := node.revision }"
+    },
+    {
+      "id": "manage_upward",
+      "breaks": "E4",
+      "find": "  if down = 0 then false\n  else ",
+      "replace": "  "
+    },
+    {
+      "id": "one_step_short",
+      "breaks": "E4",
+      "find": "  | 0, x, _ => x\n  | fuel + 1, x, y =>",
+      "replace": "  | 0, x, _ => x\n  | 1, x, _ => x\n  | fuel + 1, x, y =>"
+    },
+    {
+      "id": "mark_top_only",
+      "breaks": "E5",
+      "find": "(i = id ∨ t.isAncestor id i = true)",
+      "replace": "i = id"
+    },
+    {
+      "id": "parent_first",
+      "breaks": "E5",
+      "find": "(t.node i).status = .closing ∧ (t.node i).live = 0 with",
+      "replace": "(t.node i).status = .closing with"
+    },
+    {
+      "id": "keep_unread",
+      "breaks": "E5",
+      "find": "{ node with status := .closed, unread := 0 }",
+      "replace": "{ node with status := .closed }"
+    },
+    {
+      "id": "spend_held",
+      "breaks": "E6",
+      "find": "    else if node.grant - node.spent - node.held < units then refuse t .over_budget",
+      "replace": "    else if node.grant - node.spent < units then refuse t .over_budget"
+    },
+    {
+      "id": "regrant_free",
+      "breaks": "E6",
+      "find": "    let paid := { parent with held := parent.held - node.grant + grant }\n",
+      "replace": "    let paid := parent\n"
+    },
+    {
+      "id": "lose_spending",
+      "breaks": "E6",
+      "find": "        spent := parent.spent + node.spent\n",
+      "replace": ""
+    }
+  ]
+}

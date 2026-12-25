@@ -142,10 +142,20 @@ const packets = [_]Packet{
 
 /// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
 /// an executable model, and `tests/labs/<name>_model_lab.zig` compares the model with `core`.
-const Proof = struct { name: []const u8, dir: []const u8, core: []const u8 };
+/// `bugs` are planted in the model, and `core_bugs` in the core.
+const Proof = struct {
+    name: []const u8,
+    /// The name that `-Dpackets=` selects.
+    packet: []const u8,
+    dir: []const u8,
+    core: []const u8,
+    bugs: []const u8 = "lean/mutations.json",
+    core_bugs: []const u8 = "tla/mutations.json",
+};
 
 const lean_proofs = [_]Proof{
-    .{ .name = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
+    .{ .name = "turn", .packet = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
+    .{ .name = "tree", .packet = "tree", .dir = "specs/010-tree", .core = "src/core/tree.zig" },
 };
 
 /// Packets without a lab, since their model came before their core or a script carries it out. `spec`
@@ -542,16 +552,16 @@ pub fn build(b: *std.Build) void {
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
         const lean_mod = b.createModule(.{ .root_source_file = b.path("tools/lean.zig"), .target = b.graph.host, .optimize = .Debug });
         for (lean_proofs) |proof| {
-            if (!selected(only_packets, proof.name)) continue;
+            if (!selected(only_packets, proof.packet)) continue;
             const file = b.fmt("{s}/lean/{s}.lean", .{ proof.dir, capitalized(b, proof.name) });
-            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/lean/mutations.json", .{proof.dir}), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.pathJoin(&.{ proof.dir, proof.bugs }), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
 
             const model_lab = devTool(b, b.fmt("{s}_model_lab", .{proof.name}), b.fmt("tests/labs/{s}_model_lab.zig", .{proof.name}), &.{
                 .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(proof.core), .target = b.graph.host, .optimize = .Debug }) },
                 .{ .name = "lean", .module = lean_mod },
             });
             check.dependOn(&model_lab.step);
-            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/tla/mutations.json", .{proof.dir}), .name = b.fmt("model-{s}", .{proof.name}), .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, proof.core, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.pathJoin(&.{ proof.dir, proof.core_bugs }), .name = b.fmt("model-{s}", .{proof.name}), .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, proof.core, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
         }
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
