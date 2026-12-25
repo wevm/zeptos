@@ -2,7 +2,7 @@
 (***************************************************************************)
 (* The hooks of one session: where src/engine.zig asks the host's hooks,   *)
 (* what each answer does to the turn, and what a restart asks again.       *)
-(* Laws K1 to K11 of the chapter are the invariants and properties at the  *)
+(* Laws K1 to K12 of the chapter are the invariants and properties at the  *)
 (* end.                                                                    *)
 (*                                                                         *)
 (* An initial state picks the events the host has hooks for, the           *)
@@ -35,7 +35,7 @@ CONSTANTS
 
 Bugs == {"none", "session_every_turn", "blocked_prompt_sent", "allow_skips_permit",
          "verdict_asked_again", "denial_reason_lost", "post_after_error", "stop_uncapped",
-         "failed_hook_denies", "cancel_waits_for_hook", "lost_stop_answer",
+         "failed_hook_denies", "cancel_waits_for_hook", "cancel_loses_texts", "lost_stop_answer",
          "session_context_again"}
 Events == {"session", "prompt", "pre", "post", "stop"}
 PreAnswers  == {"none", "fail", "context", "input", "allow", "ask", "deny"}
@@ -245,17 +245,20 @@ Stop(a) ==
 \* Cancel and crash.
 
 \* A cancel ends the turn whatever it waits for. A call that ran keeps its result, and one still open
-\* reads as interrupted. The texts that hooks added in the round are lost, since only the turn's
-\* next call carries them. Planted cancel_waits_for_hook waits for the answer.
+\* reads as interrupted. The hook texts of a call that has its result stay behind the results, and
+\* those of a call still open go with it. Planted cancel_waits_for_hook waits for the answer, and
+\* cancel_loses_texts drops every text of the round.
+Open(i) == st[i] \notin {"none", "done", "stored", "post"}
+Kept(i) == ~Open(i) /\ Bug # "cancel_loses_texts"
 Cancel ==
     /\ ph # "idle" /\ ~cancelled /\ cancelled' = TRUE
     /\ IF Bug = "cancel_waits_for_hook" /\ ph \in {"session", "prompt", "stop"}
        THEN UNCHANGED <<ph, hist, perCall, verdict, permit>>
        ELSE /\ ph' = "idle"
             /\ IF ph = "tools"
-               THEN /\ hist' = Round([i \in Calls |->
-                        IF st[i] \in {"none", "done", "stored", "post"} THEN out[i] ELSE "cut"],
-                        All(""), All(""))
+               THEN /\ hist' = Round([i \in Calls |-> IF Open(i) THEN "cut" ELSE out[i]],
+                        [i \in Calls |-> IF Kept(i) THEN lead[i] ELSE ""],
+                        [i \in Calls |-> IF Kept(i) THEN tail[i] ELSE ""])
                     /\ NoCalls
                ELSE UNCHANGED <<hist, perCall, verdict, permit>>
     /\ UNCHANGED <<setup, turn, rounds, started, said, blocks, crashes, sessions, pass, refused,
@@ -356,6 +359,14 @@ DenialKept ==
         /\ out[i] = "refuse" => permit[i] = "no"
         /\ out[i] = "deny" => verdict[i] \in {"deny", "ask"}
         /\ verdict[i] = "context" => lead[i] = "lead"
+
+\* K12. A cancel keeps the hook texts of the calls that have a result.
+New == SubSeq(hist', Len(hist) + 1, Len(hist'))
+TextsKept ==
+    [][cancelled' /\ ~cancelled /\ ph = "tools" =>
+        \A i \in Calls : ~Open(i) =>
+            /\ (lead[i] # "" => Has(New, lead[i]))
+            /\ (tail[i] # "" => Has(New, tail[i]))]_vars
 
 \* Witnesses: each must be violated, which shows that the design configs reach the path.
 WitnessDeniedAfterCrash ==

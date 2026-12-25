@@ -6114,6 +6114,8 @@ pub const Engine = struct {
                     self.reply.calls.items[i].is_error = !self.takeHeld(index);
                     continue;
                 }
+                // The hooks' texts go with the result they are about, which never came.
+                self.call_hooks[i].parts.clearRetainingCapacity();
                 // A running call's own answer may have arrived, but cancel made it unknown.
                 self.reply.setResult(index, interrupted_text) catch {};
                 self.emitTool(self.reply.calls.items[i], .result, "cancelled", interrupted_text);
@@ -6123,13 +6125,13 @@ pub const Engine = struct {
         }
         self.appendResults() catch return self.fail("out of memory for history", .{});
         // L2: the turn core decides whether the round goes on, so a cancelled or failed turn
-        // stops here, and its notices stay queued for the next turn.
+        // stops here, and its notices end with it.
         var plan: turn.Plan = .{};
         for (0..n) |_| plan = self.tstep(.tool_done);
-        if (self.state.reason == .model_calls) return self.capped();
-        if (!plan.send and !plan.hold) return;
         // The round's hook texts, in call order and then the cells' nested calls', go before its
-        // notices in one system message, as Claude Code's do after the results.
+        // notices in one system message, as Claude Code's do after the results. They stay in history
+        // when the turn stops here, since Claude Code 2.1.337 sends them with the next prompt.
+        const goes_on = plan.send or plan.hold;
         var parts: std.ArrayList(u8) = .empty;
         defer parts.deinit(self.gpa);
         for (self.call_hooks[0..n]) |hook| {
@@ -6143,12 +6145,15 @@ pub const Engine = struct {
             self.nest_parts.items,
         ) catch return self.fail("out of memory for history", .{});
         self.nest_parts.clearRetainingCapacity();
+        if (!goes_on) self.clearNotices();
         if (self.notices.items.len > 0 or parts.items.len > 0) {
             self.appendNotices(
                 .round,
                 parts.items,
             ) catch return self.fail("out of memory for history", .{});
         }
+        if (self.state.reason == .model_calls) return self.capped();
+        if (!goes_on) return;
         // L7: a round that brought the structured output holds instead of calling the model.
         if (plan.hold) return self.hold();
         if (plan.send) self.nextCall(self.pendingSteers());

@@ -11,6 +11,7 @@ Hooks	hooks-mutation-lost-stop-answer	TurnEnds
 Hooks	hooks-mutation-allow-skips-permit	HookDecides
 Hooks	hooks-mutation-verdict-asked-again	AskedOnce
 Hooks	hooks-mutation-denial-reason-lost	DenialKept
+Hooks	hooks-mutation-cancel-loses-texts	TextsKept
 Hooks	hooks-mutation-post-after-error	PostAfterOk
 Hooks	hooks-mutation-failed-hook-denies	FailedIsSilent
 Hooks	hooks-mutation-session-context-again	SessionReadOnce
