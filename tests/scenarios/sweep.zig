@@ -36,7 +36,7 @@
 //!   may then end with the mock's refusal.
 //! - A request whose finished record landed without its last event reports that its outcome was
 //!   lost, which equals any outcome. No record holds the text of some failures, so a failed turn may
-//!   then report a call without a reply, and a prompt that a hook blocked a cancel.
+//!   then report a call without a reply.
 //! - Token counts are not compared, since a turn counts the calls of its own process. Neither is
 //!   Codex's `turn_id`, which counts the turns of a process, nor the id of a cell, since a process
 //!   counts on from the ids that the history names.
@@ -257,7 +257,7 @@ const lost_end = "the event log lost the outcome of this request";
 const script_ended = "no recorded exchange for request";
 
 /// What the engine reports of a failure that no record explains.
-const unexplained = [_][]const u8{ "the turn ended before this model call replied", "cancelled" };
+const unexplained = "the turn ended before this model call replied";
 
 /// Whether `b` is the end of the same request as `a`, with its text lost or replaced by the mock's.
 fn lostText(a: Value, b: Value) bool {
@@ -267,8 +267,7 @@ fn lostText(a: Value, b: Value) bool {
     if (std.mem.eql(u8, e.string, lost_end)) return true;
     if (std.mem.indexOf(u8, e.string, script_ended) != null) return true;
     if (!same(a.object.get("status") orelse .null, .{ .string = "failed" })) return false;
-    for (unexplained) |known| if (std.mem.eql(u8, e.string, known)) return true;
-    return false;
+    return std.mem.eql(u8, e.string, unexplained);
 }
 
 /// Two `wait` outcomes agree in what they say of the request, without its token counts.

@@ -46,7 +46,7 @@ Each record starts with a 16-byte head, little endian:
 | 1 | `result` | The reply, or a status byte and the tool's text |
 | 2 | `interrupted` | Empty |
 | 3 | `finished` | The last history of the turn |
-| 4 | Request | A request that was steered, dequeued or queued |
+| 4 | Request | A request that was steered, dequeued or queued, or that failed before its first step, with the reason |
 | 5 | `cancelling` | Empty |
 | 6 | Checkpoint | The state of the session, with the format version in the `kind` byte |
 | 7 | Cell values | Triples of hand, key and JSON value from a script |
@@ -298,7 +298,7 @@ since a law can fail along separate paths.
 - **J14. A turn writes its finished record only once every step with an intent has its outcome.** A turn that ends while a restart still replays its stored steps first gives each of them its outcome. While the log holds a later model call it writes none, and the next open goes on with the turn. Inv `OutcomeBeforeFinish`. Mutation `spec:outcome_before_finish`, `code:finish_open`, `spec:finish_unreplayed`, `code:finish_unreplayed`, and `spec:fail_unreplayed`, `code:skip_none`. Test `lab:journal`.
 - **J15. Each turn reports its end once: the next turn begins only after the finished record of the turn before is stored.** Inv `TurnsInOrder`. Mutation `spec:next_turn_early`, `code:next_turn_early`. Test `scenario:two-turns`.
 - **J16. A request whose queued record the store holds runs as a turn, whatever crashes follow.** Property `QueuedRuns`. Mutation `spec:forget_queued`, `code:forget_queued`, and `code:replay_blocked`. Test `scenario:queue-restart`.
-- **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`. Status: pending jxom approval.
+- **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, `code:blocked_as_cancelled`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`, `scenario:queue-blocked-lost-end`. Status: pending jxom approval.
 
 J18 to J22 cover the text around the records. Status: pending jxom approval.
 
@@ -409,8 +409,8 @@ The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edg
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 51 planted bugs: 26 in the core and 25 in the engine. The lab, a
-unit test or a host test catches each core bug. Host tests catch 40 of the 51. No host reaches the
+The [bug table](tla/mutations.json) holds 52 planted bugs: 26 in the core and 26 in the engine. The lab, a
+unit test or a host test catches each core bug. Host tests catch 41 of the 52. No host reaches the
 other eleven, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen

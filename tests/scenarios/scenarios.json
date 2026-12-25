@@ -10857,6 +10857,74 @@
     ]
   },
   {
+    "name": "queue-blocked-lost-end",
+    "note": "The process dies after it stored why a queued prompt was blocked and before the event log took the end. A session created on the same store reports the hook's reason, not a cancel (J17).",
+    "storeFails": {
+      "prefix": "log/",
+      "after": 11,
+      "times": 1,
+      "rows": true
+    },
+    "fixture": "zeptos/queue-full.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            {},
+            {
+              "decision": "block",
+              "reason": "Queued prompts are blocked."
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "sleep",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "tool.call"
+        }
+      },
+      {
+        "send": {
+          "prompt": "prompt 2",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "prompt 2",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "queue-blocked-restart",
     "note": "A prompt queues behind a running turn, and UserPromptSubmit blocks it when it starts, before its turn stores an intent. Its end record goes to the store first, so a session created on the same store does not run it again (J16).",
     "fixture": "zeptos/queue-full.json",
