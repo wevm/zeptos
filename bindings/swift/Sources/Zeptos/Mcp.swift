@@ -14,8 +14,8 @@ import Foundation
 /// `probeSeconds` keeps its process. Both then open in the 2025 era.
 ///
 /// A call sends the input as `JSON.text` writes it, as TypeScript sends `JSON.stringify`, and a
-/// deadline bounds only the requests that open a server, since the session's own signal ends a
-/// call. iOS lets an app start no process, so there a stdio server fails with `connect-failed`.
+/// deadline here bounds only the messages that open a server, since the client's
+/// `deadlines.toolMs` ends a call through its signal. iOS lets an app start no process, so there a stdio server fails with `connect-failed`.
 public enum Mcp {
   /// The most bytes one message holds, `max_message_bytes` in `src/host/mcp.zig`.
   static let maxMessageBytes = 8 << 20
@@ -25,7 +25,7 @@ public enum Mcp {
   static let maxTools = 1024
   /// The most servers a session opens, `max_servers`.
   static let maxServers = 32
-  /// The longest wait for each answer that opens a server, `default_read_ms`.
+  /// The deadline of each message that opens a server, `default_open_ms`.
   static let openSeconds = 300.0
   /// The longest wait for a stdio server's answer to `server/discover`, `probe_ms`.
   static let probeSeconds = 60.0
@@ -119,7 +119,7 @@ public enum Mcp {
   @ZeptosActor protocol Channel: AnyObject {
     func close()
     /// Sends a notification.
-    func notify(_ body: String, method: String) async throws
+    func notify(_ body: String, method: String, signal: AbortSignal) async throws
     /// Sends request `id` and returns its response, or nil when the server refused it.
     func request(body: String, call: Call?, id: Int, method: String, signal: AbortSignal?)
       async throws -> Message?
@@ -164,25 +164,31 @@ public enum Mcp {
           return try await channel.request(
             body: body, call: call, id: id, method: method, signal: signal)
         }
-        let deadline = AbortController()
         let probe = method == "server/discover" && channel is Stdio
-        let seconds = probe ? Mcp.probeSeconds : Mcp.openSeconds
-        let timer = Task { @ZeptosActor in
-          try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
-          deadline.abort()
-        }
-        defer { timer.cancel() }
-        do {
-          return try await channel.request(
-            body: body, call: nil, id: id, method: method,
-            signal: deadline.signal)
-        } catch let error as ConnectError {
-          throw error.reason == "cancelled" ? ConnectError("timed-out") : error
+        return try await Mcp.within(probe ? Mcp.probeSeconds : Mcp.openSeconds) { signal in
+          try await channel.request(body: body, call: nil, id: id, method: method, signal: signal)
         }
       }()
       guard let message else { return nil }
       if method == "server/discover" && message.result == nil { return nil }
       return message
+    }
+  }
+
+  /// Runs `body` with a signal that aborts after `seconds`, and throws `timed-out` once it did.
+  @ZeptosActor static func within<Value>(
+    _ seconds: Double, _ body: @ZeptosActor (AbortSignal) async throws -> Value
+  ) async throws -> Value {
+    let deadline = AbortController()
+    let timer = Task { @ZeptosActor in
+      try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+      deadline.abort()
+    }
+    defer { timer.cancel() }
+    do {
+      return try await body(deadline.signal)
+    } catch let error as ConnectError {
+      throw error.reason == "cancelled" ? ConnectError("timed-out") : error
     }
   }
 
@@ -290,10 +296,11 @@ public enum Mcp {
         connection.era = 1
         guard let opened = try await connection.send("initialize"), let result = opened.result
         else { throw ConnectError("server-refused") }
-        try await connection.channel.notify(
-          Bridge.message(
-            era: 1, id: -1, method: "notifications/initialized", params: 0, a: "", b: ""),
-          method: "notifications/initialized")
+        let method = "notifications/initialized"
+        let notice = try Bridge.message(era: 1, id: -1, method: method, params: 0, a: "", b: "")
+        try await within(openSeconds) { signal in
+          try await connection.channel.notify(notice, method: method, signal: signal)
+        }
         connection.instructions = try Bridge.instructions(result)
       }
 
@@ -584,7 +591,9 @@ public enum Mcp {
       }
     }
 
-    func notify(_ body: String, method: String) async throws { try write(body) }
+    func notify(_ body: String, method: String, signal: AbortSignal) async throws {
+      try write(body)
+    }
 
     func request(body: String, call: Call?, id: Int, method: String, signal: AbortSignal?)
       async throws -> Message?
@@ -663,8 +672,8 @@ public enum Mcp {
 
     func close() {}
 
-    func notify(_ body: String, method: String) async throws {
-      _ = try await post(body: body, call: nil, method: method, signal: nil)
+    func notify(_ body: String, method: String, signal: AbortSignal) async throws {
+      _ = try await post(body: body, call: nil, method: method, signal: signal)
     }
 
     func request(body: String, call: Call?, id: Int, method: String, signal: AbortSignal?)
