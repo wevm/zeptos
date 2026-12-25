@@ -218,7 +218,9 @@
     // 15,851,600 at 8d43442f in CI (2026-12-24, commands on another hand).
     // Hands at `wss://` addresses, with headers and their own token: 15,896,912 bytes on an orb,
     // +5,760, plus 1 KiB (2026-12-24, private hand addresses).
-    .zeptos_bytes = 15_897_936,
+    // Delegated commands over a sandbox's seeded files: 15,906,384 bytes on an orb, +15,232 for the
+    // maps of a base's and a tree's paths, plus 1 KiB (2026-12-25, seeded files).
+    .zeptos_bytes = 15_907_408,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -335,7 +337,10 @@
     // line ending rules inlined, 803 in `apply_patch`, and 177 in `isLetter`.
     // 260,160 bytes, +50,660, with `sh.command` (2026-12-22, the brain's sandbox): the
     // scratch tree's writer and walk, base64, and std.json's parse and write of the changes.
-    .workspace_wasm_bytes = 260_160,
+    // Changes that keep the deletions, moves and modes a cell made before a delegated command: 6,000
+    // bytes, for the paths of the base and the tree and the three more lists in the JSON
+    // (seeded files).
+    .workspace_wasm_bytes = 266_160,
     // 119,578 bytes measured for zeptos-tree.wasm, the agent tree's semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it restores a saved tree (2026-11-19, durable
     // TypeScript trees): 90.6 KB of code, 4.1 KB of it `zt_restore`. +1.2%.
@@ -691,7 +696,8 @@
     // Nested events add 11,136 bytes, as zeptos_bytes above.
     // Sessions side by side: over the budget by 10,240 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
-    .zeptos_openai_bytes = 15_421_264,
+    // Seeded files, as zeptos_bytes above: 15,426,896 bytes on an orb, plus 1 KiB.
+    .zeptos_openai_bytes = 15_427_920,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -932,7 +938,8 @@
     // The wait for a silent model adds 6,016 bytes, as zeptos_bytes above.
     // The nested events option and event fields add 6,528 bytes. The events are compiled out.
     // The journal writes and syncs its last frame again on open: +256 bytes (2026-12-25).
-    .zeptos_chat_bytes = 1_810_768,
+    // Seeded files, as zeptos_bytes above: 1,823,824 bytes on an orb, plus 1 KiB.
+    .zeptos_chat_bytes = 1_824_848,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
