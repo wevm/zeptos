@@ -1672,7 +1672,7 @@ const usage = if (options.sim)
 else
     \\usage: zeptos-mock replay <fixture.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient] [--restarts]
     \\       zeptos-mock script <script.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient] [--restarts]
-    \\       zeptos-mock mcp <tests/fixtures/mcp/NAME.json> [--port N] [--record DIR] [--lenient]
+    \\       zeptos-mock mcp <tests/fixtures/mcp/NAME.json> [--port N] [--record DIR] [--authorization VALUE] [--lenient]
     \\       zeptos-mock claude <tests/fixtures/claude-code/NAME.jsonl> CLAUDE-ARGS...
     \\
     \\Prints {"port":N} once listening on 127.0.0.1 and exits when stdin closes.
@@ -1711,6 +1711,7 @@ pub fn main(init: std.process.Init) !void {
     var port: u16 = 0;
     var record_path: ?[]const u8 = null;
     var model: ?[]const u8 = null;
+    var authorization: ?[]const u8 = null;
     var issuer = false;
     var timing = false;
     var lenient = false;
@@ -1748,6 +1749,8 @@ pub fn main(init: std.process.Init) !void {
             record_path = args[i + 1];
         } else if (mode == .forward and std.mem.eql(u8, args[i], "--model")) {
             model = args[i + 1];
+        } else if (mode == .mcp and std.mem.eql(u8, args[i], "--authorization")) {
+            authorization = args[i + 1];
         } else if (std.mem.eql(u8, args[i], "--jitter")) {
             jitter = std.fmt.parseInt(
                 u64,
@@ -1783,6 +1786,7 @@ pub fn main(init: std.process.Init) !void {
             arena,
             bytes,
         ) catch |err| fatal(io, "{s}: not an MCP fixture ({t})", .{ fixture_path, err });
+        fixture.authorization = authorization;
         break :load fixture;
     };
     if (mcp_fixture) |fixture| if (!fixture.http) return mcpStdio(

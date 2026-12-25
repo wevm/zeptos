@@ -2312,6 +2312,9 @@ const McpTransport = enum {
 const McpServers = struct {
     http: [2]?Mock = .{ null, null },
 
+    /// What the config's `headers` must bring to both HTTP servers.
+    const authorization = "Bearer replay-key";
+
     fn start(
         io: std.Io,
         transport: McpTransport,
@@ -2327,7 +2330,13 @@ const McpServers = struct {
         }, &servers.http) |name, *slot| {
             slot.* = try Mock.startArgs(
                 io,
-                &.{ mock_path, "mcp", try std.fs.path.join(arena, &.{ fixtures, "mcp", name }) },
+                &.{
+                    mock_path,
+                    "mcp",
+                    try std.fs.path.join(arena, &.{ fixtures, "mcp", name }),
+                    "--authorization",
+                    authorization,
+                },
             );
         }
         std.debug.assert(servers.http[1] != null);
@@ -2357,22 +2366,31 @@ const McpServers = struct {
         var fixtures_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const dir = fixtures_buffer[0..try cwd.realPathFile(io, fixtures, &fixtures_buffer)];
         const config = try std.fs.path.join(arena, &.{ base, "mcp.json" });
-        const text = if (transport == .silent) try std.json.Stringify.valueAlloc(arena, .{ .mcpServers = .{
-            .silent = .{ .command = "sh", .args = .{
-                "-c",
-                "trap '' TERM; \"$0\" \"$@\"; while :; do sleep 1; done",
-                mock,
-                "mcp",
-                try std.fs.path.join(arena, &.{ dir, "mcp", "silent-stdio.json" }),
-            } },
-        } }, .{}) else if (self.http[0]) |alpha| try std.json.Stringify.valueAlloc(arena, .{ .mcpServers = .{
+        const text = if (transport == .silent) try std.json.Stringify.valueAlloc(arena, .{
+            .mcpServers = .{
+                // The server finds its fixture only through the config's `env`.
+                .silent = .{
+                    .command = "sh",
+                    .args = .{
+                        "-c",
+                        "trap '' TERM; \"$0\" mcp \"${FIXTURE:?}\"; while :; do sleep 1; done",
+                        mock,
+                    },
+                    .env = .{
+                        .FIXTURE = try std.fs.path.join(arena, &.{ dir, "mcp", "silent-stdio.json" }),
+                    },
+                },
+            },
+        }, .{}) else if (self.http[0]) |alpha| try std.json.Stringify.valueAlloc(arena, .{ .mcpServers = .{
             .beta = .{
                 .type = "http",
                 .url = try arena.print("http://127.0.0.1:{d}/mcp", .{self.http[1].?.port}),
+                .headers = .{ .Authorization = authorization },
             },
             .alpha = .{
                 .type = "http",
                 .url = try arena.print("http://127.0.0.1:{d}/mcp", .{alpha.port}),
+                .headers = .{ .Authorization = authorization },
             },
         } }, .{}) else try std.json.Stringify.valueAlloc(arena, .{ .mcpServers = .{
             .beta = .{

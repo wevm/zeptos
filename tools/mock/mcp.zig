@@ -65,6 +65,8 @@ pub const Fixture = struct {
     /// Recorded over Streamable HTTP. Otherwise over stdio.
     http: bool,
     exchanges: []const Recorded,
+    /// HTTP: the `Authorization` value every request must carry, from `--authorization`.
+    authorization: ?[]const u8 = null,
 };
 
 pub const LoadError = error{ OutOfMemory, InvalidFixture };
@@ -465,6 +467,9 @@ fn checkHttp(
     const content_type = header(request, "content-type") orelse "";
     if (!std.mem.startsWith(u8, content_type, "application/json"))
         try violations.append(arena, "Content-Type is not application/json");
+    if (fixture.authorization) |want|
+        if (!std.mem.eql(u8, header(request, "authorization") orelse "", want))
+            try violations.append(arena, "Authorization is not the configured value");
     switch (message.era) {
         .modern => try checkModernHeaders(arena, fixture, request, message, violations),
         .legacy => if (!std.mem.eql(u8, message.method, "initialize")) {
