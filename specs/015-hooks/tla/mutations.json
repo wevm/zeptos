@@ -142,8 +142,8 @@
     {
       "id": "post_asked_again",
       "breaks": "K4",
-      "find": "(self.jstate.cancelling or self.laterCall()));",
-      "replace": "self.jstate.cancelling);",
+      "find": "(self.jstate.cancelling or self.laterCall());",
+      "replace": "self.jstate.cancelling;",
       "check": [
         "scenarios",
         "-Dscenario=hook-post-restart"
