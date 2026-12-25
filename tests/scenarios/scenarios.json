@@ -7653,6 +7653,102 @@
     ]
   },
   {
+    "name": "codex-cached",
+    "note": "The Responses API counts cached tokens in the input. A call of 100,000 input tokens, 90,000 of them cached, stays below 90% of a 180,000 token window, so nothing compacts.",
+    "fixture": "zeptos/codex-cached.json",
+    "provider": "openai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex",
+      "compaction": {
+        "windowTokens": 180000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "codex-cached-resume",
+    "note": "codex-cached with a second prompt in a session that resumes. It reads the first turn's estimate from the journal, so nothing compacts before that prompt either.",
+    "fixture": "zeptos/codex-cached.json",
+    "provider": "openai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex",
+      "compaction": {
+        "windowTokens": 180000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "generic-cached",
+    "note": "Chat Completions counts cached tokens in the prompt too. A call of 100,000 prompt tokens, 90,000 of them cached, stays below 80% of a 200,000 token window, so nothing compacts.",
+    "fixture": "zeptos/generic-cached.json",
+    "provider": "openaiCompatible",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic",
+      "compaction": {
+        "windowTokens": 200000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-compact",
     "note": "The generic harness asks for fx's compaction notes past 80% of a 200,000 token window, and the next request sends the compacted conversation and the kept round.",
     "fixture": "zeptos/generic-compact.json",

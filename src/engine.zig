@@ -5109,10 +5109,22 @@ pub const Engine = struct {
     /// What a model call's tokens cost in pico-dollars, 0 without a price.
     fn costOf(self: *const Engine, usage: messages.Usage) u64 {
         const price = if (self.price) |*known| known else return 0;
-        var billed = usage;
-        // OpenAI's protocols count cached tokens in the input, and Messages counts them beside it.
-        if (self.on(.codex) or self.on(.generic)) billed.input_tokens -|= usage.cache_read_tokens;
-        return price.of(billed);
+        return price.of(self.uncached(usage));
+    }
+
+    /// `usage` with an input that leaves out the cached tokens, as Messages counts it. OpenAI's
+    /// protocols count them in the input too.
+    fn uncached(self: *const Engine, usage: messages.Usage) messages.Usage {
+        var apart = usage;
+        if (self.on(.codex) or self.on(.generic)) apart.input_tokens -|= usage.cache_read_tokens;
+        return apart;
+    }
+
+    /// The context's tokens once a model call replied: its whole input and its reply, each once.
+    fn contextTokens(self: *const Engine, usage: messages.Usage) u64 {
+        const apart = self.uncached(usage);
+        const input = apart.input_tokens +| apart.cache_read_tokens +| apart.cache_write_tokens;
+        return input +| apart.output_tokens;
     }
 
     /// The model call's reply, received or replayed: its text event, its history segment, and
@@ -5159,7 +5171,7 @@ pub const Engine = struct {
         // The estimate is the reply's tokens, and its results join it.
         _ = self.cstep(.{ .reply = .{
             .calls = @intCast(@min(self.reply.calls.items.len, std.math.maxInt(u8))),
-            .tokens = usage.input_tokens +| usage.cache_read_tokens +| usage.cache_write_tokens +| usage.output_tokens,
+            .tokens = self.contextTokens(usage),
             .message = message,
         } });
         // The reply segment is in the model result's payload.
@@ -9410,9 +9422,7 @@ pub const Engine = struct {
                     _ = r.int(u8) catch return error.Corrupt;
                     const stored = readStoredReply(&self.reply, &r) catch return error.Corrupt;
                     defer self.reply.reset();
-                    const usage = stored.usage;
-                    self.cstate.estimate =
-                        usage.input_tokens +| usage.cache_read_tokens +| usage.cache_write_tokens +| usage.output_tokens;
+                    self.cstate.estimate = self.contextTokens(stored.usage);
                     if (if (self.on(
                         .generic,
                     )) !self.reply.hasChatMessage() else self.reply.empty()) continue;
