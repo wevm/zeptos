@@ -991,6 +991,22 @@ pub fn writeStopFeedback(out: *json.Out, reason: []const u8) json.Error!void {
     try out.raw("\"}]}");
 }
 
+/// Whether `segment` is the user message that asks a turn for its structured output.
+pub fn isEnforcement(segment: []const u8) bool {
+    // The text holds no character that JSON escapes (`structured_output`).
+    return std.mem.eql(u8, segment, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
+        structured_output.enforce ++ "\"}]}");
+}
+
+/// Whether `segment` is what `writeStopFeedback` wrote for some reason. The system message's label
+/// tells it from another hook's text.
+pub fn isStopFeedback(segment: []const u8) bool {
+    const user = "{\"role\":\"user\",\"content\":\"" ++ hook_texts.feedback.parts[0];
+    const system = "\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
+        hook_texts.blocking.parts[0] ++ hook_texts.stop_label;
+    return std.mem.startsWith(u8, segment, user) and std.mem.indexOf(u8, segment, system) != null;
+}
+
 fn writeStructuredOutput(out: *json.Out, schema: []const u8) json.Error!void {
     try out.raw("{\"name\":\"StructuredOutput\",\"description\":\"");
     try out.raw(structured_output.description);
