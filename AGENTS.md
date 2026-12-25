@@ -41,6 +41,7 @@ zig build conventions             # the unit-test and parity checks Uphill score
 zig build release                 # zeptos for four targets, zeptos.wasm, and SHA256SUMS in zig-out/release
 zig build docs                    # the Zig SDK reference in zig-out/docs/zig
 zig build fuzz --fuzz=200K        # search the parsers of untrusted bytes, beyond their corpora
+zig build fuzz -Dfuzz-only=sse --fuzz=200K   # one parser, or several comma-separated
 zig build report -- NAME=JOBDIR   # pass@k, pass^k, and a Fisher test over Harbor job directories
 zig build verify -j8              # check, test, tidy, trace, sim, the wasm builds, replay, scenarios, examples, eval
 cd bindings/ts && pnpm build:wasm && pnpm check && pnpm check:types && pnpm test --run   # the TypeScript package
@@ -58,13 +59,12 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 
 ## CI
 
-Four workflows split the checks, and a fifth deploys the site.
+Three workflows split the checks, and a fourth deploys the site.
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
 | Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts per platform, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
-| Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, the shipped ReleaseSafe `zeptos`, and coverage |
-| Nightly (`nightly.yml`) | daily at 03:17 UTC, and dispatch | each simulation over 50 times its seeds, the container check, `fuzz`, and the Claude Code tests on the latest `claude` |
+| Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
 | Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |
 
@@ -73,11 +73,13 @@ Verify runs on each push and pull request, and each of its jobs stays under 5 mi
 - **Release publishes each push to `main` that adds a changeset, and waits for no tests.** If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every changeset added since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
-- **Whoever merges a pull request watches Verify, Main, and the next Nightly on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify run that has not started, so the newest run covers both commits.
+- **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify run that has not started, so the newest run covers both commits.
+- **Replay a failed Seed search on the previous commit first.** Each Main run searches new seeds, so a failure can predate the merge. If the seed also fails there, report it as an older bug. Otherwise the merge caused it.
+- **Main searches new seeds on macOS only in its daily run and on dispatch.** The organization runs five macOS jobs at a time, and the search needs over 90 minutes of them.
 
 ```sh
-# Check the latest Nightly, and dispatch a release or a dry run of one.
-gh run list -R wevm/zeptos -w Nightly -L 1
+# Check the latest Main, and dispatch a release or a dry run of one.
+gh run list -R wevm/zeptos -w Main -L 1
 gh workflow run release.yml -R wevm/zeptos -f ref=main
 gh workflow run release.yml -R wevm/zeptos -f ref=main -f dry-run=true
 ```
@@ -88,7 +90,7 @@ A dry run builds every asset without tagging or publishing.
 
 Do not say the work is ready, done, or complete until every item holds:
 
-1. The change adds or edits the tests that cover it, `zig build spec lab mutate -Dpackets=...` passes for every packet or simulation it touches, and Verify, Main, and the next Nightly pass, which they may do after the merge.
+1. The change adds or edits the tests that cover it, `zig build spec lab mutate -Dpackets=...` passes for every packet or simulation it touches, and Verify and Main pass, which they may do after the merge.
 2. You ran the freshly built `./zig-out/bin/zeptos`, or the packed tarball through `pnpm test:pack`, on the changed path, and its output is in the commit body.
 3. Every new check has a planted bug that it catches, and you saw it fail.
 4. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
@@ -330,7 +332,7 @@ Citation keys:
 - **Write no unit tests** (**Testing**). The Zig integration tests are the scenarios, replay, the simulations, and `src/sdk/test.zig`. A test block that no test root reaches is silently absent, so check that a new SDK test ran with `zig build test --summary all`.
 - **Use `std.testing.allocator`.** It is a `SafeAllocator` and fails on leaks (std `testing.zig:20-21`).
 - **Sweep allocation failure through a host,** such as the Zig SDK on a failing allocator, with `checkAllAllocationFailures`. 0.17.1 fails every resize (`.resize_fail_index = 0`, std `testing.zig:1145-1163`), and 0.17.0 does not.
-- **Fuzz every parser of untrusted bytes with `std.testing.fuzz` and a committed corpus.** Keep a registry of fuzz targets and a nightly run. On 0.17, `--fuzz` prints failures but exits 0 (**Learned facts**).
+- **Fuzz every parser of untrusted bytes with `std.testing.fuzz` and a committed corpus.** Keep a registry of fuzz targets and a run of each on main. On 0.17, `--fuzz` prints failures but exits 0 (**Learned facts**).
 - **Make determinism the basis of simulation testing.** "all non-deterministic parts of the system are stubbed out", and failures replay from seed plus commit (TB `docs/internals/vopr.md`). A new check needs "a mutation that it catches" (zempo `AGENTS.md:17`).
 - **Use self-updating snapshot tests** through `SNAP_UPDATE=1` ([TB snaptest.zig](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/src/stdx/testing/snaptest.zig#L1-L40)). Review every update. A snapshot is not an oracle.
 - **Run TSAN nightly** (`-Dsanitize-thread`) and Valgrind when C is linked (GH `HACKING.md`, Checking for Memory Leaks).
@@ -634,7 +636,7 @@ Apply its writing rules, not its dictionary.
 
 ## Host safety
 
-- Fix a red Verify, Main, or Nightly run on `main` before anything else.
+- Fix a red Verify or Main run on `main` before anything else.
 - No paid model call without jxom's approval.
 - Never kill processes by pattern. Kill the pid you started, or close the stdin pipe of `zeptos-mock`.
 - Keep scratch files and TLC metadata in `/tmp`, never in the tree.

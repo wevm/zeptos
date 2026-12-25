@@ -7,7 +7,7 @@
 //! traceability), `sim` (deterministic simulations), `wasm` (the engine for JavaScript hosts),
 //! `workspace-wasm` (the tool semantics for JavaScript hosts), `verify` (all of these except
 //! `spec`, `lab`, and `mutate`). `-Dfull` runs each simulation over its full seeds, ReleaseSafe,
-//! and adds the model checks and lab walks at large bounds, as main and the nightly do.
+//! and adds the model checks and lab walks at large bounds, as main runs do.
 //!
 //! The spec steps need Java and tla2tools.jar: `-Djava=` and `-Dtla2tools=`, or the `JAVA` and
 //! `TLA2TOOLS_JAR` environment variables. They fail when missing, so `verify` never passes by
@@ -140,8 +140,8 @@ pub fn build(b: *std.Build) void {
 
     const java = b.option([]const u8, "java", "Java runtime for TLC") orelse b.graph.environ_map.get("JAVA") orelse "java";
     const tla2tools = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse b.graph.environ_map.get("TLA2TOOLS_JAR");
-    // Main and the nightly pass -Dfull: every simulation over its full seeds, and the model checks
-    // and lab walks at large bounds (`deep` in `check.tsv` and `packets`).
+    // Main passes -Dfull: every simulation over its full seeds, and the model checks and lab walks
+    // at large bounds (`deep` in `check.tsv` and `packets`).
     const full = b.option(bool, "full", "Run simulations over their full seeds and model-check deep bounds (default off)") orelse false;
     const wasm_opt = b.option([]const u8, "wasm-opt", "Binaryen wasm-opt for the wasm modules") orelse b.graph.environ_map.get("WASM_OPT") orelse "wasm-opt";
 
@@ -810,8 +810,8 @@ pub fn build(b: *std.Build) void {
         replay.dependOn(&replay_run.step);
     }
 
-    // The brain here and its hand in a container, each killed mid-call. Needs Docker, so only the
-    // nightly workflow runs it.
+    // The brain here and its hand in a container, each killed mid-call. Needs Docker, so only
+    // main.yml runs it.
     const container_exe = b.addExecutable(.{
         .name = "container",
         .root_module = b.createModule(.{ .root_source_file = b.path("tests/container/container.zig"), .target = target, .optimize = optimize }),
@@ -962,8 +962,8 @@ pub fn build(b: *std.Build) void {
     sdk_options.addOptionPath("zeptos_mock", mock.getEmittedBin());
     sdk_options.addOptionPath("zeptos", zeptos.getEmittedBin());
     sdk_options.addOptionPathDirectory("fixtures", b.path("tests/fixtures"));
-    // The Claude Code tests run this `claude` against zeptos-mock instead of the recordings, for the
-    // nightly contract check. Empty replays the recordings.
+    // The Claude Code tests run this `claude` against zeptos-mock instead of the recordings, for
+    // main.yml's contract check. Empty replays the recordings.
     sdk_options.addOption([]const u8, "claude_code", b.option(
         []const u8,
         "claude-code",
@@ -1189,15 +1189,17 @@ pub fn build(b: *std.Build) void {
     // Parsers of bytes from outside the process, each with a fuzz test against an independent
     // oracle. `zig build test` runs their corpora once; `zig build fuzz --fuzz=N` searches.
     const fuzz_step = b.step("fuzz", "Fuzz the parsers of untrusted bytes: zig build fuzz --fuzz[=N]");
+    const fuzz_only = b.option([]const u8, "fuzz-only", "Fuzz only these parsers, comma separated, such as sse,schema");
     // One binary per fuzz test, since the fuzzer searches only the first fuzz test it meets in a
     // binary. Each builds from the cores' root, so a reducer reaches the framer.
-    for ([_][]const u8{ "sse.test.fuzz:", "websocket.test.fuzz:", "anthropic_messages.test.fuzz:", "openai_responses.test.fuzz:", "openai_chat.test.fuzz:", "remote.test.fuzz:", "digest.test.fuzz:", "retry.test.fuzz:" }) |filter| {
-        const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{filter} });
+    for ([_][]const u8{ "sse", "websocket", "anthropic_messages", "openai_responses", "openai_chat", "remote", "digest", "retry" }) |name| {
+        if (!selected(fuzz_only, name)) continue;
+        const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{b.fmt("{s}.test.fuzz:", .{name})} });
         fuzz_step.dependOn(&b.addRunArtifact(t).step);
     }
     // The structured output checker reads the model's tool input, so it is fuzzed too.
     const schema_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"schema.test.fuzz:"} });
-    fuzz_step.dependOn(&b.addRunArtifact(schema_fuzz).step);
+    if (selected(fuzz_only, "schema")) fuzz_step.dependOn(&b.addRunArtifact(schema_fuzz).step);
     // `test` runs the same corpus in the command line's mode, which builds in seconds.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = optimize }), .filters = &.{"schema.test.fuzz:"} })).step);
 

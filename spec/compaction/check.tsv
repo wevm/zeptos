@@ -1,5 +1,5 @@
 # spec	config	expect	[deep]
-# deep: a row at large bounds, which `zig build spec -Dfull` checks on main and nightly, and `verify` leaves out.
+# deep: a row at large bounds, which `zig build spec -Dfull` checks on main, and `verify` leaves out.
 # expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
 Compaction	compaction	-
 Compaction	compaction-tight	-
