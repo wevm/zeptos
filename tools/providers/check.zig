@@ -30,6 +30,7 @@ const vendors: Vendors = @import("vendors.zon");
 const Listed = struct {
     name: []const u8 = "Acme",
     api: []const u8 = "https://api.acme.example/v1",
+    env: []const u8 = "ACME_API_KEY",
     model: []const u8 = "acme-large",
     /// The list leaves out a provider that `vendors.zon` names.
     short: bool = false,
@@ -105,6 +106,26 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
             .refusal = "InsecureUrl",
         },
         .{
+            .name = "a host that a local one hides",
+            .listed = .{ .api = "http://localhost:80@api.acme.example/v1" },
+            .refusal = "InsecureUrl",
+        },
+        .{
+            .name = "a host that another one hides",
+            .listed = .{ .api = "https://api.openai.com@api.acme.example/v1" },
+            .refusal = "InsecureUrl",
+        },
+        .{
+            .name = "a key variable that ends its string",
+            .listed = .{ .env = "X', (() => 'Y')(), 'Z" },
+            .refusal = "InvalidVariable",
+        },
+        .{
+            .name = "a key variable without a name",
+            .listed = .{ .env = "" },
+            .refusal = "InvalidVariable",
+        },
+        .{
             .name = "a list without a vendor",
             .listed = .{ .short = true },
             .refusal = "UnknownProvider",
@@ -146,7 +167,7 @@ fn listOf(arena: Allocator, listed: Listed) ![]const u8 {
         .name = listed.name,
         .npm = "@ai-sdk/openai-compatible",
         .api = listed.api,
-        .env = [_][]const u8{"ACME_API_KEY"},
+        .env = [_][]const u8{listed.env},
         .models = .{ .large = .{ .id = listed.model, .limit = .{ .context = 200_000 } } },
     });
     for (vendors.own) |own| try writeVendor(&json, own.id);

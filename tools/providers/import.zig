@@ -102,12 +102,25 @@ fn plain(id: []const u8, text: []const u8) error{InvalidText}!void {
     return error.InvalidText;
 }
 
-/// Refuses a base URL that would send a key in the clear to another machine.
+/// Refuses a base URL that would send a key in the clear to another machine, or that names one
+/// host as the user of another, as `https://api.good.example@api.bad.example` does.
 fn secure(id: []const u8, url: []const u8) error{InsecureUrl}!void {
+    const user = std.mem.findScalar(u8, url, '@') != null;
     for ([_][]const u8{ "https://", "http://localhost:", "http://127.0.0.1:", "${" }) |start|
-        if (std.mem.startsWith(u8, url, start)) return;
-    std.debug.print("{s} has an address without TLS: {s}\n", .{ id, url });
+        if (!user and std.mem.startsWith(u8, url, start)) return;
+    std.debug.print("{s} has an address zeptos sends no key to: {s}\n", .{ id, url });
     return error.InsecureUrl;
+}
+
+/// Refuses a key variable with more than letters, digits, and `_`, since each index writes it into
+/// a string. The list has one that starts with a digit.
+fn variable(id: []const u8, name: []const u8) error{InvalidVariable}!void {
+    const ok = for (name) |c| {
+        if (c != '_' and !std.ascii.isAlphanumeric(c)) break false;
+    } else name.len > 0;
+    if (ok) return;
+    std.debug.print("{s} has a key variable that is no name: {s}\n", .{ id, name });
+    return error.InvalidVariable;
 }
 
 /// The definition of `listed`, or null after printing why it has none.
@@ -202,6 +215,7 @@ fn define(
     }.before);
     try plain(listed.id, definition.base_url);
     try secure(listed.id, definition.base_url);
+    for (definition.key_env) |name| try variable(listed.id, name);
     for (endpoints.items) |endpoint| {
         try plain(listed.id, endpoint.base_url);
         try secure(listed.id, endpoint.base_url);
