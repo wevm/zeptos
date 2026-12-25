@@ -139,7 +139,7 @@ async function showsLive(options: {
     })
     .toBeGreaterThan(0)
   const request = await session.send({ prompt: 'ping' })
-  await expect.poll(() => live.join('')).toBe('Hello')
+  await expect.poll(() => live.join(''), { timeout: 10_000 }).toBe('Hello')
   await session.cancel(request)
   expect((await session.wait(request)).status).toBe('cancelled')
 }

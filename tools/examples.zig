@@ -201,7 +201,7 @@ const cases = [_]Case{
     },
     .{
         .example = "yield",
-        .fixture = "zeptos/bash-echo.json",
+        .fixture = "zeptos/bash-slow.json",
         .stdout = "yielded with job running\njob completed: Done.\n",
     },
     .{
