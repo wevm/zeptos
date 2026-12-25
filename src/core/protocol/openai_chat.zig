@@ -1036,6 +1036,8 @@ pub const Request = struct {
     max_tokens: ?u32 = null,
     /// Servers differ on which field they read for the output limit.
     limit_field: LimitField = .max_tokens,
+    /// `reasoning_effort`, such as `high`. Empty omits the field and leaves the server's default.
+    effort: []const u8 = "",
 };
 
 /// Writes a streaming Chat Completions request body that asks for usage in the last chunk.
@@ -1091,6 +1093,10 @@ pub fn writeTail(out: *json.Out, request: Request) json.Error!void {
         try out.raw(@tagName(request.limit_field));
         try out.raw("\":");
         try out.int(limit);
+    }
+    if (request.effort.len > 0) {
+        try out.raw(",\"reasoning_effort\":");
+        try out.string(request.effort);
     }
     try out.byte('}');
 }

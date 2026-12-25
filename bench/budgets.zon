@@ -344,19 +344,22 @@
     // The calls of a reply that was cut off have results: +402 bytes (2026-12-25, unrun calls).
     // The bound on the search for reasoning adds 82 bytes (2026-12-25).
     // A switch that takes the new model's window adds 400 bytes (2026-12-25, provider index).
+    // `reasoning_effort` adds 235 bytes (2026-12-25, generic effort).
     // A turn that ends while a restart replays it writes no finished record: +304 bytes (2026-12-25,
     // replayed ends).
     // With replayed ends, as `main` at 35e15e4 has them: +307 bytes (2026-12-25).
     // The provider index on that merge: +400 bytes (2026-12-25).
+    // The effort setting on that merge: +235 bytes (2026-12-25).
     // A reopened session numbers its cells on from its history: +648 bytes (2026-12-25, cell ids).
     // Checked tool inputs, shared call ids and blank text blocks add 1,256 bytes, as zeptos_bytes
     // above (2026-12-25, faulty replies).
     // With cell ids and faulty replies, as `main` at f78dc84 has them: +1,904 bytes (2026-12-25).
     // With the fixes of `main` at f78dc84 (2026-12-25).
+    // With the fixes of `main` at f78dc84 (2026-12-25).
     // Skipping unknown events of any shape adds 3,114 bytes, as zeptos_bytes above (2026-12-25,
     // unknown events).
     // Sizes after a merge differ by a few bytes from their sum: +64 bytes (2026-12-25).
-    .wasm_bytes = 692_888,
+    .wasm_bytes = 693_123,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -1096,15 +1099,18 @@
     // Results for unrun calls add 308 bytes, as wasm_bytes above.
     // The bound on the search for reasoning adds 66 bytes (2026-12-25).
     // A switch that takes the new model's window adds 336 bytes (2026-12-25, provider index).
+    // `reasoning_effort` adds 245 bytes (2026-12-25, generic effort).
     // Replayed ends add 283 bytes, as wasm_bytes above.
     // +275 bytes, as wasm_bytes above.
     // +275 bytes, as wasm_bytes above.
+    // +245 bytes, the effort setting on that merge.
     // Checked tool inputs, shared call ids and blank text blocks add 1,270 bytes, as zeptos_bytes
     // above (2026-12-25, faulty replies).
     // +1,270 bytes, as wasm_bytes above.
     // +352 bytes, as wasm_bytes above.
+    // +245 bytes, as wasm_bytes above.
     // +64 bytes, as wasm_bytes above.
-    .wasm_chat_bytes = 231_611,
+    .wasm_chat_bytes = 231_856,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

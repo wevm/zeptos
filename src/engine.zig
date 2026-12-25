@@ -3989,6 +3989,8 @@ pub const Engine = struct {
             .host_tools = self.host_chat,
             .system = self.system,
             .tools = self.harness_tools,
+            // The provider keeps its own default unless the caller set one.
+            .effort = if (self.effort_set) self.effort else "",
         };
     }
 

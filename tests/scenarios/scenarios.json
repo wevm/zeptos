@@ -1874,6 +1874,29 @@
     ]
   },
   {
+    "name": "generic-effort",
+    "note": "The session's effort reaches reasoning_effort, which a request without one leaves out.",
+    "fixture": "zeptos/generic-ping.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic",
+      "effort": "high"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-retry-ms",
     "note": "A Chat Completions 429 waits for its retry-after-ms, the form in which each host passes on a Retry-After date.",
     "fixture": "zeptos/generic-retry-ms.json",

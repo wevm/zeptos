@@ -110,7 +110,8 @@ import Foundation
     public var compaction: Compaction?
     /// When the session yields, in ms since the epoch. @default no deadline
     public var deadline: Date?
-    /// The reasoning effort.
+    /// The reasoning effort, such as `high`. The provider decides which levels a model takes, and
+    /// nil keeps its default.
     public var effort: String?
     /// The default hand id. Required when the client offers multiple named hands.
     public var hand: String?
