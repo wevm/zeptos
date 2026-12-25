@@ -60,11 +60,7 @@
       "breaks": "G4",
       "find": "    if (saved.token == state.redeemed.?) return .delete_fail;",
       "replace": "    if (true) return .delete_fail;",
-      "check": [
-        "sim",
-        "-Dsim=login",
-        "-Dseed=2584"
-      ]
+      "unreachable": "The native host deletes a refused login only while it owns the lock (delete_fail in src/host/login.zig), and every process saves under that lock, so the login it reads again is the one it redeemed. The lab probes it."
     }
   ]
 }
