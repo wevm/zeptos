@@ -6478,6 +6478,7 @@ const Brain = struct {
         authorize: zeptos.server.Authorize = .{ .call = admit },
         brain: bool = true,
         max_connections: u32 = 1024,
+        head_ms: u32 = 60_000,
         namespaces: []const []const u8 = &.{},
         path: []const u8 = "",
         plugins: []const zeptos.Plugin = &.{},
@@ -6500,6 +6501,7 @@ const Brain = struct {
             .authorize = o.authorize,
             .brain = o.brain,
             .max_connections = o.max_connections,
+            .head_ms = o.head_ms,
             .namespaces = o.namespaces,
             .path = o.path,
             .session = o.session,
@@ -6985,6 +6987,120 @@ test "a store server outlives a device that goes before the body it declared" {
         try testing.expectEqualStrings("data: \"whole\"\n", line);
         break;
     }
+}
+
+test "a store server ends a connection that sends no whole request in time" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{
+        .brain = false,
+        .head_ms = 50,
+        .max_connections = 1,
+    });
+    defer brain.stop();
+    for ([_][]const u8{
+        "",
+        "GET /v1/read?scope=app/a HTTP/1.1\r\nhost: x\r\n",
+        // An answered request leaves the connection open for another.
+        Raw.get,
+        "POST /v1/append HTTP/1.1\r\nhost: x\r\nauthorization: ana/viem\r\n" ++
+            "content-length: 64\r\n\r\n{\"scope\":",
+        // The server reads no body here, and an answer passes over the one that never comes.
+        "GET /v1/read?scope=app/a HTTP/1.1\r\nhost: x\r\nauthorization: ana/viem\r\n" ++
+            "content-length: 64\r\n\r\n",
+    }) |sent| {
+        const stream = try Raw.open(&brain);
+        defer stream.close(io);
+        var writer = stream.writer(io, &.{});
+        try writer.interface.writeAll(sent);
+        try Raw.served(&brain);
+        try brain.untilConnections(0);
+    }
+}
+
+test "a store server keeps an open stream past the time of a request" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false, .head_ms = 50 });
+    defer brain.stop();
+    const follow = try Raw.open(&brain);
+    defer follow.close(io);
+    var writer = follow.writer(io, &.{});
+    try writer.interface.writeAll("GET /v1/follow?scope=app/a HTTP/1.1\r\nhost: x\r\n" ++
+        "authorization: ana/viem\r\n\r\n");
+    try brain.untilStreams(1);
+    // Each round takes a whole term of a head and a body, which the stream outlives.
+    for (0..2) |_| {
+        const idle = try Raw.open(&brain);
+        defer idle.close(io);
+        var late = idle.writer(io, &.{});
+        try late.interface.writeAll("POST /v1/append HTTP/1.1\r\nhost: x\r\n" ++
+            "authorization: ana/viem\r\ncontent-length: 64\r\n\r\n{");
+        var answer: [64]u8 = undefined;
+        var end = idle.reader(io, &answer);
+        try testing.expectError(error.EndOfStream, end.interface.takeByte());
+    }
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const store = remote.store();
+    try store.append(store.ctx, "app/a", 0, &.{"\"late\""});
+    var buffer: [1024]u8 = undefined;
+    var reader = follow.reader(io, &buffer);
+    while (true) {
+        const line = try reader.interface.takeDelimiterInclusive('\n');
+        if (std.mem.indexOf(u8, line, "late") != null) break;
+    }
+}
+
+test "a device whose idle connections the server closed is served at its next call" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    // Holds each call until eight run, so each takes a connection.
+    const Eight = struct {
+        var arrived: std.atomic.Value(u32) = .init(0);
+
+        fn admit(
+            ctx: ?*anyopaque,
+            headers: []const std.http.Header,
+            touched: zeptos.server.Touched,
+            arena: std.mem.Allocator,
+        ) zeptos.server.Grant {
+            _ = arrived.fetchAdd(1, .acq_rel);
+            for (0..1000) |_| {
+                if (arrived.load(.acquire) >= 8) break;
+                io.sleep(.fromMilliseconds(10), .awake) catch break;
+            }
+            return Brain.admit(ctx, headers, touched, arena);
+        }
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{
+        .authorize = .{ .call = Eight.admit },
+        .brain = false,
+        .head_ms = 200,
+    });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const store = remote.store();
+    const Reads = struct {
+        fn one(s: zeptos.Store) void {
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            _ = s.read(s.ctx, "app/a", 0, 1, arena.allocator()) catch return;
+        }
+    };
+    var group: std.Io.Group = .init;
+    for (0..8) |_| try group.concurrent(io, Reads.one, .{store});
+    try group.await(io);
+    try testing.expectEqual(8, remote.http.connection_pool.free_len);
+    try brain.untilConnections(0);
+    try store.append(store.ctx, "app/a", 0, &.{"1"});
 }
 
 test "a prompt that lands right after the fallback brain released its lease still runs" {
