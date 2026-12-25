@@ -4801,7 +4801,7 @@ pub const Engine = struct {
             // Codex CLI reads this code as `ContextWindowExceeded`
             // (`codex-api/src/error.rs:95-142`).
             .failed => |f| if (std.mem.eql(u8, f.code, "context_length_exceeded"))
-                self.overflow("Responses API returned an error event: {s}", .{f.event})
+                self.overflow(.provider, "Responses API returned an error event: {s}", .{f.event})
             else
                 self.attemptFailed(
                     .{ .responses_event = f.event },
@@ -7142,14 +7142,16 @@ pub const Engine = struct {
         // refused with one segment left fails as any refusal does.
         if (self.summarizing == null and contextOverflow(self.http_status, body)) {
             if (self.on(.codex)) return self.overflow(
+                .provider,
                 "Responses HTTPS request was rejected with HTTP {d}: {s}",
                 .{ self.http_status, body },
             );
             if (self.on(.generic)) return self.overflow(
+                .provider,
                 "Chat Completions HTTP {d}: {s}",
                 .{ self.http_status, body },
             );
-            return self.overflow("Messages HTTP {d}: {s}", .{ self.http_status, body });
+            return self.overflow(.provider, "Messages HTTP {d}: {s}", .{ self.http_status, body });
         }
         if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{
             .status = self.http_status,
@@ -7254,10 +7256,15 @@ pub const Engine = struct {
     /// The provider refused the model call for its size. The compaction core compacts the turn and
     /// the call goes again, or a second refusal in the turn fails it with the refusal's text (C9).
     /// With `journal` set the model step's result is `2`, which a resume replays as this refusal.
-    fn overflow(self: *Engine, comptime format: []const u8, args: anytype) void {
+    fn overflow(
+        self: *Engine,
+        from: enum { provider, journal },
+        comptime format: []const u8,
+        args: anytype,
+    ) void {
         std.debug.assert(self.summarizing == null);
         self.closeStream();
-        if (self.journal_on and !self.replaying()) {
+        if (self.journal_on and from == .provider) {
             self.beginStore() catch return self.fail("out of memory for a journal record", .{});
             self.store_buf.append(self.gpa, 2) catch return self.fail(
                 "out of memory for a journal record",
@@ -8105,6 +8112,7 @@ pub const Engine = struct {
                 const first = r.int(u8) catch 0;
                 if (first == 0) return self.endUnreplied();
                 if (first == 2) return self.overflow(
+                    .journal,
                     "the provider refused this model call for its size",
                     .{},
                 );
