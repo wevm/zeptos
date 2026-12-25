@@ -103,6 +103,12 @@
       "breaks": "liveness: a run cancelled before the poll that begins it ends",
       "find": "            (self.jstate.phase != .running or self.phase == .queued);",
       "replace": "            (self.jstate.phase != .running);"
+    },
+    {
+      "id": "overflow_stored_twice",
+      "breaks": "a crash after a refused model call's record resumes from it",
+      "find": "        if (self.journal_on and from == .provider) {",
+      "replace": "        if (self.journal_on and (from == .provider or !self.replaying())) {"
     }
   ]
 }
