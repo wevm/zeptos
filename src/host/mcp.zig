@@ -804,7 +804,8 @@ const Connection = struct {
             return error.OutOfMemory;
         try c.postNotice(mcp, arena, body.written(), method, session);
         try c.keepSession(mcp, session);
-        return session;
+        // The kept copy outlives this call, as the notice of a call given up may.
+        return c.currentSession(mcp.io).?;
     }
 
     const PostOptions = struct {

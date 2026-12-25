@@ -159,6 +159,12 @@
       "replace": ""
     },
     {
+      "id": "renewed_name_lent",
+      "breaks": "M9: a notice sent after its call ended names the new session",
+      "find": "        return c.currentSession(mcp.io).?;\n    }\n\n    const PostOptions",
+      "replace": "        return session;\n    }\n\n    const PostOptions"
+    },
+    {
       "id": "body_overwritten",
       "breaks": "M3: a body sent once more is the same message",
       "find": "    var writer = try req.sendBodyUnflushed(&buffer);\n    try writer.writer.writeAll(body);\n    try writer.end();\n    try req.connection.?.flush();",

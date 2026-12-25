@@ -856,7 +856,11 @@ fn session(w: *World, mcp: *host.Mcp) void {
         const arguments = w.print("{{\n\"token\":{d},\r\n\"pad\":\"{s}\"}}", .{ token, pad });
         const name = w.print("mcp__{s}__t_{d}", .{ s.name, w.below(s.pages) });
         call.started_ms = w.now();
-        var future = io.concurrent(host.Mcp.result, .{ mcp, w.arena, name, arguments }) catch
+        // As in the drive loop, a call's memory goes with the call. A notice may go out later.
+        var memory: std.heap.ArenaAllocator = .init(w.gpa);
+        defer memory.deinit();
+        const lent = memory.allocator();
+        var future = io.concurrent(host.Mcp.result, .{ mcp, lent, name, arguments }) catch
             return w.fail("no task", .{});
         const cancels = w.rng.random().int(u8) < w.cancels;
         if (cancels) {
