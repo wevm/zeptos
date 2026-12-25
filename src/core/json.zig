@@ -477,12 +477,14 @@ const fuzz_pieces = [_][]const u8{
 
 test "fuzz: strings and typed objects read as std.json reads them" {
     // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: a whole object, a
-    // repeated key, a lone surrogate, a number past `u32`, and text with every kind of escape.
+    // repeated key, a lone surrogate, a number past `u32`, a repeated key that no field reads, and
+    // text with every kind of escape.
     try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
         fuzzEntry("", &.{ 32, 5, 11, 4, 17, 5, 34, 33, 27, 1, 3, 1 }),
         fuzzEntry("", &.{ 32, 5, 8, 4, 16, 1 }),
         fuzzEntry("", &.{ 0, 8, 4, 29, 1 }),
         fuzzEntry("", &.{ 32, 5, 10, 4, 21, 1 }),
+        fuzzEntry("", &.{ 32, 5, 15, 4, 19, 5, 15, 4, 16, 1 }),
         fuzzEntry("a\"b\\c\n\x01\x7f\u{e9} and thirty-two plain bytes after", &.{17}),
     } });
 }
@@ -560,15 +562,17 @@ fn expectRead(arena: std.mem.Allocator, bytes: []const u8) !void {
     // A raw member keeps the bytes of its value, which read alone as the value read in place.
     const RawType = struct { type: Raw = .{}, items: Raw = .{} };
     const raw = try parse(RawType, arena, bytes);
+    // A `Value` refuses a key that repeats anywhere, also one that a typed reader skips.
     const Value = std.json.Value;
-    const whole = try std.json.parseFromSliceLeaky(Value, arena, bytes, .{});
+    const last: std.json.ParseOptions = .{ .duplicate_field_behavior = .use_last };
+    const whole = try std.json.parseFromSliceLeaky(Value, arena, bytes, last);
     const kept = [_][]const u8{ raw.type.bytes, raw.items.bytes };
     for ([_][]const u8{ "type", "items" }, kept) |name, member| {
         const value = whole.object.get(name) orelse {
             try testing.expectEqual(0, member.len);
             continue;
         };
-        const alone = try std.json.parseFromSliceLeaky(Value, arena, member, .{});
+        const alone = try std.json.parseFromSliceLeaky(Value, arena, member, last);
         const a = try std.json.Stringify.valueAlloc(arena, value, .{});
         const b = try std.json.Stringify.valueAlloc(arena, alone, .{});
         try testing.expectEqualStrings(a, b);
