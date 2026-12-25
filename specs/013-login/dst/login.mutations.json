@@ -89,8 +89,26 @@
     {
       "id": "keep_reserved",
       "breaks": "G4, a holder back from a sleep brings back the login that a sign-out deleted",
-      "find": "        sweep(io, dir, source.name, .{ .except = \"\" });\n",
+      "find": "        if (!deleteOthers(io, lock, source.name, \"\")) return error.LockTimeout;\n",
       "replace": ""
+    },
+    {
+      "id": "delete_unchecked",
+      "breaks": "G4, a holder back from a sleep inside its save deletes the file of a sign-in, which then fails",
+      "find": "        if (!owns(io, lock, .check)) return false;\n",
+      "replace": ""
+    },
+    {
+      "id": "save_unowned",
+      "breaks": "G4, a sign-in that slept past its lease reports a login that the lock's next owner then replaces",
+      "find": " and lost == .fail) return error.LockLost;",
+      "replace": " and lost == .fail and false) return error.LockLost;"
+    },
+    {
+      "id": "check_before_list",
+      "breaks": "G4, a holder that slept between its check and its list of files deletes the file of a sign-in, which then fails",
+      "find": "    var it = home.iterate();\n    while (it.next(io) catch null) |entry| {\n        if (!isTemporary(entry.name, name) or std.mem.eql(u8, entry.name, mine)) continue;\n        if (!owns(io, lock, .check)) return false;\n",
+      "replace": "    if (!owns(io, lock, .stamp)) return false;\n    var it = home.iterate();\n    while (it.next(io) catch null) |entry| {\n        if (!isTemporary(entry.name, name) or std.mem.eql(u8, entry.name, mine)) continue;\n"
     },
     {
       "id": "reserve_late",

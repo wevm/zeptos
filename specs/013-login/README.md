@@ -41,6 +41,11 @@ removes a temporary file older than 10 minutes, which a process that died left.
 A save and a sign-out also remove every other temporary file of the login first. A holder that slept
 past its lease then has nothing to rename, and the login stays as the newer action left it.
 
+They list those files before they check the lock, and delete only what they listed. The next owner
+creates its file after it took the lock, so a holder that sleeps between these steps never deletes
+that file. A sign-in or a sign-out that finds its lock lost then fails with `lock-timeout`. A refresh
+still renames its file, since no other process can learn the login it redeemed.
+
 `expires_at_ms` is the **refresh deadline**. It comes from the issuer's `expires_in`. A ChatGPT token
 without that field takes the expiry inside the token itself, and one with neither has no deadline.
 
@@ -259,13 +264,14 @@ HTTP issuer. It delays, fails, drops and never sends replies, and it kills proce
 socket call. It pauses a process at any of these calls for longer than its lease, and one process in
 some seeds takes no `flock`, as Node and Swift do. In a part of those, each holder sleeps until its
 lock goes stale and wakes as the other process breaks it. In a tenth of the seeds a user signs out
-while a holder sleeps, and the login must stay gone. A full run takes 4,000 seeds and the gate 700.
-It catches [16 planted bugs](dst/login.mutations.json).
+while a holder sleeps, and the login must stay gone. In another tenth the user signs in while a
+holder sleeps inside its save, and the new login must reach the file and stay there. A full run takes
+4,000 seeds and the gate 700. It catches [19 planted bugs](dst/login.mutations.json).
 
 These parts have no check, or only a weaker one:
 
 - **Two breakers without `flock`.** The simulation runs at most one, since the known gap above fails with two.
-- **A pause inside a save.** A holder checks its lock before it removes the other temporary files. If it sleeps past its lease between the two, it can remove the file of the lock's next owner, whose new login then lives in that process alone.
+- **A pause right before a rename or a deletion.** No check can follow the last one, so a holder that sleeps there past its lease still replaces or deletes the login. Only a store with fencing closes this window.
 - **The `flock` of a paused holder.** The kernel keeps it, so a native waiter fails after 30 s. Only a Node or Swift process can break that lease, although the model lets any waiter do so.
 - **The issuer.** The model's issuer accepts each token once. Whether a real one tolerates reuse for a while is outside this chapter.
 

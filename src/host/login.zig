@@ -203,9 +203,7 @@ fn save(
 ) !void {
     const reserved = try reserve(io, dir, name, &lock.token);
     errdefer discard(io, dir, reserved);
-    // A sign-in that slept past its lease leaves the login to the lock's next owner.
-    if (!owns(io, lock, .stamp)) return error.LockLost;
-    try commit(io, name, lock, reserved, record);
+    try commit(io, name, lock, reserved, record, .fail);
 }
 
 /// A temporary file and its name, `<name>.<token>.tmp`. A holder that slept past its lease may
@@ -220,7 +218,7 @@ const leftover_ms = 10 * 60 * 1000;
 /// overwrites blocks the file already holds. Owned by the caller, who passes it to `commit` or
 /// `discard`. Deletes what holders that died left behind.
 fn reserve(io: std.Io, dir: std.Io.Dir, name: []const u8, token: *const Token) !Reserved {
-    sweep(io, dir, name, .leftover);
+    sweep(io, dir, name);
     var reserved: Reserved = undefined;
     const path = try std.fmt.bufPrint(&reserved.path, "{s}.{s}.tmp", .{ name, token });
     reserved.len = @intCast(path.len);
@@ -236,13 +234,16 @@ fn reserve(io: std.Io, dir: std.Io.Dir, name: []const u8, token: *const Token) !
 
 /// Writes `record` into the reserved file, syncs it, and renames it to `name`. Closes the file on
 /// success. An earlier holder that wakes later finds its own temporary file gone, so it cannot
-/// rename an older login over this one. A holder that lost the lock itself deletes no other file.
+/// rename an older login over this one. A holder that lost the lock itself fails with `.fail`, as
+/// a sign-in, and leaves the login to the lock's next owner. With `.save` it still renames its
+/// file, since no other process can learn the login it redeemed.
 fn commit(
     io: std.Io,
     name: []const u8,
     lock: Lock,
     reserved: Reserved,
     record: Record,
+    lost: enum { fail, save },
 ) !void {
     const dir = lock.dir;
     const file = reserved.file;
@@ -265,7 +266,7 @@ fn commit(
     try file.setLength(io, w.buffered().len);
     try file.sync(io);
     const path = reserved.path[0..reserved.len];
-    if (owns(io, lock, .stamp)) sweep(io, dir, name, .{ .except = path });
+    if (!deleteOthers(io, lock, name, path) and lost == .fail) return error.LockLost;
     try dir.rename(path, dir, name, io);
     file.close(io);
 }
@@ -276,29 +277,37 @@ fn discard(io: std.Io, dir: std.Io.Dir, reserved: Reserved) void {
     dir.deleteFile(io, reserved.path[0..reserved.len]) catch {};
 }
 
-/// Deletes the temporary files of `name`: those older than `leftover_ms`, or all but one.
-fn sweep(
-    io: std.Io,
-    dir: std.Io.Dir,
-    name: []const u8,
-    which: union(enum) { leftover, except: []const u8 },
-) void {
+/// Deletes the temporary files of `name` that are older than `leftover_ms`.
+fn sweep(io: std.Io, dir: std.Io.Dir, name: []const u8) void {
     std.debug.assert(name.len > 0);
     var home = dir.openDir(io, ".", .{ .iterate = true }) catch return;
     defer home.close(io);
     var it = home.iterate();
     while (it.next(io) catch return) |entry| {
-        if (!std.mem.startsWith(u8, entry.name, name)) continue;
-        if (!std.mem.endsWith(u8, entry.name, ".tmp")) continue;
-        const gone = switch (which) {
-            .leftover => blk: {
-                const stat = dir.statFile(io, entry.name, .{}) catch continue;
-                break :blk ageMs(io, stat.mtime) > leftover_ms;
-            },
-            .except => |path| !std.mem.eql(u8, entry.name, path),
-        };
-        if (gone) dir.deleteFile(io, entry.name) catch {};
+        if (!isTemporary(entry.name, name)) continue;
+        const stat = dir.statFile(io, entry.name, .{}) catch continue;
+        if (ageMs(io, stat.mtime) > leftover_ms) dir.deleteFile(io, entry.name) catch {};
     }
+}
+
+/// Deletes every temporary file of `name` but `mine`, for the holder of `lock`. Whether it still
+/// holds the lock then. Each file is listed before the check of the lock. The next owner creates its file
+/// after it took the lock, so a holder that sleeps anywhere in here never deletes that file.
+fn deleteOthers(io: std.Io, lock: Lock, name: []const u8, mine: []const u8) bool {
+    std.debug.assert(name.len > 0);
+    var home = lock.dir.openDir(io, ".", .{ .iterate = true }) catch return owns(io, lock, .stamp);
+    defer home.close(io);
+    var it = home.iterate();
+    while (it.next(io) catch null) |entry| {
+        if (!isTemporary(entry.name, name) or std.mem.eql(u8, entry.name, mine)) continue;
+        if (!owns(io, lock, .check)) return false;
+        lock.dir.deleteFile(io, entry.name) catch {};
+    }
+    return owns(io, lock, .stamp);
+}
+
+fn isTemporary(entry: []const u8, name: []const u8) bool {
+    return std.mem.startsWith(u8, entry, name) and std.mem.endsWith(u8, entry, ".tmp");
 }
 
 /// The name `src/core/login.zig` gives an access token: equal tokens have equal names.
@@ -412,7 +421,7 @@ pub const Login = struct {
                 // A failed save keeps the new login in this process for the resend, since no other
                 // process can learn it (G3). So does a save that a sign-in, a sign-out, or
                 // another refresh overtook, whose login stays as they left it.
-                if (commit(self.io, self.name, lock.?, reserved.?, got.?)) |_| {
+                if (commit(self.io, self.name, lock.?, reserved.?, got.?, .save)) |_| {
                     reserved = null;
                 } else |_| {}
                 break :blk machine.step(&state, .saved);
@@ -1273,7 +1282,7 @@ fn finish(
         .access_token = tokens.access_token.value,
         .refresh_token = tokens.refresh_token.value,
         .expires_at_ms = std.Io.Clock.real.now(io).toMilliseconds() + lifetime_ms,
-    }) catch return error.Host;
+    }) catch |err| return if (err == error.LockLost) error.LockTimeout else error.Host;
 }
 
 /// The ChatGPT code exchange: a form body in its field order, and an answer whose `id_token`
@@ -1339,7 +1348,7 @@ fn finishChatGpt(
         .refresh_token = tokens.refresh_token.value,
         .expires_at_ms = chatGptDeadline(arena, io, tokens.expires_in, tokens.access_token.value),
         .account_id = account.value,
-    }) catch return error.Host;
+    }) catch |err| return if (err == error.LockLost) error.LockTimeout else error.Host;
 }
 
 /// Deletes the login `source` names under its lock, then revokes a Claude login's refresh token
@@ -1360,8 +1369,9 @@ pub fn signOut(
         const lock = try takeLock(io, dir, arena, source.name);
         defer unlock(io, lock);
         const record = load(arena, io, dir, source.name) catch null;
-        // A refresh that slept past its lease then has nothing to save.
-        sweep(io, dir, source.name, .{ .except = "" });
+        // A refresh that slept past its lease then has nothing to save. The next owner may be about
+        // to save one, which would undo a sign-out that lost the lock itself.
+        if (!deleteOthers(io, lock, source.name, "")) return error.LockTimeout;
         dir.deleteFile(
             io,
             source.name,

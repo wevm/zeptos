@@ -258,10 +258,15 @@ pub const Sim = struct {
 
     /// Stops process `process` for `ms` of virtual time, as SIGSTOP or a suspended machine does.
     /// It keeps its files, locks, and sockets, and its timers fire once it runs again. A process
-    /// that pauses itself stops at its next file call.
+    /// that pauses itself stops at its next file call. A second pause replaces the first, so a
+    /// short one wakes the process.
     pub fn pause(sim: *Sim, process: u32, ms: u32) error{OutOfMemory}!void {
         std.debug.assert(process != 0);
-        try sim.pauses.put(sim.gpa, process, sim.clock + @as(i96, ms) * std.time.ns_per_ms);
+        const until = sim.clock + @as(i96, ms) * std.time.ns_per_ms;
+        const before = try sim.pauses.fetchPut(sim.gpa, process, until) orelse return;
+        for (sim.blocked.items) |f| if (f.process == process and f.wake_at == before.value) {
+            f.wake_at = until;
+        };
     }
 
     /// A ready fiber of a process that is not paused, or null.
@@ -525,12 +530,13 @@ pub const Sim = struct {
 
     /// A preemption point for a file call: maybe another task runs first, or the call stalls.
     fn maybeStall(sim: *Sim) void {
-        if (sim.pauses.get(sim.current.process)) |until| if (until > sim.clock) {
+        while (sim.pauses.get(sim.current.process)) |until| {
+            if (until <= sim.clock) break;
             const protection = sim.current.protection;
             sim.current.protection = .blocked;
             defer sim.current.protection = protection;
-            while (sim.clock < until) sim.block(null, until);
-        };
+            sim.block(null, until);
+        }
         if (sim.stall_ms == 0 or sim.current == &sim.main or sim.random().int(
             u8,
         ) >= sim.preempt) return sim.maybeYield();

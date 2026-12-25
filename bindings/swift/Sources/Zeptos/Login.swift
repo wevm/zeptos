@@ -155,10 +155,11 @@ import Network
   /// `<tokenUrl>/revoke` and ignores the answer. A ChatGPT login is only deleted. Returns whether
   /// a login was saved.
   public func signOut() async throws -> Bool {
-    let (existed, saved) = try await locked { _ in
+    let (existed, saved) = try await locked { owner in
       let saved = try? self.load()
-      // A refresh that slept past its lease then has nothing to save.
-      self.sweep(.except(""))
+      // A refresh that slept past its lease then has nothing to save. The next owner may be about
+      // to save one, which would undo a sign-out that lost the lock itself.
+      if !self.deleteOthers(owner) { throw LoginError("lock-timeout") }
       return (unlink(self.file) == 0, saved)
     }
     if let refresh = saved?.refreshToken, !refresh.isEmpty, issuer == .claude {
@@ -404,7 +405,7 @@ extension Login {
   /// `commit` overwrites blocks the file already holds. Deletes what holders that died left
   /// behind.
   func reserve(_ owner: Owner) throws -> Reserved {
-    sweep(.leftover)
+    sweep()
     let path = "\(file).\(owner.token).tmp"
     let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
     if fd < 0 { throw LoginError("issuer-unreachable") }
@@ -418,39 +419,49 @@ extension Login {
     return reserved
   }
 
-  enum Sweep { case leftover, except(String) }
+  /// Deletes the login's temporary files that are older than `leftoverAge`.
+  func sweep() {
+    for path in temporaries() {
+      if let stamp = Login.mtime(path), wallMs() - stamp > Login.leftoverAge { unlink(path) }
+    }
+  }
 
-  /// Deletes the login's temporary files: those older than `leftoverAge`, or all but one.
-  func sweep(_ which: Sweep) {
+  /// Deletes every temporary file of the login but `mine`, for the lock's `owner`. Returns whether
+  /// it still holds the lock then. The files are listed before the check of the lock. The next
+  /// owner creates its file after it took the lock, so a holder that sleeps anywhere in here never
+  /// deletes that file.
+  func deleteOthers(_ owner: Owner, but mine: String? = nil) -> Bool {
+    let paths = temporaries()
+    if !Login.owns(owner, stamp: true) { return false }
+    for path in paths where path != mine { unlink(path) }
+    return Login.owns(owner, stamp: true)
+  }
+
+  /// The paths of the login's temporary files.
+  func temporaries() -> [String] {
     let name = Login.issuers[issuer]!.file
     let entries = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
-    for entry in entries where entry.hasPrefix(name) && entry.hasSuffix(".tmp") {
-      let path = (home as NSString).appendingPathComponent(entry)
-      switch which {
-      case .leftover:
-        if let stamp = Login.mtime(path), wallMs() - stamp > Login.leftoverAge { unlink(path) }
-      case .except(let kept): if path != kept { unlink(path) }
-      }
-    }
+    return entries.filter { $0.hasPrefix(name) && $0.hasSuffix(".tmp") }
+      .map { (home as NSString).appendingPathComponent($0) }
   }
 
   /// Saves a sign-in's `record`. One that slept past its lease leaves the login to the lock's next
   /// owner.
   func save(_ owner: Owner, _ record: Record) throws {
-    let reserved = try reserve(owner)
-    if !Login.owns(owner, stamp: true) {
-      discard(reserved)
-      throw LoginError("lock-timeout")
-    }
-    try commit(owner, reserved, record)
+    try commit(owner, try reserve(owner), record, lost: .fail)
   }
+
+  /// What `commit` does once its holder lost the lock.
+  enum Lost { case fail, save }
 
   /// Writes `record` into the reserved file with fields in the order `version`, `access_token`,
   /// `refresh_token`, `expires_at_ms`, `account_id`, syncs it, and renames it over the login. An
   /// earlier holder that wakes later finds its own temporary file gone, so it cannot rename an
-  /// older login over this one. A holder that lost the lock itself deletes no other file.
+  /// older login over this one. A holder that lost the lock itself fails with `.fail`, as for a
+  /// sign-in, and leaves the login to the lock's next owner. With `.save` it still renames its
+  /// file, since no other process can learn the login it redeemed.
   @discardableResult
-  func commit(_ owner: Owner, _ reserved: Reserved, _ record: Record) throws -> Record {
+  func commit(_ owner: Owner, _ reserved: Reserved, _ record: Record, lost: Lost) throws -> Record {
     let fd = reserved.fd
     let bytes = Array(
       JSON.object([
@@ -464,7 +475,10 @@ extension Login {
       discard(reserved)
       throw LoginError("issuer-unreachable")
     }
-    if Login.owns(owner, stamp: true) { sweep(.except(reserved.path)) }
+    if !deleteOthers(owner, but: reserved.path) && lost == .fail {
+      discard(reserved)
+      throw LoginError("lock-timeout")
+    }
     if rename(reserved.path, file) != 0 {
       discard(reserved)
       throw LoginError("issuer-unreachable")
@@ -579,7 +593,7 @@ extension Login {
       if let redeemed {
         // A save that fails after the issuer answered, or that a sign-in, a sign-out, or another
         // refresh overtook, still returns the new login.
-        return (try? self.commit(owner, reserved, redeemed)) ?? redeemed
+        return (try? self.commit(owner, reserved, redeemed, lost: .save)) ?? redeemed
       }
       self.discard(reserved)
       guard let now = try? self.load() else { throw LoginError("signed-out") }
