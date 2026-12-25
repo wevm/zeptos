@@ -866,7 +866,8 @@
     // An event buffer and a scratch that grow add 936 bytes to `zeptos.wasm`, as wasm_bytes above.
     // The row is the measured size and a margin (2026-12-25, large events).
     // The login's list of temporary files, as zeptos_bytes above: 16,128,336 bytes, plus 1 KiB.
-    .zeptos_openai_bytes = 16_130_640,
+    // 16,134,480 bytes on CI with #150, plus 16 KiB, as zeptos_bytes above.
+    .zeptos_openai_bytes = 16_150_864,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -1220,7 +1221,8 @@
     // Prices of 8,615 models and their sum: 2,471,760 bytes, plus 1024
     // (2026-12-25, costs).
     // Shared-session gaps, as zeptos_bytes above: 2,472,784 bytes, plus 1 KiB.
-    .zeptos_chat_bytes = 2_473_808,
+    // 2,479,440 bytes on CI with #150, plus 16 KiB, as zeptos_bytes above.
+    .zeptos_chat_bytes = 2_495_824,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
