@@ -1992,6 +1992,31 @@
     ]
   },
   {
+    "name": "generic-edit-latin1",
+    "note": "`edit_file` on a file that is not UTF-8 finds its text twice. The answer quotes the lines with each invalid byte as U+FFFD, since a tool result is a JSON string.",
+    "fixture": "zeptos/generic-edit-latin1.json",
+    "provider": "openaiCompatible",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "do it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-tool-edges",
     "fixture": "zeptos/generic-tool-edges.json",
     "provider": "openaiCompatible",
