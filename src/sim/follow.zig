@@ -27,11 +27,13 @@
 //!   appends, as a laptop that sleeps.
 //! - Wall clocks skewed by an eighth of the term, and in some seeds stepped ahead by up to two
 //!   terms or back by up to an hour, past what the lease allows for.
+//! - A process whose clock steps past the term of its device's lease takes it while the device's
+//!   other process still syncs, up to ten times in some seeds.
 //! - Refusals by the brain and by the server, and wakes that the server loses.
 //! - Streams of rows that end at any point, and outages of the log alone.
 //!
 //! The faults then stop, clocks are corrected, and every device opens. Everything must drain
-//! within 120 s of virtual time.
+//! within 240 s of virtual time.
 //!
 //! Checks, each read from the rows of the stores with `std.json`:
 //! - **F1, F9.** After the faults, every input a device kept is dropped or refused, every copy
@@ -67,7 +69,7 @@ const log_scope = "log/" ++ session;
 const pending_scope = "pending/" ++ session;
 
 const max_devices = 3;
-const drain_ms = 120_000;
+const drain_ms = 240_000;
 /// Rows a reader takes at a time, small enough that a long log takes several reads.
 const page = 16;
 
@@ -106,7 +108,12 @@ const Device = struct {
     inputs: u32,
     typed: u32 = 0,
     type_at: i64 = 0,
+    /// The process that types the next input within a second, or 0 for any.
+    typist: u32 = 0,
     skew_ms: i64,
+    /// How far ahead a process's clock stepped to take the device's lease from the other one.
+    ahead_ms: u32 = 0,
+    overtake_at: i64 = 0,
     open_at: [2]i64 = @splat(0),
     /// The app and its extension, or two tabs: processes that share the disk.
     processes: [2]?*Process = @splat(null),
@@ -160,7 +167,7 @@ const Process = struct {
         if (!adds and (listed or std.mem.eql(u8, scope, log_scope))) p.checkLease(rows[0]);
         if (!listed) return;
         for (rows) |bytes| {
-            w.note("d{d} {s}", .{ d.number, bytes });
+            w.note("d{d} p{d} {s}", .{ d.number, p.number, bytes });
             var buffer: [1024]u8 = undefined;
             var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
             const row = parse(Input, fixed.allocator(), bytes) orelse
@@ -193,6 +200,7 @@ const Process = struct {
         const w = p.w;
         assert(std.mem.eql(u8, id, session));
         const row = try std.mem.concat(arena, u8, &.{ "{\"msg\":", command, "}" });
+        w.note("p{d} sends {s} after row {d}", .{ p.number, command, after });
         w.wait(w.latency_ms);
         if (p.cut()) return error.Unavailable;
         if (!w.calm and w.chance(w.denials)) {
@@ -327,6 +335,8 @@ const World = struct {
     /// Whether wall clocks step past what the lease allows for.
     wild_clocks: bool,
     crashes_left: u32,
+    /// Out of 256, how often a device's idle process takes the lease of the one that still syncs.
+    overlaps: u32,
     /// Out of 256, how often a device's read of the log fails, and how often a row is pushed.
     lag: u32,
     pushes: u32,
@@ -336,6 +346,8 @@ const World = struct {
     commands: bool,
     denials: u32,
     lease_ms: u32,
+    /// How long a device's own lease lasts, which its processes take in turn.
+    device_lease_ms: u32,
     /// The inbox's limit and each pending list's.
     limit: u32,
     pending: u32,
@@ -750,7 +762,6 @@ const Host = struct {
         const w = p.w;
         const d = p.device.?;
         h.* = .{ .p = p, .w = w, .d = d, .gpa = p.heap.allocator() };
-        p.host = h;
         h.follower = try .init(h.gpa, w.sim.io(), .{
             .id = session,
             .local = .{
@@ -770,10 +781,11 @@ const Host = struct {
             } else null,
             .pending_limit = w.pending,
             .inbox_limit = w.limit,
-            .lease_ms = w.lease_ms,
+            .lease_ms = w.device_lease_ms,
             .poll_ms = w.poll_ms,
             .wake_ms = w.lease_ms / 2,
         });
+        p.host = h;
     }
 
     fn of(ctx: ?*anyopaque) *Host {
@@ -848,7 +860,11 @@ const Host = struct {
         const w = h.w;
         const number = h.d.typed + 1;
         if (number > h.d.inputs or w.nowMs() < h.d.type_at) return;
-        h.d.type_at = w.nowMs() + if (w.chance(128)) 0 else w.below(4000);
+        const pause: u32 = if (w.overlaps > 0 and !w.calm) 20_000 else 4000;
+        const other = h.d.typist != 0 and h.d.typist != h.p.number;
+        if (other and w.nowMs() < h.d.type_at + 1000) return;
+        h.d.typist = 0;
+        h.d.type_at = w.nowMs() + if (w.chance(128)) 0 else w.below(pause);
         // The other process of the device sends the input after this one meanwhile.
         h.d.typed = number;
         const command = .{
@@ -889,6 +905,20 @@ const Host = struct {
         if (!synced and h.follower.owner != null) {
             if (h.d.synced_by != 0 and h.d.synced_by != h.p.number) totals.takeovers += 1;
             h.d.synced_by = h.p.number;
+            for (h.d.processes) |process| {
+                const other = process orelse continue;
+                const host = other.host orelse continue;
+                if (other == h.p or other.done or other.killed) continue;
+                if (host.follower.owner == null) continue;
+                totals.overlaps += 1;
+                h.w.note("p{d} syncs beside p{d}", .{ h.p.number, other.number });
+                // Its clock is right again, so the session's lease still stands. The user types in
+                // the other process, which still believes that it syncs.
+                try setClock(h.w, h.p, h.d.skew_ms);
+                h.d.type_at = h.w.nowMs() + h.w.below(200);
+                h.d.typist = other.number;
+                h.d.overtake_at = h.w.nowMs() + 1000 + h.w.below(2000);
+            }
         }
         if (h.brain) |*brain| brain.step() catch |err| h.stop(@errorName(err));
     }
@@ -1157,6 +1187,24 @@ fn strike(w: *World) !void {
     p.killed = true;
 }
 
+/// The clock of a device's idle process passes the term of the one that syncs, so it takes the
+/// device's lease while the other still runs.
+fn overtake(w: *World, d: *Device) !void {
+    if (d.ahead_ms > 10 * w.device_lease_ms or w.nowMs() < d.overtake_at) return;
+    const idle = for (d.processes) |process| {
+        const p = process orelse return;
+        const host = p.host orelse return;
+        if (p.done or p.killed) return;
+        if (host.follower.owner == null) break p;
+    } else return;
+    // It has not taken the lease since the last step.
+    if (idle.clock_ms == d.skew_ms + d.ahead_ms and d.ahead_ms > 0) return;
+    // Each lease row's deadline follows the clock of the process that wrote it.
+    d.ahead_ms += w.device_lease_ms + w.below(w.device_lease_ms / 4);
+    w.note("p{d}'s wall clock passes the device's lease", .{idle.number});
+    return setClock(w, idle, d.skew_ms + d.ahead_ms);
+}
+
 /// The faults stop: clocks are right again and every device opens.
 fn settleDown(w: *World) !void {
     w.calm = true;
@@ -1185,6 +1233,7 @@ fn drive(w: *World, calm_at: i64) !void {
             };
         if (!w.calm) {
             if (w.nowMs() >= calm_at) try settleDown(w) else if (w.chance(6)) try strike(w);
+            if (w.chance(w.overlaps)) try overtake(w, &w.devices[w.below(@intCast(w.devices.len))]);
             continue;
         }
         if (w.nowMs() < look_at) continue;
@@ -1215,12 +1264,14 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         .stalls = undefined,
         .wild_clocks = undefined,
         .crashes_left = undefined,
+        .overlaps = undefined,
         .lag = undefined,
         .pushes = undefined,
         .poll_ms = undefined,
         .commands = undefined,
         .denials = undefined,
         .lease_ms = undefined,
+        .device_lease_ms = undefined,
         .limit = undefined,
         .pending = undefined,
         .latency_ms = undefined,
@@ -1268,16 +1319,26 @@ fn script(w: *World, disks: *[max_devices]Device) void {
     w.limit = 1 + w.below(3);
     w.pending = 1 + w.below(4);
     w.latency_ms = w.below(60);
-    const count = 1 + w.below(max_devices);
+    // One device whose two processes both believe they sync, while the server refuses a lot.
+    const crowded = w.chance(96);
+    w.overlaps = if (crowded) 64 else 0;
+    if (crowded) w.refusals = 128;
+    if (crowded) w.denials = 128;
+    if (crowded) w.pending = 4;
+    if (crowded) w.commands = true;
+    if (crowded) w.crashes_left = 1;
+    // The older process acts on its lease until it renews it, after a third of the term.
+    w.device_lease_ms = if (crowded) 9000 + w.below(3000) else w.lease_ms;
+    const count = if (crowded) 1 else 1 + w.below(max_devices);
     const skew = w.lease_ms / 8;
     for (disks[0..count], 1..) |*d, number| d.* = .{
         .number = @intCast(number),
-        .brain = w.chance(100),
+        .brain = w.chance(if (crowded) 160 else 100),
         .disk = .init(w.gpa),
-        .inputs = 1 + w.below(6),
+        .inputs = if (crowded) 8 + w.below(8) else 1 + w.below(6),
         .skew_ms = @as(i64, w.below(2 * skew + 1)) - skew,
         .open_at = .{ w.below(3000), w.below(9000) },
-        .tabs = 1 + w.below(5) / 3,
+        .tabs = if (crowded) 2 else 1 + w.below(5) / 3,
     };
     w.devices = disks[0..count];
     w.note("{d} devices, lease {d} ms, inbox {d}, pending {d}, latency {d} ms, faults {d}", .{
@@ -1317,6 +1378,8 @@ var totals: struct {
     crashes: u64 = 0,
     stalls: u64 = 0,
     steps: u64 = 0,
+    /// Times a process took its device's lease while the other one still believed it held it.
+    overlaps: u64 = 0,
 } = .{};
 
 pub fn main(init: std.process.Init) !void {

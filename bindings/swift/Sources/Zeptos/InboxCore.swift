@@ -202,6 +202,9 @@ enum InboxCore {
   @ZeptosActor final class Owner {
     let fence: Store.Fence
     let answer: (Claim, String) async throws -> Void
+    /// Holds the lease and reads the rows since the last read, so a lease that another process took
+    /// is known now and not at the next renewal. Throws `LeaseLostError` then.
+    let confirm: () async throws -> Void
     let existing: (Bool) -> Bool
     /// Renews the lease once a third of it passed. Throws `LeaseLostError` once another process
     /// holds it. Nil when no renewal is due.
@@ -218,13 +221,15 @@ enum InboxCore {
 
     init(
       fence: Store.Fence,
-      answer: @escaping (Claim, String) async throws -> Void, existing: @escaping (Bool) -> Bool,
+      answer: @escaping (Claim, String) async throws -> Void,
+      confirm: @escaping () async throws -> Void, existing: @escaping (Bool) -> Bool,
       hold: @escaping () throws -> Future<Result<Void, Error>>?, lost: @escaping () -> Bool,
       poll: @escaping (Bool) async throws -> Claim?, release: @escaping (Bool) async -> Void,
       watch: @escaping (AbortSignal, @escaping @ZeptosActor () -> Void) -> Void
     ) {
       self.fence = fence
       self.answer = answer
+      self.confirm = confirm
       self.existing = existing
       self.hold = hold
       self.lost = lost
@@ -352,6 +357,11 @@ enum InboxCore {
           try await log.readNew()
         }
         log.answered()
+      },
+      confirm: {
+        if let renewal = try hold() { try await renewal.value.get() }
+        try await log.readNew()
+        if !log.owned() { throw lose() }
       },
       existing: { log.existing($0) },
       hold: hold,
