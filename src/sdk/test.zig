@@ -613,6 +613,57 @@ test "a provider from parts sends its key by its protocol's auth rule" {
     }
 }
 
+test "a defined provider runs each model on its protocol, path, and key header" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const acme = zeptos.Provider.define(.{
+        .id = "acme",
+        .base_url = "https://acme.test/openai/v1",
+        .endpoints = &.{
+            .{ .protocol = .@"anthropic-messages", .base_url = "https://acme.test/anthropic" },
+        },
+        .models = &.{.{ .id = "acme-claude", .protocol = .@"anthropic-messages" }},
+    });
+    const Case = struct { []const u8, []const u8, []const u8, []const u8, []const u8 };
+    for ([_]Case{
+        // A model the definition does not list runs on the provider's own protocol.
+        .{
+            "zeptos/generic-ping.json",    "a-model-added-later", "pong",
+            "/openai/v1/chat/completions", "authorization",
+        },
+        .{
+            "anthropic/hello.json",   "acme-claude", "Hello from zeptos.",
+            "/anthropic/v1/messages", "x-api-key",
+        },
+    }) |case| {
+        const fixture, const model, const text, const path, const header = case;
+        const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        var mock: Mock = try .start(fixture, record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{ .providers = &.{acme(.{
+            .api_key = "sk-acme",
+            .base_url = try arena.print("{s}/openai/v1", .{mock.url()}),
+        })} });
+        defer client.deinit();
+        try testing.expectError(error.NoModel, client.session(.{}));
+        try testing.expectError(
+            error.HarnessUnavailable,
+            client.session(.{ .model = model, .harness = .codex }),
+        );
+        const session = try client.session(.{ .model = model });
+        defer session.deinit();
+        const finished = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try testing.expectEqualStrings(text, finished.result.?.ok.message);
+        const sent = try head(arena, record, 0);
+        try testing.expectEqualStrings(path, sent.path);
+        for ([_][]const u8{ "authorization", "x-api-key" }) |name|
+            try testing.expectEqual(std.mem.eql(u8, name, header), sent.headers.contains(name));
+    }
+}
+
 /// A response body that a transport hands out `step` bytes per read, so the engine's SSE parser
 /// meets each field split across reads.
 const Drip = struct {

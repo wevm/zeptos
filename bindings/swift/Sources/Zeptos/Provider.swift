@@ -12,6 +12,10 @@ public struct Provider: Sendable {
   public let id: String
   /// Holds this provider's requests after a throttled answer. Nil shares one per client.
   public let limiter: Limiter?
+  /// Picks the harness, base URL, and context window of a model, on a harness when the caller names
+  /// one. Returns nil when the provider does not serve the harness's protocol. A session on a
+  /// provider with it needs a model. Nil runs the `claude` harness at `baseUrl`.
+  public let route: (@Sendable (_ model: String, _ harness: String?) -> Route?)?
   /// Whether the provider signs in with a subscription plan, which the engine's requests name.
   public let plan: Bool
   /// How requests reach the vendor.
@@ -21,11 +25,213 @@ public struct Provider: Sendable {
   public static func from(
     baseUrl: String, id: String, transport: Transport,
     headers: (@ZeptosActor @Sendable (Transport.Request) async throws -> [(String, String)])? = nil,
-    limiter: Limiter? = nil, plan: Bool = false
+    limiter: Limiter? = nil, plan: Bool = false,
+    route: (@Sendable (_ model: String, _ harness: String?) -> Route?)? = nil
   ) -> Provider {
     Provider(
-      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, plan: plan,
+      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, plan: plan,
       transport: transport)
+  }
+
+  /// The provider with its requests at `baseUrl`.
+  func at(_ baseUrl: String) -> Provider {
+    Provider(
+      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, plan: plan,
+      transport: transport)
+  }
+
+  /// The wire protocols the engine speaks.
+  public enum WireProtocol: String, Sendable {
+    case anthropicMessages = "anthropic-messages"
+    case openaiChatCompletions = "openai-chat-completions"
+    case openaiResponses = "openai-responses"
+
+    /// The harness that runs a model on the protocol.
+    var harness: String {
+      switch self {
+      case .anthropicMessages: return "claude"
+      case .openaiChatCompletions: return "generic"
+      case .openaiResponses: return "codex"
+      }
+    }
+
+    /// The protocol `harness` speaks.
+    init(harness: String) {
+      switch harness {
+      case "codex": self = .openaiResponses
+      case "generic": self = .openaiChatCompletions
+      default: self = .anthropicMessages
+      }
+    }
+  }
+
+  /// Where a session sends a model's requests.
+  public struct Route: Sendable {
+    /// The base URL that serves the harness's protocol.
+    public let baseUrl: String
+    /// The model's context window in tokens, or nil when the provider does not say.
+    public let contextWindow: Int?
+    /// The harness that runs the model.
+    public let harness: String
+
+    /// Creates the route.
+    public init(baseUrl: String, contextWindow: Int? = nil, harness: String) {
+      self.baseUrl = baseUrl
+      self.contextWindow = contextWindow
+      self.harness = harness
+    }
+  }
+
+  /// What a definition knows of one model.
+  public struct Model: Sendable {
+    /// The context window in tokens, at which a long session compacts.
+    public var contextWindow: Int?
+    /// The protocol the model answers on. Nil is the provider's default.
+    public var wireProtocol: WireProtocol?
+
+    /// Creates the model.
+    public init(contextWindow: Int? = nil, wireProtocol: WireProtocol? = nil) {
+      self.contextWindow = contextWindow
+      self.wireProtocol = wireProtocol
+    }
+  }
+
+  /// A provider as data: its id, its base URL, and the protocols and models it serves.
+  public struct Definition: Sendable {
+    /// The name a session picks the provider by.
+    public var id: String
+    /// The URL the engine's request path is appended to: `/chat/completions`, `/responses`, or
+    /// `/v1/messages`.
+    public var baseUrl: String
+    /// The protocol `baseUrl` serves.
+    public var wireProtocol: WireProtocol
+    /// The base URLs of the other protocols the provider serves.
+    public var endpoints: [WireProtocol: String]
+    /// What is known of the models, by id.
+    public var models: [String: Model]
+    /// More models, one a line, as the generated providers list them: the id, the context window,
+    /// and `chat`, `messages`, or `responses` when it is not the provider's `wireProtocol`.
+    var modelLines = ""
+
+    /// Creates the definition.
+    public init(
+      id: String, baseUrl: String, wireProtocol: WireProtocol = .openaiChatCompletions,
+      endpoints: [WireProtocol: String] = [:], models: [String: Model] = [:]
+    ) {
+      self.id = id
+      self.baseUrl = baseUrl
+      self.wireProtocol = wireProtocol
+      self.endpoints = endpoints
+      self.models = models
+    }
+
+    init(
+      id: String, baseUrl: String, wireProtocol: WireProtocol = .openaiChatCompletions,
+      endpoints: [WireProtocol: String] = [:], modelLines: String
+    ) {
+      self.init(id: id, baseUrl: baseUrl, wireProtocol: wireProtocol, endpoints: endpoints)
+      self.modelLines = modelLines
+    }
+
+    /// What the definition knows of the model `id`.
+    func model(_ id: String) -> Model? {
+      if let model = models[id] { return model }
+      // The lines are ASCII, and comparing bytes keeps a search of 300 lines under 0.1 ms.
+      let wanted = Array(id.utf8) + [UInt8(ascii: " ")]
+      for line in modelLines.utf8.split(separator: UInt8(ascii: "\n"))
+      where line.starts(with: wanted) {
+        let parts = line.dropFirst(wanted.count).split(separator: UInt8(ascii: " "))
+        let window = Int(String(decoding: parts[0], as: UTF8.self)) ?? 0
+        return Model(
+          contextWindow: window > 0 ? window : nil,
+          wireProtocol: parts.count > 1
+            ? Definition.words[String(decoding: parts[1], as: UTF8.self)] : nil)
+      }
+      return nil
+    }
+
+    private static let words: [String: WireProtocol] = [
+      "chat": .openaiChatCompletions, "messages": .anthropicMessages,
+      "responses": .openaiResponses,
+    ]
+
+    /// The URL that serves `served` when `own` replaces `baseUrl`. A protocol the vendor serves at
+    /// another path moves with it, and an `own` of another shape serves every protocol.
+    func rebase(_ own: String, _ served: String) -> String {
+      let from = baseUrl.split(separator: "/", omittingEmptySubsequences: false)
+      let to = served.split(separator: "/", omittingEmptySubsequences: false)
+      var shared = 0
+      while shared < from.count, shared < to.count, from[shared] == to[shared] { shared += 1 }
+      let ending = from[shared...].map { "/" + $0 }.joined()
+      guard own.hasSuffix(ending) else { return own }
+      return own.dropLast(ending.count) + to[shared...].map { "/" + $0 }.joined()
+    }
+  }
+
+  /// The options of a function `define` returns.
+  public struct Options: Sendable {
+    /// The API key, sent as a bearer token, or as `x-api-key` on the Messages protocol.
+    public var apiKey: Credential?
+    /// Replaces the base URL of the provider's default protocol, such as a proxy.
+    public var baseUrl: String?
+    /// The transport. @default `http()`
+    public var transport: Transport?
+
+    /// Creates the options.
+    public init(apiKey: Credential? = nil, baseUrl: String? = nil, transport: Transport? = nil) {
+      self.apiKey = apiKey
+      self.baseUrl = baseUrl
+      self.transport = transport
+    }
+  }
+
+  /// `Options` for a base URL that names a value of the caller's account.
+  public struct HostedOptions: Sendable {
+    /// The API key, sent as a bearer token, or as `x-api-key` on the Messages protocol.
+    public var apiKey: Credential?
+    /// The base URL with the account's values in place of its `${NAME}` parts.
+    public var baseUrl: String
+    /// The transport. @default `http()`
+    public var transport: Transport?
+
+    /// Creates the options.
+    public init(apiKey: Credential? = nil, baseUrl: String, transport: Transport? = nil) {
+      self.apiKey = apiKey
+      self.baseUrl = baseUrl
+      self.transport = transport
+    }
+
+    var options: Options { Options(apiKey: apiKey, baseUrl: baseUrl, transport: transport) }
+  }
+
+  /// Returns a provider's function from its definition, as `Provider.define` in TypeScript. A
+  /// session on such a provider runs a model on the harness of the protocol its definition names.
+  public static func define(_ definition: Definition) -> @Sendable (Options) -> Provider {
+    { options in
+      let apiKey = options.apiKey
+      return Provider.from(
+        baseUrl: options.baseUrl ?? definition.baseUrl, id: definition.id,
+        transport: options.transport ?? http(),
+        headers: { request in
+          guard let key = try await apiKey?.resolve(), !key.isEmpty else { return [] }
+          // Only the Messages protocol has this path, and it alone takes the key in its own header.
+          let path = request.url.prefix { $0 != "?" }
+          return path.hasSuffix("/v1/messages")
+            ? [("x-api-key", key)] : [("authorization", "Bearer \(key)")]
+        },
+        route: { model, harness in
+          let known = definition.model(model)
+          let spoken =
+            harness.map(WireProtocol.init(harness:)) ?? known?.wireProtocol ?? definition.wireProtocol
+          guard
+            let served = spoken == definition.wireProtocol
+              ? definition.baseUrl : definition.endpoints[spoken]
+          else { return nil }
+          return Route(
+            baseUrl: options.baseUrl.map { definition.rebase($0, served) } ?? served,
+            contextWindow: known?.contextWindow, harness: harness ?? spoken.harness)
+        })
+    }
   }
 
   /// Holds requests after a throttled answer, as `Provider.Limiter`.

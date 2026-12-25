@@ -8,7 +8,7 @@
 import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
-import { Client, type Event, type Hook, type Session, Store } from 'zeptos/lite'
+import { Client, type Event, type Hook, Provider, type Session, Store } from 'zeptos/lite'
 import * as ChildProcess from 'node:child_process'
 import { codeMode, hand, mcp, sandbox, trajectory, workspace } from 'zeptos/plugins'
 import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
@@ -78,7 +78,7 @@ export type Scenario = {
    */
   permit?: 'allow' | undefined
   /** The provider the client sends to, `anthropic` when undefined. */
-  provider?: 'anthropic' | 'openai' | 'openaiCompatible' | undefined
+  provider?: 'acme' | 'anthropic' | 'openai' | 'openaiCompatible' | undefined
   /** The options of the scenario's first session. */
   session: {
     compaction?: { windowTokens: number } | undefined
@@ -200,6 +200,25 @@ export async function write(name: string, transcript: string): Promise<void> {
   await Fs.writeFile(`/tmp/zeptos-scenarios/ts/${name}.json`, `${transcript}\n`)
 }
 
+/**
+ * The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
+ * and Messages at a path of its own.
+ */
+const acme = Provider.define({
+  baseUrl: 'https://api.acme.example/v1',
+  endpoints: {
+    'anthropic-messages': 'https://api.acme.example/anthropic',
+    'openai-responses': 'https://api.acme.example/v1',
+  },
+  id: 'acme',
+  models: {
+    'acme-chat': { contextWindow: 200_000 },
+    'acme-claude': { protocol: 'anthropic-messages' },
+    'acme-gpt': { protocol: 'openai-responses' },
+    'acme-long': { contextWindow: 1_000_000 },
+  },
+})
+
 /** Runs `scenario` and returns its transcript. */
 export async function run(scenario: Scenario): Promise<unknown> {
   // As long as the Zig side's `/tmp/zeptos-scenarios-zig`, so journal rows match in length.
@@ -218,6 +237,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
   const options = { apiKey: 'test-key', baseUrl: server.url }
   const provider = (() => {
     if (scenario.provider === 'openai') return openai(options)
+    if (scenario.provider === 'acme') return acme({ ...options, baseUrl: `${server.url}/v1` })
     if (scenario.provider === 'openaiCompatible') return openaiCompatible(options)
     return anthropic(options)
   })()
@@ -369,7 +389,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
     compaction: scenario.session.compaction,
     effort: scenario.session.effort,
     hand: scenario.session.hand,
-    harness: scenario.session.harness ?? 'claude',
+    harness: scenario.session.harness,
     id: scenario.session.id,
     inbox: scenario.session.inbox,
     maxDepth: scenario.session.maxDepth,

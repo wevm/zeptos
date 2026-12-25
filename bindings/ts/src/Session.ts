@@ -297,6 +297,11 @@ type Internal = {
   timer: ReturnType<typeof setTimeout> | undefined
   /** Settles once {@link yieldSession} disposed the session. */
   yielding: Promise<void> | undefined
+  /**
+   * The context window a switch to a model names, or 0 when the provider does not know it. Unset
+   * when the caller chose the window or the provider lists none.
+   */
+  windowOf: ((model: string) => number) | undefined
   /** Settles once every event published so far is in the store. */
   writing: Promise<void>
   /** The model calls whose message a shared session's log holds, for each open request. */
@@ -377,16 +382,20 @@ export async function create<
     return session as unknown as Opened
   }
 
-  const provider =
+  const chosen =
     options.provider === undefined
       ? client.providers[0]
       : client.providers.find((entry) => entry.id === options.provider)
-  if (!provider)
+  if (!chosen)
     throw new InvalidOptionError(
       options.provider === undefined
         ? { option: 'providers', reason: 'needs at least one provider' }
         : { option: 'provider', reason: 'names no provider of the client' },
     )
+  // A provider made by `Provider.define` picks by the model, so the session names one.
+  const target = routeModel(chosen, { harness: options.harness, model: options.model })
+  const provider = target ? { ...chosen, baseUrl: target.baseUrl } : chosen
+  const chosenHarness = target?.harness ?? options.harness
 
   // The engine compiles off the main thread while the store and the plugins load, and the session
   // awaits it once they are done. A failed compile rejects that await.
@@ -462,6 +471,10 @@ export async function create<
     tree: undefined,
     writing: Promise.resolve(),
     yielding: undefined,
+    windowOf:
+      target && (options.compaction ?? shared.options.compaction)?.windowTokens === undefined
+        ? (model) => routeModel(chosen, { harness: target.harness, model })?.contextWindow ?? 0
+        : undefined,
   } as Omit<Internal, 'engine'> as Internal
 
   restoreResults(state, opened.log)
@@ -588,9 +601,7 @@ export async function create<
           cell: call.cell,
           dispatch,
           harness:
-            options.harness === 'codex' || options.harness === 'generic'
-              ? options.harness
-              : 'claude',
+            chosenHarness === 'codex' || chosenHarness === 'generic' ? chosenHarness : 'claude',
           input: call.raw,
           model: state.model,
           name: call.name,
@@ -661,9 +672,9 @@ export async function create<
   const limits = { modelCalls: shared.options.limits?.modelCalls ?? 500 }
   // A throttled answer to one session holds the provider's other sessions too.
   const limiter =
-    provider.limiter ??
-    shared.limiters.get(provider) ??
-    shared.limiters.set(provider, Provider.limiter()).get(provider)!
+    chosen.limiter ??
+    shared.limiters.get(chosen) ??
+    shared.limiters.set(chosen, Provider.limiter()).get(chosen)!
   const model = options.model ?? 'claude-opus-5-5'
   const maxDepth = options.maxDepth ?? 0
   const maxDrives = options.maxDrives ?? 64
@@ -677,7 +688,7 @@ export async function create<
     defaultHand === undefined
       ? configured.workspace?.environment
       : state.hands.get(defaultHand)?.environment
-  const harness = options.harness ?? 'claude'
+  const harness = chosenHarness ?? 'claude'
   // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
   // with the workspace that runs the cells' calls, or the default `codeMode()` of `zeptos`. Its
   // cells call the host's tools as nested tools. In an agent tree every agent runs it. A client's
@@ -752,7 +763,7 @@ export async function create<
   // What every node of the session's tree shares, its session id and journal flag aside.
   const opening = {
     type: 'settings' as const,
-    harness: options.harness,
+    harness: chosenHarness,
     model: options.model,
     provider: provider.id,
     ...(provider.plan ? { plan: true } : {}),
@@ -767,8 +778,8 @@ export async function create<
     date: new Date().toISOString().slice(0, 10),
     // The time zone the codex harness tells the model, as the native host reads it. Only codex
     // reads it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so other harnesses skip it.
-    ...(options.harness === 'codex' ? { timezone: Environment.timezone() } : {}),
-    context_window_tokens: compaction?.windowTokens,
+    ...(harness === 'codex' ? { timezone: Environment.timezone() } : {}),
+    context_window_tokens: compaction?.windowTokens ?? target?.contextWindow,
     ...(maxDepth > 0 ? { max_depth: maxDepth } : {}),
     ...(options.relativeAddressing ? { relative_addressing: true } : {}),
     resource_id: options.resourceId,
@@ -1331,6 +1342,7 @@ async function share(
     writing: Promise.resolve(),
     written: undefined,
     yielding: undefined,
+    windowOf: undefined,
   } as Omit<Internal, 'engine'> as Internal
   const session = assemble(client, { emitter, id, state })
   const given = new Set(shared.plugins.map((plugin) => plugin.id))
@@ -1905,6 +1917,31 @@ async function openSandbox(limits: Cell.Limits): Promise<Cell.Sandbox> {
   })
 }
 
+/**
+ * Where `options.model` runs on `provider`, or undefined for a provider that leaves the harness to
+ * the session. Throws {@link InvalidOptionError} for a missing model, and for a harness whose
+ * protocol the provider does not serve.
+ */
+function routeModel(
+  provider: Provider.Provider,
+  options: { harness: Provider.Harness | undefined; model: string | undefined },
+): Provider.Route | undefined {
+  if (!provider.route) return undefined
+  const { harness, model } = options
+  if (model === undefined)
+    throw new InvalidOptionError({
+      option: 'model',
+      reason: `needs to name a model of the \`${provider.id}\` provider`,
+    })
+  const target = provider.route({ harness, model })
+  if (!target)
+    throw new InvalidOptionError({
+      option: 'harness',
+      reason: `speaks a protocol that the \`${provider.id}\` provider does not serve`,
+    })
+  return target
+}
+
 function toBase64(bytes: Uint8Array): string {
   const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64
   if (native) return native.call(bytes)
@@ -1921,7 +1958,7 @@ export declare namespace create {
     /**
      * The context window, in tokens. The `claude` harness compacts once a request's estimate
      * reaches it less 33,000 tokens, the `codex` harness at 90% of it, and the `generic` harness at
-     * 80%. @default the Claude model's window, and none for other models
+     * 80%. @default the window the provider lists for the model, else the Claude model's
      */
     windowTokens?: number | undefined
   }
@@ -1964,7 +2001,9 @@ export declare namespace create {
      * `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex` Codex
      * CLI's prompt and tools as OpenAI Responses requests, for a provider such as `openai()` and
      * a model Codex CLI does not know, and `generic` its own prompt and tools as Chat
-     * Completions requests, for `openaiCompatible()` and any other model. @default 'claude'
+     * Completions requests, for `openaiCompatible()` and any other model. Throws
+     * {@link InvalidOptionError} for a protocol the provider does not serve. @default the
+     * harness the provider names for the model, such as `generic` on `groq()`, else 'claude'
      */
     harness?: 'claude' | 'codex' | 'generic' | 'plain' | undefined
     /**
@@ -2002,8 +2041,12 @@ export declare namespace create {
      * another harness.
      */
     outputSchema?: Record<string, unknown> | undefined
-    /** The model the agent runs. @default 'claude-opus-5-5' */
-    model?: string | undefined
+    /**
+     * The model the agent runs. A provider made by `Provider.define`, such as `groq()`, needs one
+     * and lists those it knows. Throws {@link InvalidOptionError} without it.
+     * @default 'claude-opus-5-5'
+     */
+    model?: Provider.ModelId<providers[number]> | undefined
     /**
      * Each call a Code Mode cell makes also sends `tool.call` and `tool.result`, with its `exec`
      * call's id as `parentCallId`, for the session and its agents. False reports a cell as one
@@ -2738,7 +2781,11 @@ export declare namespace compact {
 export async function settings(session: Session, options: settings.Options): Promise<void> {
   const state = active(leading(session))
   if (options.model === undefined) return
-  const status = state.engine.command({ type: 'switch', model: options.model })
+  const status = state.engine.command({
+    type: 'switch',
+    context_window_tokens: state.windowOf?.(options.model),
+    model: options.model,
+  })
   if (status !== 'ok') throw new CommandError({ code: status })
 }
 

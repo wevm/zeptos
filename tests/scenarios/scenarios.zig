@@ -45,6 +45,23 @@
 const std = @import("std");
 const zeptos = @import("zeptos");
 
+/// The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
+/// and Messages at a path of its own.
+const acme = zeptos.Provider.define(.{
+    .id = "acme",
+    .base_url = "https://api.acme.example/v1",
+    .endpoints = &.{
+        .{ .protocol = .@"anthropic-messages", .base_url = "https://api.acme.example/anthropic" },
+        .{ .protocol = .@"openai-responses", .base_url = "https://api.acme.example/v1" },
+    },
+    .models = &.{
+        .{ .id = "acme-chat", .context_window = 200_000 },
+        .{ .id = "acme-claude", .protocol = .@"anthropic-messages" },
+        .{ .id = "acme-gpt", .protocol = .@"openai-responses" },
+        .{ .id = "acme-long", .context_window = 1_000_000 },
+    },
+});
+
 const Scenario = struct {
     name: []const u8,
     note: ?[]const u8 = null,
@@ -582,6 +599,8 @@ fn run(
         zeptos.providers.openai(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "openaiCompatible"))
         zeptos.providers.openaiCompatible(.{ .api_key = key, .base_url = mock.url })
+    else if (std.mem.eql(u8, scenario.provider, "acme"))
+        acme(.{ .api_key = key, .base_url = try arena.print("{s}/v1", .{mock.url}) })
     else
         return error.UnknownProvider;
 
@@ -746,7 +765,7 @@ fn run(
         .harness = if (scenario.session.harness) |h| std.meta.stringToEnum(
             zeptos.Session.Harness,
             h,
-        ) orelse return error.UnknownHarness else .claude,
+        ) orelse return error.UnknownHarness else null,
         .system = scenario.session.system,
         .max_tokens = scenario.session.maxTokens,
         .effort = if (scenario.session.effort) |e| std.meta.stringToEnum(

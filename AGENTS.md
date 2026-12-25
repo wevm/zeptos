@@ -32,6 +32,8 @@ zig build scenarios               # tests/scenarios through the Zig SDK, against
 ZEPTOS_SCENARIO_UPDATE=1 zig build scenarios   # record tests/scenarios/golden from the Zig SDK, then review the diff
 zig build coverage -Dkcov=kcov    # line coverage of src under kcov, in zig-out/coverage/summary.md
 ZEPTOS_REPLAY_UPDATE=1 zig build replay   # record tests/golden from the current zeptos, then review the diff
+zig build providers               # write each binding's provider index from src/core/providers.zig
+zig build providers -Dmodels=LIST # import src/core/providers.zig first, from tools/providers/list.ts
 zig build capture                 # capture Claude Code's and Codex CLI's prompts and tools into src/core/harness
 zig build record-mcp              # record the reference MCP servers into tests/fixtures/mcp for zeptos-mock mcp
 zig build eval                    # outcome graders on evals/workspace for zeptos and examples/basic, against zeptos-mock, free

@@ -31,6 +31,22 @@ enum Scenario {
     all.first { $0["name"]?.string == name } ?? .null
   }
 
+  /// The provider every runner defines for the `defined-*` scenarios, with one model on each
+  /// protocol and Messages at a path of its own.
+  static let acme = Provider.define(
+    .init(
+      id: "acme", baseUrl: "https://api.acme.example/v1",
+      endpoints: [
+        .anthropicMessages: "https://api.acme.example/anthropic",
+        .openaiResponses: "https://api.acme.example/v1",
+      ],
+      models: [
+        "acme-chat": .init(contextWindow: 200_000),
+        "acme-claude": .init(wireProtocol: .anthropicMessages),
+        "acme-gpt": .init(wireProtocol: .openaiResponses),
+        "acme-long": .init(contextWindow: 1_000_000),
+      ]))
+
   static let zeptos = root.appendingPathComponent("zig-out/bin/zeptos").path
 
   /// Read the address that `zeptos hand` bound, as the Zig scenario runner does.
@@ -216,6 +232,7 @@ enum Scenario {
     let baseUrl = mock.url
     let provider: Provider = {
       switch scenario["provider"]?.string {
+      case "acme": return acme(.init(apiKey: "test-key", baseUrl: "\(baseUrl)/v1"))
       case "openai": return openai(.init(apiKey: "test-key", baseUrl: baseUrl))
       case "openaiCompatible":
         return openaiCompatible(.init(apiKey: "test-key", baseUrl: baseUrl))
@@ -350,7 +367,7 @@ enum Scenario {
     let sessionOptions = Session.CreateOptions(
       compaction: s["compaction"].map { Session.Compaction(windowTokens: $0["windowTokens"]?.int) },
       effort: s["effort"]?.string, hand: s["hand"]?.string,
-      harness: s["harness"]?.string ?? "claude", id: s["id"]?.string,
+      harness: s["harness"]?.string, id: s["id"]?.string,
       inbox: s["inbox"]?.bool, maxDepth: s["maxDepth"]?.int, maxTokens: s["maxTokens"]?.int,
       model: s["model"]?.string, nestedEvents: s["nestedEvents"]?.bool,
       orchestration: scenario["codeMode"]?.bool == true ? nil : "direct",

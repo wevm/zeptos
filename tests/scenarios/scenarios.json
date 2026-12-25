@@ -6391,6 +6391,122 @@
     ]
   },
   {
+    "name": "defined-chat",
+    "note": "A provider made by `Provider.define` picks the harness: a model it does not list runs the generic harness over its Chat Completions.",
+    "fixture": "zeptos/generic-ping.json",
+    "provider": "acme",
+    "session": {
+      "id": "s",
+      "model": "custom-chat"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-messages",
+    "note": "A model its provider lists on Messages runs the claude harness, at the path that serves Messages.",
+    "fixture": "anthropic/hello.json",
+    "provider": "acme",
+    "session": {
+      "id": "s",
+      "model": "acme-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-responses",
+    "note": "A model its provider lists on Responses runs the codex harness.",
+    "fixture": "zeptos/codex-ping.json",
+    "provider": "acme",
+    "session": {
+      "id": "s",
+      "model": "acme-gpt"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-window",
+    "note": "The provider lists the model's window, so the session compacts as `generic-compact` does without naming one.",
+    "fixture": "zeptos/generic-compact.json",
+    "provider": "acme",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "acme-chat"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-switch-window",
+    "note": "A switch takes the new model's window: `acme-long` would not compact here, and `acme-chat` does.",
+    "fixture": "zeptos/generic-compact.json",
+    "provider": "acme",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "acme-long"
+    },
+    "steps": [
+      {
+        "settings": {
+          "model": "acme-chat"
+        }
+      },
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-overflow",
     "note": "The provider refuses the second turn's request for its maximum context length, so the turn summarizes the first turn. fx's notes keep its prompt and reply verbatim inside their framing, so the summary is no smaller and the turn fails instead of retrying the same overflow (C19).",
     "fixture": "zeptos/generic-overflow.json",

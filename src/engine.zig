@@ -858,6 +858,8 @@ pub const Engine = struct {
     provider: []u8 = &.{},
     /// The provider a `switch` named, owned, which starts with `next_model`.
     next_provider: ?[]u8 = null,
+    /// The window a `switch` named, which starts with `next_model`. 0 is an unknown one.
+    next_window: ?u64 = null,
     /// A switch changed the model since the last prompt, so the next one names the new model.
     model_switched: bool = false,
     system: []u8 = &.{},
@@ -1376,7 +1378,8 @@ pub const Engine = struct {
     /// not queued is `NotQueued`. It emits no event. `switch` sets `model` for the runs
     /// that start after it: at once between requests, and while one runs or waits, when the next
     /// one begins. `provider`, in `settings` or `switch`, is the host's id of the provider that
-    /// serves the model. A `switch` without one stays on the provider.
+    /// serves the model. A `switch` without one stays on the provider. A `switch` may name the
+    /// new model's `context_window_tokens`, 0 when it is unknown.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
         // `json.String` and `json.Uint` read only a string and plain digits. std.json's own
@@ -1747,6 +1750,7 @@ pub const Engine = struct {
                         harness,
                         model,
                         if (cmd.provider) |p| p.value else null,
+                        if (cmd.context_window_tokens) |n| n.value else null,
                     );
                 }
                 const copy = try self.gpa.dupe(u8, model);
@@ -1758,6 +1762,7 @@ pub const Engine = struct {
                 }
                 if (self.next_model) |old| self.gpa.free(old);
                 self.next_model = copy;
+                if (cmd.context_window_tokens) |n| self.next_window = n.value;
                 if (self.phase == .idle) self.takeModel();
             },
             .notice => {
@@ -3712,6 +3717,8 @@ pub const Engine = struct {
             self.provider = provider;
             self.next_provider = null;
         }
+        if (self.next_window) |n| self.window_tokens = if (n == 0) null else n;
+        self.next_window = null;
     }
 
     /// Switches an idle session to `harness` and `model`. History holds the old harness's wire
@@ -3724,6 +3731,7 @@ pub const Engine = struct {
         harness: Harness,
         model: []const u8,
         provider: ?[]const u8,
+        window: ?u64,
     ) Error!void {
         if (self.phase != .idle) return error.Busy;
         // Agents run the root's settings, and a refused journal takes no more records.
@@ -3763,6 +3771,8 @@ pub const Engine = struct {
         self.next_model = null;
         if (self.next_provider) |next| self.gpa.free(next);
         self.next_provider = null;
+        if (window orelse self.next_window) |n| self.window_tokens = if (n == 0) null else n;
+        self.next_window = null;
         // History kept in place names no new model, so the next claude prompt does.
         self.model_switched = segment == null and self.prompts > 0;
         if (segment) |s| {
