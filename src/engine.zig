@@ -7740,30 +7740,37 @@ pub const Engine = struct {
     ) error{OutOfMemory}!Stored {
         var errors: std.ArrayList(u8) = .empty;
         const input = self.reply.text(self.reply.calls.items[index].input);
-        const valid = json_schema.validate(
-            arena,
-            self.output_schema,
-            if (input.len == 0) "{}" else input,
-            &errors,
-        ) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // The schema passed `schema.check` when it was set.
-            error.InvalidSchema => unreachable,
-            error.InvalidValue => text: {
-                try errors.appendSlice(arena, "root: must be object");
-                break :text false;
-            },
-            error.TooComplex => text: {
-                try errors.appendSlice(arena, "root: the schema is too complex to check");
-                break :text false;
-            },
-        };
-        if (valid) {
+        if (try self.validOutput(arena, if (input.len == 0) "{}" else input, &errors)) {
             try self.tookOutput(index);
             return .{ .ok = true, .shown = claude.structured_output.accepted };
         }
         const parts = [_][]const u8{ claude.structured_output.mismatch, errors.items };
         return .{ .ok = false, .shown = try std.mem.concat(arena, u8, &parts) };
+    }
+
+    /// Whether `input` meets the output schema. Writes what it breaks to `errors`.
+    fn validOutput(
+        self: *const Engine,
+        arena: std.mem.Allocator,
+        input: []const u8,
+        errors: *std.ArrayList(u8),
+    ) error{OutOfMemory}!bool {
+        std.debug.assert(input.len > 0);
+        std.debug.assert(self.output_schema.len > 0);
+        const broken = if (json_schema.validate(
+            arena,
+            self.output_schema,
+            input,
+            errors,
+        )) |valid| return valid else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // The schema passed `schema.check` when it was set.
+            error.InvalidSchema => unreachable,
+            error.InvalidValue => "root: must be object",
+            error.TooComplex => "root: the schema is too complex to check",
+        };
+        try errors.appendSlice(arena, broken);
+        return false;
     }
 
     /// The call's input becomes the turn's output, and the turn learns it has one (L7).
@@ -9739,6 +9746,10 @@ const StoredEnd = struct {
         payload: []const u8,
     ) Error!void {
         if (record.type == .finished) return end.takeFailure(engine, @fromBackingInt(record.input));
+        if (record.type == .interrupted) {
+            if (comptime serves(.claude)) try end.takeCut(engine, record.step);
+            return;
+        }
         if (record.type != .result) return;
         switch (record.kind) {
             .model => {
@@ -9756,14 +9767,36 @@ const StoredEnd = struct {
                 end.cost +|= engine.costOf(summaryTokens(summary.usage));
             },
             .external, .safe => for (end.offers.items) |offer| {
-                if (offer.step != record.step or payload[0] != 0) continue;
-                end.output.clearRetainingCapacity();
-                try end.output.appendSlice(engine.gpa, offer.input);
-                // L7: the round that brought the output is the turn's last.
-                end.last = .completed;
+                if (offer.step == record.step and payload[0] == 0)
+                    try end.takeOutput(engine.gpa, offer.input);
             },
             .nested => {},
         }
+    }
+
+    /// The restart after the crash that cut a call off checked its input itself, as
+    /// `answerCutOutput` does, and no record holds that answer.
+    fn takeCut(end: *StoredEnd, engine: *Engine, step: u32) Error!void {
+        for (end.offers.items) |offer| {
+            if (offer.step != step) continue;
+            var arena: std.heap.ArenaAllocator = .init(engine.gpa);
+            defer arena.deinit();
+            var errors: std.ArrayList(u8) = .empty;
+            if (try engine.validOutput(arena.allocator(), offer.input, &errors))
+                try end.takeOutput(engine.gpa, offer.input);
+        }
+    }
+
+    /// L7: the round that brought the output is the turn's last.
+    fn takeOutput(
+        end: *StoredEnd,
+        gpa: std.mem.Allocator,
+        input: []const u8,
+    ) error{OutOfMemory}!void {
+        std.debug.assert(input.len > 0);
+        end.output.clearRetainingCapacity();
+        try end.output.appendSlice(gpa, input);
+        end.last = .completed;
     }
 
     fn takeFailure(end: *StoredEnd, engine: *Engine, failure: Failure) Error!void {
