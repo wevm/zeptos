@@ -159,6 +159,10 @@ pub const Event = union(enum) {
     result: u32,
     /// The turn has no step left.
     finish,
+    /// The run failed before it began every step its log holds, as on a stored result past a limit
+    /// the host lowered. Those steps begin without acting, so each gets its outcome and the
+    /// finished record follows all of them (J7).
+    skip,
     /// The host acknowledged the oldest record not yet stored.
     stored,
     /// The engine carried the plan of `stored`, and asks for the next step or nested call that
@@ -450,6 +454,10 @@ pub fn step(state: *State, event: Event) Plan {
             state.stage = .close;
             return .{ .append = r };
         },
+        .skip => {
+            skip(state);
+            return .none;
+        },
         .stored => {
             // J2: the host stores records in the order they were appended, so an acknowledgement
             // stores the oldest.
@@ -676,6 +684,28 @@ fn begin(state: *State, b: Begin) Plan {
     const r = record(state, k, .intent);
     state.made += 1;
     return .{ .append = r };
+}
+
+/// J7: begins every step the log holds past `step`. A step with a stored outcome is done, and one
+/// without it acts, so the run's end gives it one.
+fn skip(state: *State) void {
+    std.debug.assert(state.phase == .running);
+    std.debug.assert(state.stage == .steps);
+    std.debug.assert(state.cut == 0);
+    const first = state.step;
+    for (state.log[state.cursor..]) |r| {
+        // `fold` checked the log: batches come in order, and an outcome follows its intent.
+        if (r.type == .cancelling or r.kind == .nested or r.step < first) continue;
+        if (r.type != .intent) {
+            state.slots[r.step - state.batch].phase = .done;
+            continue;
+        }
+        std.debug.assert(r.step == state.step);
+        if (r.offset == 0) state.batch = r.step;
+        state.slots[r.offset] = .{ .kind = r.kind, .input = r.input, .phase = .act };
+        state.step += 1;
+    }
+    std.debug.assert(state.step >= first);
 }
 
 fn refuse(state: *State) Plan {
