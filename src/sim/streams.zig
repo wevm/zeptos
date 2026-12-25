@@ -42,6 +42,13 @@ const Engine = engine_mod.Engine;
 const OpHeader = engine_mod.OpHeader;
 const Value = std.json.Value;
 
+/// How the simulation reads JSON that holds a call's input. A damaged reply may repeat a key there,
+/// which is JSON all the same, and the hosts keep the last value, as `JSON.parse` does.
+const lenient: std.json.ParseOptions = .{
+    .ignore_unknown_fields = true,
+    .duplicate_field_behavior = .use_last,
+};
+
 /// Small limits, so a grown event is a few kilobytes and a seed costs little.
 const limits: engine_mod.Limits = .{
     .event_bytes = 8 << 10,
@@ -642,7 +649,12 @@ const World = struct {
             .tool => {
                 if (w.waits == 0) w.early = true;
                 const Payload = struct { id: []const u8, name: []const u8, input: Value };
-                const parsed = std.json.parseFromSliceLeaky(Payload, w.arena, bytes, .{}) catch {
+                const parsed = std.json.parseFromSliceLeaky(
+                    Payload,
+                    w.arena,
+                    bytes,
+                    lenient,
+                ) catch {
                     w.failure = "a tool operation is not JSON";
                     return;
                 };
@@ -666,9 +678,8 @@ const World = struct {
     fn emit(w: *World, event: []const u8) Allocator.Error!void {
         try w.log.print(w.arena, "event {s}\n", .{event});
         const Line = struct { type: []const u8, payload: Value };
-        const parsed = std.json.parseFromSliceLeaky(Line, w.arena, try w.arena.dupe(u8, event), .{
-            .ignore_unknown_fields = true,
-        }) catch {
+        const line = try w.arena.dupe(u8, event);
+        const parsed = std.json.parseFromSliceLeaky(Line, w.arena, line, lenient) catch {
             w.failure = try w.arena.print("an event is not JSON: {s}", .{event});
             return;
         };
