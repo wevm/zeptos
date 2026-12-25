@@ -283,7 +283,7 @@ theorem parse_encode (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ 
 theorem damaged_nil (first : Bool) : damaged crc first [] = false := by
   simp [damaged, wasCheckpoint]
 
-/-- K1 and K2: a whole file returns every record, in order, and keeps every byte. -/
+/-- P1 and P2: a whole file returns every record, in order, and keeps every byte. -/
 theorem whole_file (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a) :
     parse crc salvage (encode crc appends) =
       some (appends.flatten, (encode crc appends).length) := by
@@ -293,7 +293,7 @@ theorem whole_file (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ a 
   simp only [List.append_nil, Nat.succ_eq_add_one, none, damaged_nil] at e
   simpa using e
 
-/-- K1: whatever bytes follow the acknowledged appends, a file that opens returns them first, and a
+/-- P1: whatever bytes follow the acknowledged appends, a file that opens returns them first, and a
 salvage always opens. -/
 theorem keeps_acknowledged (salvage : Bool) (appends : List (List Bytes))
     (fits : ∀ a ∈ appends, Fits a) (tail : Bytes) :
@@ -346,7 +346,7 @@ theorem cut_frame {records : List Bytes} (fits : Fits records) {k : Nat}
       rw [size, List.mem_range] at m
       simp [far]; omega
 
-/-- K2 and K3: an append cut at any byte is dropped whole, and the file opens. -/
+/-- P2 and P3: an append cut at any byte is dropped whole, and the file opens. -/
 theorem torn_append (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a)
     (records : List Bytes) (fit : Fits records) (k : Nat) (cut : k < (frame crc records).length)
     (kind : appends = [] → wasCheckpoint ((frame crc records).take k) = false) :
@@ -365,7 +365,7 @@ theorem torn_append (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fit
     | cons a as => rfl
   simp [clean]
 
-/-- K4: a bad frame with a valid one after it is refused. `bad` takes the damaged frame's place, and
+/-- P4: a bad frame with a valid one after it is refused. `bad` takes the damaged frame's place, and
 its head, if its checksum holds, names no more than its length. -/
 theorem damage_refused (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a) (bad : Bytes)
     (records : List Bytes) (fit : Fits records) (rest : Bytes)
@@ -387,7 +387,7 @@ theorem damage_refused (appends : List (List Bytes)) (fits : ∀ a ∈ appends, 
   simp only [Nat.succ_eq_add_one, stop, damaged, found] at e
   rw [e]; simp
 
-/-- K4: a checkpoint that starts the file is refused when damage leaves its record's head. -/
+/-- P4: a checkpoint that starts the file is refused when damage leaves its record's head. -/
 theorem checkpoint_refused (bad : Bytes) (none : readFrame crc bad = none)
     (kind : wasCheckpoint bad = true) : parse crc false bad = Option.none := by
   have stop : readAll crc (bad.length + 1) bad = ([], bad) := by simp [readAll, none]
@@ -399,7 +399,7 @@ end
 
 def session (turns : List Turn) : Cost := turns.foldl turn {}
 
-/-- K6: the checkpoints of a session take no more bytes than its records, save the early ones. -/
+/-- The checkpoints of a session take no more bytes than its records, save the early ones. -/
 theorem checkpoints_outweighed (turns : List Turn) :
     (session turns).checkpoints ≤ (session turns).records + (session turns).early := by
   have keep : ∀ (turns : List Turn) (c : Cost),
@@ -421,7 +421,7 @@ theorem checkpoints_outweighed (turns : List Turn) :
   have := keep turns {} (by simp)
   simp only [session]; omega
 
-/-- K6: after each turn a resume reads the last checkpoint and fewer bytes of records than the
+/-- After each turn a resume reads the last checkpoint and fewer bytes of records than the
 state holds, or than the floor. -/
 theorem tail_bounded (turns : List Turn) (t : Turn) :
     (session (turns ++ [t])).since < max t.state floor := by

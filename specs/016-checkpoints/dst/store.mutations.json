@@ -4,112 +4,112 @@
   "code": [
     {
       "id": "keep_torn_tail",
-      "breaks": "K3: torn is not corrupt",
+      "breaks": "P3: torn is not corrupt",
       "find": "            file.setLength(io, valid.end) catch return error.Unavailable;\n",
       "replace": ""
     },
     {
       "id": "no_entry_crc",
-      "breaks": "K4: corrupt is refused",
+      "breaks": "P4: corrupt is refused",
       "find": "    if (Crc.hash(payload) != std.mem.readInt(u32, head[4..8], .little)) return null;\n",
       "replace": ""
     },
     {
       "id": "crc_table",
-      "breaks": "K4: corrupt is refused: the sliced CRC equals std.hash.Crc32, which the sim frames with",
+      "breaks": "P4: corrupt is refused: the sliced CRC equals std.hash.Crc32, which the sim frames with",
       "find": "(c >> 1) ^ 0xedb88320",
       "replace": "(c >> 1) ^ 0xedb88321"
     },
     {
       "id": "no_head_crc",
-      "breaks": "K4: corrupt is refused, durable",
+      "breaks": "P4: corrupt is refused, durable",
       "find": "    if (Crc.hash(head[0..8]) != std.mem.readInt(u32, head[8..12], .little)) return null;\n",
       "replace": ""
     },
     {
       "id": "torn_as_corrupt",
-      "breaks": "K3: torn is not corrupt: a zero-extended or unordered tail is refused",
+      "breaks": "P3: torn is not corrupt: a zero-extended or unordered tail is refused",
       "find": "    while (p < bytes.len) : (p += 1) if (frameAt(bytes, p, version) != null) return error.Corrupt;\n",
       "replace": "    p += 0;\n    if (at < bytes.len) return error.Corrupt;\n"
     },
     {
       "id": "no_sync",
-      "breaks": "K1: durable: an acknowledged append is lost at a power loss",
+      "breaks": "P1: durable: an acknowledged append is lost at a power loss",
       "find": "                try syncFile(self.io, file);\n                self.end += written;\n",
       "replace": "                self.end += written;\n",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
       "id": "no_dir_sync",
-      "breaks": "K1: durable: a new or replaced file loses its name at a power loss",
+      "breaks": "P1: durable: a new or replaced file loses its name at a power loss",
       "find": "        dir.rename(tmp, dir, self.name, self.io) catch return error.WriteFailed;\n        try syncDir(self.io, dir);\n",
       "replace": "        dir.rename(tmp, dir, self.name, self.io) catch return error.WriteFailed;\n",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
       "id": "no_tmp_sync",
-      "breaks": "K3: durable: a checkpoint's file is renamed before its bytes are synced",
+      "breaks": "P3: durable: a checkpoint's file is renamed before its bytes are synced",
       "find": "        try syncFile(self.io, file);\n        dir.rename(",
       "replace": "        dir.rename(",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
       "id": "no_open_sync",
-      "breaks": "K1: durable: records that an open read from the page cache are lost, and a salvaged file's damage comes back",
+      "breaks": "P1: durable: records that an open read from the page cache are lost, and a salvaged file's damage comes back",
       "find": "        syncFile(self.io, file) catch |err|\n            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n        syncDir(self.io, self.dir.?)",
       "replace": "        syncDir(self.io, self.dir.?)",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
       "id": "entries_apart",
-      "breaks": "K2: torn is not corrupt: part of an unacknowledged append comes back",
+      "breaks": "P2: torn is not corrupt: part of an unacknowledged append comes back",
       "find": "                const written = try writeFrame(self.io, file, self.end, \"\", entries);\n",
       "replace": "                var written: u64 = 0;\n                for (entries, 0..) |_, i| written += try writeFrame(self.io, file, self.end + written, \"\", entries[i..][0..1]);\n"
     },
     {
       "id": "no_open_dir_sync",
-      "breaks": "K1: durable: a process that died between a rename and the directory's sync left a name that a later power loss takes back",
+      "breaks": "P1: durable: a process that died between a rename and the directory's sync left a name that a later power loss takes back",
       "find": "        syncDir(self.io, self.dir.?) catch |err|\n            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n",
       "replace": "",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
       "id": "no_tail_rewrite",
-      "breaks": "K1: durable: a failed sync leaves the last append clean in the cache, so a later sync skips it",
+      "breaks": "P1: durable: a failed sync leaves the last append clean in the cache, so a later sync skips it",
       "find": "        file.writePositionalAll(self.io, tail, self.end - tail.len) catch |err|\n            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n",
       "replace": "",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
       "id": "search_payload",
-      "breaks": "K3: torn is not corrupt: a cut append whose entries hold a frame is refused",
+      "breaks": "P3: torn is not corrupt: a cut append whose entries hold a frame is refused",
       "find": "            p = at + 12 + std.mem.readInt(u32, head[0..4], .little);\n",
       "replace": "            p += 0;\n"
     },
     {
       "id": "torn_tail_kept_by_salvage",
-      "breaks": "K5: corrupt is refused: a salvage drops records without a copy",
+      "breaks": "P5: corrupt is refused: a salvage drops records without a copy",
       "find": "            if (mode == .salvage) try j.keepCopy(bytes);\n            // A torn",
       "replace": "            // A torn",
       "unmodeled": "the proof has no copy file, which Checkpoints.tla models"
     },
     {
       "id": "sync_first",
-      "breaks": "K3: torn is not corrupt: the rename goes out before the new file's bytes",
+      "breaks": "P3: torn is not corrupt: the rename goes out before the new file's bytes",
       "find": "        try syncFile(self.io, file);\n        dir.rename(tmp, dir, self.name, self.io) catch return error.WriteFailed;\n",
       "replace": "        dir.rename(tmp, dir, self.name, self.io) catch return error.WriteFailed;\n        try syncFile(self.io, file);\n",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
       "id": "read_any_version",
-      "breaks": "K4: corrupt is refused: a file of a later version is read as version 0 and rewritten",
+      "breaks": "P4: corrupt is refused: a file of a later version is read as version 0 and rewritten",
       "find": "                return error.Unsupported;\n",
       "replace": "                j.end = 0;\n",
       "unmodeled": "the proof covers version 1 without its header"
     },
     {
       "id": "checkpoint_as_torn",
-      "breaks": "K4: corrupt is refused: a flipped bit in a checkpoint that starts the file drops the session",
+      "breaks": "P4: corrupt is refused: a flipped bit in a checkpoint that starts the file drops the session",
       "find": "    if (version == 1 and at == start and wasCheckpoint(bytes[at..])) return error.Corrupt;\n",
       "replace": ""
     }

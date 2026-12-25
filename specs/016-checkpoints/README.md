@@ -122,16 +122,16 @@ state, up to 4, and refuses a later one with `unsupported`.
 
 ## Laws and invariants
 
-`K` names the laws of the journal file. All are invariants over the file, the drive and the host's own
-steps. K3 also promises that an open ends, under weak fairness of the host.
+`P` names the laws of the journal file. All are invariants over the file, the drive and the host's own
+steps. P3 also promises that an open ends, under weak fairness of the host.
 
-- **K1. An open returns every record the host may act on: each acknowledged append, and each record that an earlier open returned, whatever crashes, power losses and failed syncs came between.** Inv `Durable`. Mutation `spec:no_sync`, `code:no_sync`, and `spec:no_dir_sync`, `code:no_dir_sync`, and `spec:no_open_sync`, `code:no_open_sync`, and `spec:no_open_dir_sync`, `code:no_open_dir_sync`, and `spec:no_tail_rewrite`, `code:no_tail_rewrite`. Test `sim:store`.
-- **K2. An append without an acknowledgement comes back whole or not at all, and nothing else follows the acknowledged ones.** Inv `WholeAppends`. Mutation `spec:torn_returned`, `code:entries_apart`. Test `sim:store`.
-- **K3. A file that only crashes, power losses and failed syncs touched opens, and every open ends.** The torn append that holds a whole frame is the one exception. Inv `TornOpens`. Property `OpensAgain`. Mutation `spec:torn_as_corrupt`, `code:torn_as_corrupt`, and `spec:stuck_open`, and `code:keep_torn_tail`, and `spec:no_tmp_sync`, `code:no_tmp_sync`. Test `sim:store`.
-- **K4. An open refuses a file with damage in any append but the last, and in a checkpoint that starts the file, and leaves its bytes as they are.** Inv `DamageRefused`. Mutation `spec:damage_as_torn`, `code:no_head_crc`, and `spec:checkpoint_as_torn`, `code:checkpoint_as_torn`. Test `sim:store`.
-- **K5. A salvage cuts a file only once a copy of it is on the drive.** Inv `CopyKept`. Mutation `spec:no_copy`, `code:torn_tail_kept_by_salvage`, and `spec:copy_unsynced`. Test `sim:store`.
+- **P1. An open returns every record the host may act on: each acknowledged append, and each record that an earlier open returned, whatever crashes, power losses and failed syncs came between.** Inv `Durable`. Mutation `spec:no_sync`, `code:no_sync`, and `spec:no_dir_sync`, `code:no_dir_sync`, and `spec:no_open_sync`, `code:no_open_sync`, and `spec:no_open_dir_sync`, `code:no_open_dir_sync`, and `spec:no_tail_rewrite`, `code:no_tail_rewrite`. Test `sim:store`.
+- **P2. An append without an acknowledgement comes back whole or not at all, and nothing else follows the acknowledged ones.** Inv `WholeAppends`. Mutation `spec:torn_returned`, `code:entries_apart`. Test `sim:store`.
+- **P3. A file that only crashes, power losses and failed syncs touched opens, and every open ends.** The torn append that holds a whole frame is the one exception. Inv `TornOpens`. Property `OpensAgain`. Mutation `spec:torn_as_corrupt`, `code:torn_as_corrupt`, and `spec:stuck_open`, and `code:keep_torn_tail`, and `spec:no_tmp_sync`, `code:no_tmp_sync`. Test `sim:store`.
+- **P4. An open refuses a file with damage in any append but the last, and in a checkpoint that starts the file, and leaves its bytes as they are.** Inv `DamageRefused`. Mutation `spec:damage_as_torn`, `code:no_head_crc`, and `spec:checkpoint_as_torn`, `code:checkpoint_as_torn`. Test `sim:store`.
+- **P5. A salvage cuts a file only once a copy of it is on the drive.** Inv `CopyKept`. Mutation `spec:no_copy`, `code:torn_tail_kept_by_salvage`, and `spec:copy_unsynced`. Test `sim:store`.
 
-K1 assumes a drive that keeps what a sync confirmed. No software recovers from one that does not.
+P1 assumes a drive that keeps what a sync confirmed. No software recovers from one that does not.
 
 ## Alternatives
 
