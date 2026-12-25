@@ -358,6 +358,7 @@ since a law can fail along separate paths.
 - **J14. A turn writes its finished record only once every step with an intent has its outcome.** Inv `OutcomeBeforeFinish`. Mutation `spec:outcome_before_finish`, `code:finish_open`. Test `lab:journal`.
 - **J15. Each turn reports its end once: the next turn begins only after the finished record of the turn before is stored.** Inv `TurnsInOrder`. Mutation `spec:next_turn_early`, `code:next_turn_early`. Test `scenario:two-turns`.
 - **J16. A request whose queued record the store holds runs as a turn, whatever crashes follow.** Property `QueuedRuns`. Mutation `spec:forget_queued`, `code:forget_queued`, and `code:replay_blocked`. Test `scenario:queue-restart`.
+- **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`. Status: pending jxom approval.
 
 J8 and J16 assume weak fairness: an action that stays possible eventually happens. The store
 acknowledges records, and a running process begins, acts, observes its cell and finishes. A crashed process
@@ -424,9 +425,15 @@ closing model call.
 
 No config violates a law. `journal-eager` leaves out J11 to J13, and it has one turn and no cell.
 
-The verdict table has 48 rows: 12 of these configs, 23 planted faults and 13 witnesses. A witness is a
+The verdict table has 48 rows of `Journal`: 12 of these configs, 23 planted faults and 13 witnesses. A witness is a
 state that TLC must reach, so a config cannot pass because nothing happens in it. `journal-cells-lab` has
 no row and serves only the lab.
+
+[Ended.tla](tla/Ended.tla) puts the event log beside the journal. A process may die between the
+finished record and the end event, and an append it sent may land after its death. `ended` checks J17
+over 633 states with three turns and three crashes. Four planted faults each violate it: a process that reports
+no lost end, one that reports every end again, one that stores the next record too early, and a log
+that takes an append at any row.
 
 ### Core and engine
 
@@ -434,8 +441,8 @@ The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edg
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 38 planted bugs: 22 in the core and 16 in the engine. The lab, a
-unit test or a host test catches each core bug. Host tests catch 29 of the 38. No host reaches the
+The [bug table](tla/mutations.json) holds 40 planted bugs: 22 in the core and 18 in the engine. The lab, a
+unit test or a host test catches each core bug. Host tests catch 31 of the 40. No host reaches the
 other nine, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen

@@ -370,6 +370,28 @@
       "find": "        .barrier = if (state.eager and b.kind.call()) 0 else state.made + 1,",
       "replace": "        .barrier = if (state.eager) 0 else state.made + 1,",
       "unreachable": "a tool step acts only on an acknowledgement, and both hosts store the reply before it and its intent in one append that succeeds or fails whole, as for act_before_intent"
+    },
+    {
+      "id": "no_report",
+      "breaks": "J17",
+      "file": "src/engine.zig",
+      "find": "if (self.last_end) |*end| if (end.known == known)",
+      "replace": "if (self.last_end) |*end| if (end.calls == std.math.maxInt(u32))",
+      "check": [
+        "scenarios",
+        "-Dscenario=store-fails-log-lost-end"
+      ]
+    },
+    {
+      "id": "forget_failure",
+      "breaks": "J17",
+      "file": "src/engine.zig",
+      "find": "        record.input = @backingInt(StoredEnd.Failure.of(self.ending.?.payload));\n",
+      "replace": "        record.input = 0;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=store-fails-log-lost-cap"
+      ]
     }
   ]
 }
