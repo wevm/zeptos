@@ -11,7 +11,8 @@
 //! one's lease ends, and a sender keeps waiting for its answer, as a second process does.
 //!
 //! A scenario that plants a failed append crashes after it, so its session starts three times. A
-//! scenario whose store never takes an append again is left out.
+//! scenario whose store never takes an append again is left out, and so is one whose turn a sixth
+//! crash in a row ends.
 //!
 //! The host then does what a client does after a restart: it sends each request again under its
 //! id, since a request whose record was lost ran nothing, and goes on with the step that failed.
@@ -68,6 +69,8 @@ pub const Probe = struct {
     cut: ?Cut = null,
     dead: bool = false,
     crashed: bool = false,
+    /// The scenario counts the processes that its turn stopped.
+    counts: bool = false,
     appends: u32 = 0,
     /// The last append that the store itself refused, as a scenario with `storeFails` plants.
     refused: ?u32 = null,
@@ -100,8 +103,14 @@ pub const Probe = struct {
         const p: *Probe = @ptrCast(@alignCast(ctx.?));
         p.mutex.lockUncancelable(p.io);
         defer p.mutex.unlock(p.io);
-        if (std.mem.startsWith(u8, scope, "inbox/"))
+        if (std.mem.startsWith(u8, scope, "inbox/")) {
+            // A process that sends a message lives on, and a dead owner cannot release its lease.
+            // The next owner then waits for the lease's end, so only a scenario that counts crashes
+            // refuses the release.
+            if (p.dead and p.counts) for (rows) |row|
+                if (std.mem.startsWith(u8, row, "{\"lease\":")) return error.Unavailable;
             return p.inner.append(p.inner.ctx, scope, expected, rows);
+        }
         if (p.dead) return error.Unavailable;
         const index = p.appends;
         p.appends += 1;
