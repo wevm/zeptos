@@ -94,7 +94,7 @@ pub const Client = struct {
         /// the id of one in the store resumes it. Null keeps no journal.
         store: ?Store = null,
         /// The store that sessions share with other devices, usually `Remote.store`. `share` opens
-        /// a session on it, which keeps its copy in `store`.
+        /// a session on it, which keeps its copy in `store`. Both need `append_fenced`.
         remote: ?Store = null,
         /// Carries live deltas between the devices of shared sessions, usually `Remote.channel`.
         /// Null shows a turn that another process runs only as its log grows.

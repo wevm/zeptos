@@ -68,6 +68,12 @@ extension Session {
     _ client: Client, _ options: CreateOptions, id: String
   ) async throws -> Session {
     guard let base = client.options.remote else { throw CommandError(code: "unsupported") }
+    let remote = base.session?(id) ?? base
+    // Without the fence, a process that lost its lease could still write (`specs/009-follow` F7).
+    for (option, store) in [("remote", remote), ("store", client.store)]
+    where store.appendFenced == nil {
+      throw InvalidOptionError(option: option, reason: "needs `appendFenced` to share a session")
+    }
     let session = Session(
       id: id, client: client, model: options.model ?? "claude-opus-5-5",
       resourceId: options.resourceId, store: client.store)
@@ -100,7 +106,7 @@ extension Session {
       shows: { [weak session] requestId in session?.shows(requestId) ?? false })
     let follow = try await Follow.create(
       Follow.Options(
-        host: host, id: id, limit: 64, local: client.store, remote: base.session?(id) ?? base,
+        host: host, id: id, limit: 64, local: client.store, remote: remote,
         view: view))
     // Another create of the same id may have finished while this one awaited.
     if let raced = client.sessions[id] {

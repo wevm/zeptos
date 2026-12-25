@@ -64,7 +64,8 @@
     public var providers: [Provider]
     /// The store that sessions share with other devices, usually `Store.remote`. A session then
     /// keeps its copy in `store`, shows input before the remote store has it, and follows whichever
-    /// process holds its lease. @default nil, so sessions run on `store` alone
+    /// process holds its lease. Both stores need `appendFenced`, as every built-in store has.
+    /// @default nil, so sessions run on `store` alone
     public var remote: Store?
     /// The seed of the retry jitter. @default entropy
     public var retrySeed: UInt32?

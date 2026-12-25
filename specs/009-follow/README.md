@@ -35,9 +35,9 @@ device's own store                    remote store
   output: brain --> log/<id> --> copy --> screen
 ```
 
-Any device may append to the inbox. Only the brain appends to the journal and the event log. A store
-with `append_fenced` checks in the same transaction that the brain's lease row is still the last
-one.
+Any device may append to the inbox. Only the brain appends to the journal and the event log. Both
+stores need `append_fenced`, which checks in the same transaction that the writer's lease row is
+still the last one. A session does not open on a store without it.
 
 ### The life of an input
 
@@ -261,13 +261,12 @@ the model:
 - Two processes of one device both believe that they sync, while the server and the brain refuse a lot.
 - Wall clocks step ahead by up to two terms or back by up to an hour, far past the margin. The clocks are corrected before F1 and F9 are checked.
 
-Nine more planted faults, in the store's fence, the device rows and the follower, each fail it.
+Ten more planted faults, in the store's fence, the device rows and the follower, each fail it.
 
 What the checks leave out:
 
 - **The server's timer** is not in the model, and the simulated fallback starts only on a message or a wake. The host tests cover it.
 - **Real turns.** A simulated turn is a wait and two rows. The host tests kill a brain during a tool call and cut a device's network.
-- **A store without `append_fenced`.** Each log's expected length still refuses a second admission. No model or simulation covers that configuration, so treat F2 as checked only with the fence.
 - **The TypeScript and Swift loops.** They share the core and the rows, and only their own tests drive their timers and sockets.
 
 ```sh

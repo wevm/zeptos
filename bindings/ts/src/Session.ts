@@ -1304,6 +1304,12 @@ async function share(
 ): Promise<Session> {
   const { id } = options
   const shared = client[Client.internal]
+  const base = shared.options.remote!
+  const remote = base.session?.(id) ?? base
+  // Without the fence, a process that lost its lease could still write (`specs/009-follow` F7).
+  for (const [option, store] of Object.entries({ remote, store: shared.store }))
+    if (!store.appendFenced)
+      throw new InvalidOptionError({ option, reason: 'needs `appendFenced` to share a session' })
   const { emit, emitter } = Emitter.create<EventMap>()
   const waiting = new Map<number, Pending>()
   const state = {
@@ -1339,7 +1345,7 @@ async function share(
   ])
     if (plugin.actions) Object.assign(session, { [plugin.id]: plugin.actions({ session }) })
 
-  const { channel, remote } = shared.options
+  const { channel } = shared.options
   const from = crypto.randomUUID()
   const topic = `sessions/${id}/live`
   let brain: Session | undefined
@@ -1366,7 +1372,7 @@ async function share(
     limit: 64,
     local: shared.store,
     module: await shared.remoteModule(),
-    remote: remote!.session?.(id) ?? remote!,
+    remote,
     view: view(session, waiting),
   })
   const raced = client.sessions.get(id)

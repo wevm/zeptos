@@ -110,6 +110,9 @@ pub const Shared = struct {
     pub const OpenError = follow.Error || error{
         /// The client has no `store` or no `remote`.
         NoStore,
+        /// The client's `store` or `remote` has no `append_fenced`. A process that lost its lease
+        /// could then still write there (`specs/009-follow` F7).
+        InvalidStore,
         InvalidCommand,
         /// The device cannot start the tasks that sync.
         ConcurrencyUnavailable,
@@ -161,6 +164,8 @@ pub const Shared = struct {
         s.topic = try data.print("sessions/{s}/live", .{s.id});
         if (shared.session) |scope| s.remote = scope(shared.ctx, s.id, data) catch
             return error.OutOfMemory;
+        if (store.append_fenced == null or s.remote.append_fenced == null)
+            return error.InvalidStore;
         s.reader = try .init(gpa, client.io, s.settings(.{
             .ctx = s,
             .log = readLog,
@@ -865,11 +870,10 @@ const Observed = struct {
     gaps: u32 = 0,
 
     fn store(o: *Observed) Store {
-        const fenced = o.shared.remote.append_fenced != null;
         return .{
             .ctx = o,
             .append = append,
-            .append_fenced = if (fenced) appendFenced else null,
+            .append_fenced = appendFenced,
             .read = read,
         };
     }
@@ -1052,7 +1056,7 @@ const Guarded = struct {
         return .{
             .ctx = g,
             .append = append,
-            .append_fenced = if (g.inner.append_fenced != null) appendFenced else null,
+            .append_fenced = appendFenced,
             .read = read,
         };
     }
