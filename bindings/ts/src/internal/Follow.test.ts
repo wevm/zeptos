@@ -257,6 +257,36 @@ describe('create', () => {
     expect(typesOf(events).filter((type) => type === 'run.completed')).toHaveLength(1)
   })
 
+  test('sends an input again only while its process syncs the device', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const session = await device(at, { name: 'phone', store }).session.create({ id: 's1' })
+    const lease = 'inbox/pending/s1'
+    const sends: number[] = []
+    let taken: Promise<number> | undefined
+    at.http.fault = (request) => {
+      if (!new URL(request.url).pathname.endsWith('/send')) return undefined
+      sends.push(Date.now())
+      // The remote store sends one attempt five times, each after the same row of the inbox.
+      if (sends.length > 5) return undefined
+      // Another process of the device takes over while the attempt is lost.
+      if (sends.length === 5)
+        taken = (async () => {
+          const until = Date.now() + 2500
+          const rows = await store.read(lease, 0, 256)
+          const row = JSON.stringify({ lease: 'other', open: [], until })
+          await store.append(lease, rows.length, [row])
+          return until
+        })()
+      return 'before'
+    }
+    const request = await session.send({ prompt: 'ping' })
+    expect((await session.wait(request)).status).toBe('completed')
+    expect(sends).toHaveLength(6)
+    // The other process may have reported the input as refused, so nothing goes out in its term.
+    expect(sends[5]).toBeGreaterThanOrEqual(await taken!)
+  })
+
   test('ends an input that the server refuses, and runs the next one', async () => {
     const at = await cloud({ fixture: 'anthropic/hello.json' })
     const store = Store.memory()
