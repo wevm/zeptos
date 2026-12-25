@@ -30,6 +30,7 @@ zig build recordings              # replies recorded from real providers, tests/
 zig build replay                  # recorded exchanges through the native engine and zeptos exec, against tests/golden
 zig build scenarios               # tests/scenarios through the Zig SDK, against the goldens the TypeScript suite also checks
 ZEPTOS_SCENARIO_UPDATE=1 zig build scenarios   # record tests/scenarios/golden from the Zig SDK, then review the diff
+zig build sweep -Dsweep=0/50      # crash each scenario at every 50th end of a store append, and compare the resumed session
 zig build coverage -Dkcov=kcov    # line coverage of src under kcov, in zig-out/coverage/summary.md
 ZEPTOS_REPLAY_UPDATE=1 zig build replay   # record tests/golden from the current zeptos, then review the diff
 zig build providers               # write each binding's provider index from src/core/providers.zig
@@ -70,7 +71,7 @@ Three workflows split the checks, a fourth deploys the site, and a fifth updates
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
 | Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts on Linux and four on macOS, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
-| Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
+| Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the crash sweep, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
 | Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
 | Providers (`providers.yml`) | Mondays at 05:23 UTC, and dispatch | the import of the newest provider list, `addresses`, and a pull request when the index changed |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |

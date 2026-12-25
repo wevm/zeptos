@@ -6,8 +6,8 @@
 # zig-out/bin/zeptos-mock and zig-out/bin/zeptos-sim, then the mock's tests, which build it as zeptos-sim
 zig build
 zig build test
-zeptos-mock replay <fixture.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient]
-zeptos-mock script <script.json>  [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient]
+zeptos-mock replay <fixture.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient] [--restarts]
+zeptos-mock script <script.json>  [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient] [--restarts]
 zeptos-mock mcp <tests/fixtures/mcp/NAME.json> [--port N] [--record DIR] [--lenient]
 zig test tools/mock/contract.zig   # run from the repository root, the tests read tests/oracle
 zig test tools/mock/shim.zig
@@ -79,6 +79,10 @@ for s in $(seq 1 20); do ZEPTOS_MOCK_JITTER=$s zig build replay || { echo "seed 
 ```
 
 Failure fixtures (`stall`, `cut`, `ping_ms`, `hold`) and refusals are not jittered.
+
+## A restarted client reads the replies it had
+
+With `--restarts`, `POST /zeptos-mock/restart` says that the client died and starts again from its store. zeptos-mock then answers each request that the client sends again with the exchange that answered it before, and the script moves on with the first new request. It compares bodies without their UUIDs and Codex's `turn_id`, which name a process or count its turns. The crash sweep (`tests/scenarios/sweep.zig`) stops sessions this way at every append.
 
 ## Failure fixtures keep the meaning their fields have in Replay.ts
 

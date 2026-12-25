@@ -221,6 +221,65 @@ pub const Script = struct {
     }
 };
 
+/// With `--restarts`, the exchange that answered each request, so a client that died and starts
+/// again from its store reads the replies it had. Requests are kept by digest.
+pub const Replies = struct {
+    arena: Allocator,
+    /// Every request that an exchange answered, in order.
+    served: std.ArrayList(Served) = .empty,
+    /// The requests before the last `restart` that the client has not sent again.
+    again: std.ArrayList(Served) = .empty,
+
+    const Served = struct { digest: u64, exchange: *const Exchange };
+
+    /// The client died. Each request it sends again gets the answer it had, in the order it had
+    /// them, and a request it never sent moves on in the script.
+    pub fn restart(self: *Replies) error{OutOfMemory}!void {
+        self.again.clearRetainingCapacity();
+        try self.again.appendSlice(self.arena, self.served.items);
+        std.debug.assert(self.again.items.len == self.served.items.len);
+    }
+
+    /// The answer `body` had before the last restart, once for each time it had one.
+    pub fn repeat(self: *Replies, body: []const u8) ?*const Exchange {
+        const digest = digestOf(body);
+        for (self.again.items, 0..) |served, i| if (served.digest == digest)
+            return self.again.orderedRemove(i).exchange;
+        return null;
+    }
+
+    pub fn keep(self: *Replies, body: []const u8, e: *const Exchange) error{OutOfMemory}!void {
+        try self.served.append(self.arena, .{ .digest = digestOf(body), .exchange = e });
+    }
+
+    /// The digest of `body` without its UUIDs and Codex's `turn_id`, which name a process or
+    /// count its turns, and not a request.
+    fn digestOf(body: []const u8) u64 {
+        var hash: std.hash.Fnv1a_64 = .init();
+        var at: usize = 0;
+        while (at < body.len) {
+            if (isUuid(body[at..])) {
+                at += 36;
+            } else if (std.mem.startsWith(u8, body[at..], "turn_id")) {
+                at = std.mem.indexOfScalarPos(u8, body, at, ',') orelse body.len;
+            } else {
+                hash.update(body[at..][0..1]);
+                at += 1;
+            }
+        }
+        return hash.final();
+    }
+
+    fn isUuid(text: []const u8) bool {
+        if (text.len < 36) return false;
+        for (text[0..36], 0..) |c, i| switch (i) {
+            8, 13, 18, 23 => if (c != '-') return false,
+            else => if (!std.ascii.isHex(c)) return false,
+        };
+        return true;
+    }
+};
+
 /// `Script.answer`'s result. The server words each refusal, so its texts stay in one place.
 pub const Answer = union(enum) {
     exchange: *const Exchange,
