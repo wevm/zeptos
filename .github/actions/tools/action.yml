@@ -1,12 +1,15 @@
 name: Pinned tools
 description: >-
-  The pinned Zig, tla2tools.jar, and wasm-opt from tools/ci/install.sh, libsqlite3 on Linux, and
-  Zig's global cache, which holds compiler_rt, libc, and the build runner, but no project output.
+  The pinned Zig, tla2tools.jar, wasm-opt, and optionally Lean from tools/ci/install.sh, libsqlite3
+  on Linux, and Zig's global cache, which holds compiler_rt, libc, and the build runner, but no project output.
 
 inputs:
   cache:
     description: The cache key's job part, since jobs build different libc and compiler_rt variants.
     required: true
+  lean:
+    default: 'false'
+    description: Whether to install Lean 4 for the proofs step.
 
 runs:
   using: composite
@@ -16,7 +19,7 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
-        tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
+        tools/ci/install.sh "$RUNNER_TEMP/tools" ${{ inputs.lean == 'true' && '--lean' || '' }} >> "$GITHUB_ENV"
         echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global" >> "$GITHUB_ENV"
       shell: bash
 

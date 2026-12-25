@@ -5,6 +5,7 @@
 //! Usage:
 //!   mutate <mutations.json> --clean <check command...>
 //!   mutate <mutations.json> --index N <check command...>
+//!   mutate <mutations.json> --strict N <check command...>
 //!   mutate <mutations.json> --tree <zig> [--shard I/N]
 //!
 //! `--clean` runs the check command on the unpatched file, and `--index N` on mutation N, with
@@ -15,6 +16,10 @@
 //! names an integration check, which `--tree` holds to that check instead. Exit 3 means the mutant
 //! does
 //! not build, which counts as missed, since a compile error would otherwise read as a catch.
+//!
+//! `--strict N` is `--index N` for the differential test of a core against its Lean model, which
+//! must catch each mutant itself. A mutation that the model cannot show holds the reason in
+//! `unmodeled`.
 //!
 //! With `--tree`, each mutation names in `check` the `zig build` arguments of the integration
 //! checks that must catch it, such as `["scenarios", "-Dscenario=queue-steer"]`. A module that
@@ -49,6 +54,8 @@ const Mutation = struct {
     /// Another file than the table's, such as the engine code that carries out a core's plan.
     /// The lab cannot see it, so only its integration check runs, under `--tree`.
     file: []const u8 = "",
+    /// Why the chapter's Lean model cannot show the bug, such as a field it leaves out.
+    unmodeled: []const u8 = "",
 };
 const Table = struct { about: []const u8 = "", file: []const u8, code: []const Mutation };
 
@@ -100,8 +107,9 @@ pub fn main(init: std.process.Init) !void {
         }
         return;
     }
-    if (!std.mem.eql(u8, args[2], "--index") or args.len < 5) {
-        std.debug.print("mutate: expected --clean, --index N, or --tree\n", .{});
+    const strict = std.mem.eql(u8, args[2], "--strict");
+    if (!(strict or std.mem.eql(u8, args[2], "--index")) or args.len < 5) {
+        std.debug.print("mutate: expected --clean, --index N, --strict N, or --tree\n", .{});
         std.process.exit(2);
     }
     const index = try std.fmt.parseInt(u32, args[3], 10);
@@ -120,7 +128,11 @@ pub fn main(init: std.process.Init) !void {
         .{
             .source = source,
             .file = table.file,
-            .path = try arena.print("{s}/{s}-{s}", .{ dir, table.code[index].id, name }),
+            .path = try arena.print(
+                "{s}/{s}{s}-{s}",
+                .{ dir, if (strict) "strict-" else "", table.code[index].id, name },
+            ),
+            .strict = strict,
             .check = args[4..],
         },
     )) std.process.exit(1);
@@ -131,6 +143,8 @@ const Planting = struct {
     source: []const u8,
     file: []const u8,
     path: []const u8,
+    /// Whether this check must catch the mutant, whatever integration check it names.
+    strict: bool,
     check: []const [:0]const u8,
 };
 
@@ -161,6 +175,10 @@ fn plant(
         );
         return true;
     }
+    if (planting.strict and m.unmodeled.len > 0) {
+        std.debug.print("ok   {s} ({s}) not modeled: {s}\n", .{ m.id, m.breaks, m.unmodeled });
+        return true;
+    }
     const count = std.mem.count(u8, planting.source, m.find);
     if (count != 1) {
         std.debug.print(
@@ -174,7 +192,7 @@ fn plant(
     switch (try runCheck(arena, io, environ, planting.check, planting.path)) {
         // A bug the lab cannot see, such as one outside the model, is left to the integration
         // check it names, which `--tree` runs.
-        .pass => if (m.check.len > 0) {
+        .pass => if (m.check.len > 0 and !planting.strict) {
             std.debug.print(
                 "ok   {s} ({s}) not seen by this check, caught by zig build {s} instead\n",
                 .{ m.id, m.breaks, try std.mem.join(arena, " ", m.check) },

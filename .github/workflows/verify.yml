@@ -234,7 +234,7 @@ jobs:
           grep -Fq 'Hello from zeptos.' answer.txt
 
   # Each proof packet's TLC verdict rows and labs (`spec lab`), the planted bugs the labs and
-  # simulations catch (`mutate`), and trace validation (`traces`). Linux runners have 2 vCPUs, so
+  # simulations catch (`mutate`), its Lean proofs (`proofs`), and trace validation (`traces`). Linux runners have 2 vCPUs, so
   # each job holds what measured under 4 minutes there: packets join for `spec lab`, and each
   # table's bugs split with -Dmutate-shard. The rows marked deep in check.tsv run in main.yml
   # with -Dfull, and `mutants` runs there too. The checks are the same on every platform, so Linux
@@ -284,6 +284,7 @@ jobs:
           - { name: 'Mutations · sim tree hands retry', args: 'mutate -Dpackets=sim-tree,sim-hands,sim-retry' }
           - { name: 'Mutations · follow', args: 'mutate -Dpackets=follow,sim-follow' }
           - { name: 'Mutations · sim inbox_log login', args: 'mutate -Dpackets=sim-inbox_log,sim-login' }
+          - { name: 'Proofs · turn', args: 'proofs -Dpackets=turn', lean: true }
           # The scenarios through a traced engine, each core's records checked against its spec.
           - { name: Traces, args: traces }
     timeout-minutes: 20
@@ -302,9 +303,12 @@ jobs:
         uses: ./.github/actions/tools
         with:
           cache: packets
+          lean: ${{ matrix.lean && 'true' || 'false' }}
 
       - name: Run checks
-        run: '"$ZIG" build ${{ matrix.args }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures'
+        run: >-
+          "$ZIG" build ${{ matrix.args }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java"
+          ${{ matrix.lean && '-Dlean="$LEAN"' || '' }} --summary failures
 
   # The Swift binding on macOS: its static libraries and xcframework from `zig build swift`, then
   # the shared scenarios, the differential corpus, the examples, and the Postgres store against

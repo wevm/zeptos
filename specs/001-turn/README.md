@@ -166,11 +166,24 @@ without a constraint that could hide an endless loop.
 | `turn` | 2 tool calls per reply, 5 calls, 2 continuations, 1 yield | 924 states, no violation |
 | `turn-big` | 64 tool calls per reply, 8 calls, 8 continuations, 1 yield | 23,946 states, no violation |
 
+[Turn.lean](lean/Turn.lean) proves the laws with no bound: any caps, any $T$ and any run. Its `rank`
+counts the events that a turn can still accept, and each accepted event lowers it.
+`accepted_bounded` concludes that $e \le 1 + M\thinspace(T + 3) + 2$. The 2 stands for an output
+report and a cancel or yield.
+
+`answer_moves` shows that every active phase has an answer that the core accepts. A turn whose world
+keeps answering therefore ends.
+
+The proof speaks about a Lean copy of `step`. The [differential lab](../../tests/labs/turn_model_lab.zig)
+gives 10,913 event sequences to the copy and to the core, and requires equal plans and states. Twelve
+planted faults in the copy each break a proof.
+
 Twelve planted faults in the model each violate their law. The [lab](../../tests/labs/turn_lab.zig)
 walks the core along every edge of the `turn` graph and compares nine fields after each step.
 
-Eleven planted faults in the core fail the lab. Ten of them also fail the scenario or simulation that
-the law names. No host reaches the eleventh, a finished turn that starts again.
+Eleven planted faults in the core fail the lab. All of them also fail the differential lab, and ten
+fail the scenario or simulation that the law names. No host reaches the eleventh, a finished turn
+that starts again.
 
 [TraceTurn.tla](tla/TraceTurn.tla) checks the other direction. It accepts a recorded session only if
 the events that the engine sent are a behavior of the model.
@@ -181,6 +194,9 @@ a notice, a reason or an enforcement message. The [scenarios](../../tests/scenar
 ```sh
 # Model-check the chapter, walk its lab and plant its bugs.
 zig build spec lab trace mutate -Dpackets=turn -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=turn -Dlean="$LEAN"
 
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=turn
@@ -193,7 +209,7 @@ zig build traces -Dpackets=turn -Dtla2tools="$TLA2TOOLS_JAR"
 
 - [Core](../../src/core/turn.zig): `State`, `Event`, `Plan`, `step`
 - [Tool calls](../002-tools/README.md), [retries](../003-retry/README.md), [prompt queue](../004-queue/README.md) and [journal](../006-journal/README.md)
-- [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 
 jxom approved L1 to L3 and L5 to L8 by 2026-12-05, L9 to L11 on 2026-12-06 and L4 on 2026-12-07.
 A change to a law reopens its model, its code and its planted bugs.
