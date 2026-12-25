@@ -1,0 +1,30 @@
+[
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zc1\", \"status\": \"in_progress\"}}\n\nevent: response.novel.delta\ndata: {\"type\": \"response.novel.delta\", \"item_id\": 7, \"delta\": {\"text\": \"hidden\"}, \"output_index\": \"none\"}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"tool_search_call\", \"id\": \"ts_zc1\", \"call_id\": null, \"execution\": \"server\", \"arguments\": {\"query\": \"weather\"}, \"status\": \"completed\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"tool_search_call\", \"id\": \"ts_zc1\", \"call_id\": null, \"execution\": \"server\", \"arguments\": {\"query\": \"weather\"}, \"status\": \"completed\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"novel_item\", \"id\": 7, \"content\": \"hidden\", \"summary\": {}, \"name\": []}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"novel_item\", \"id\": 7, \"content\": \"hidden\", \"summary\": {}, \"name\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 2, \"item\": {\"type\": \"function_call\", \"id\": \"fc_zc1\", \"call_id\": \"call_paris\", \"name\": \"weather\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"item_id\": \"fc_zc1\", \"output_index\": 2, \"delta\": \"{\\\"city\\\": \\\"Paris\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"item_id\": \"fc_zc1\", \"output_index\": 2, \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 2, \"item\": {\"type\": \"function_call\", \"id\": \"fc_zc1\", \"call_id\": \"call_paris\", \"name\": \"weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zc1\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 20, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 50}}}\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/responses",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zc2\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zc20\", \"role\": \"assistant\", \"content\": [], \"status\": \"in_progress\"}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"content_index\": 0, \"item_id\": \"msg_zc20\", \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zc20\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zc2\", \"status\": \"completed\", \"model\": \"custom-gpt\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+    }
+  }
+]

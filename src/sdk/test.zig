@@ -1583,7 +1583,12 @@ test "a response head later than the first byte deadline is a timeout that is re
 
 test "a request cut off inside its body closes its connection, and the next one takes another" {
     // The mock reads the first request's head only, so most of its body stays in the client.
-    var mock: Mock = try .start("zeptos/unread-body.json", null);
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena_state.allocator());
+    var mock: Mock = try .start("zeptos/unread-body.json", record);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
     var client: zeptos.Client = try .init(testing.allocator, io, .{
         .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
@@ -1601,7 +1606,7 @@ test "a request cut off inside its body closes its connection, and the next one 
     @memset(prompt, 'x');
 
     _ = try session.send(.{ .prompt = prompt, .request_id = "r1" });
-    var canceler = try io.concurrent(cancelLater, .{session});
+    var canceler = try io.concurrent(cancelInBody, .{ session, tmp.dir });
     while (try session.next()) |_| {}
     try canceler.await(io);
     try testing.expectEqual(.cancelled, session.get("r1").?.status);
@@ -1616,9 +1621,13 @@ test "a request cut off inside its body closes its connection, and the next one 
     );
 }
 
-/// Cancels the running request once its body filled the socket's buffers.
-fn cancelLater(session: *zeptos.Session) !void {
-    try io.sleep(.fromMilliseconds(500), .awake);
+/// Cancels the running request once the mock recorded its head in `record`. The mock never reads the
+/// body, so 16 MiB of it cannot have left by then.
+fn cancelInBody(session: *zeptos.Session, record: std.Io.Dir) !void {
+    for (0..2000) |_| {
+        if (record.access(io, "req-0.json", .{})) |_| break else |_| {}
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.NoRequest;
     std.debug.assert(session.get("r1") != null);
     _ = try session.cancel(.{});
 }
