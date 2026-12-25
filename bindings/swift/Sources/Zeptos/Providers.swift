@@ -355,8 +355,8 @@ public func agentrouter(_ options: Provider.Options = .init()) -> Provider {
     .init(
       id: "agentrouter", baseUrl: "https://agentrouter.org/v1",
       endpoints: [
-        .anthropicMessages: "https://agentrouter.org",
         .openaiResponses: "https://agentrouter.org/v1",
+        .anthropicMessages: "https://agentrouter.org",
       ],
       modelLines: """
         claude-opus-4-8 1000000 messages
@@ -2242,24 +2242,19 @@ public func databricks(_ options: Provider.HostedOptions) -> Provider {
     .init(
       id: "databricks", baseUrl: "https://${DATABRICKS_HOST}/ai-gateway/mlflow/v1",
       endpoints: [
-        .anthropicMessages: "https://${DATABRICKS_HOST}/serving-endpoints/anthropic",
+        .anthropicMessages: "https://${DATABRICKS_HOST}/ai-gateway/anthropic",
         .openaiResponses: "https://${DATABRICKS_HOST}/serving-endpoints",
       ],
       modelLines: """
-        databricks-claude-fable-5 1000000 messages
-        databricks-claude-fable-5-1 1000000 messages
         databricks-claude-haiku-4-5 200000
-        databricks-claude-haiku-5-5 1000000 messages
         databricks-claude-opus-4-1 200000
         databricks-claude-opus-4-5 200000
         databricks-claude-opus-4-6 1000000
         databricks-claude-opus-4-7 1000000
         databricks-claude-opus-4-8 1000000
         databricks-claude-opus-5 1000000
-        databricks-claude-opus-5-5 1000000 messages
         databricks-claude-sonnet-4-6 1000000
         databricks-claude-sonnet-5 1000000
-        databricks-claude-sonnet-5-5 1000000 messages
         databricks-deepseek-v4-1-flash-1214 1000000
         databricks-deepseek-v4-1-flash-1214-fast 1000000
         databricks-gemini-3-1-flash-lite 1048576
@@ -2301,6 +2296,9 @@ public func databricks(_ options: Provider.HostedOptions) -> Provider {
         databricks-meta-llama-3-3-70b-instruct 128000
         databricks-qwen3-next-80b-a3b-instruct 262144
         databricks-qwen35-122b-a10b 262144
+        system.ai.claude-fable-5-2 1000000 messages
+        system.ai.claude-opus-5-6 1000000 messages
+        system.ai.claude-sonnet-5-6 1000000 messages
         system.ai.gemini-4-carbon 1048576
         system.ai.gemini-4-hydrogen 1048576
         system.ai.gemini-4-neon 1048576
@@ -3741,7 +3739,7 @@ public func huggingface(_ options: Provider.Options = .init()) -> Provider {
         Qwen/Qwen3.6-27B 262144
         Qwen/Qwen3.6-35B-A3B 262144
         Qwen/Qwen3.8-2.4T-A95B 1000000
-        Qwen/Qwen3.8-27B 1000000
+        Qwen/Qwen3.8-27B 262144
         Qwen/Qwen4-35B-A3B 1048576
         RadixArk/DaisyRose-27B 262144
         RekaAI/reka-edge-2603 16384
@@ -4436,7 +4434,6 @@ public func kenari(_ options: Provider.Options = .init()) -> Provider {
         nemotron-3-nano-omni-30b-a3b-reasoning:free 256000
         nemotron-3-super-120b-a12b 262144
         nemotron-3-ultra-550b-a55b 1000000
-        nemotron-3-ultra-550b-a55b:free 1000000
         qwen3-7-plus 1000000
         qwen3-8-flash 1000000
         qwen3-8-max 1000000
@@ -4625,8 +4622,7 @@ public func kilo(_ options: Provider.Options = .init()) -> Provider {
         mixedbread/toast-1 131000
         moonshotai/kimi-k2.5 256000
         moonshotai/kimi-k2.6 262144
-        moonshotai/kimi-k2.7-code 256000
-        moonshotai/kimi-k2.7-code-highspeed 262144
+        moonshotai/kimi-k2.7-code 262144
         moonshotai/kimi-k3 1048576
         moonshotai/kimi-k3-fast 1000000
         moonshotai/kimi-k3.1-pro 1048576
@@ -5278,6 +5274,7 @@ public func llmgateway(_ options: Provider.Options = .init()) -> Provider {
         hy4 1048576
         hy4-flash 1048576
         hy4-preview 1000000
+        hy4.1-flash 1000000
         inkling-2-mini 1048576
         inkling-2-small 1048576
         intellect-4 1048576
@@ -5878,8 +5875,8 @@ public func llmgatewayProviders(_ options: Provider.Options = .init()) -> Provid
         tencent/hy-mt2-plus 8192
         tencent/hy3 262144
         tencent/hy4 1000000
-        tencent/hy4-flash 1000000
         tencent/hy4-preview 1000000
+        tencent/hy4.1-flash 1000000
         tencent/kimi-k2.6 262144
         tencent/kimi-k2.7-code 262144
         tencent/kimi-k2.7-code-highspeed 262144
@@ -10383,8 +10380,8 @@ public func teamorouter(_ options: Provider.Options = .init()) -> Provider {
     .init(
       id: "teamorouter", baseUrl: "https://api.teamorouter.com/v1",
       endpoints: [
-        .openaiResponses: "https://api.teamorouter.com/v1",
         .anthropicMessages: "https://api.teamorouter.com",
+        .openaiResponses: "https://api.teamorouter.com/v1",
       ],
       modelLines: """
         claude-opus-5-5 1000000 messages
@@ -11608,7 +11605,7 @@ public func vercel(_ options: Provider.Options = .init()) -> Provider {
         mistral/mistral-small 262144
         mixedbread/toast-1 131000
         moonshotai/kimi-k2.5 256000
-        moonshotai/kimi-k2.6 262000
+        moonshotai/kimi-k2.6 262144
         moonshotai/kimi-k3 1000000
         moonshotai/kimi-k3-fast 1000000
         moonshotai/kimi-k3.1-pro 1000000
@@ -12228,8 +12225,8 @@ public func zenmux(_ options: Provider.Options = .init()) -> Provider {
     .init(
       id: "zenmux", baseUrl: "https://zenmux.ai/api/v1",
       endpoints: [
-        .openaiResponses: "https://zenmux.ai/api/v1",
         .anthropicMessages: "https://zenmux.ai/api/anthropic",
+        .openaiResponses: "https://zenmux.ai/api/v1",
       ],
       modelLines: """
         anthropic/claude-fable-5 1000000 messages

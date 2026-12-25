@@ -679,8 +679,8 @@ export const agentrouter: Provider.Definition<
  > = /* #__PURE__ */ Provider.define({
   baseUrl: 'https://agentrouter.org/v1',
   endpoints: {
-    'anthropic-messages': 'https://agentrouter.org',
     'openai-responses': 'https://agentrouter.org/v1',
+    'anthropic-messages': 'https://agentrouter.org',
   },
   id: 'agentrouter',
   keyEnv: ['AGENTROUTER_API_KEY'],
@@ -4071,20 +4071,15 @@ kimi-k2.5 262144
  */
 export const databricks: Provider.Definition<
   'databricks',
-  | 'databricks-claude-fable-5'
-  | 'databricks-claude-fable-5-1'
   | 'databricks-claude-haiku-4-5'
-  | 'databricks-claude-haiku-5-5'
   | 'databricks-claude-opus-4-1'
   | 'databricks-claude-opus-4-5'
   | 'databricks-claude-opus-4-6'
   | 'databricks-claude-opus-4-7'
   | 'databricks-claude-opus-4-8'
   | 'databricks-claude-opus-5'
-  | 'databricks-claude-opus-5-5'
   | 'databricks-claude-sonnet-4-6'
   | 'databricks-claude-sonnet-5'
-  | 'databricks-claude-sonnet-5-5'
   | 'databricks-deepseek-v4-1-flash-1214'
   | 'databricks-deepseek-v4-1-flash-1214-fast'
   | 'databricks-gemini-3-1-flash-lite'
@@ -4126,6 +4121,9 @@ export const databricks: Provider.Definition<
   | 'databricks-meta-llama-3-3-70b-instruct'
   | 'databricks-qwen3-next-80b-a3b-instruct'
   | 'databricks-qwen35-122b-a10b'
+  | 'system.ai.claude-fable-5-2'
+  | 'system.ai.claude-opus-5-6'
+  | 'system.ai.claude-sonnet-5-6'
   | 'system.ai.gemini-4-carbon'
   | 'system.ai.gemini-4-hydrogen'
   | 'system.ai.gemini-4-neon'
@@ -4137,26 +4135,21 @@ export const databricks: Provider.Definition<
 > = /* #__PURE__ */ Provider.define({
   baseUrl: 'https://${DATABRICKS_HOST}/ai-gateway/mlflow/v1',
   endpoints: {
-    'anthropic-messages': 'https://${DATABRICKS_HOST}/serving-endpoints/anthropic',
+    'anthropic-messages': 'https://${DATABRICKS_HOST}/ai-gateway/anthropic',
     'openai-responses': 'https://${DATABRICKS_HOST}/serving-endpoints',
   },
   id: 'databricks',
   keyEnv: ['DATABRICKS_TOKEN'],
   models: `
-databricks-claude-fable-5 1000000 messages
-databricks-claude-fable-5-1 1000000 messages
 databricks-claude-haiku-4-5 200000
-databricks-claude-haiku-5-5 1000000 messages
 databricks-claude-opus-4-1 200000
 databricks-claude-opus-4-5 200000
 databricks-claude-opus-4-6 1000000
 databricks-claude-opus-4-7 1000000
 databricks-claude-opus-4-8 1000000
 databricks-claude-opus-5 1000000
-databricks-claude-opus-5-5 1000000 messages
 databricks-claude-sonnet-4-6 1000000
 databricks-claude-sonnet-5 1000000
-databricks-claude-sonnet-5-5 1000000 messages
 databricks-deepseek-v4-1-flash-1214 1000000
 databricks-deepseek-v4-1-flash-1214-fast 1000000
 databricks-gemini-3-1-flash-lite 1048576
@@ -4198,6 +4191,9 @@ databricks-meta-llama-3-1-8b-instruct 128000
 databricks-meta-llama-3-3-70b-instruct 128000
 databricks-qwen3-next-80b-a3b-instruct 262144
 databricks-qwen35-122b-a10b 262144
+system.ai.claude-fable-5-2 1000000 messages
+system.ai.claude-opus-5-6 1000000 messages
+system.ai.claude-sonnet-5-6 1000000 messages
 system.ai.gemini-4-carbon 1048576
 system.ai.gemini-4-hydrogen 1048576
 system.ai.gemini-4-neon 1048576
@@ -6912,7 +6908,7 @@ Qwen/Qwen3.5-9B 262144
 Qwen/Qwen3.6-27B 262144
 Qwen/Qwen3.6-35B-A3B 262144
 Qwen/Qwen3.8-2.4T-A95B 1000000
-Qwen/Qwen3.8-27B 1000000
+Qwen/Qwen3.8-27B 262144
 Qwen/Qwen4-35B-A3B 1048576
 RadixArk/DaisyRose-27B 262144
 RekaAI/reka-edge-2603 16384
@@ -8009,7 +8005,6 @@ export const kenari: Provider.Definition<
   | 'nemotron-3-nano-omni-30b-a3b-reasoning:free'
   | 'nemotron-3-super-120b-a12b'
   | 'nemotron-3-ultra-550b-a55b'
-  | 'nemotron-3-ultra-550b-a55b:free'
   | 'qwen3-7-plus'
   | 'qwen3-8-flash'
   | 'qwen3-8-max'
@@ -8087,7 +8082,6 @@ nemotron-3-5-lightning:free 262144
 nemotron-3-nano-omni-30b-a3b-reasoning:free 256000
 nemotron-3-super-120b-a12b 262144
 nemotron-3-ultra-550b-a55b 1000000
-nemotron-3-ultra-550b-a55b:free 1000000
 qwen3-7-plus 1000000
 qwen3-8-flash 1000000
 qwen3-8-max 1000000
@@ -8276,7 +8270,6 @@ export const kilo: Provider.Definition<
   | 'moonshotai/kimi-k2.5'
   | 'moonshotai/kimi-k2.6'
   | 'moonshotai/kimi-k2.7-code'
-  | 'moonshotai/kimi-k2.7-code-highspeed'
   | 'moonshotai/kimi-k3'
   | 'moonshotai/kimi-k3-fast'
   | 'moonshotai/kimi-k3.1-pro'
@@ -8739,8 +8732,7 @@ mistralai/voxtral-small-24b-2507 32768
 mixedbread/toast-1 131000
 moonshotai/kimi-k2.5 256000
 moonshotai/kimi-k2.6 262144
-moonshotai/kimi-k2.7-code 256000
-moonshotai/kimi-k2.7-code-highspeed 262144
+moonshotai/kimi-k2.7-code 262144
 moonshotai/kimi-k3 1048576
 moonshotai/kimi-k3-fast 1000000
 moonshotai/kimi-k3.1-pro 1048576
@@ -9536,6 +9528,7 @@ export const llmgateway: Provider.Definition<
   | 'hy4'
   | 'hy4-flash'
   | 'hy4-preview'
+  | 'hy4.1-flash'
   | 'inkling-2-mini'
   | 'inkling-2-small'
   | 'intellect-4'
@@ -9778,6 +9771,7 @@ hy3 262144
 hy4 1048576
 hy4-flash 1048576
 hy4-preview 1000000
+hy4.1-flash 1000000
 inkling-2-mini 1048576
 inkling-2-small 1048576
 intellect-4 1048576
@@ -10377,8 +10371,8 @@ export const llmgatewayProviders: Provider.Definition<
   | 'tencent/hy-mt2-plus'
   | 'tencent/hy3'
   | 'tencent/hy4'
-  | 'tencent/hy4-flash'
   | 'tencent/hy4-preview'
+  | 'tencent/hy4.1-flash'
   | 'tencent/kimi-k2.6'
   | 'tencent/kimi-k2.7-code'
   | 'tencent/kimi-k2.7-code-highspeed'
@@ -10953,8 +10947,8 @@ tencent/glm-5v-turbo 200000
 tencent/hy-mt2-plus 8192
 tencent/hy3 262144
 tencent/hy4 1000000
-tencent/hy4-flash 1000000
 tencent/hy4-preview 1000000
+tencent/hy4.1-flash 1000000
 tencent/kimi-k2.6 262144
 tencent/kimi-k2.7-code 262144
 tencent/kimi-k2.7-code-highspeed 262144
@@ -19160,8 +19154,8 @@ export const teamorouter: Provider.Definition<
  > = /* #__PURE__ */ Provider.define({
   baseUrl: 'https://api.teamorouter.com/v1',
   endpoints: {
-    'openai-responses': 'https://api.teamorouter.com/v1',
     'anthropic-messages': 'https://api.teamorouter.com',
+    'openai-responses': 'https://api.teamorouter.com/v1',
   },
   id: 'teamorouter',
   keyEnv: ['TEAMOROUTER_API_KEY'],
@@ -21542,7 +21536,7 @@ mistral/mistral-nemo 131072
 mistral/mistral-small 262144
 mixedbread/toast-1 131000
 moonshotai/kimi-k2.5 256000
-moonshotai/kimi-k2.6 262000
+moonshotai/kimi-k2.6 262144
 moonshotai/kimi-k3 1000000
 moonshotai/kimi-k3-fast 1000000
 moonshotai/kimi-k3.1-pro 1000000
@@ -22584,8 +22578,8 @@ export const zenmux: Provider.Definition<
  > = /* #__PURE__ */ Provider.define({
   baseUrl: 'https://zenmux.ai/api/v1',
   endpoints: {
-    'openai-responses': 'https://zenmux.ai/api/v1',
     'anthropic-messages': 'https://zenmux.ai/api/anthropic',
+    'openai-responses': 'https://zenmux.ai/api/v1',
   },
   id: 'zenmux',
   keyEnv: ['ZENMUX_API_KEY'],
