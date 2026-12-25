@@ -10,6 +10,16 @@
         },
     },
     // A consumer's build runs build.zig, which reads each packet's tables in spec while it
-    // configures, so the package needs spec as well as src.
-    .paths = .{ "build.zig", "build.zig.zon", "src", "spec", "LICENSE-MIT", "LICENSE-APACHE" },
+    // configures, so the package needs spec as well as src. A consumer's tests build zeptos-mock
+    // from tools/mock, and replay the recorded Claude Code sessions with it.
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "spec",
+        "tests/fixtures/claude-code",
+        "tools/mock",
+        "LICENSE-MIT",
+        "LICENSE-APACHE",
+    },
 }
