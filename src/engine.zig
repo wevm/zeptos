@@ -7559,7 +7559,9 @@ pub const Engine = struct {
         if (comptime serves(.codex) or serves(.claude)) self.endCells();
         self.endCompaction(payload);
         const journaled = self.journal_on and self.broken == null;
-        const unrecorded = journaled and self.jstate.phase != .running;
+        // A run cancelled before the `poll` that begins it has no turn in the journal yet.
+        const unrecorded = journaled and
+            (self.jstate.phase != .running or self.phase == .queued);
         // J16: a request that waited has a queued record. A run that ends before its turn stores
         // a record, cancelled or blocked by a hook, stores the request's end before reporting
         // it, since a turn with no intent names no request.
