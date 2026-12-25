@@ -193,6 +193,8 @@ testing:
   inline-snapshots: false
 
 commits:
+  # Release notes come from commit subjects, not changesets (AGENTS.md, Release notes).
+  changeset-sentences: false
   # The pack reads bindings/ts/.env.example as a `.env` file.
   tracked-output: false
 

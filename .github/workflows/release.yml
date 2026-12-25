@@ -21,8 +21,8 @@ concurrency:
 jobs:
   # The commit to release and the version, changelog, and manifests of the next release, which
   # later jobs apply to their checkout. A push to main releases its commit, and a dispatch any
-  # ref. No test gates a release. A run without a pending changeset skips every other job. The
-  # flow follows wevm/zembed's release.yml.
+  # ref. No test gates a release. A run whose commit the last tag holds skips every other job.
+  # The flow follows wevm/zembed's release.yml.
   plan:
     name: Plan release
     outputs:
@@ -40,10 +40,18 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.ref || github.sha }}
 
+      - name: Install pnpm
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          package_json_file: bindings/ts/package.json
+
       - name: Install Node
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+
+      - name: Install dependencies
+        run: pnpm --dir bindings/ts install --frozen-lockfile
 
       - name: Plan release
         id: plan
