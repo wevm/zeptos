@@ -647,7 +647,7 @@ pub fn build(b: *std.Build) void {
         // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
         .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
         .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/conversation.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"src/sim/voice"} },
-        .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 20, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
+        .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
         .{ .name = "sandbox", .seeds = 64, .gate_seeds = 64, .mutate_seeds = 16, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },

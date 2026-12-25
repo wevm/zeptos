@@ -7,6 +7,24 @@
       "breaks": "sessions retry a 429 at spread times (F11)",
       "find": "if (cmd.retry_seed) |n| self.retry_seed = n.value;",
       "replace": "if (cmd.retry_seed) |n| _ = n;"
+    },
+    {
+      "id": "codex_header_dropped",
+      "breaks": "the Responses lane obeys x-should-retry (R11)",
+      "find": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
+      "replace": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = null,\n"
+    },
+    {
+      "id": "codex_body_dropped",
+      "breaks": "a used-up quota ends a Responses call (R11)",
+      "find": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
+      "replace": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = \"\",\n            .should_retry = headerValue(head, \"x-should-retry\"),\n"
+    },
+    {
+      "id": "chat_body_dropped",
+      "breaks": "a used-up quota ends a Chat Completions call (R11)",
+      "find": "        if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{\n            .status = self.http_status,\n            .body = body,\n",
+      "replace": "        if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{\n            .status = self.http_status,\n            .body = \"\",\n"
     }
   ]
 }
