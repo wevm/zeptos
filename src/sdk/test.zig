@@ -4256,6 +4256,24 @@ test "Code Mode refuses a plugin tool whose global name a nested tool or another
     }
 }
 
+test "an attachment whose base64 the decoder refuses is refused at send" {
+    var client: zeptos.Client = try .init(testing.allocator, testing.io, .{
+        .providers = &.{
+            zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = "http://127.0.0.1:9" }),
+        },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-claude" });
+    defer session.deinit();
+    // `iVBORw==` with one of its four unused bits set, then characters out of place.
+    for ([_][]const u8{ "iVBORx==", "iVBORwF=", "iVB=Rw==", "iVBORw" }) |data| {
+        try testing.expectError(error.InvalidCommand, session.send(.{
+            .prompt = "what is this?",
+            .attachments = &.{.{ .media_type = "image/png", .data = data }},
+        }));
+    }
+}
+
 test "the hand plugin runs a tree's cells here and every agent's calls on the hand, as zeptos does" {
     try treeOnHand(false);
     try treeOnHand(true);

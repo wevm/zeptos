@@ -75,8 +75,9 @@ pub fn digest(data: []const u8) [32]u8 {
 /// The most files one prompt carries, Anthropic's limit of images in one request.
 pub const max_count = 20;
 
-/// Whether `data` is non-empty standard base64 with padding. Bytes from a host are checked here
-/// before they go into a request unescaped.
+/// Whether `data` is non-empty standard base64 with padding, whose unused last bits are zero, as
+/// std's decoder requires (RFC 4648, section 3.5). Bytes from a host are checked here before they
+/// go into a request unescaped.
 pub fn validBase64(data: []const u8) bool {
     if (data.len == 0 or data.len % 4 != 0) return false;
     const body = std.mem.trimEnd(u8, data, "=");
@@ -85,7 +86,10 @@ pub fn validBase64(data: []const u8) bool {
         'A'...'Z', 'a'...'z', '0'...'9', '+', '/' => {},
         else => return false,
     };
-    return true;
+    // One `=` leaves two unused bits in the last character, and two leave four.
+    const last = std.mem.indexOfScalar(u8, &std.base64.standard_alphabet_chars, body[body.len - 1]).?;
+    const unused = (@as(u32, 1) << @intCast(2 * (data.len - body.len))) - 1;
+    return last & unused == 0;
 }
 
 /// Each attachment as an Anthropic content block, followed by a comma.
