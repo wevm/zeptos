@@ -378,14 +378,40 @@ fn requestDiffers(w: *World, node: graph.Node) error{OutOfMemory}!?[]const u8 {
         at += mark[1].len;
     }
     try found.appendSlice(w.arena, ">>");
+    const expected = try sent(w.arena, node.get("hist"));
+    if (is(found.items, expected)) return null;
+    return try w.arena.print("the texts of the request: {s}, not {s}", .{ found.items, expected });
+}
+
+/// The model's history as a request holds it. The API takes no user message after a system one, so
+/// between two replies the user messages come first.
+fn sent(arena: std.mem.Allocator, hist: []const u8) error{OutOfMemory}![]const u8 {
+    const systems = [_][]const u8{ "session", "context", "lead", "tail", "again" };
+    const results = [_][]const u8{ "ok", "output", "error", "deny", "refuse", "cut", "unknown" };
+    var out: std.ArrayList(u8) = .empty;
+    var held: std.ArrayList(u8) = .empty;
+    try out.appendSlice(arena, "<<");
     // TLC spaces a tuple, and breaks a long one over several lines.
-    var hist: std.ArrayList(u8) = .empty;
-    var items = std.mem.tokenizeAny(u8, node.get("hist"), " \n");
-    while (items.next()) |item| {
-        try hist.appendSlice(w.arena, item);
+    var items = std.mem.tokenizeAny(u8, hist, "<>, \\\"\n");
+    var last: []const u8 = "";
+    while (items.next()) |item| : (last = item) {
+        // A reply's calls are no item, so the first result after another text shows one.
+        if (is(item, "text") or (among(&results, item) and !among(&results, last))) {
+            try out.appendSlice(arena, held.items);
+            held.clearRetainingCapacity();
+        }
+        const list = if (among(&systems, item)) &held else &out;
+        try list.print(arena, "\\\"{s}\\\",", .{item});
     }
-    if (is(found.items, hist.items)) return null;
-    return try w.arena.print("the texts of the request: {s}", .{found.items});
+    try out.appendSlice(arena, held.items);
+    if (out.items.len > 2) out.items.len -= 1;
+    try out.appendSlice(arena, ">>");
+    return out.items;
+}
+
+fn among(names: []const []const u8, item: []const u8) bool {
+    for (names) |n| if (is(n, item)) return true;
+    return false;
 }
 
 /// The `settings` command of an initial state.

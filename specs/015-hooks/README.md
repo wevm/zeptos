@@ -176,7 +176,7 @@ faults in the model each violate their law.
 No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
 host does. It walks every edge of the three graphs, 270,076 in all. After each step it compares the
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
-in the model's order.
+in the model's order, with the system messages between two replies after the user messages there.
 
 Twenty planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
