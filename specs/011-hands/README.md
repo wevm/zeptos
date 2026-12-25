@@ -268,7 +268,8 @@ a row and reads it in one step. The lab catches those.
 
 The [simulation](../../src/sim/hands.zig) runs the real native brain and hand through a proxy that
 delays data and cuts the link at any byte. It restarts hands, some of them while they send, crashes
-brains, adds a second brain and parks hands. Each call edits its own file, so a second run and a crossed reply both show.
+brains, adds a second brain and parks hands. Each call edits its own file, so a second run and a
+crossed reply both show.
 
 A pull request runs 200 seeds, and the main branch runs 2,000. Five planted faults, three in the
 hand and two in the brain's connection, must fail it.
