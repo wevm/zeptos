@@ -165,6 +165,16 @@ const lean_proofs = [_]Proof{
     .{ .name = "tools", .packet = "tools", .dir = "specs/002-tools", .core = "src/core/tools.zig" },
     .{ .name = "retry", .packet = "retry", .dir = "specs/003-retry", .core = "src/core/retry.zig" },
     .{ .name = "compaction", .packet = "compaction", .dir = "specs/005-compaction", .core = "src/core/compaction.zig" },
+    .{ .name = "follow", .packet = "follow", .dir = "specs/009-follow", .core = "src/core/follow.zig" },
+    .{ .name = "inbox", .packet = "inbox", .dir = "specs/008-inbox", .core = "src/core/inbox.zig" },
+    .{
+        .name = "inbox_log",
+        .packet = "inbox",
+        .dir = "specs/008-inbox",
+        .core = "src/inbox/log.zig",
+        .bugs = "lean/inbox_log.mutations.json",
+        .core_bugs = "dst/inbox_log.mutations.json",
+    },
     .{ .name = "tree", .packet = "tree", .dir = "specs/010-tree", .core = "src/core/tree.zig" },
     .{
         .name = "hands",
@@ -214,6 +224,7 @@ const lean_proofs = [_]Proof{
 const models = [_]struct { name: []const u8, dir: []const u8 }{
     // Its steps are a shell script that no lab can walk. The offload sim runs it.
     .{ .name = "offload", .dir = "specs/017-offload" },
+    .{ .name = "server", .dir = "specs/020-server" },
 };
 
 pub fn build(b: *std.Build) void {
@@ -601,13 +612,15 @@ pub fn build(b: *std.Build) void {
     const proofs = b.step("proofs", "Check the Lean proofs, compare their models with the cores, and require each planted bug to fail one");
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
         const lean_mod = b.createModule(.{ .root_source_file = b.path("tools/lean.zig"), .target = b.graph.host, .optimize = .Debug });
+        // The rows of a store log read their decisions from the cores.
+        const lab_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = b.graph.host, .optimize = .Debug });
         for (lean_proofs) |proof| {
             if (!selected(only_packets, proof.packet)) continue;
             const file = b.fmt("{s}/lean/{s}.lean", .{ proof.dir, capitalized(b, proof.name) });
             plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.pathJoin(&.{ proof.dir, proof.bugs }), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
 
             const model_lab = devTool(b, b.fmt("{s}_model_lab", .{proof.name}), b.fmt("tests/labs/{s}_model_lab.zig", .{proof.name}), &.{
-                .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(proof.core), .target = b.graph.host, .optimize = .Debug }) },
+                .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(proof.core), .target = b.graph.host, .optimize = .Debug, .imports = &.{.{ .name = "core", .module = lab_core }} }) },
                 .{ .name = "lean", .module = lean_mod },
             });
             check.dependOn(&model_lab.step);

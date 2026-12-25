@@ -11,5 +11,5 @@ trap 'rm -rf "$out"' EXIT
 mkdir "$out/core"
 cp "$(dirname "$4")"/*.zig "$out/core"
 cp "$core" "$out/core/$(basename "$4")"
-"$zig" build-exe --dep "$name" --dep lean "-Mroot=tests/labs/${name}_model_lab.zig" "-M$name=$out/core/$(basename "$4")" -Mlean=tools/lean.zig "-femit-bin=$out/lab" >/dev/null 2>&1 || exit 3
+"$zig" build-exe --dep "$name" --dep lean "-Mroot=tests/labs/${name}_model_lab.zig" --dep core "-M$name=$out/core/$(basename "$4")" -Mcore=src/core/core.zig -Mlean=tools/lean.zig "-femit-bin=$out/lab" >/dev/null 2>&1 || exit 3
 "$out/lab" "$lean" "$proof" >/dev/null 2>&1

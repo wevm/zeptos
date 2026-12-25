@@ -26,6 +26,7 @@ choices and reports the evidence.
 - [013 · Shared login](013-login/README.md) lets processes rotate one refresh token without spending it twice.
 - [014 · Providers](014-providers/README.md) sends each vendor its own key and its own reasoning, and nobody else's.
 - [017 · Commands on another hand](017-offload/README.md) runs a command on another clone of the repository and brings its changes back.
+- [020 · Session server](020-server/README.md) finishes the sessions that no device finishes, and carries the devices' streams.
 
 ---
 

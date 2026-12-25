@@ -75,15 +75,21 @@ pub fn main(init: std.process.Init) !void {
         const definitions = [_][]const u8{ " Inv `", " Property `" };
         var found_def = false;
         for (definitions) |key| {
-            const name = token(line, key) orelse continue;
-            found_def = true;
-            try cited.append(arena, name);
-            const def = try arena.print("\n{s} ==", .{name});
-            if (std.mem.indexOf(u8, tla, def) == null) problems += say(
-                law,
-                "names {s}, which the spec does not define",
-                name,
-            );
+            // A law may name several, as in Inv `One`, `Two`.
+            var rest = line;
+            var next = key;
+            while (token(rest, next)) |name| : (next = ", `") {
+                if (next.ptr != key.ptr and !std.mem.startsWith(u8, rest, next)) break;
+                rest = rest[std.mem.indexOf(u8, rest, next).? + next.len + name.len + 1 ..];
+                found_def = true;
+                try cited.append(arena, name);
+                const def = try arena.print("\n{s} ==", .{name});
+                if (std.mem.indexOf(u8, tla, def) == null) problems += say(
+                    law,
+                    "names {s}, which the spec does not define",
+                    name,
+                );
+            }
         }
         if (!found_def) problems += say(law, "names no invariant or property", "");
 
