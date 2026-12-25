@@ -293,6 +293,7 @@ fn runSeed(init: std.process.Init, root: []const u8, seed: u64, trace: bool) !vo
         try Dir.cwd().createDirPath(w.io, try w.path(arena, &.{"there/.git/zeptos"}));
         try w.write(arena, &.{"there/.git/zeptos/lock"}, "99999999 gone 1\n");
     }
+    try leaveRefLocks(w, arena, orphaned);
     var before: [max_calls + 1][]const u8 = undefined;
     for (&before, clones) |*state, name| state.* = try w.bash(arena, userState, &.{name});
 
@@ -317,6 +318,9 @@ fn runSeed(init: std.process.Init, root: []const u8, seed: u64, trace: bool) !vo
         try check(c, arena);
     }
     try checkAfter(w, arena, random.int(u64));
+    // The last call from `here0` cleared an old lock, so its ref names what that call brought back.
+    if (orphaned and try w.read(arena, &.{ "here0/", try handRef(arena) }) == null)
+        return error.RefStillLocked;
     for (before, clones) |was, name| {
         const now = try w.bash(arena, userState, &.{name});
         if (!std.mem.eql(u8, was, now)) {
@@ -328,6 +332,24 @@ fn runSeed(init: std.process.Init, root: []const u8, seed: u64, trace: bool) !vo
         std.debug.print("{s}", .{text});
         return error.TwoAtOnce;
     }
+}
+
+/// Leaves the lock files of a git that died while it wrote a ref: the workspace's own ref there,
+/// and the hand's ref in `here0`. The latter can belong to a live call unless it is old.
+fn leaveRefLocks(w: World, arena: std.mem.Allocator, old: bool) !void {
+    const refs = "/.git/refs/worktree/zeptos";
+    for ([_][]const u8{ "there", "here0" }) |name|
+        try Dir.cwd().createDirPath(w.io, try w.path(arena, &.{ name, refs }));
+    if (old) try w.write(arena, &.{ "there", refs, "/synced.lock" }, "");
+    try w.write(arena, &.{ "here0/", try handRef(arena), ".lock" }, "");
+    if (old) _ = try w.bash(arena, "touch -t 202001010000 \"$1\"", &.{
+        try w.path(arena, &.{ "here0/", try handRef(arena), ".lock" }),
+    });
+}
+
+/// The file of the ref that a call from a clone moves to what the hand `cloud` ran last.
+fn handRef(arena: std.mem.Allocator) ![]const u8 {
+    return arena.print(".git/refs/worktree/zeptos/{x}", .{std.hash.Wyhash.hash(0, "cloud")});
 }
 
 const clones = [max_calls + 1][]const u8{ "there", "here0", "here1", "here2", "here3", "here4" };
