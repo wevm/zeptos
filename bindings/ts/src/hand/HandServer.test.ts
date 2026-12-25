@@ -32,8 +32,10 @@ async function sent(record: string, dirs: Record<string, string>) {
         body: string
       }
       const session = (JSON.parse(entry.body) as { prompt_cache_key: string }).prompt_cache_key
-      let body = entry.body.replaceAll(session, '<session>')
+      // The directories go first, since the random end of one can hold a short id such as `s1`.
+      let body = entry.body
       for (const [label, dir] of Object.entries(dirs)) body = body.replaceAll(dir, label)
+      body = body.replaceAll(session, '<session>')
       return body
         .replace(/<timezone>[^<]*<\/timezone>/, '<timezone><tz></timezone>')
         .replace(/Chunk ID: [0-9a-f]+/g, 'Chunk ID: <chunk>')
