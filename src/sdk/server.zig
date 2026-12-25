@@ -252,11 +252,13 @@ pub const Server = struct {
     pub fn serve(s: *Server, listener: *std.Io.net.Server) error{ Canceled, AcceptFailed }!void {
         var tasks: std.Io.Group = .init;
         // Without a unit of concurrency there is no server, only a listener that nobody hears.
-        tasks.concurrent(s.io, watch, .{ s, &tasks }) catch return error.AcceptFailed;
         defer {
             s.stop();
             tasks.cancel(s.io);
         }
+        tasks.concurrent(s.io, watch, .{ s, &tasks }) catch return error.AcceptFailed;
+        // Its own task, since a store that never answers holds `watch`.
+        tasks.concurrent(s.io, cutLate, .{s}) catch return error.AcceptFailed;
         while (true) {
             const stream = listener.accept(s.io) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
@@ -326,17 +328,20 @@ pub const Server = struct {
     }
 
     /// Ends the connections past their deadline. Their tasks then close them.
-    fn cutLate(s: *Server) void {
-        s.mutex.lockUncancelable(s.io);
-        defer s.mutex.unlock(s.io);
-        const now = boot(s.io);
-        var it = s.open.first;
-        while (it) |node| : (it = node.next) {
-            const c: *Connection = @fieldParentPtr("node", node);
-            if (c.until > now) continue;
-            c.until = std.math.maxInt(u64);
-            // A peer that is gone already has nothing left to end.
-            c.stream.shutdown(s.io, .both) catch {};
+    fn cutLate(s: *Server) std.Io.Cancelable!void {
+        while (true) {
+            try s.io.sleep(.fromMilliseconds(expired_ms), .awake);
+            s.mutex.lockUncancelable(s.io);
+            defer s.mutex.unlock(s.io);
+            const now = boot(s.io);
+            var it = s.open.first;
+            while (it) |node| : (it = node.next) {
+                const c: *Connection = @fieldParentPtr("node", node);
+                if (c.until > now) continue;
+                c.until = std.math.maxInt(u64);
+                // A peer that is gone already has nothing left to end.
+                c.stream.shutdown(s.io, .both) catch {};
+            }
         }
     }
 
@@ -442,7 +447,7 @@ pub const Server = struct {
     }
 
     /// Starts a brain for each lease that reached its deadline without a release, first those an
-    /// earlier server left. Ends the connections that reached theirs.
+    /// earlier server left.
     fn watch(s: *Server, tasks: *std.Io.Group) std.Io.Cancelable!void {
         var left: std.ArrayList([]const u8) = .empty;
         defer left.deinit(s.gpa);
@@ -454,7 +459,6 @@ pub const Server = struct {
                 recall_at = boot(s.io) + retry_ms;
             }
             try s.io.sleep(.fromMilliseconds(expired_ms), .awake);
-            s.cutLate();
             while (s.expired()) |key| {
                 defer s.gpa.free(key);
                 const at = std.mem.indexOfScalar(u8, key, 0).?;
