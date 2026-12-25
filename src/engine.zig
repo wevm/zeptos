@@ -7474,9 +7474,7 @@ pub const Engine = struct {
         self.onToolAnswer(index, 1, "The tool call was not valid JSON.");
     }
 
-    /// Checks a `StructuredOutput` call's input against the schema and answers it as a tool
-    /// would: a valid input is the turn's output (L7), and an invalid one gets Claude Code's
-    /// error text, so the model may call again.
+    /// Answers a `StructuredOutput` call as a tool would.
     fn answerOutput(self: *Engine, index: u16) void {
         const call = &self.reply.calls.items[index];
         std.debug.assert(call.local);
@@ -7484,44 +7482,56 @@ pub const Engine = struct {
         call.local = false;
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
+        const answer = self.checkOutput(arena.allocator(), index) catch
+            return self.fail("out of memory for the structured output", .{});
+        self.onToolAnswer(index, if (answer.ok) 0 else 1, answer.shown);
+    }
+
+    /// Answers a `StructuredOutput` call that a crash cut off. The answer follows from the call's
+    /// input and the schema, so the resumed turn takes it as if the process had stored it.
+    fn answerCutOutput(self: *Engine, index: u16) void {
+        std.debug.assert(self.journal_on);
+        std.debug.assert(!self.reply.calls.items[index].local);
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const answer = self.checkOutput(arena.allocator(), index) catch
+            return self.fail("out of memory for the structured output", .{});
+        self.takeResult(index, answer.ok, answer.shown, .{});
+    }
+
+    /// Checks a `StructuredOutput` call's input against the schema: a valid input is the turn's
+    /// output (L7), and an invalid one gets Claude Code's error text, so the model may call again.
+    fn checkOutput(
+        self: *Engine,
+        arena: std.mem.Allocator,
+        index: u16,
+    ) error{OutOfMemory}!Stored {
         var errors: std.ArrayList(u8) = .empty;
-        const input = self.reply.text(call.input);
+        const input = self.reply.text(self.reply.calls.items[index].input);
         const valid = json_schema.validate(
-            arena.allocator(),
+            arena,
             self.output_schema,
             if (input.len == 0) "{}" else input,
             &errors,
         ) catch |err| switch (err) {
-            error.OutOfMemory => return self.fail("out of memory for the structured output", .{}),
+            error.OutOfMemory => return error.OutOfMemory,
             // The schema passed `schema.check` when it was set.
             error.InvalidSchema => unreachable,
             error.InvalidValue => text: {
-                errors.appendSlice(
-                    arena.allocator(),
-                    "root: must be object",
-                ) catch return self.fail("out of memory for the structured output", .{});
+                try errors.appendSlice(arena, "root: must be object");
                 break :text false;
             },
             error.TooComplex => text: {
-                errors.appendSlice(
-                    arena.allocator(),
-                    "root: the schema is too complex to check",
-                ) catch return self.fail("out of memory for the structured output", .{});
+                try errors.appendSlice(arena, "root: the schema is too complex to check");
                 break :text false;
             },
         };
         if (valid) {
-            self.tookOutput(
-                index,
-            ) catch return self.fail("out of memory for the structured output", .{});
-            return self.onToolAnswer(index, 0, claude.structured_output.accepted);
+            try self.tookOutput(index);
+            return .{ .ok = true, .shown = claude.structured_output.accepted };
         }
-        const text = std.mem.concat(
-            arena.allocator(),
-            u8,
-            &.{ claude.structured_output.mismatch, errors.items },
-        ) catch return self.fail("out of memory for the structured output", .{});
-        self.onToolAnswer(index, 1, text);
+        const parts = [_][]const u8{ claude.structured_output.mismatch, errors.items };
+        return .{ .ok = false, .shown = try std.mem.concat(arena, u8, &parts) };
     }
 
     /// The call's input becomes the turn's output, and the turn learns it has one (L7).
@@ -8293,6 +8303,9 @@ pub const Engine = struct {
                 self.applySummary(stored.message, stored.writer);
             },
             .interrupted => |index| {
+                if (comptime serves(.claude)) if (self.outputTool(
+                    self.reply.toolName(self.reply.calls.items[index]),
+                )) return self.answerCutOutput(index);
                 // J10: a cell call's text names the nested calls its lost cell made.
                 var text: std.ArrayList(u8) = .empty;
                 defer text.deinit(self.gpa);

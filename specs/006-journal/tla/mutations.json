@@ -473,6 +473,17 @@
       ]
     },
     {
+      "id": "cut_output_lost",
+      "breaks": "J4",
+      "file": "src/engine.zig",
+      "find": "                )) return self.answerCutOutput(index);\n",
+      "replace": "                ) and self.jlog.len == 0) return self.answerCutOutput(index);\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-output-valid"
+      ]
+    },
+    {
       "id": "no_report",
       "breaks": "J17",
       "file": "src/engine.zig",

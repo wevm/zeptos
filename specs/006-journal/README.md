@@ -101,6 +101,9 @@ what it did before you run it again.
 ```
 
 The rule covers a tool that the [tools chapter](../002-tools/README.md) marks as safe, such as a file read.
+It has one exception. The engine answers a `StructuredOutput` call itself, and the answer follows from
+the call's input and the schema. A resumed turn finds the call cut off, checks the input again and takes
+the same answer. The record is still `interrupted`.
 
 A model call changes nothing outside the provider, so the engine sends it again. The provider may bill
 it twice.
@@ -282,7 +285,7 @@ since a law can fail along separate paths.
 - **J1. The store only grows: a record once stored is never changed or removed. A checkpoint is the one exception: it holds the state of every finished turn before it, and the host may then drop those turns.** Property `AppendOnly`. Mutation `spec:truncate_on_resume`, `code:truncate_on_resume`. Test `scenario:store-fails-resume`.
 - **J2. The store holds records in the order the core made them.** Inv `InOrder`. Mutation `spec:land_out_of_order`, `code:accept_out_of_order`. Test `zig:src/core/journal.zig#a log out of order is refused`.
 - **J3. A tool call, external or safe, top-level or nested in a cell, runs only after the store holds its intent.** Inv `IntentBeforeEffect`. Mutation `spec:safe_without_intent`, `code:safe_without_intent`, and `spec:act_before_intent`, `code:act_before_intent`, and `spec:eager_tool`, `code:eager_tool`, and `spec:nested_without_intent`, `code:nested_without_intent`. Test `scenario:tool-ask-none`.
-- **J4. A tool call, external or safe, top-level or nested, runs at most once across every crash and takeover, and one a crash cut off ends interrupted.** Inv `ToolAtMostOnce`. Mutation `spec:rerun_external`, `code:rerun_external`, and `spec:nested_no_interrupt`, `code:nested_no_interrupt`, and `spec:takeover_running` with the SDK fence's mutations in `specs/008-inbox/dst/inbox_log_owner.mutations.json`. Test `scenario:store-fails-log-resume`.
+- **J4. A tool call, external or safe, top-level or nested, runs at most once across every crash and takeover, and one a crash cut off ends interrupted. The engine answers a cut `StructuredOutput` call again.** Inv `ToolAtMostOnce`. Mutation `spec:rerun_external`, `code:rerun_external`, and `spec:nested_no_interrupt`, `code:nested_no_interrupt`, and `spec:takeover_running` with the SDK fence's mutations in `specs/008-inbox/dst/inbox_log_owner.mutations.json`, and `code:cut_output_lost`. Test `scenario:store-fails-log-resume`, `scenario:journal-fails-output-valid`.
 - **J5. The core replays a step whose outcome the store holds, never runs it again, so a stored reply reaches the turn without another model call.** Inv `StoredOutcomeReplayed`. Mutation `spec:rerun_completed`, `code:rerun_completed`, `spec:skip_outcomes`, `code:skip_outcomes`, and `code:nested_hides_outcome`. Test `scenario:journal-fails-parallel`.
 - **J6. The core replays a record only for the input it records, and other input refuses the turn. A model call with no reply is the exception: the engine sends it again with the new input.** Inv `ChangedStepRefused`. Mutation `spec:replay_changed_input`, `code:replay_changed_input`. Test `lab:journal`.
 - **J7. A turn has one finished record, the last one.** Inv `FinishedIsLast`. Mutation `spec:finish_twice`, `code:finish_twice`. Test `lab:journal`.
@@ -406,8 +409,8 @@ The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edg
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 50 planted bugs: 26 in the core and 24 in the engine. The lab, a
-unit test or a host test catches each core bug. Host tests catch 39 of the 50. No host reaches the
+The [bug table](tla/mutations.json) holds 51 planted bugs: 26 in the core and 25 in the engine. The lab, a
+unit test or a host test catches each core bug. Host tests catch 40 of the 51. No host reaches the
 other eleven, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen
