@@ -76,8 +76,8 @@
         }
       },
       "status": 200,
-      "repeat": 52,
-      "every_ms": 100,
+      "repeat": 3,
+      "every_ms": 2600,
       "raw": "data: working\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n",
       "content_type": "text/event-stream"
     },
