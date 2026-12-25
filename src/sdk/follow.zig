@@ -218,7 +218,7 @@ pub const Follower = struct {
 
     /// Keeps an engine `send` command until the session's journal holds it, also across restarts
     /// and outages. False when the pending list is full (F8).
-    pub fn keep(f: *Follower, command: []const u8) Error!bool {
+    pub fn keep(f: *Follower, command: []const u8) (Error || error{TooLarge})!bool {
         assert(command.len > 0);
         while (true) {
             const row = try f.device.add(command, f.online()) orelse return false;
@@ -235,6 +235,29 @@ pub const Follower = struct {
                 },
             };
             try f.ingestPending(row);
+            return true;
+        }
+    }
+
+    /// Takes back the input of `request`. False once an attempt to send it began, since it may run.
+    pub fn withdraw(f: *Follower, request: []const u8) Error!bool {
+        while (true) {
+            const plan = try f.device.withdraw(request);
+            defer f.gpa.free(plan.text);
+            if (plan.kind == .none) return false;
+            assert(plan.kind == .refuse);
+            const local = f.options.local;
+            const at = f.device.length;
+            local.append(local.ctx, f.pending_scope, at, &.{plan.text}) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unavailable => return error.StoreUnavailable,
+                // The row of another process came first, such as the mark of an attempt.
+                error.Conflict => {
+                    try f.readPending();
+                    continue;
+                },
+            };
+            try f.ingestPending(plan.text);
             return true;
         }
     }
@@ -505,7 +528,7 @@ pub const Follower = struct {
         while (true) {
             const at = f.device.length;
             if (try f.write(f.pending_scope, at, &.{plan.text})) return f.ingestPending(plan.text);
-            // Another process of the device kept an input meanwhile, or took the lease.
+            // Another process of the device kept or took back an input, or took the lease.
             try f.readPending();
             if (f.device.length == at) return f.lose(error.LeaseLost);
         }

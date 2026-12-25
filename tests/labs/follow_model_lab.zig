@@ -25,6 +25,7 @@ const all = [_]follow.Event{
     .{ .sent = .{ .id = 1, .seq = 5 } },
     .{ .direct = 1 },
     .{ .denied = 1 },
+    .{ .withdraw = 1 },
     .{ .message = .{ .seq = 5, .status = .queued, .ended = false } },
     .{ .message = .{ .seq = 5, .status = .claimed, .ended = false } },
     .{ .message = .{ .seq = 5, .status = .claimed, .ended = true } },
@@ -72,7 +73,7 @@ fn writeEvent(w: *std.Io.Writer, event: follow.Event) !void {
             m.seq, @tagName(m.status)[0], bit(m.ended),
         }),
         .rows => |r| try w.print(" rows:{d}:{d}", .{ r.from, r.count }),
-        inline .submit, .direct, .denied, .shown, .dropped, .copied => |n, kind| {
+        inline .submit, .direct, .denied, .withdraw, .shown, .dropped, .copied => |n, kind| {
             try w.print(" {t}:{d}", .{ kind, n });
         },
     }
@@ -146,7 +147,12 @@ const Run = struct {
         if (e.admitted and e.shown) return .{ .dropped = e.id };
         return switch (random.uintLessThan(u32, 8)) {
             0 => .{ .lease = .{ .holding = random.boolean() } },
-            1 => if (e.admitting) .{ .direct = e.id } else .{ .denied = e.id },
+            1 => if (e.admitting and random.boolean())
+                .{ .direct = e.id }
+            else if (random.boolean())
+                .{ .denied = e.id }
+            else
+                .{ .withdraw = e.id },
             2 => .{ .shown = e.id },
             3 => .{ .rows = .{
                 .from = state.copied -| random.uintAtMost(u32, 3) + random.uintAtMost(u32, 2),

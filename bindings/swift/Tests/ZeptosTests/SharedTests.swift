@@ -209,6 +209,40 @@ import Zeptos
   }
 
   @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func takesBackAnInputWithoutANetworkAndRunsOnlyTheOthers() async throws {
+    let mock = try Scenario.Mock(fixture: "anthropic/hello.json", mode: "replay", record: nil)
+    defer { mock.close() }
+    let server = try Server(provider: mock.url)
+    defer { server.close() }
+    let network = Network()
+    network.lose = { _ in true }
+    let phone = try Self.device(server, network: network)
+    let session = try await phone.session.create(.init(id: "s1"))
+    _ = try await session.send(.init(prompt: "wrong", requestId: "r1"))
+    _ = try await session.send(.init(prompt: "ping", requestId: "r2"))
+    _ = try await session.cancel(requestId: "r1")
+    let taken = try await session.wait(requestId: "r1")
+    #expect(taken.status == .cancelled)
+    #expect(taken.result?.error == "cancelled")
+    #expect(session.pending().map(\.prompt) == ["ping"])
+
+    // No server takes a prompt this long, so it never holds back the one that waits.
+    let long = String(repeating: "a", count: (16 << 20) + 1)
+    do {
+      _ = try await session.send(.init(prompt: long))
+      Issue.record("A prompt over 16 MiB was kept.")
+    } catch let error as Session.CommandError { #expect(error.code == "too-large") }
+
+    network.lose = { _ in false }
+    // `hello.json` holds one exchange, so a second run would fail.
+    #expect(try await session.wait(requestId: "r2").status == .completed)
+    try await session.settle()
+    #expect(Set(try await session.history().events.map(\.requestId)) == ["r2"])
+    await phone.dispose()
+    #expect(mock.refused.isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func runsTheSessionOnADeviceWithAProviderAndCancelsItFromAnother() async throws {
     let mock = try Scenario.Mock(fixture: "anthropic/tool.json", mode: "replay", record: nil)
     defer { mock.close() }

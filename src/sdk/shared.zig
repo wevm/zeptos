@@ -123,6 +123,8 @@ pub const Shared = struct {
         InvalidEvent,
         /// 64 inputs wait already (F8).
         PendingFull,
+        /// The prompt with its attachments is longer than the 16 MiB that a server takes.
+        TooLarge,
         RequestNotFound,
         /// No brain answered in time.
         RemoteUnavailable,
@@ -333,8 +335,15 @@ pub const Shared = struct {
     }
 
     /// Cancels a request, whichever process runs it, and returns it as of now. `wait` returns it
-    /// once it ended. Waits first until a brain holds a request that is still `pending`.
+    /// once it ended. A `pending` one that this device never tried to send ends at once, also
+    /// without a network. Otherwise waits first until a brain holds it.
     pub fn cancel(s: *Shared, request_id: []const u8) Error!Request {
+        try s.poll();
+        if (try s.reader.withdraw(request_id)) {
+            s.stir();
+            if (s.lost) return error.OutOfMemory;
+            return s.requests.get(request_id).?;
+        }
         const command = .{ .type = "cancel", .request_id = request_id };
         _ = try s.ask(request_id, command) orelse {};
         return s.requests.get(request_id).?;
@@ -555,10 +564,11 @@ pub const Shared = struct {
         const input = s.waiting.get(gone) orelse return;
         _ = s.waiting.orderedRemove(gone);
         if (read.refuse == null) return;
+        const withdrawn = std.mem.eql(u8, read.code, "withdrawn");
         try s.requests.put(s.gpa, input.request_id, .{
             .id = input.request_id,
-            .status = .failed,
-            .result = .{ .err = read.code },
+            .status = if (withdrawn) .cancelled else .failed,
+            .result = .{ .err = if (withdrawn) "cancelled" else read.code },
         });
     }
 

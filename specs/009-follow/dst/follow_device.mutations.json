@@ -21,6 +21,12 @@
       "replace": "        if (first) |id| if (false) return .{"
     },
     {
+      "id": "withdraw_tried",
+      "breaks": "F7, a user takes back an input that another process of the device may have sent",
+      "find": "        if (d.inputs.items[d.indexOf(id).?].tried) return .{};\n",
+      "replace": ""
+    },
+    {
       "id": "claimer_forgotten",
       "breaks": "F1, a claim whose lease passed on never counts as lost",
       "find": "                ended = true;\n",

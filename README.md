@@ -423,7 +423,7 @@ const request = await session.send({ meta: { by: 'ana' }, prompt: 'ping' })
 process.stdout.write(`${request.status}: ${session.pending()[0]?.prompt}\n`)
 ```
 
-`session.pending()` lists the prompts the log lacks. The `connection` event reports `online` or `offline`. `client.session.list()` reads the user's sessions, and `client.follow({ scope: 'app/threads' })` syncs a log of the app's own.
+`session.pending()` lists the prompts the log lacks. `session.cancel({ requestId })` takes back one that was never sent, also offline. The `connection` event reports `online` or `offline`. `client.session.list()` reads the user's sessions, and `client.follow({ scope: 'app/threads' })` syncs a log of the app's own.
 
 `client.server.connect(socket)` carries every request of a device over one WebSocket, with the `socket()` transport on the device. `client.server.close({ caller })` ends a revoked caller's streams.
 

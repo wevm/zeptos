@@ -100,8 +100,13 @@ export type Follow = {
    * brain's answer, or `undefined` when none arrives in time. Nothing keeps it for later.
    */
   command(command: Named): Promise<string | undefined>
-  /** Keeps an input. Resolves false when the pending list is full (F8). */
-  keep(command: Command): Promise<boolean>
+  /**
+   * Keeps an input. Resolves with why the pending list does not take it: it is full (F8), or the
+   * input is longer than a server takes.
+   */
+  keep(command: Command): Promise<'pending-full' | 'too-large' | undefined>
+  /** Takes back an input. Resolves false once an attempt to send it began, since it may run. */
+  withdraw(requestId: string): Promise<boolean>
 }
 
 /** A command on a request, which a device sends without keeping it. */
@@ -154,6 +159,21 @@ export async function create(options: Options): Promise<Follow> {
   for (const source of sources) await catchUp(source)
   const tails = sources.map((source) => Rows.tail(local, { ...source, signal }))
 
+  /** Appends a row to the pending list, or reads the rows that came first and resolves false. */
+  async function write(row: string): Promise<boolean> {
+    const at = list.pending.length()
+    try {
+      await local.append(scope, at, [row])
+    } catch (error) {
+      if (!(error instanceof Store.ConflictError)) throw error
+      await catchUp(sources[1]!)
+      return false
+    }
+    pending([row], at)
+    current?.added(row, at)
+    return true
+  }
+
   let current: Sync | undefined
   const syncing = (async () => {
     while (!signal.aborted) {
@@ -188,19 +208,17 @@ export async function create(options: Options): Promise<Follow> {
     command: (command) => ask(options, { command: JSON.stringify(command), signal }),
     async keep(command) {
       for (;;) {
-        const row = list.add(JSON.stringify(command), current?.ready() ?? false)
-        if (row === undefined) return false
-        const at = list.pending.length()
-        try {
-          await local.append(scope, at, [row])
-        } catch (error) {
-          if (!(error instanceof Store.ConflictError)) throw error
-          await catchUp(sources[1]!)
-          continue
-        }
-        pending([row], at)
-        current?.added(row, at)
-        return true
+        const added = list.add(JSON.stringify(command), current?.ready() ?? false)
+        if (typeof added === 'string') return added
+        if (await write(added.row)) return undefined
+      }
+    },
+    async withdraw(requestId) {
+      for (;;) {
+        const plan = list.withdraw(requestId)
+        if (plan.kind === 'none') return false
+        // The row of another process or of the sync came first, such as the mark of an attempt.
+        if (await write(plan.text)) return true
       }
     },
   }
@@ -295,7 +313,7 @@ function sync(
         await owner.store.append(`pending/${id}`, at, [plan.text])
       } catch (error) {
         if (!(error instanceof Store.ConflictError)) throw error
-        // Another process of the device kept an input meanwhile.
+        // Another process of the device kept or took back an input meanwhile.
         await readPending()
         continue
       }

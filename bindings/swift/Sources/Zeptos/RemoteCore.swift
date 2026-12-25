@@ -58,11 +58,12 @@ import CZeptos
     )
   }
 
-  /// The pending row that adds `command`, or nil when the list is full (F8). With `ready` the
-  /// caller sends it at once.
-  func add(_ command: String, ready: Bool) throws -> String? {
+  /// The pending row that adds `command`. Throws `CommandError` when the list is full (F8), or the
+  /// command is longer than a server takes. With `ready` the caller sends it at once.
+  func add(_ command: String, ready: Bool) throws -> String {
     let row = try take(Self.with(command) { zr_add(device, $0, $1, ready ? 1 : 0) })
-    return row.kind == 0 ? row.plan.text : nil
+    if row.kind == 0 { return row.plan.text }
+    throw Session.CommandError(code: row.kind == 1 ? "pending-full" : "too-large")
   }
 
   func copied(_ length: Int) { zr_copied(device, UInt32(length)) }
@@ -82,6 +83,10 @@ import CZeptos
   }
   func show(_ row: String) throws -> Plan {
     try take(Self.with(row) { zr_show(device, $0, $1) }).plan
+  }
+  /// The row that takes back the input of `requestId`, or no step once an attempt began.
+  func withdraw(_ requestId: String) throws -> Plan {
+    try take(Self.with(requestId) { zr_withdraw(device, $0, $1) }).plan
   }
   /// The host read the stored list to its end, so an input read from now on was never sent.
   func start() { zr_start(device) }

@@ -101,6 +101,12 @@ function device(
   return client
 }
 
+/** Resolves once `count` inputs of `session` wait. */
+async function waits(session: Session.Session, count: number) {
+  while (session.pending().length !== count)
+    await new Promise<void>((resolve) => session.once('pending', () => resolve()))
+}
+
 /** Resolves once `event` of `session` satisfies `when`. */
 function until<name extends keyof Session.EventMap>(
   session: Session.Session,
@@ -491,6 +497,59 @@ describe('cancel', () => {
     await running
     await session.cancel(request)
     expect((await session.wait(request)).status).toBe('cancelled')
+  })
+
+  test('takes back an input without a network, and runs only the others', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    at.http.fault = () => 'before'
+    const store = Store.memory()
+    const phone = device(at, { name: 'phone', store })
+    const session = await phone.session.create({ id: 's1' })
+    await session.send({ prompt: 'wrong', requestId: 'r1' })
+    await session.send({ prompt: 'ping', requestId: 'r2' })
+    await session.cancel({ requestId: 'r1' })
+    const taken = { error: 'cancelled', status: 'cancelled' }
+    expect(await session.wait({ requestId: 'r1' })).toStrictEqual({
+      requestId: 'r1',
+      result: taken,
+      status: 'cancelled',
+    })
+    expect(session.pending().map((input) => input.prompt)).toStrictEqual(['ping'])
+    at.http.fault = undefined
+    // `hello.json` holds one exchange, so a second run would fail.
+    expect((await session.wait({ requestId: 'r2' })).status).toBe('completed')
+    await session.settle()
+    const { events } = await Store.history(store, { sessionId: 's1' })
+    expect(new Set(events.map((event) => event.requestId))).toStrictEqual(new Set(['r2']))
+  })
+
+  test('takes back every input that another process of the device kept', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    at.http.fault = () => 'before'
+    const store = Store.memory()
+    const app = await device(at, { name: 'phone', store }).session.create({ id: 's1' })
+    const widget = await device(at, { name: 'phone', store }).session.create({ id: 's1' })
+    await app.send({ prompt: 'one' })
+    await app.send({ prompt: 'two' })
+    await waits(widget, 2)
+    await widget.cancel()
+    await waits(app, 0)
+    expect(widget.pending()).toStrictEqual([])
+    const last = await app.send({ prompt: 'ping' })
+    at.http.fault = undefined
+    expect((await app.wait(last)).status).toBe('completed')
+  })
+})
+
+describe('send', () => {
+  test('refuses an input that no server takes, and runs the next one', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    const session = await device(at, { name: 'phone' }).session.create({ id: 's1' })
+    const long = 'a'.repeat(2 ** 24 + 1)
+    await expect(session.send({ prompt: long })).rejects.toMatchObject({ code: 'too-large' })
+    expect(session.pending()).toStrictEqual([])
+    const request = await session.send({ prompt: 'ping' })
+    expect((await session.wait(request)).status).toBe('completed')
   })
 })
 

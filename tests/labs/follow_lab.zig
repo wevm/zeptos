@@ -102,6 +102,7 @@ const Lab = struct {
             Submit,
             Send,
             Deny,
+            Withdraw,
             ReadAnswer,
             Lost,
             Drop,
@@ -149,6 +150,11 @@ const Lab = struct {
             },
             .Deny => {
                 const plan = follow.step(&lab.cores[lab.device(a)], .{ .denied = a });
+                if (plan != .refuse or plan.refuse != a) return false;
+                lab.ent[a - 1] = .refused;
+            },
+            .Withdraw => {
+                const plan = follow.step(&lab.cores[lab.device(a)], .{ .withdraw = a });
                 if (plan != .refuse or plan.refuse != a) return false;
                 lab.ent[a - 1] = .refused;
             },
@@ -428,11 +434,20 @@ fn probe(lab: *const Lab) ?[]const u8 {
             if (follow.step(&other, found) != .none) return "old message";
             if (entry(&other, @intCast(kept.id)).?.sent != null) return "old message";
         }
-        // F7: an input that may have been sent before is never refused by a denied append.
+        // F7: an input that may have been sent before is never refused by a denied append, and the
+        // user cannot take it back.
         for (lab.cores[d].pending()) |kept| {
             if (kept.fresh) continue;
             var other = lab.cores[d];
             if (follow.step(&other, .{ .denied = kept.id }) != .none) return "denied";
+            if (follow.step(&other, .{ .withdraw = kept.id }) != .none) return "withdraw";
+        }
+        // F7: nor one whose attempt is under way.
+        if (plan == .send or plan == .admit) {
+            var other = lab.cores[d];
+            _ = lab.next(&other, d);
+            const id = if (plan == .send) plan.send else plan.admit;
+            if (follow.step(&other, .{ .withdraw = id }) != .none) return "withdraw";
         }
         // F7: a message that got no answer may still land, so an input that this device sent is not
         // refused once the device is the brain.

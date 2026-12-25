@@ -49,6 +49,7 @@ stateDiagram-v2
     sent --> pending: the claimer's term ended
     sent --> refused: the brain refuses
     pending --> refused: never sent, and refused for good
+    pending --> withdrawn: never sent, and taken back
     sent --> admitted: the journal holds it
     pending --> admitted: this device is the brain
     admitted --> dropped: the copy shows it
@@ -56,6 +57,8 @@ stateDiagram-v2
 
 The device writes an input to `pending/<id>` before it shows it. The network takes no part in that
 step. At most `limits.pending` inputs wait, 64 by default. The next one fails with `pending-full`.
+An input over 16 MiB fails with `too-large`. No server takes one, and it would hold back every
+input after it.
 
 **One input is on its way at a time.** The next one leaves once the brain answered the one before.
 That answer follows a journal append, not the end of a turn, so three inputs take three round trips
@@ -87,6 +90,10 @@ A device reports an input as refused in two cases. The brain refused the message
 or the server refused an input that was never sent. An input whose earlier attempt has an unknown
 outcome may already run, so the device keeps it.
 
+The user takes back an input under the same rule. One that no process tried to send ends at once as
+`cancelled`, also offline, and never runs. A cancel of any other waits until a brain holds the input,
+and then names it there. The laws count an input that was taken back as refused.
+
 After a restart, the device ignores messages that an earlier process sent, and sends the input
 again. An old message may carry a refusal although a later one with the same id ran.
 
@@ -97,7 +104,7 @@ again. An old message may carry a refusal although a later one with the same id 
 | `{"add":COMMAND}` | The user sent this input. Its id is the row's position plus one. `"tried":true` marks one sent at once |
 | `{"try":ID}` | The device is about to send or admit the input for the first time |
 | `{"drop":ID}` | The input is done |
-| `{"refuse":ID,"code":WORD}` | The input was refused with this code |
+| `{"refuse":ID,"code":WORD}` | The input was refused with this code. `withdrawn` marks one the user took back |
 
 `"empty":true` on a `drop` or a `refuse` marks that nothing waits after it, so a reader may start
 there.
@@ -111,8 +118,13 @@ late or never. The device of the brain fills its copy the same way.
 ### Processes of one device
 
 One process of a device syncs at a time, under a lease of 10 s in the device's own store. Rows of
-the copy and rows that end an input land only under that lease. The others read both scopes and add
-inputs.
+the copy and rows that end an input land only under that lease. The others read both scopes, add
+inputs, and take back those that no process tried to send.
+
+A withdrawal needs no lease, because the list itself orders it against the first attempt. Before that
+attempt, the device appends the input's `try` row, and each append names the length it expects. If
+the `try` row lands first, the withdrawal conflicts, and its writer reads the row and gives up. If the
+withdrawal lands first, the attempt finds no input.
 
 A process that takes over starts the core from the stored rows, as after a restart. Both processes
 read one wall clock, so the [skew](../008-inbox/README.md#lease-timing) $s$ is 0. The whole margin,
@@ -229,16 +241,16 @@ a paused process is a delay between two steps and needs no action of its own.
 
 | Config | Devices, those that may be the brain | Inputs | Crashes | Expiries | Refusals | Laws | Distinct states |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `follow` | 1, 1 | 2 | 1 | 1 | 0 | Safety | 658,070 |
-| `follow-server` | 1, 0 | 2 | 2 | 0 | 0 | All | 96,762 |
-| `follow-lab` | 1, 1 | 2 | 1 | 0 | 1 | All | 45,454 |
-| `follow-tight` | 1, 1 | 2 | 0 | 1 | 0 | All | 6,945 |
-| `follow-pair` | 2, 1 | 2 | 0 | 0 | 0 | All | 5,225 |
-| `follow-brains` | 2, 2 | 2 | 1 | 0 | 0 | Safety | 638,750 |
-| `follow-single` | 1, 1 | 1 | 1 | 1 | 1 | All | 29,304 |
-| `follow-faults` | 1, 1 | 2 | 1 | 1 | 1 | Safety | 1,348,873 |
-| `follow-pair-crash` | 2, 1 | 2 | 1 | 0 | 0 | All | 283,022 |
-| `follow-wide` | 2, 1 | 3 | 1 | 0 | 0 | Safety | 11,938,087 |
+| `follow` | 1, 1 | 2 | 1 | 1 | 0 | Safety | 726,745 |
+| `follow-server` | 1, 0 | 2 | 2 | 0 | 0 | All | 103,590 |
+| `follow-lab` | 1, 1 | 2 | 1 | 0 | 1 | All | 51,497 |
+| `follow-tight` | 1, 1 | 2 | 0 | 1 | 0 | All | 8,851 |
+| `follow-pair` | 2, 1 | 2 | 0 | 0 | 0 | All | 5,642 |
+| `follow-brains` | 2, 2 | 2 | 1 | 0 | 0 | Safety | 672,457 |
+| `follow-single` | 1, 1 | 1 | 1 | 1 | 1 | All | 29,457 |
+| `follow-faults` | 1, 1 | 2 | 1 | 1 | 1 | Safety | 1,450,723 |
+| `follow-pair-crash` | 2, 1 | 2 | 1 | 0 | 0 | All | 295,249 |
+| `follow-wide` | 2, 1 | 3 | 1 | 0 | 0 | Safety | 13,692,314 |
 
 Inputs count all devices together, so each device in `follow-pair` has one. Safety means F2 to F8.
 The last three rows run only with `-Dfull`.
@@ -266,15 +278,15 @@ one attempt twice.
 [Follow.lean](lean/Follow.lean) proves the device's side of F3 to F8 for every number of inputs and
 every order of rows: an input leaves only after those before it, a drop needs both facts, a refusal
 needs its cause, and the copy is a prefix of the log. A [differential
-lab](../../tests/labs/follow_model_lab.zig) compares its copy of `step` with the core. Fourteen
+lab](../../tests/labs/follow_model_lab.zig) compares its copy of `step` with the core. Fifteen
 planted faults in the copy each break a proof.
 
-Fifteen planted faults in [Follow.tla](tla/Follow.tla) each violate their law. Four witnesses reach the hard paths: a
+Sixteen planted faults in [Follow.tla](tla/Follow.tla) each violate their law. Four witnesses reach the hard paths: a
 resend answered `existing`, a log row ahead of the journal, a moved brain and a direct admission.
 
 The [lab](../../tests/labs/follow_lab.zig) walks the core along every edge of `follow-lab`,
-`follow-tight` and `follow-pair`, and along 1,000 random walks. Fourteen planted faults in the core
-fail it. Twelve of them also fail the simulation. The hosts never reach the other two, and the
+`follow-tight` and `follow-pair`, and along 1,000 random walks. Fifteen planted faults in the core
+fail it. Twelve of them also fail the simulation. The hosts never reach the other three, and the
 planted table records why.
 
 The [simulation](../../src/sim/follow.zig) runs one to three devices and the fallback on the shipped
@@ -285,9 +297,10 @@ the model:
 - Pushed rows arrive twice, out of order or never.
 - Processes crash between any two store calls, and two of them may share one device.
 - Two processes of one device both believe that they sync, while the server and the brain refuse a lot.
+- A user takes back inputs at random moments, from either process of a device.
 - Wall clocks step ahead by up to two terms or back by up to an hour, far past the margin. The clocks are corrected before F1 and F9 are checked.
 
-Ten more planted faults, in the store's fence, the device rows and the follower, each fail it.
+Twelve more planted faults, in the store's fence, the device rows and the follower, each fail it.
 
 What the checks leave out:
 
@@ -313,7 +326,7 @@ zig build mutate -Dpackets=sim-follow -Dtla2tools="$TLA2TOOLS_JAR"
 ## References
 
 - [Core](../../src/core/follow.zig): `State`, `Event`, `Plan`, `step`
-- [Device rows](../../src/remote/device.zig): `Device`, `add`, `next`, `rows`, `show`
+- [Device rows](../../src/remote/device.zig): `Device`, `add`, `withdraw`, `next`, `rows`, `show`
 - Followers in [Zig](../../src/sdk/follow.zig), [TypeScript](../../bindings/ts/src/internal/Follow.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Follow.swift), and the servers in [Zig](../../src/sdk/server.zig) and [TypeScript](../../bindings/ts/src/plugins/server.ts)
 - [Session inbox](../008-inbox/README.md), [journal](../006-journal/README.md) and [prompt queue](../004-queue/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [fence](dst/follow.mutations.json), the [device rows](dst/follow_device.mutations.json) and the [follower](dst/follow_host.mutations.json)
