@@ -108,7 +108,7 @@ jobs:
           - { os: macos-15, platform: macOS, group: 3, sims: 'offload' }
           - { os: ubuntu-24.04, platform: Linux }
           - { os: macos-15, platform: macOS }
-          - { group: 1, sims: 'hands,sandbox,store,voice,tree' }
+          - { group: 1, sims: 'files,hands,sandbox,store,voice,tree' }
           - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow' }
     timeout-minutes: 20
 
@@ -142,6 +142,8 @@ jobs:
           - { name: engine 1, args: engine 50000 0/3 }
           - { name: engine 2, args: engine 50000 1/3 }
           - { name: engine 3, args: engine 50000 2/3 }
+          - { name: files 1, args: files 10000 0/2 }
+          - { name: files 2, args: files 10000 1/2 }
           - { name: follow 1, args: follow 100000 0/6 }
           - { name: follow 2, args: follow 100000 1/6 }
           - { name: follow 3, args: follow 100000 2/6 }

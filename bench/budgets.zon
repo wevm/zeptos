@@ -631,7 +631,9 @@
     // Plus the 9,216 bytes of asking on the terminal and 1 KiB (2026-12-25).
     // A turn's end read back from its records adds 4,608 bytes. The binary measures 15,673,296 bytes
     // with it, and the row keeps 1 KiB over that (2026-12-25).
-    .zeptos_anthropic_bytes = 15_674_320,
+    // The recovery of a `zeptos serve` scope: CI measured 15,670,096 bytes without the 4,608 above,
+    // so 15,674,704 with them, and the row keeps 1 KiB over that (2026-12-25, serve store).
+    .zeptos_anthropic_bytes = 15_675_728,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared

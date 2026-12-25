@@ -1,0 +1,96 @@
+{
+  "about": "Planted bugs in src/cli/files.zig, the store of `zeptos serve`, that src/sim/files.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/files_check.sh to fail.",
+  "file": "src/cli/files.zig",
+  "code": [
+    {
+      "id": "zero_as_text",
+      "breaks": "A power loss that kept an append's end and lost a page before it leaves the scope unreadable",
+      "find": "                    cut = cut or c == 0;\n",
+      "replace": "                    cut = cut or c == 1;\n"
+    },
+    {
+      "id": "zero_ends_append",
+      "breaks": "A page lost at the end of a line splits one append in two, and its last rows count",
+      "find": "if (last == ',' or last == 0) continue;",
+      "replace": "if (last == ',') continue;"
+    },
+    {
+      "id": "rows_count_alone",
+      "breaks": "The rows of an append that a crash cut between two lines count",
+      "find": "if (last == ',' or last == 0) continue;",
+      "replace": "if (last == 0) continue;"
+    },
+    {
+      "id": "tail_stays",
+      "breaks": "The bytes of a cut append stay past the end, and the next append joins them",
+      "find": "        try file.setLength(f.io, last.end);\n",
+      "replace": ""
+    },
+    {
+      "id": "found_rows_unsynced",
+      "breaks": "A read returns rows that a power loss then takes back",
+      "find": "        try file.sync(f.io);\n        try f.syncNames();\n    }\n",
+      "replace": "        try f.syncNames();\n    }\n"
+    },
+    {
+      "id": "found_name_unsynced",
+      "breaks": "A server killed between the syncs of a first append leaves the file's name off the drive for good",
+      "find": "        try file.sync(f.io);\n        try f.syncNames();\n    }\n",
+      "replace": "        try file.sync(f.io);\n    }\n"
+    },
+    {
+      "id": "found_rows_not_rewritten",
+      "breaks": "A sync after a failed one skips the pages the first left clean",
+      "find": "        while (at < last.end) {",
+      "replace": "        while (at > last.end) {"
+    },
+    {
+      "id": "append_unsynced",
+      "breaks": "An acknowledged append is lost with the power",
+      "find": "        try file.sync(f.io);\n        if (line.at == 0)",
+      "replace": "        if (line.at == 0)"
+    },
+    {
+      "id": "name_unsynced",
+      "breaks": "A power loss takes the file of an acknowledged first append",
+      "find": "        if (line.at == 0) try f.syncNames();",
+      "replace": "        if (line.at == 0 and false) try f.syncNames();"
+    },
+    {
+      "id": "failed_append_stays",
+      "breaks": "An append that failed leaves its rows, and the retry of it conflicts",
+      "find": "        errdefer file.setLength(f.io, line.at) catch {};\n",
+      "replace": ""
+    },
+    {
+      "id": "failure_forgotten",
+      "breaks": "After a failed append the store counts rows that the file does not hold",
+      "find": "            known.loaded = false;\n",
+      "replace": ""
+    },
+    {
+      "id": "position_unchecked",
+      "breaks": "Two writers append at one position",
+      "find": "        if (last != expected) return error.Conflict;",
+      "replace": "        if (last < expected) return error.Conflict;"
+    },
+    {
+      "id": "lease_unseen",
+      "breaks": "A fenced append passes on a lease that a later one replaced",
+      "find": "known.lease = @intCast(position);",
+      "replace": "known.lease = known.lease orelse @intCast(position);"
+    },
+    {
+      "id": "lease_not_found",
+      "breaks": "A restarted server refuses the owner that still holds the lease",
+      "find": "loaded.lease = row;",
+      "replace": "loaded.lease = loaded.lease orelse row;"
+    },
+    {
+      "id": "second_server",
+      "breaks": "Two servers write one directory",
+      "find": "            .lock = .exclusive,",
+      "replace": "            .lock = .shared,"
+    }
+  ]
+}
