@@ -2451,7 +2451,7 @@ pub const Session = struct {
         var ran = false;
         if (self.mailbox) |mailbox| {
             if (mailbox.stopped()) return error.Closed;
-            while (mailbox.take()) |bytes| : (ran = true) {
+            while (mailbox.take(owner.claimed)) |bytes| : (ran = true) {
                 const answer = try self.answerFor(bytes, false);
                 _ = self.engine.poll();
                 try self.checkLost();

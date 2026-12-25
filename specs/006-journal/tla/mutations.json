@@ -323,6 +323,16 @@
       ]
     },
     {
+      "id": "nested_hides_outcome",
+      "breaks": "J5",
+      "find": "        if (r.type == .cancelling or r.kind == .nested) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k) continue;\n",
+      "replace": "        if (r.type == .cancelling) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k or r.kind == .nested) continue;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-cell-batch-late"
+      ]
+    },
+    {
       "id": "eager_tool",
       "breaks": "J3",
       "find": "        .barrier = if (state.eager and b.kind.call()) 0 else state.made + 1,",

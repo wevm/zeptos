@@ -71,7 +71,7 @@ Three workflows split the checks, and a fourth deploys the site.
 
 Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. Both platforms must pass. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
 
-- **Release publishes each push to `main` that adds a changeset, and waits for no tests.** If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every changeset added since the last tag.
+- **Release publishes each push to `main`, and waits for no tests.** Commits of type `docs`, `test`, and `ci` alone start no release. If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify run that has not started, so the newest run covers both commits.
@@ -552,7 +552,6 @@ The package in `bindings/ts`, published as `zeptos`, hosts the engine from TypeS
 - **Prettier is banned.** Vite Plus formats with oxfmt and lints with oxlint, configured in `vite.config.ts`.
 - **zile builds the package, and TypeScript 7 checks it.** `zile` rewrites `package.json` to point at `dist`, so it runs only to pack, on a manifest restored afterwards.
 - **Put scripts, devDependencies, and packageManager before `[!start-pkg]` in `package.json`.** Package metadata and runtime dependencies follow it, and only they are published.
-- **Add or update a changeset** when a change affects public API or existing behavior (**Release notes**).
 
 ## Abstractions
 
@@ -644,11 +643,31 @@ Apply its writing rules, not its dictionary.
 
 ### Release notes
 
-- **Changesets.** Add or update a changeset (`.changeset/*.md`) when a change affects public API or existing behavior. If the branch already has one for the same area, update it. Release reads only the changesets added since the last tag.
-- **Bump.** Mark `'zeptos'` with `patch`, `minor`, or `major`. Release raises the version by the highest bump among the new changesets.
-- **New features.** Write each entry as one sentence in the past tense, such as "Added `sandbox({ files })`, which starts each session's sandbox with files under `/workspace`."
-- **Breaking changes.** Show the migration in a `diff` fence after the sentence.
-- **Preview.** Run `node bindings/ts/scripts/release.ts` after committing. It prints the next version's changelog entry, or nothing when no changeset is pending.
+Release writes the changelog and the GitHub release from the commits since the last tag, as wevm/zembed does. `feat` and `perf` commits list under Features, `fix` under Fixes, and `!` under Breaking changes. `refactor`, `build`, and `chore` appear only in a release that has none of these. `docs`, `test`, and `ci` commits start no release and never appear, so use them only for a change that ships nothing.
+
+- **Version.** A breaking change bumps the minor version and resets the patch. Any other release bumps the patch. Only the tag carries the version commit.
+- **Subject.** Write an imperative subject that a user of the package understands, since its past tense becomes the release note. A squash merge takes the pull request's title. Use `test` or `ci`, not `fix`, for a repair to a simulation, a check, or a tool, so it stays out of the notes.
+- **Commit body.** Put `Release example:` on its own line before each triple-backtick block. The planner copies only marked blocks. Keep them in the final commit when squashing.
+- **New features.** Show each feature with a minimal call in the language of the example. Copy it from a working example.
+- **Breaking changes.** For each `!` change, show the migration in a `diff` block.
+- **Preview.** Run `pnpm --dir bindings/ts release:plan` after committing, and check each bullet.
+
+````text
+feat(sdk): add sandbox files
+
+Release example:
+```ts
+sandbox({ files: { 'notes.md': '# Notes' } })
+```
+
+refactor(sdk)!: rename run to send
+
+Release example:
+```diff
+-await session.run('Fix the test')
++await session.send('Fix the test')
+```
+````
 
 ## Host safety
 
@@ -763,3 +782,4 @@ Apply its writing rules, not its dictionary.
 - **A refused append must undo what its row stood for.** `Session.retire` moved the inbox core to done before the release row landed, and a prompt that landed first left the lease held for 30 s, in about 1 of 1,000 turns under load. `Owner.quit` decides after the append.
 - **A hand runs `sh.command` calls one at a time.** `serial` in `src/host/hand_server.zig` holds every call but `exec_command` and `apply_patch`, so two `run_on_hand` calls of one session never meet at the lock in `src/core/offload.sh`. Two sessions on one workspace do.
 - **A simulation's mutation needs enough seeds after a timing change.** A faster `inbox.send` moved the seeds that catch `down_store_holds` past the first 200, and the check on the unchanged seeds 200 to 599 still caught it.
+- **A record read back is not yet durable.** After a process dies between a write and its sync, the next `open` reads the frame from the page cache, and a power loss still takes it. After a failed `fsync`, Linux counts the pages as clean, so the next `fsync` succeeds without them. `Journal.settle` writes the last frame again and syncs the file and its directory.

@@ -566,7 +566,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = sim_host },
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
         }, .tables = &.{} },
-        .{ .name = "store", .seeds = 200, .gate_seeds = 100, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
+        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
     };
     var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;
     for (sims, &sim_exes) |sim, *sim_exe| {
@@ -927,7 +927,7 @@ pub fn build(b: *std.Build) void {
             if (!packet.traced or !selected(only_packets, packet.name)) continue;
             const check_run = parallel(b.addRunArtifact(tracecheck));
             check_run.setName(b.fmt("tracecheck {s}", .{packet.name}));
-            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", b.fmt("{s}/tla", .{packet.dir}), dir });
+            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", packet.name, b.fmt("{s}/tla", .{packet.dir}), dir });
             check_run.setCwd(b.path("."));
             for (runs) |run| check_run.step.dependOn(&run.step);
             traces.dependOn(&check_run.step);

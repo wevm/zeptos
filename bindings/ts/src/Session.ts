@@ -265,6 +265,8 @@ type Internal = {
    */
   inbox:
     | {
+        /** The last message it claimed, by its row's position plus one, or 0. */
+        claimed(): number
         /** Releases the lease between two rounds unless a message waits or a turn is open. */
         quit(): Promise<boolean>
         release(): Promise<void>
@@ -1309,6 +1311,12 @@ async function share(
 ): Promise<Session> {
   const { id } = options
   const shared = client[Client.internal]
+  const base = shared.options.remote!
+  const remote = base.session?.(id) ?? base
+  // Without the fence, a process that lost its lease could still write (`specs/009-follow` F7).
+  for (const [option, store] of Object.entries({ remote, store: shared.store }))
+    if (!store.appendFenced)
+      throw new InvalidOptionError({ option, reason: 'needs `appendFenced` to share a session' })
   const { emit, emitter } = Emitter.create<EventMap>()
   const waiting = new Map<number, Pending>()
   const state = {
@@ -1344,7 +1352,7 @@ async function share(
   ])
     if (plugin.actions) Object.assign(session, { [plugin.id]: plugin.actions({ session }) })
 
-  const { channel, remote } = shared.options
+  const { channel } = shared.options
   const from = crypto.randomUUID()
   const topic = `sessions/${id}/live`
   let brain: Session | undefined
@@ -1371,7 +1379,7 @@ async function share(
     limit: 64,
     local: shared.store,
     module: await shared.remoteModule(),
-    remote: remote!.session?.(id) ?? remote!,
+    remote,
     view: view(session, waiting),
   })
   const raced = client.sessions.get(id)
@@ -1429,7 +1437,9 @@ async function lead(
       })
     })
     return {
-      async admit(command) {
+      async admit(command, after) {
+        // Nothing runs between this check and the engine's command, so no claim comes between.
+        if ((session[internal].inbox?.claimed() ?? 0) > after) return false
         const input = {
           attachments: command.attachments?.map((attachment) => ({
             data: attachment.data,
@@ -1448,6 +1458,7 @@ async function lead(
             throw new CommandError({ code: 'invalid-command' })
           throw error
         })
+        return true
       },
       close: () => dispose(session),
       closed,
@@ -1684,6 +1695,7 @@ function serveInbox(
     return [...requests.values()].some(open) || (tree !== undefined && !tree.quiet())
   }
   return {
+    claimed: () => owner.claimed,
     quit() {
       const quit = round.then(async () => {
         if (stopped || busy() || !(await owner.quit())) return false

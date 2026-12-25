@@ -828,6 +828,10 @@ pub const invalid_mcp_text = cells_mod.mcp_result.invalid_text;
 pub const interrupted_text = "This tool call was interrupted, so its outcome is unknown. Check " ++
     "what it did before you run it again.";
 
+/// The result text of a tool call the model asked for in a reply that did not end with its calls,
+/// such as one cut off by the output limit. zeptos's own.
+pub const unrun_text = "This tool call did not run, since the reply that asked for it ended early.";
+
 /// The name `table` gives `value`, compared without case, or `fallback` and `value` in lowercase.
 fn writeNamed(
     out: *json.Out,
@@ -951,6 +955,8 @@ pub const Engine = struct {
     /// texts (`src/workspace/rules.zig`), or empty.
     instructions: []u8 = &.{},
     skills: []u8 = &.{},
+    /// History holds the current `instructions` and `skills`, which a restored one may not.
+    rules_sent: bool = false,
     default_hand: []u8 = &.{},
     active_hand: []u8 = &.{},
     resource_id: []u8 = &.{},
@@ -4306,16 +4312,18 @@ pub const Engine = struct {
         const segment = try self.gpa.alloc(u8, capacity);
         errdefer self.gpa.free(segment);
         var out: json.Out = .init(segment);
-        if (self.on(.codex))
+        if (self.on(.codex)) {
+            var options = self.codexOptions();
+            if (!self.rules_sent) options.sent = codex.sentRules(self.history.items);
             try codex.writePrompt(
                 &out,
-                self.codexOptions(),
+                options,
                 self.history.items.len + self.dropped,
                 self.prompt,
                 files,
                 self.prompts == 0,
-            )
-        else if (self.on(.generic))
+            );
+        } else if (self.on(.generic))
             try chat.writeUserMessage(&out, self.prompt, files)
         else if (self.on(.claude))
             try claude.writePrompt(
@@ -4333,6 +4341,7 @@ pub const Engine = struct {
         self.history.appendAssumeCapacity(try self.shrink(segment, out.written()));
         self.model_switched = false;
         self.hand_switched = false;
+        self.rules_sent = true;
         // The hooks' texts went into this prompt.
         self.session_context.clearRetainingCapacity();
         self.prompt_context.clearRetainingCapacity();
@@ -4758,6 +4767,10 @@ pub const Engine = struct {
             .length => .cut_off,
             .content_filter, .pause => .model_failed,
         };
+        // The calls of a reply that ended for another reason never run. Each gets its result, so
+        // history stays a sequence that a provider takes (T5).
+        if (calls > 0 and reason != .tool_calls) self.answerUnrun() catch
+            return self.fail("out of memory for history", .{});
         const plan = self.tstep(event);
         if (plan.run_tools > 0) return self.runTools();
         if (plan.hold) return self.hold();
@@ -4774,7 +4787,8 @@ pub const Engine = struct {
         self.closeStream();
         self.phase = .holding;
         // A resumed turn whose log goes on had something to report at this hold: it held with
-        // notices or steers, which the next model step's stored history carries.
+        // notices or steers, or it sent an enforcement message or a Stop hook's reason. The next
+        // model step's stored history carries them.
         if (self.replaying()) {
             // The hold's notices or steers come back with the next step's stored history.
             if (tracing) self.trace_log.print(
@@ -4782,7 +4796,8 @@ pub const Engine = struct {
                 "{{\"core\":\"compaction\",\"e\":\"replayed\",\"len\":{d},\"clen\":{d}}}\n",
                 .{ self.history.items.len, self.cstate.len },
             ) catch {};
-            return self.onHeld(true, &.{});
+            return self.replayHold() catch
+                self.failWith("the journal holds a history the engine cannot read");
         }
         // A steer that came during the call ends the hold before it waits for background work,
         // as one that comes during the hold does (`steered`).
@@ -4799,6 +4814,40 @@ pub const Engine = struct {
             .limit = 0,
         };
         self.sink.op(self.sink.ctx, &header, &.{});
+    }
+
+    /// Takes a hold of a resumed turn as the process before took it. The counts of L8 and L10
+    /// hold for the whole turn, so the core sees the enforcement or the blocked stop again. The
+    /// hooks themselves do not run again.
+    fn replayHold(self: *Engine) error{Corrupt}!void {
+        std.debug.assert(self.replaying());
+        std.debug.assert(self.state.phase == .holding);
+        const how: enum { held, enforced, blocked } = if (comptime serves(.claude)) how: {
+            const lacks = self.state.schema and !self.state.output and !self.state.enforced;
+            const s = &self.jstate;
+            const at = for (s.log[s.cursor..], s.cursor..) |r, i| {
+                if (r.step == s.step) break i;
+            } else break :how .held;
+            if (s.log[at].type != .intent or !s.log[at].kind.call()) break :how .held;
+            var reader: reply_mod.Reader = .{ .bytes = self.jpayloads[at] };
+            while (reader.at < reader.bytes.len) {
+                const segment = try reader.field();
+                if (lacks and claude.isEnforcement(segment)) break :how .enforced;
+                if (!lacks and self.state.stop and self.state.continues < self.state.max_continues and
+                    claude.isStopFeedback(segment)) break :how .blocked;
+            }
+            break :how .held;
+        } else .held;
+        if (how == .held) return self.onHeld(true, &.{});
+        // The turn stopped taking steers at this hold.
+        if (self.inbox.pending == 0) _ = queue.step(&self.inbox, .hold);
+        if (how == .enforced) return self.onHeld(false, &.{});
+        const asked = self.tstep(.{ .held = false });
+        std.debug.assert(asked.stop);
+        const plan = self.tstep(.{ .stopped = true });
+        if (self.state.reason == .model_calls) return self.capped();
+        std.debug.assert(plan.send);
+        self.nextCall(&.{});
     }
 
     /// The hold ended, answered by the host or cut short by a steer. The notices the host queued
@@ -5410,6 +5459,39 @@ pub const Engine = struct {
         self.takeResult(index, hook.ok, outcome.updated_output orelse held, how);
     }
 
+    /// Answers every call of a reply that will not run.
+    fn answerUnrun(self: *Engine) error{OutOfMemory}!void {
+        std.debug.assert(self.reply.calls.items.len > 0);
+        for (self.reply.calls.items, 0..) |*call, i| {
+            // A reply near its limit leaves no room for the text. Its call then has an empty error.
+            self.reply.setResult(@intCast(i), unrun_text) catch {};
+            call.is_error = true;
+        }
+        return self.appendResults();
+    }
+
+    /// Writes the reply's results into history, in call order.
+    fn appendResults(self: *Engine) error{OutOfMemory}!void {
+        const n = self.reply.calls.items.len;
+        self.segment.clearRetainingCapacity();
+        if (self.on(.codex))
+            try self.reply.writeOutputs(
+                &self.segment,
+                self.session_id,
+                @intCast(self.history.items.len + self.dropped),
+            )
+        else if (self.on(.generic))
+            try self.reply.writeToolMessages(&self.segment)
+        else
+            try self.reply.writeResults(&self.segment);
+        try self.appendSegment(self.segment.items);
+        // The results' estimate joins the reply's, counted on the batch's last result.
+        const results: u8 = @intCast(@min(n, std.math.maxInt(u8)));
+        for (0..results) |i| _ = self.cstep(
+            .{ .result = if (i + 1 == results) estimateTokens(self.segment.items) else 0 },
+        );
+    }
+
     /// Every call is done: the results go into history in call order, and the turn goes on.
     fn toolsFinished(self: *Engine) void {
         const n = self.reply.calls.items.len;
@@ -5426,26 +5508,7 @@ pub const Engine = struct {
             }
             self.reply.calls.items[i].is_error = call.outcome != .ok;
         }
-        self.segment.clearRetainingCapacity();
-        const written = if (self.on(.codex))
-            self.reply.writeOutputs(
-                &self.segment,
-                self.session_id,
-                @intCast(self.history.items.len + self.dropped),
-            )
-        else if (self.on(.generic))
-            self.reply.writeToolMessages(&self.segment)
-        else
-            self.reply.writeResults(&self.segment);
-        written catch return self.fail("out of memory for history", .{});
-        self.appendSegment(
-            self.segment.items,
-        ) catch return self.fail("out of memory for history", .{});
-        // The results' estimate joins the reply's, counted on the batch's last result.
-        const results: u8 = @intCast(@min(n, std.math.maxInt(u8)));
-        for (0..results) |i| _ = self.cstep(
-            .{ .result = if (i + 1 == results) estimateTokens(self.segment.items) else 0 },
-        );
+        self.appendResults() catch return self.fail("out of memory for history", .{});
         // L2: the turn core decides whether the round goes on, so a cancelled or failed turn
         // stops here, and its notices stay queued for the next turn.
         var plan: turn.Plan = .{};
@@ -6993,6 +7056,14 @@ pub const Engine = struct {
 
     fn failWith(self: *Engine, message: []const u8) void {
         if (self.phase == .closing) return;
+        // T5: a run that fails during a batch, as on results past their limit, ends the batch as a
+        // cancel does. Each call gets its result, so history stays a sequence that a provider takes.
+        if (self.phase == .tools and !self.tool_reply.finished) {
+            _ = self.tstep(.cancel);
+            self.carryOut(tools.step(&self.tool_reply, .cancel));
+            // Without memory for the results, the run failed there and is over.
+            if (self.phase != .tools) return;
+        }
         // A run that fails before its turn starts, such as on a refused store, has no turn to end.
         if (self.state.phase != .queued and !self.state.terminal()) _ = self.tstep(.model_failed);
         self.endRun(

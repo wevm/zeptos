@@ -44,7 +44,7 @@
      },
      {
       "type": "text",
-      "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <root>/home/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <root>/CLAUDE.md (project instructions, checked into the codebase):\n\nRead @docs/style.md first.\nThen ``cat @docs/none.md`` and `date.\n\nContents of <root>/docs/style.md (project instructions, checked into the codebase):\n\nUse tabs.\n\nContents of <root>/.claude/rules/tests.md (project instructions, checked into the codebase):\n\nRun `make test`.\n</system-reminder>"
+      "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <root>/home/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <root>/CLAUDE.md (project instructions, checked into the codebase):\n\nRead @docs/style.md first.\nThen ``cat @docs/none.md`` and `date.\n\nContents of <root>/docs/style.md (project instructions, checked into the codebase):\n\nUse tabs.\n\nContents of <root>/.claude/rules/all.md (project instructions, checked into the codebase):\n\nWrite short commits.\n\nContents of <root>/.claude/rules/tests.md (project instructions, checked into the codebase):\n\nRun `make test`.\n</system-reminder>"
      },
      {
       "type": "text",
@@ -274,7 +274,7 @@
      },
      {
       "type": "text",
-      "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <root>/home/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <root>/CLAUDE.md (project instructions, checked into the codebase):\n\nRead @docs/style.md first.\nThen ``cat @docs/none.md`` and `date.\n\nContents of <root>/docs/style.md (project instructions, checked into the codebase):\n\nUse tabs.\n\nContents of <root>/.claude/rules/tests.md (project instructions, checked into the codebase):\n\nRun `make test`.\n</system-reminder>"
+      "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <root>/home/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <root>/CLAUDE.md (project instructions, checked into the codebase):\n\nRead @docs/style.md first.\nThen ``cat @docs/none.md`` and `date.\n\nContents of <root>/docs/style.md (project instructions, checked into the codebase):\n\nUse tabs.\n\nContents of <root>/.claude/rules/all.md (project instructions, checked into the codebase):\n\nWrite short commits.\n\nContents of <root>/.claude/rules/tests.md (project instructions, checked into the codebase):\n\nRun `make test`.\n</system-reminder>"
      },
      {
       "type": "text",
@@ -513,7 +513,7 @@
      },
      {
       "type": "text",
-      "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <root>/home/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <root>/CLAUDE.md (project instructions, checked into the codebase):\n\nRead @docs/style.md first.\nThen ``cat @docs/none.md`` and `date.\n\nContents of <root>/docs/style.md (project instructions, checked into the codebase):\n\nUse tabs.\n\nContents of <root>/.claude/rules/tests.md (project instructions, checked into the codebase):\n\nRun `make test`.\n</system-reminder>"
+      "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <root>/home/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <root>/CLAUDE.md (project instructions, checked into the codebase):\n\nRead @docs/style.md first.\nThen ``cat @docs/none.md`` and `date.\n\nContents of <root>/docs/style.md (project instructions, checked into the codebase):\n\nUse tabs.\n\nContents of <root>/.claude/rules/all.md (project instructions, checked into the codebase):\n\nWrite short commits.\n\nContents of <root>/.claude/rules/tests.md (project instructions, checked into the codebase):\n\nRun `make test`.\n</system-reminder>"
      },
      {
       "type": "text",

@@ -1087,6 +1087,53 @@
     ]
   },
   {
+    "name": "journal-fails-enforce",
+    "note": "The process dies as it stores the reply to the enforcement message. The resumed turn counts that message, so it completes after the same second call and does not ask again (specs/001-turn L8).",
+    "fixture": "zeptos/spare/structured-output-enforce.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "population": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "city",
+          "population"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Capital of France?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "codex-structured-output",
     "note": "the codex harness sends the schema as a strict text.format, and the JSON reply is the output",
     "fixture": "zeptos/codex-structured-output.json",
@@ -1370,6 +1417,64 @@
       },
       {
         "steer": "r2"
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "queue-closing",
+    "note": "A Stop hook blocks the turn's end, so the turn goes on after its hold. A prompt sent with steer in that time does not join the closing turn (Q5). It queues, a second send of it changes nothing, and it runs as its own turn.",
+    "fixture": "zeptos/queue-closing.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the tests first."
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "tool.call"
+        }
+      },
+      {
+        "send": {
+          "prompt": "also this",
+          "requestId": "r2",
+          "steer": true
+        }
+      },
+      {
+        "send": {
+          "prompt": "also this",
+          "requestId": "r2",
+          "steer": true
+        }
       },
       {
         "wait": "r1"
@@ -4389,6 +4494,54 @@
     ]
   },
   {
+    "name": "journal-fails-cell-batch-late",
+    "note": "The first exec of a batch ends while the cell of the second still runs a nested call. The store refuses that call's result. The restart replays the first result, though the nested call's record, which names a later step, comes before it (J5).",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 5,
+      "times": 1
+    },
+    "fixture": "zeptos/spare/claude-cell-batch-late.json",
+    "codeMode": true,
+    "parallelTools": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "journal-fails-cell-tool-2",
     "note": "The journal store refuses its append 2 once while a cell calls a host tool and then exec_command, and a session created on the same store resumes. No nested call runs again.",
     "storeFails": {
@@ -5448,6 +5601,35 @@
     "fixture": "zeptos/codex-cell-sandbox.json",
     "hand": {
       "transport": "stdio"
+    },
+    "provider": "openai",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hand-cell-long",
+    "note": "A delegated command leaves 900,000 bytes, whose reply is longer than the brain's buffer. The cell reads that as an error on a connection that still stands, and its next command runs.",
+    "fixture": "zeptos/codex-cell-long.json",
+    "hand": {
+      "transport": "listen"
     },
     "provider": "openai",
     "codeMode": true,
@@ -8608,6 +8790,50 @@
     ]
   },
   {
+    "name": "journal-fails-hook-stop",
+    "note": "The process dies as it stores the reply to a Stop hook's reason. The resumed turn's next Stop hook still reads that a stop hook is active, and the hook that blocked does not run again.",
+    "fixture": "zeptos/spare/two-turns.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the tests first."
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "hook-stop-cap",
     "fixture": "zeptos/hello-nine.json",
     "note": "A Stop hook that always blocks keeps a turn going eight times, as Claude Code caps it, and the turn then completes",
@@ -8633,6 +8859,49 @@
           "prompt": "ping",
           "requestId": "r1"
         }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-hook-stop-cap",
+    "note": "The process dies after a Stop hook blocked five times. The resumed turn counts them, so the hook blocks three times more and the turn completes after nine calls (specs/001-turn L10).",
+    "fixture": "zeptos/spare/hello-nine.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 11,
+      "times": 1
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Keep going."
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
       },
       {
         "wait": "r1"
@@ -9852,6 +10121,96 @@
     ]
   },
   {
+    "name": "tool-unrun",
+    "note": "A reply cut off by the output limit holds a complete tool call. The turn fails and runs nothing, and the next request answers the call, so the provider accepts it (T5).",
+    "fixture": "zeptos/tool-unrun.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "go on",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "generic-tool-unrun",
+    "note": "As `tool-unrun`, for a Chat Completions reply that ended with `length`.",
+    "fixture": "zeptos/generic-tool-unrun.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "go on",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "rules-claude",
     "note": "The claude harness sends the user's and the project's rules and lists their skills in every request, the one after a summary included. CLAUDE.md imports a file, its front matter and comment are cut, AGENTS.md waits for a project without a CLAUDE.md, and a rule for some paths and a skill hidden from the model stay out.",
     "fixture": "zeptos/compact-auto.json",
@@ -9878,6 +10237,7 @@
       "CLAUDE.md": "---\nowner: jane\n---\nRead @docs/style.md first.\n<!-- For people. -->\n\nThen ``cat @docs/none.md`` and `date.\n",
       "docs/none.md": "Not imported.\n",
       "docs/style.md": "Use tabs.\n",
+      ".claude/rules/all.md": "---\npaths:\n  # Everywhere.\n  - \"**\"\n---\nWrite short commits.\n",
       ".claude/rules/tests.md": "Run `make test`.\n",
       ".claude/rules/web.md": "---\npaths:\n  - \"web/**\"\n---\nNot read.\n",
       ".claude/skills/deploy/SKILL.md": "---\nname: ship\ndescription: >\n  Deploy the site\n  to staging\nwhen_to_use: after a merge\n---\nRun `make deploy`.\n",
@@ -10016,6 +10376,70 @@
     ],
     "workspace": {
       "AGENTS.md": "Run `make test`.\n"
+    },
+    "rules": true
+  },
+  {
+    "name": "rules-codex-resume",
+    "note": "A reopened codex session sends the AGENTS.md and the skills list that changed since its last prompt: the ones that replace the first, then a notice for each once the files are gone, then nothing more.",
+    "fixture": "zeptos/codex-rules-edit.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "edit",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "remove",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "done",
+          "requestId": "r3"
+        }
+      },
+      {
+        "wait": "r3"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r4"
+        }
+      },
+      {
+        "wait": "r4"
+      }
+    ],
+    "workspace": {
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "AGENTS.md": "Run `make test`.\n",
+      ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n"
     },
     "rules": true
   }

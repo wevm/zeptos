@@ -9,7 +9,7 @@
 //!
 //! Usage:
 //!   tracecheck --clear <traces dir>
-//!   tracecheck <java> <tla2tools.jar> <spec dir> <traces dir>...
+//!   tracecheck <java> <tla2tools.jar> <packet> <spec dir> <traces dir>...
 //!
 //! Record rules, the same for every packet: `core` names the packet the record belongs to, a
 //! record whose `e` is `sync` merges its fields into the packet's record before it (the engine
@@ -49,19 +49,19 @@ pub fn main(init: std.process.Init) !void {
         try std.Io.Dir.cwd().createDirPath(io, args[2]);
         return;
     }
-    if (args.len < 5) {
+    if (args.len < 6) {
         std.debug.print(
             "usage: tracecheck --clear <dir>\n" ++
-                "       tracecheck <java> <tla2tools.jar> <spec dir> <traces dir>...\n",
+                "       tracecheck <java> <tla2tools.jar> <packet> <spec dir> <traces dir>...\n",
             .{},
         );
         std.process.exit(2);
     }
-    const spec_dir = args[3];
-    const packet = std.fs.path.basename(spec_dir);
+    const packet = args[3];
+    const spec_dir = args[4];
     std.debug.assert(packet.len > 0);
     var traces: std.ArrayList(Trace) = .empty;
-    for (args[4..]) |dir| try collect(arena, io, .{ .dir = dir, .packet = packet }, &traces);
+    for (args[5..]) |dir| try collect(arena, io, .{ .dir = dir, .packet = packet }, &traces);
     var records: usize = 0;
     for (traces.items) |trace| records += trace.records.items.len;
     if (traces.items.len == 0) {

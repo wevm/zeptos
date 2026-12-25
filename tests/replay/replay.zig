@@ -1035,6 +1035,8 @@ const OracleCase = struct {
     beta: bool = false,
     /// Files below the run's directory, which is then the user's home directory too.
     files: []const [2][]const u8 = &.{},
+    /// Symlinks to make after the files, each a path and its target.
+    links: []const [2][]const u8 = &.{},
     /// The directory below it that zeptos starts in.
     start: []const u8 = "",
     /// zeptos runs with `--mcp-config` naming two `zeptos-mock mcp` servers (`McpServers`).
@@ -1062,6 +1064,7 @@ const golden_cases = [_]OracleCase{
     // The rules of the user, then of each directory down to the one zeptos starts in, and the
     // skills of the repository and the user. The user's file is read once, though the home
     // directory is above the repository too, and it does not stand in for a project's `CLAUDE.md`.
+    // A project's import follows a symlink only to a file in the directory zeptos starts in.
     .{
         .golden = "claude-code-rules",
         .fixture = "anthropic/hello.json",
@@ -1077,7 +1080,13 @@ const golden_cases = [_]OracleCase{
                 "repo/.agents/skills/deploy/SKILL.md",
                 "---\nname: deploy\ndescription: Deploy the site\n---\nRun `make deploy`.\n",
             },
-            .{ "repo/app/AGENTS.md", "Use tabs.\n" },
+            .{ "repo/app/AGENTS.md", "Use tabs. @secret.md @style.md\n" },
+            .{ "repo/app/docs/style.md", "Wrap at 100 columns.\n" },
+            .{ "secret.md", "Not imported.\n" },
+        },
+        .links = &.{
+            .{ "repo/app/secret.md", "../../secret.md" },
+            .{ "repo/app/style.md", "docs/style.md" },
         },
         .start = "repo/app",
     },
@@ -1912,6 +1921,10 @@ fn matchesOracle(
         try cwd.createDirPath(io, std.fs.path.dirname(path).?);
         try cwd.writeFile(io, .{ .sub_path = path, .data = file[1] });
         try env.put("HOME", work);
+    }
+    for (case.links) |link| {
+        const path = try std.fs.path.join(arena, &.{ work, link[0] });
+        try cwd.symLink(io, link[1], path, .{});
     }
     const start = try std.fs.path.join(arena, &.{ work, case.start });
     if (case.plan) {

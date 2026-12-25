@@ -9,10 +9,11 @@
 //!   filesystem root to the working directory gives `CLAUDE.md`, `.claude/CLAUDE.md`,
 //!   `.claude/rules/**.md`, and `CLAUDE.local.md`.
 //! - `AGENTS.md` counts only when no directory gave a `CLAUDE.md` or `CLAUDE.local.md` with text.
-//! - A rule with `paths` is left out, unless its one path is `**`.
+//! - A rule with `paths` is left out, unless each path is empty or `**`.
 //! - Front matter and block comments are cut, and the text is trimmed.
 //! - `@path` imports a file, up to four levels deep, after the file that names it. A project
-//!   file imports only from inside the working directory. Code spans and fences import nothing.
+//!   file imports only from inside the working directory, also through a symlink. Code spans and
+//!   fences import nothing.
 //! - Skills are `~/.claude/skills/NAME/SKILL.md`, then `.claude/skills` from the working directory
 //!   up to the git root. The first of a name wins, and `disable-model-invocation` hides one.
 //!
@@ -343,9 +344,7 @@ const Claude = struct {
             const file = try r.text(at.path, max_file) orelse continue;
             const front = frontMatter(file);
             // A rule for some paths waits for a file on them, which zeptos does not track.
-            if (front.head) |head| if (try value(r.arena, head, "paths")) |paths| {
-                if (!std.mem.eql(u8, paths, "**")) continue;
-            };
+            if (front.head) |head| if (forSomePaths(head)) continue;
             const body = trimmed(try withoutComments(r.arena, front.body));
             if (at.level == 0) held = body.len > 0;
             try c.write(at.path, origin, body);
@@ -462,6 +461,29 @@ fn value(arena: Allocator, head: []const u8, key: []const u8) Allocator.Error!?[
     return text[1 .. text.len - 1];
 }
 
+/// Whether the `paths` of a rule's front matter, a scalar or a list, name less than everything.
+fn forSomePaths(head: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, head, '\n');
+    var line = while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "paths:")) break line["paths:".len..];
+    } else return false;
+    // Each step takes a line, so the loop ends with the front matter.
+    while (true) {
+        const end = if (std.mem.startsWith(u8, trimmed(line), "#")) 0 else line.len;
+        const text = line[0 .. std.mem.indexOf(u8, line[0..end], " #") orelse end];
+        var paths = std.mem.splitScalar(u8, text, ',');
+        while (paths.next()) |part| {
+            // The marks of a list and of a string, and YAML's null.
+            const path = std.mem.trim(u8, part, " \t\r-[]\"'~");
+            const base = if (std.mem.endsWith(u8, path, "/**")) path[0 .. path.len - 3] else path;
+            if (base.len > 0 and !std.mem.eql(u8, base, "**")) return true;
+        }
+        line = lines.next() orelse return false;
+        if (line.len > 0 and std.mem.indexOfScalar(u8, " \t\r-#", line[0]) == null) return false;
+        if (std.mem.startsWith(u8, line, "---")) return false;
+    }
+}
+
 /// Tracks code fences line by line.
 const Fence = struct {
     mark: u8 = 0,
@@ -546,7 +568,14 @@ fn importsOf(
                 )
             else
                 try generic.resolve(r.arena, directory, name);
-            if (anywhere or inside(r.options.root, target)) try found.append(r.arena, target);
+            // The canonical path, so a symlink in a repository names no file outside it.
+            const real = switch (try r.files.realPath(r.arena, target)) {
+                .ok => |real| real,
+                .not_found, .failed => continue,
+            };
+            if (!anywhere and !inside(r.options.root, target)) continue;
+            if (!anywhere and !inside(r.options.root, real)) continue;
+            try found.append(r.arena, target);
         }
     }
     assert(found.items.len <= max_files);

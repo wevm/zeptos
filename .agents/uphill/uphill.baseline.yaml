@@ -1053,9 +1053,6 @@ configuration:
   sorted-keys:
     "*": { baseline: pass }
 
-commits:
-  changeset-sentences: { baseline: skip }
-
 architecture:
   module-cycle:
     "*": { baseline: skip }

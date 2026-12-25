@@ -202,6 +202,8 @@ enum InboxCore {
   @ZeptosActor final class Owner {
     let fence: Store.Fence
     let answer: (Claim, String) async throws -> Void
+    /// The last message this process claimed, by its row's position plus one, or 0.
+    let claimed: () -> UInt64
     /// Holds the lease and reads the rows since the last read, so a lease that another process took
     /// is known now and not at the next renewal. Throws `LeaseLostError` then.
     let confirm: () async throws -> Void
@@ -221,7 +223,7 @@ enum InboxCore {
 
     init(
       fence: Store.Fence,
-      answer: @escaping (Claim, String) async throws -> Void,
+      answer: @escaping (Claim, String) async throws -> Void, claimed: @escaping () -> UInt64,
       confirm: @escaping () async throws -> Void, existing: @escaping (Bool) -> Bool,
       hold: @escaping () throws -> Future<Result<Void, Error>>?, lost: @escaping () -> Bool,
       poll: @escaping (Bool) async throws -> Claim?, release: @escaping (Bool) async -> Void,
@@ -229,6 +231,7 @@ enum InboxCore {
     ) {
       self.fence = fence
       self.answer = answer
+      self.claimed = claimed
       self.confirm = confirm
       self.existing = existing
       self.hold = hold
@@ -358,6 +361,7 @@ enum InboxCore {
         }
         log.answered()
       },
+      claimed: { state.claimed },
       confirm: {
         if let renewal = try hold() { try await renewal.value.get() }
         try await log.readNew()
@@ -381,6 +385,7 @@ enum InboxCore {
             seq = log.next()
             continue
           }
+          state.claimed = seq
           if let command = try await log.claimed(seq) { return Claim(command: command, seq: seq) }
           seq = log.next()
         }
@@ -407,6 +412,7 @@ enum InboxCore {
   @ZeptosActor private final class OwnerState {
     var renewed = Moment(monotonic: 0, wall: 0)
     var tookAt = Moment(monotonic: 0, wall: 0)
+    var claimed: UInt64 = 0
     var readAt: Double = 0
     var lost = false
   }

@@ -176,36 +176,33 @@ pub const Reader = struct {
     fn takeFrame(self: *Reader) Error!?Frame {
         const input = self.buffer[self.start..self.end];
         if (input.len < 2) return null;
-        var consumed: u32 = 2;
-        const length: u64 = switch (input[1] & 0x7f) {
-            126 => blk: {
-                if (input.len < 4) return null;
-                consumed = 4;
-                break :blk std.mem.readInt(u16, input[2..4], .big);
-            },
-            127 => blk: {
-                if (input.len < 10) return null;
-                consumed = 10;
-                break :blk std.mem.readInt(u64, input[2..10], .big);
-            },
-            else => |short| short,
+        const extended: u32 = switch (input[1] & 0x7f) {
+            126 => 2,
+            127 => 8,
+            else => 0,
         };
         const masked = input[1] & 0x80 != 0;
-        var key: [4]u8 = undefined;
-        if (masked) {
-            if (input.len < consumed + 4) return null;
-            key = input[consumed..][0..4].*;
-            consumed += 4;
-        }
+        const consumed: u32 = 2 + extended + @as(u32, if (masked) 4 else 0);
+        std.debug.assert(consumed <= max_header);
+        // The fragments held so far can leave less room than a header needs. Waiting for the rest
+        // of it would then wait forever, since no more input fits.
+        const room = self.buffer.len - self.message_len;
+        if (consumed > room) return error.MessageTooLong;
+        if (input.len < consumed) return null;
+        const length: u64 = switch (extended) {
+            2 => std.mem.readInt(u16, input[2..4], .big),
+            8 => std.mem.readInt(u64, input[2..10], .big),
+            else => input[1] & 0x7f,
+        };
+        const key: [4]u8 = if (masked) input[consumed - 4 ..][0..4].* else undefined;
         const opcode: Opcode = @fromBackingInt(@as(u4, @truncate(input[0])));
         switch (opcode) {
             .continuation, .text, .binary, .close, .ping, .pong => {},
             _ => return error.InvalidOpcode,
         }
-        if (length > self.buffer.len - self.message_len - consumed) return error.MessageTooLong;
+        if (length > room - consumed) return error.MessageTooLong;
         // The check above bounds the payload by the buffer, so it fits a `u32`.
         const len: u32 = @intCast(length);
-        std.debug.assert(consumed <= max_header);
         if (input.len < consumed + len) return null;
         const payload = input[consumed..][0..len];
         self.start += consumed + len;
@@ -756,18 +753,28 @@ fn corpusEntry(
 
 test "fuzz: a reader fed three chunks reads what it reads from the whole input" {
     // Fuzzed with `zig build fuzz --fuzz=N`. Without it, the corpus runs once: the RFC 6455
-    // section 5.7 frames, a fragmented message around a ping, a close, and a frame larger than
-    // the buffer.
-    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
-        corpusEntry(false, "\x81\x05Hello\x01\x03Hel\x89\x01p\x80\x02lo", 3, 9),
-        corpusEntry(
-            true,
-            "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58\x8a\x85\x37\xfa\x21\x3d\x7f\x9f\x4d" ++
-                "\x51\x58",
-            5,
-            12,
-        ),
-        corpusEntry(false, "\x88\x02\x03\xe8\x81\x01x", 1, 4),
-        corpusEntry(false, "\x82\x7e\x02\x00" ++ @as([512]u8, @splat(7)), 3, 300),
-    } });
+    // section 5.7 frames, a fragmented message around a ping, a close, a frame larger than the
+    // buffer, and fragments that leave no room for the next header.
+    try testing.fuzz({}, fuzzOne, .{
+        .corpus = &.{
+            corpusEntry(false, "\x81\x05Hello\x01\x03Hel\x89\x01p\x80\x02lo", 3, 9),
+            corpusEntry(
+                true,
+                "\x81\x85\x37\xfa\x21\x3d\x7f\x9f\x4d\x51\x58\x8a\x85\x37\xfa\x21\x3d\x7f\x9f\x4d" ++
+                    "\x51\x58",
+                5,
+                12,
+            ),
+            corpusEntry(false, "\x88\x02\x03\xe8\x81\x01x", 1, 4),
+            corpusEntry(false, "\x82\x7e\x02\x00" ++ @as([512]u8, @splat(7)), 3, 300),
+            // Two fragments leave 4 bytes of the buffer, and the next frame's header needs 10.
+            corpusEntry(
+                false,
+                "\x02\x7e\x01\xf4" ++ @as([500]u8, @splat(7)) ++ "\x00\x08" ++ @as([8]u8, @splat(7)) ++
+                    "\x80\x7f" ++ @as([7]u8, @splat(0)) ++ "\x01x",
+                3,
+                300,
+            ),
+        },
+    });
 }
