@@ -5,7 +5,10 @@
 //! or with `steer` goes into the running turn. TypeScript pushes
 //! events to listeners while the event loop performs the engine's operations. Zig has no event
 //! loop to borrow, so `next` performs the operations and returns each event as the engine
-//! publishes it. `wait` does the same and drops the events. Operations run one at a time, except
+//! publishes it. `wait` does the same and drops the events. One thread makes every call to a
+//! session. While `next` or `wait` runs there, another thread sends its commands through the
+//! client's `inbox` or `Options.mailbox`: a direct `cancel` frees the request that `next` still
+//! sends. Operations run one at a time, except
 //! that the workspace's Bash commands of one batch run together on `host.drive.Calls`, as `zeptos`
 //! runs them, while plugin tools run on the calling thread. A `cancel` stops the commands of its
 //! request, and `close` stops every command.

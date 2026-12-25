@@ -1582,6 +1582,7 @@ test "a response head later than the first byte deadline is a timeout that is re
 }
 
 test "a request cut off inside its body closes its connection, and the next one takes another" {
+    keepCancels();
     // The mock reads the first request's head only, so most of its body stays in the client.
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -1590,13 +1591,18 @@ test "a request cut off inside its body closes its connection, and the next one 
     const record = try tmp.dir.realPathFileAlloc(io, ".", arena_state.allocator());
     var mock: Mock = try .start("zeptos/unread-body.json", record);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
     var client: zeptos.Client = try .init(testing.allocator, io, .{
         .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .store = shared.store(),
         .deadlines = .{ .first_byte_ms = 20_000 },
     });
     defer client.deinit();
     // The window holds the whole prompt, so the second request needs no summary.
     const session = try client.session(.{
+        .id = "s1",
+        .inbox = true,
         .model = "claude-opus-5-5",
         .compaction = .{ .window_tokens = 1_000_000_000 },
     });
@@ -1606,7 +1612,7 @@ test "a request cut off inside its body closes its connection, and the next one 
     @memset(prompt, 'x');
 
     _ = try session.send(.{ .prompt = prompt, .request_id = "r1" });
-    var canceler = try io.concurrent(cancelInBody, .{ session, tmp.dir });
+    var canceler = try io.concurrent(cancelInBody, .{ &client, tmp.dir });
     while (try session.next()) |_| {}
     try canceler.await(io);
     try testing.expectEqual(.cancelled, session.get("r1").?.status);
@@ -1622,14 +1628,15 @@ test "a request cut off inside its body closes its connection, and the next one 
 }
 
 /// Cancels the running request once the mock recorded its head in `record`. The mock never reads the
-/// body, so 16 MiB of it cannot have left by then.
-fn cancelInBody(session: *zeptos.Session, record: std.Io.Dir) !void {
+/// body, so 16 MiB of it cannot have left by then. The inbox carries the cancel, since only the
+/// thread that runs `next` may call the session.
+fn cancelInBody(client: *const zeptos.Client, record: std.Io.Dir) !void {
     for (0..2000) |_| {
         if (record.access(io, "req-0.json", .{})) |_| break else |_| {}
         try io.sleep(.fromMilliseconds(10), .awake);
     } else return error.NoRequest;
-    std.debug.assert(session.get("r1") != null);
-    _ = try session.cancel(.{});
+    const answer = try client.inbox().cancel(.{ .session_id = "s1", .request_id = "r1" });
+    try testing.expectEqual(.cancelled, answer);
 }
 
 test "cancel after the retrying event ends the request without the wait or another attempt" {
