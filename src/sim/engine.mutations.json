@@ -91,6 +91,12 @@
       "breaks": "a request sent while a yield waits for its stores survives the restart",
       "find": " and !self.yield_asked) {\n                    // A hand",
       "replace": ") {\n                    // A hand"
+    },
+    {
+      "id": "ended_summary_falls_back",
+      "breaks": "a run that ends during the provider's summary leaves the compaction core idle (C4)",
+      "find": "if (self.cstate.phase == .compacting) _ = self.cstep(.cancelled);",
+      "replace": "if (self.cstate.phase == .compacting) _ = self.cstep(.failed);"
     }
   ]
 }
