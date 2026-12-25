@@ -182,7 +182,7 @@ and retries to become the brain after 0.5 to 1 s, chosen at random.
 `F` names the laws of a **follower**. F2 to F8 are state invariants, so they hold at every step of
 every crash and resend. F1 and F9 promise progress.
 
-- **F1. Every input a device keeps ends: its copy shows it admitted, or it is refused.** Property `EveryInputEnds` under weak fairness of each step but a fault. Mutation `spec:never_resend`, `code:never_resend`. Test `sim:follow`.
+- **F1. Every input a device keeps ends: its copy shows it admitted, or it is refused.** Property `EveryInputEnds` under strong fairness of `Send` and weak fairness of each other step but a fault. Mutation `spec:never_resend`, `code:never_resend`. Test `sim:follow`.
 - **F2. The journal admits an input at most once, whatever is sent again and whoever is the brain.** Inv `AdmittedOnce`. Mutation `spec:admit_again`, `code:admit_again`. Test `sim:follow`.
 - **F3. The journal admits one device's inputs in the order the user sent them.** Inv `InOrder`. Mutation `spec:send_ahead`, `code:send_ahead`. Test `sim:follow`.
 - **F4. An input leaves the pending list only once the device's copy shows it, so it never disappears.** Inv `NoGap`. Mutation `spec:drop_on_answer`, `code:drop_on_answer`. Test `sim:follow`.
@@ -289,7 +289,7 @@ zig build mutate -Dpackets=sim-follow -Dtla2tools="$TLA2TOOLS_JAR"
 - [Session inbox](../008-inbox/README.md), [journal](../006-journal/README.md) and [prompt queue](../004-queue/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [fence](dst/follow.mutations.json), the [device rows](dst/follow_device.mutations.json) and the [follower](dst/follow_host.mutations.json)
 
-jxom approved F1 to F9 on 2026-12-23.
+jxom approved F1 to F9 on 2026-12-23, and the fairness of F1 on 2026-12-25.
 A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art
