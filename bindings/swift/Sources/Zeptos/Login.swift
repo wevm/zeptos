@@ -528,7 +528,7 @@ extension Login {
       await sleep(ms: wait)
       interval = min(interval * 2, Login.pollMax)
     }
-    defer { if Login.owns(owner, stamp: false) { unlink(owner.path) } }
+    defer { if Login.owns(owner, stamp: false) { Login.remove(owner, .mine) } }
     return try await body(owner)
   }
 
@@ -539,14 +539,28 @@ extension Login {
     return Double(info.st_mtimespec.tv_sec) * 1000 + Double(info.st_mtimespec.tv_nsec) / 1e6
   }
 
-  /// Removes the lock file when its stamp is older than `staleAge`. Two waiters may find it stale
-  /// at once, so each renames it to a name of its own and deletes the renamed file only when it
-  /// is the stale one. A rename that took a fresh lock links it back.
+  /// Removes the lock file when its stamp is older than `staleAge`.
   static func breakStale(_ owner: Owner) {
     guard let stamp = mtime(owner.path), wallMs() - stamp > staleAge else { return }
+    remove(owner, .stale)
+  }
+
+  /// Which lock file `remove` takes away: the owner's own, or a stale one.
+  enum Removed { case mine, stale }
+
+  /// Removes the lock file while it is `which`. Another process may have replaced the file since
+  /// the caller looked, so it is renamed to a name of the caller's own and looked at again. A lock
+  /// that is not `which` is linked back, and its holder finds it gone or another's when it checks
+  /// before redeeming.
+  static func remove(_ owner: Owner, _ which: Removed) {
     let aside = "\(owner.path).\(owner.token)"
     guard rename(owner.path, aside) == 0 else { return }
-    if let moved = mtime(aside), wallMs() - moved <= staleAge { link(aside, owner.path) }
+    let back =
+      switch which {
+      case .mine: (try? String(contentsOfFile: aside, encoding: .utf8)) != owner.token
+      case .stale: mtime(aside).map { wallMs() - $0 <= staleAge } ?? false
+      }
+    if back { link(aside, owner.path) }
     unlink(aside)
   }
 

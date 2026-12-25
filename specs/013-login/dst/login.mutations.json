@@ -59,8 +59,20 @@
     {
       "id": "unlock_any",
       "breaks": "G6, a holder back from a sleep deletes the lock of the process that broke its own",
-      "find": "    if (owns(io, lock, .check)) lock.dir.deleteFile",
-      "replace": "    lock.dir.deleteFile"
+      "find": "    if (owns(io, lock, .check)) remove(io, lock.dir, lock.node_path, &lock.token, .mine);",
+      "replace": "    lock.dir.deleteFile(io, lock.node_path) catch {};"
+    },
+    {
+      "id": "unlock_by_name",
+      "breaks": "G6, a holder that sleeps between its look at the lock and the deletion deletes the lock of the process that broke its own",
+      "find": "    if (owns(io, lock, .check)) remove(io, lock.dir, lock.node_path, &lock.token, .mine);",
+      "replace": "    if (owns(io, lock, .check)) lock.dir.deleteFile(io, lock.node_path) catch {};"
+    },
+    {
+      "id": "keep_foreign",
+      "breaks": "G6, a holder back from a sleep moves the lock of the process that broke its own aside for good",
+      "find": "        .mine => !holds(io, dir, aside, token),",
+      "replace": "        .mine => false,"
     },
     {
       "id": "never_break",

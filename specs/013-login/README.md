@@ -115,6 +115,7 @@ process creates it exclusively, and the native host does so after its `flock`.
 The kernel does not remove this file when its holder dies. It is therefore a **lease**:
 
 - **Owner.** The holder writes 16 random bytes in hexadecimal into the file. It deletes the file only while it still contains them.
+- **Release.** The holder can sleep between that look and the deletion. It therefore also renames the file aside, looks again, and links back a lock that another process took meanwhile.
 - **Stamp.** Before each redemption, the holder checks the content and writes it again, which updates the file's `mtime`. A holder that finds another token stops before it reaches the issuer.
 - **Break.** A waiter breaks a file whose stamp is older than 25 s. It renames the file to a name of its own, checks the age again and links a fresh one back.
 - **Wait.** A waiter polls after 20 ms and doubles the interval up to 640 ms. Each wait is a random share between half and all of the interval. It fails after 30 s of waiting.
@@ -245,8 +246,9 @@ the lock's age, moves the file aside, reads the age of what it moved, and links 
 | `break` | 2 without | 105 |
 | `break-mixed` | 3 with, 1 without | 3,220 |
 | `break-frozen` | 2 with, 1 without, and a holder that only sleeps | 36 |
+| `break-wake` | 2 with, 1 without, and a holder that wakes inside its release | 698 |
 
-Three planted faults and three witnesses hold it to its purpose. Two rows keep a known gap visible:
+Four planted faults and three witnesses hold it to its purpose. Two rows keep a known gap visible:
 with two waiters from Node or Swift among three, one can move a fresh lock aside while another
 takes the free name, and G6 breaks. `flock` rules that out between native processes.
 
@@ -265,8 +267,9 @@ socket call. It pauses a process at any of these calls for longer than its lease
 some seeds takes no `flock`, as Node and Swift do. In a part of those, each holder sleeps until its
 lock goes stale and wakes as the other process breaks it. In a tenth of the seeds a user signs out
 while a holder sleeps, and the login must stay gone. In another tenth the user signs in while a
-holder sleeps inside its save, and the new login must reach the file and stay there. A full run takes
-4,000 seeds and the gate 700. It catches [19 planted bugs](dst/login.mutations.json).
+holder sleeps inside its save, and the new login must reach the file and stay there. In some seeds a
+holder sleeps inside its release and wakes beside the lock's next owner. A full run takes 4,000 seeds
+and the gate 700. It catches [21 planted bugs](dst/login.mutations.json).
 
 These parts have no check, or only a weaker one:
 
@@ -290,7 +293,7 @@ zig build mutate -Dpackets=sim-login
 ## References
 
 - [Core](../../src/core/login.zig): `State`, `Event`, `Plan`, `step`
-- [Native host](../../src/host/login.zig): `Login.recover`, `takeLock`, `breakStale`, `owns`, `reserve`, `signIn`, `signOut`
+- [Native host](../../src/host/login.zig): `Login.recover`, `takeLock`, `breakStale`, `remove`, `owns`, `reserve`, `signIn`, `signOut`
 - [TypeScript](../../bindings/ts/src/login/Login.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Login.swift) hosts
 - [Retries](../003-retry/README.md), which handle every other provider fault
 - [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [simulation bugs](dst/login.mutations.json)

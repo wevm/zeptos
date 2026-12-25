@@ -670,29 +670,38 @@ async function locked<value>(
   try {
     return await fn(owner)
   } finally {
-    if (await owns(owner, { stamp: false })) await fs.rm(owner.path, { force: true })
+    if (await owns(owner, { stamp: false })) await remove(owner, { which: 'mine' })
   }
 }
 
-/**
- * Removes the lock file when its stamp is older than `staleAge`. Two waiters may find it stale at
- * once, so each renames it to a name of its own and deletes the renamed file only when it is the
- * stale one. A rename that took a fresh lock links it back, and that lock's holder finds it gone
- * or another's when it checks before redeeming.
- */
+/** Removes the lock file when its stamp is older than `staleAge`. */
 async function breakStale(owner: Owner): Promise<void> {
   const fs = process.getBuiltinModule('node:fs/promises')
   const stat = await fs.stat(owner.path).catch(() => undefined)
-  if (!stat || Date.now() - stat.mtimeMs <= staleAge) return
+  if (stat && Date.now() - stat.mtimeMs > staleAge) await remove(owner, { which: 'stale' })
+}
+
+/**
+ * Removes the lock file while it is `which`: a stale lock, or the owner's own. Another process may
+ * have replaced the file since the caller looked, so it is renamed to a name of the caller's own
+ * and looked at again. A lock that is not `which` is linked back, and its holder finds it gone or
+ * another's when it checks before redeeming.
+ */
+async function remove(owner: Owner, options: { which: 'mine' | 'stale' }): Promise<void> {
+  const fs = process.getBuiltinModule('node:fs/promises')
   const aside = `${owner.path}.${owner.token}`
   const renamed = await fs.rename(owner.path, aside).then(
     () => true,
     () => false,
   )
   if (!renamed) return
-  const moved = await fs.stat(aside).catch(() => undefined)
-  if (moved && Date.now() - moved.mtimeMs <= staleAge)
-    await fs.link(aside, owner.path).catch(() => undefined)
+  const back = await (async () => {
+    if (options.which === 'mine')
+      return (await fs.readFile(aside, 'utf8').catch(() => '')) !== owner.token
+    const moved = await fs.stat(aside).catch(() => undefined)
+    return moved !== undefined && Date.now() - moved.mtimeMs <= staleAge
+  })()
+  if (back) await fs.link(aside, owner.path).catch(() => undefined)
   await fs.rm(aside, { force: true })
 }
 
