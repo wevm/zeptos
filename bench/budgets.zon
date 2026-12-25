@@ -222,7 +222,9 @@
     // 11,648 bytes over the budget, mostly the reducer in `openai_chat.zig` (2026-12-25).
     // Reasoning members that arrive late, and an echo sized by what it writes: +1,024 bytes, plus
     // 1 KiB (2026-12-25).
-    .zeptos_bytes = 15_911_632,
+    // Each member of a reasoning detail kept once, and the fixes of `main` at fc1d6a4: 2,304 bytes
+    // over the budget. CI measured 15,913,936 at d6bd49b, plus 1 KiB (2026-12-25).
+    .zeptos_bytes = 15_914_960,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
