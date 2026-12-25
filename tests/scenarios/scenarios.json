@@ -11306,5 +11306,44 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "journal-fails-fallback",
+    "note": "The provider wrote no block, and the local summary that took its place was no smaller than history. The store refuses the append after that summary, and the resumed turn discards it again (C16, C19).",
+    "fixture": "zeptos/spare/codex-compact-fallback.json",
+    "provider": "openai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex",
+      "compaction": {
+        "windowTokens": 180000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 4,
+      "times": 1
+    }
   }
 ]

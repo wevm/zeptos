@@ -2114,7 +2114,11 @@ pub const Engine = struct {
         var tokens: u64 = 0;
         for (steers) |known| tokens +|= estimateTokens(self.requests.items[known].text);
         switch (self.cstep(
-            .{ .boundary = .{ .steers = @intCast(steers.len), .tokens = tokens } },
+            .{ .boundary = .{
+                .steers = @intCast(steers.len),
+                .tokens = tokens,
+                .logged = self.loggedChoice(),
+            } },
         )) {
             .call => {
                 self.readSteers(steers) catch return self.fail("out of memory for history", .{});
@@ -2128,6 +2132,16 @@ pub const Engine = struct {
             },
             else => unreachable,
         }
+    }
+
+    /// Whether the resumed log holds a model call or a summary call as the turn's next step.
+    fn loggedChoice(self: *const Engine) compaction.Logged {
+        for (self.jstate.log) |r| {
+            if (r.type != .intent or r.step != self.jstate.step or r.kind == .nested) continue;
+            // Any other step here was stored for another turn's input, which `begin` refuses.
+            return if (r.kind == .compact) .compact else .call;
+        }
+        return .none;
     }
 
     /// Tells the compaction core about segments added at a step boundary outside a prompt, a
@@ -7951,6 +7965,9 @@ pub const Engine = struct {
                 );
                 s.usage = stored.usage;
                 s.server = stored.server;
+                // The model or the provider may have changed since, and the stored reply is what
+                // the first process asked for (C16, C19).
+                self.cstate.asking = if (stored.server) .provider else .local;
                 self.applySummary(stored.message, stored.writer);
             },
             .interrupted => |index| {

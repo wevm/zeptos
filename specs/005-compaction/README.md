@@ -214,6 +214,10 @@ segment, so one record commits it. A restart applies the stored result, or asks 
 It skips the record of a discarded summary. The [journal chapter](../006-journal/README.md) owns that
 replay.
 
+A resumed turn repeats the choice that its log holds at each boundary: a model call or a summary. The
+estimate that made the choice is not stored, and the host may have changed the window since. A stored
+summary also keeps its kind, so the size rule applies to a local one again.
+
 The session emits `model.compaction.started`, `model.compaction.completed` and
 `model.compaction.failed`. The completed event carries the token usage, which also counts toward the
 run. No event carries a duration, since the engine reads no clock. Summary calls do not count toward
