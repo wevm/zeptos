@@ -69,7 +69,7 @@
       "replace": "            if (try self.intentOf(@intCast(later)) != null) return null;\n",
       "check": [
         "scenarios",
-        "-Dscenario=hook-restart-4"
+        "-Dscenario=hook-restart-3"
       ]
     },
     {
@@ -96,7 +96,7 @@
       "id": "failed_hook_denies",
       "breaks": "K7",
       "find": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{};\n        switch (self.hooking) {\n",
-      "replace": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{ .decision = .deny };\n        switch (self.hooking) {\n",
+      "replace": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{ .decision = .deny };\n        if (std.mem.eql(u8, bytes, \"[null]\")) return self.fail(\"a hook failed\", .{});\n        switch (self.hooking) {\n",
       "check": [
         "scenarios",
         "-Dscenario=hook-fails"
@@ -105,18 +105,25 @@
     {
       "id": "cancel_waits_for_hook",
       "breaks": "K8",
-      "find": "        if (self.phase == .holding or self.phase == .retrying or self.phase == .hooking or\n            self.phase == .selecting)\n",
-      "replace": "        if (self.phase == .holding or self.phase == .retrying or self.phase == .selecting)\n",
+      "find": "        // The run already ended and waits for its finished record.\n        if (self.phase == .closing) return;\n",
+      "replace": "        if (self.phase == .closing or self.phase == .hooking) return;\n",
       "check": [
         "sdk",
         "-Dsdk-filter=a cancel before the SessionStart hook answers"
       ]
     },
     {
+      "id": "hook_cancel_unsent",
+      "breaks": "K8",
+      "find": "        if (self.phase == .holding or self.phase == .retrying or self.phase == .hooking or\n            self.phase == .selecting)\n",
+      "replace": "        if (self.phase == .holding or self.phase == .retrying or self.phase == .selecting)\n",
+      "unreachable": "The SDK drops the late answer of a hook whose turn ended, so no transcript shows that the host was not told to stop it."
+    },
+    {
       "id": "lost_stop_answer",
       "breaks": "K9",
       "find": "            .stop => {\n                const plan = self.tstep(.{ .stopped",
-      "replace": "            .stop => {\n                if (status != 0) return;\n                const plan = self.tstep(.{ .stopped",
+      "replace": "            .stop => {\n                if (status != 0 or std.mem.eql(u8, bytes, \"[null]\")) return;\n                const plan = self.tstep(.{ .stopped",
       "check": [
         "scenarios",
         "-Dscenario=hook-fails"

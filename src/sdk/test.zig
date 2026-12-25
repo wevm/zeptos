@@ -3341,16 +3341,21 @@ fn resultsAfterCancel(arena: std.mem.Allocator, after: u32) ![2][]const u8 {
 test "a turn cancelled while it takes its results from its log keeps them for the next prompt" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    // The store took both results and refused the next model call.
-    const results = try resultsAfterCancel(arena_state.allocator(), 6);
-    for (results) |result| try testing.expectEqualStrings("hooked", result);
+    // The store took both results and refused the next model call, so its log lacks what the hooks
+    // answered.
+    const refused = try resultsAfterCancel(arena_state.allocator(), 5);
+    try testing.expectEqualStrings("one", refused[0]);
+    try testing.expectEqualStrings("two", refused[1]);
+    // The store took that model call too, and the history it sent holds the hooked results.
+    const taken = try resultsAfterCancel(arena_state.allocator(), 6);
+    for (taken) |result| try testing.expectEqualStrings("hooked", result);
 }
 
 test "a cancel while a PostToolUse hook answers keeps the result the tool gave" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    // The store took the first result and refused the second call, so the hook is asked again.
-    const results = try resultsAfterCancel(arena_state.allocator(), 4);
+    // The store took the first result and nothing after it, so the hook is asked again.
+    const results = try resultsAfterCancel(arena_state.allocator(), 3);
     try testing.expectEqualStrings("one", results[0]);
     try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
 }
