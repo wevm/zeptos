@@ -2915,6 +2915,57 @@ test "a turn that ends while a restart replays its stored steps leaves a log the
     }
 }
 
+/// A hook that answers every event with `output` and counts how often it ran.
+const Answering = struct {
+    output: zeptos.hooks.Output,
+    asked: u32 = 0,
+
+    fn run(ctx: ?*anyopaque, _: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
+        const self: *Answering = @ptrCast(@alignCast(ctx.?));
+        self.asked += 1;
+        return self.output;
+    }
+
+    fn matchers(self: *Answering, buffer: *[1]zeptos.hooks.Callback) [1]zeptos.hooks.Matcher {
+        buffer[0] = .{ .ctx = self, .run = run };
+        return .{.{ .hooks = buffer }};
+    }
+};
+
+test "a cancel before the SessionStart hook answers leaves it due for the next prompt" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("anthropic/two-turns.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+            .hook_event_name = "SessionStart",
+            .additional_context = "Session context.",
+        } } };
+        var callbacks: [1]zeptos.hooks.Callback = undefined;
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .hooks = .{ .session_start = &hook.matchers(&callbacks) },
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "one", .request_id = "r1" });
+        _ = try session.cancel(.{});
+        try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        _ = try session.send(.{ .prompt = "two", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    // The only model call is the second prompt's, and it carries the hook's context.
+    const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 0), .{});
+    try testing.expect(std.mem.indexOf(u8, request, "\"two\"") != null);
+    try testing.expect(std.mem.indexOf(u8, request, "Session context.") != null);
+}
+
 test "a session past its deadline yields before its next call, and one opened again sends it once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

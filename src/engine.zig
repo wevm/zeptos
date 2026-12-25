@@ -4126,9 +4126,11 @@ pub const Engine = struct {
     /// stored prompt holds what their hooks added.
     fn turnHook(self: *Engine) bool {
         if (self.requests.items[self.inbox.running].resumed) return false;
-        const first = !self.session_started;
+        // A cancel can end the run before the SessionStart hooks answer. The next turn asks them
+        // again, so their context is not lost.
+        if (!self.session_started and self.hooked(.session_start))
+            return self.sendTurnHook(.session_start);
         self.session_started = true;
-        if (first and self.hooked(.session_start)) return self.sendTurnHook(.session_start);
         if (self.hooked(.user_prompt_submit)) return self.sendTurnHook(.user_prompt_submit);
         return false;
     }
@@ -4203,6 +4205,7 @@ pub const Engine = struct {
         ) catch return self.fail("out of memory for a hook answer", .{}) else .{};
         switch (self.hooking) {
             .session_start => {
+                self.session_started = true;
                 self.writeContexts(
                     &self.session_context,
                     "SessionStart",

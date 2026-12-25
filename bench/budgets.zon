@@ -368,7 +368,8 @@
     // malformed arguments).
     // A resumed turn takes the verdicts of hooks and permits from its log: +1,473 bytes
     // (2026-12-25, stored verdicts).
-    .wasm_bytes = 695_001,
+    // SessionStart is asked again after a cancel: +11 bytes (2026-12-25, session hook cancel).
+    .wasm_bytes = 695_012,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -856,7 +857,8 @@
     // Checking a Responses call's arguments adds 151 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
     // Stored verdicts add 1,461 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 423_332,
+    // The session hook after a cancel adds 11 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 423_343,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
