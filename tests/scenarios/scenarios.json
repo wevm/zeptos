@@ -8703,6 +8703,32 @@
     ]
   },
   {
+    "name": "codex-apply-patch-refused",
+    "note": "Each way a patch can fail: a file that is missing or a directory, lines and context the file does not hold, every fault of the grammar, two operations on one file, and a heredoc Bash would expand. No file changes.",
+    "fixture": "zeptos/codex-apply-patch-refused.json",
+    "provider": "openai",
+    "workspace": {
+      "notes.txt": "keep\nold line\n",
+      "sub/b.txt": "b\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "fix notes",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "codex-apply-patch-context",
     "note": "A hunk of context lines alone changes nothing, and the patch still succeeds.",
     "fixture": "zeptos/codex-apply-patch-context.json",
@@ -9351,6 +9377,47 @@
         "result": "{\"content\":[{\"type\":\"text\",\"text\":\"Echo: hi\"}],\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"mcp-servers/everything\",\"title\":\"Everything Reference Server\",\"icons\":[{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiMxRjI5MzciIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"light\"},{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNGOUZBRkIiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"dark\"}],\"version\":\"2.4.1\"}}}"
       }
     ],
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "workspace": {}
+  },
+  {
+    "name": "mcp-codex-images",
+    "note": "An MCP result's images on the codex harness: each keeps the detail its `_meta` names, else `high`, and an image of a type or base64 the API refuses becomes a text. Other blocks go out as their JSON.",
+    "fixture": "zeptos/mcp-codex-images.json",
+    "servers": [
+      {
+        "name": "shots",
+        "instructions": "Takes pictures."
+      }
+    ],
+    "tools": [
+      {
+        "name": "mcp__shots__grab",
+        "description": "Takes pictures.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {}
+        },
+        "effect": "external",
+        "server": "shots",
+        "result": "{\"content\": [{\"type\": \"image\", \"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\", \"mimeType\": \"image/png\"}, {\"type\": \"image\", \"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\", \"mimeType\": \"image/png\", \"_meta\": {\"codex/imageDetail\": \"low\"}}, {\"type\": \"image\", \"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\", \"mimeType\": \"image/png\", \"_meta\": {\"codex/imageDetail\": \"tiny\"}}, {\"type\": \"image\", \"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\", \"mimeType\": \"image/png\", \"_meta\": {\"other\": 1}}, {\"type\": \"image\", \"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\", \"mimeType\": \"image/tiff\"}, {\"type\": \"image\", \"data\": \"not base64\", \"mimeType\": \"image/png\"}, {\"type\": \"image\", \"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\"}, {\"type\": \"audio\", \"data\": \"UklGRg==\", \"mimeType\": \"audio/wav\"}, {\"type\": \"resource_link\", \"uri\": \"file:///a\", \"name\": \"a\", \"size\": 3}, {\"type\": \"later\", \"x\": 1}]}"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
     "steps": [
       {
         "send": {
