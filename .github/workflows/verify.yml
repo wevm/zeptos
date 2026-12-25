@@ -345,12 +345,19 @@ jobs:
 
   # The Swift binding on macOS: its static libraries and xcframework from `zig build swift`, then
   # the shared scenarios, the differential corpus, the examples, and the Postgres store against
-  # the zeptos-mock the build job made, and a build of the package for iOS.
+  # the zeptos-mock the build job made, and a build of the package for iOS. The scenarios take most
+  # of the time, so the second job runs every other one and nothing else.
   swift:
-    name: Swift
+    name: Swift · ${{ matrix.part }}
     if: github.event_name != 'pull_request'
     needs: build
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: 1, shard: 0/2 }
+          - { part: 2, shard: 1/2, filter: --filter ZeptosTests.Scenarios }
     timeout-minutes: 15
 
     steps:
@@ -382,10 +389,12 @@ jobs:
       - name: Run tests
         env:
           ZEPTOS_POSTGRES_URL: ${{ steps.postgres.outputs.connection-uri }}
+          ZEPTOS_SCENARIO_SHARD: ${{ matrix.shard }}
         working-directory: bindings/swift
-        run: swift test
+        run: swift test ${{ matrix.filter }}
 
       - name: Build for iOS
+        if: matrix.part == 1
         working-directory: bindings/swift
         run: xcodebuild build -quiet -scheme Zeptos -destination 'generic/platform=iOS Simulator'
 
@@ -395,7 +404,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           if-no-files-found: ignore
-          name: scenarios-swift
+          name: scenarios-swift-${{ matrix.part }}
           path: /tmp/zeptos-scenarios
 
   # The TypeScript package on the build job's programs and wasm: the suites in four shards on
