@@ -69,20 +69,21 @@ Three workflows split the checks, a fourth deploys the site, and a fifth updates
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
-| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts per platform, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
+| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts on Linux and four on macOS, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
 | Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
 | Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
 | Providers (`providers.yml`) | Mondays at 05:23 UTC, and dispatch | the import of the newest provider list, `addresses`, and a pull request when the index changed |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |
 
-Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. Both platforms must pass. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
+Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
 
 - **Release publishes each push to `main`, and waits for no tests.** Commits of type `docs`, `test`, and `ci` alone start no release. If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify or Main run that has not started, so the newest run covers both commits.
 - **Replay a failed Seed search on the previous commit first.** Each Main run searches new seeds, so a failure can predate the merge. If the seed also fails there, report it as an older bug. Otherwise the merge caused it.
-- **Main searches new seeds on macOS only in its daily run and on dispatch.** The organization runs five macOS jobs at a time, and the search needs over 90 minutes of them.
+- **A pull request runs no macOS job.** The organization runs five macOS jobs at a time, and Release waits for one. Verify runs the macOS suites on `main`, where both platforms must pass. Before merging a change to platform code, run its checks on a Mac.
+- **Main searches new seeds on macOS only in its daily run and on dispatch.** The search needs over 90 minutes of macOS jobs.
 
 ```sh
 # Check the latest Main, and dispatch a release or a dry run of one.
