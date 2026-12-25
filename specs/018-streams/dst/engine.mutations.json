@@ -43,6 +43,18 @@
       "breaks": "no two calls of history share an id",
       "find": "            if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)))",
       "replace": "            if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)) and i > self.reply.calls.items.len)"
+    },
+    {
+      "id": "frame_never_grows",
+      "breaks": "an event larger than the opening buffer reaches the reducer (S3)",
+      "find": "        if (need <= self.frame_buffer.len or need > most) return;",
+      "replace": "        if (need <= most) return;"
+    },
+    {
+      "id": "scratch_never_grows",
+      "breaks": "the strings of a large event decode (S3)",
+      "find": "        if (size <= self.scratch.len) return;",
+      "replace": "        if (size > 0) return;"
     }
   ]
 }
