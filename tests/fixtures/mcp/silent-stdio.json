@@ -1,0 +1,67 @@
+{
+  "transport": "stdio",
+  "exchanges": [
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "supportedVersions": [
+            "2026-07-28"
+          ],
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "faulty",
+            "version": "1"
+          },
+          "instructions": "A server that misbehaves."
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tools": [
+            {
+              "name": "wait",
+              "description": "Never answers.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "wait",
+          "arguments": {}
+        }
+      },
+      "raw": ""
+    }
+  ]
+}

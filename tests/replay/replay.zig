@@ -1114,6 +1114,8 @@ const OracleCase = struct {
     links: []const [2][]const u8 = &.{},
     /// The directory below it that zeptos starts in.
     start: []const u8 = "",
+    /// zeptos's environment beyond the case's own.
+    env: []const [2][]const u8 = &.{},
     /// zeptos runs with `--mcp-config` naming two `zeptos-mock mcp` servers (`McpServers`).
     mcp: McpTransport = .none,
 };
@@ -1228,6 +1230,16 @@ const golden_cases = [_]OracleCase{
         .requests = &.{ "req-0.json", "req-1.json" },
         .model = "claude-opus-5-5",
         .mcp = .http,
+    },
+    // A call past its deadline is answered as an error, and zeptos's exit ends the server.
+    .{
+        .golden = "mcp-deadline",
+        .fixture = "zeptos/mcp-deadline.json",
+        .prompt = "ping",
+        .requests = &.{ "req-0.json", "req-1.json" },
+        .model = "claude-opus-5-5",
+        .env = &.{.{ "ZEPTOS_MCP_CALL_TIMEOUT_MS", "1000" }},
+        .mcp = .silent,
     },
     .{
         .golden = "claude-code-structured-output",
@@ -2015,6 +2027,7 @@ fn matchesOracle(
             },
         );
     } else try env.put("ZEPTOS_ANTHROPIC_API_KEY", "sk-replay");
+    for (case.env) |v| try env.put(v[0], v[1]);
     // The run starts in another directory, so a relative zeptos path must be resolved first.
     var zeptos_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const zeptos_abs = zeptos_buffer[0..try cwd.realPathFile(io, zeptos_path, &zeptos_buffer)];
@@ -2051,6 +2064,7 @@ fn matchesOracle(
     const argv = if (case.mcp != .none) try servers.args(
         arena,
         io,
+        case.mcp,
         plain,
         base,
         mock_path,
@@ -2277,7 +2291,14 @@ fn matchesPlan(
 /// printing `stdout`. `file` is written into the working directory first. With `again`, a second
 /// run resumes the session with that prompt and prints `again_stdout`.
 /// How a case reaches its MCP servers, if it has any.
-const McpTransport = enum { none, stdio, http };
+const McpTransport = enum {
+    none,
+    stdio,
+    http,
+    /// One stdio server, `silent`, that answers no call and ends for neither the end of its stdin
+    /// nor SIGTERM.
+    silent,
+};
 
 /// The two `zeptos-mock mcp` servers of an MCP case, on the reference server's recordings: `alpha`
 /// on the modern one and `beta` on the legacy one. Over HTTP each listens on its own port.
@@ -2316,6 +2337,7 @@ const McpServers = struct {
         self: *const McpServers,
         arena: std.mem.Allocator,
         io: std.Io,
+        transport: McpTransport,
         argv: []const []const u8,
         base: []const u8,
         mock_path: []const u8,
@@ -2328,7 +2350,15 @@ const McpServers = struct {
         var fixtures_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const dir = fixtures_buffer[0..try cwd.realPathFile(io, fixtures, &fixtures_buffer)];
         const config = try std.fs.path.join(arena, &.{ base, "mcp.json" });
-        const text = if (self.http[0]) |alpha| try std.json.Stringify.valueAlloc(arena, .{ .mcpServers = .{
+        const text = if (transport == .silent) try std.json.Stringify.valueAlloc(arena, .{ .mcpServers = .{
+            .silent = .{ .command = "sh", .args = .{
+                "-c",
+                "trap '' TERM; \"$0\" \"$@\"; while :; do sleep 1; done",
+                mock,
+                "mcp",
+                try std.fs.path.join(arena, &.{ dir, "mcp", "silent-stdio.json" }),
+            } },
+        } }, .{}) else if (self.http[0]) |alpha| try std.json.Stringify.valueAlloc(arena, .{ .mcpServers = .{
             .beta = .{
                 .type = "http",
                 .url = try arena.print("http://127.0.0.1:{d}/mcp", .{self.http[1].?.port}),
@@ -2925,6 +2955,7 @@ fn matchesCodex(
     const argv = if (case.mcp != .none) try servers.args(
         arena,
         io,
+        case.mcp,
         first,
         base,
         mock_path,
@@ -7820,6 +7851,29 @@ const refusals = [_]Refusal{
         .argv = &.{ "exec", "--ephemeral", "hi" },
         .env = &.{.{ "ZEPTOS_CONNECT_TIMEOUT_MS", "soon" }},
         .stderr = "zeptos: ZEPTOS_CONNECT_TIMEOUT_MS must be a number of milliseconds\n",
+    },
+    .{
+        .argv = &.{ "exec", "--ephemeral", "hi" },
+        .env = &.{.{ "ZEPTOS_MCP_CALL_TIMEOUT_MS", "soon" }},
+        .stderr = "zeptos: ZEPTOS_MCP_CALL_TIMEOUT_MS must be a number of milliseconds\n",
+    },
+    .{
+        .argv = &.{ "exec", "--ephemeral", "--mcp-config", "/nonexistent/mcp.json", "hi" },
+        .stderr = "zeptos: cannot read /nonexistent/mcp.json: FileNotFound\n",
+    },
+    .{
+        .argv = &.{ "exec", "--ephemeral", "--mcp-config", "tests/fixtures/mcp/config-list.json", "hi" },
+        .stderr = "zeptos: tests/fixtures/mcp/config-list.json is not an MCP config zeptos can read\n",
+    },
+    .{
+        .argv = &.{ "exec", "--ephemeral", "--mcp-config", "tests/fixtures/mcp/config-gone.json", "hi" },
+        .stderr = "zeptos: cannot open the MCP servers of tests/fixtures/mcp/config-gone.json: " ++
+            "ConnectFailed\n",
+    },
+    .{
+        .argv = &.{ "exec", "--ephemeral", "--mcp-config", "tests/fixtures/mcp/config-header.json", "hi" },
+        .stderr = "zeptos: cannot open the MCP servers of tests/fixtures/mcp/config-header.json: " ++
+            "InvalidServer\n",
     },
     .{
         .argv = &.{ "hand", "--listen", "10.1.2.3:4000", "--token", "t" },

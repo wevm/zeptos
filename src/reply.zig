@@ -814,16 +814,18 @@ pub const Reply = struct {
     }
 
     /// `{"role":"user","content":[{"type":"tool_result",...},...]}`, one block per call in call
-    /// order.
+    /// order. A failed call whose tool gave no text reads `empty_error_text`, since the Messages API
+    /// refuses an error without content.
     pub fn writeResults(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
         try out.appendSlice(self.gpa, "{\"role\":\"user\",\"content\":[");
         for (self.calls.items, 0..) |call, i| {
             const err = call.is_error;
             const result = call.result.of(self.results.items);
+            const silent = err and blank(if (call.raw) std.mem.trim(u8, result, "\"[]") else result);
             if (i > 0) try out.append(self.gpa, ',');
             try out.appendSlice(self.gpa, "{\"type\":\"tool_result\",\"tool_use_id\":\"");
             try out.appendSlice(self.gpa, call.id.of(self.content.items));
-            if (err and (result.len == 0 or call.raw and std.mem.eql(u8, result, "[]"))) {
+            if (silent) {
                 try out.appendSlice(self.gpa, "\",\"content\":\"" ++ empty_error_text ++
                     "\",\"is_error\":true}");
                 continue;

@@ -11,7 +11,20 @@
 //!
 //! A stdio server runs with the host's environment and the config's variables, and its stderr is
 //! dropped, as Codex CLI drops it. A request the server sends, such as `roots/list`, gets
-//! `-32601`, since zeptos offers the server no capability. Bounds: a message holds at most
+//! `-32601`, since zeptos offers the server no capability. A line that is no JSON-RPC message is
+//! skipped, as the MCP SDKs skip it.
+//!
+//! Some 2025 servers end on any request before `initialize`, and others never answer one. A stdio
+//! server that ends on `server/discover` is started again, and one silent for `probe_ms` keeps its
+//! process. Both then open in the 2025 era (stdio transport, 2026-07-28, "Backward
+//! Compatibility").
+//!
+//! The sessions of a client share its servers. A stdio server answers one call at a time, and an
+//! HTTP server's calls run side by side. A write that fails or waits past `read_ms` inside a line
+//! ends that server's connection. Each HTTP request takes a connection of its own: a server closes
+//! an idle one without notice, and a call on it would fail with no way to know whether it ran.
+//!
+//! Bounds: a message holds at most
 //! `max_message_bytes`, a server lists at most `max_pages` pages and `max_tools` tools, a
 //! session opens at most `max_servers` servers, and each read of a server's answer waits at most
 //! `read_ms`. A read past it fails the call with `TimedOut`, and a later answer to that call is
@@ -29,6 +42,11 @@ pub const max_servers = 32;
 /// Codex CLI's `tool_timeout_sec` defaults to 60 s, and Claude Code's `MCP_TOOL_TIMEOUT` is
 /// unbounded, so zeptos takes the 300 s of a model stream's stall deadline.
 pub const default_read_ms = 300_000;
+/// The longest wait for a stdio server's answer to `server/discover`: the request timeout of the
+/// MCP TypeScript SDK, which bounds its probe.
+pub const probe_ms = 60_000;
+/// How long a stdio server has to exit before it is killed.
+const stop_ms = 2_000;
 
 /// How to reach one server: a command to start, or a URL to POST to.
 pub const Server = struct {
@@ -59,6 +77,20 @@ pub const Error = error{
     TimedOut,
 };
 
+/// The error as a failed call names it, in the TypeScript package's `Mcp.ConnectError.Reason`.
+fn reason(err: Error) []const u8 {
+    return switch (err) {
+        error.OutOfMemory => "out-of-memory",
+        error.InvalidServer => "invalid-server",
+        error.ConnectFailed => "connect-failed",
+        error.ServerRefused => "server-refused",
+        error.InvalidMessage => "invalid-message",
+        error.TooManyTools => "too-many-tools",
+        error.ToolNameCollision => "tool-name-collision",
+        error.TimedOut => "timed-out",
+    };
+}
+
 /// An MCP tool as the session offers it.
 pub const Tool = struct {
     /// The model's name, `mcp__<server>__<tool>`.
@@ -79,21 +111,30 @@ pub const Mcp = struct {
     connections: []Connection,
     tools: []Tool,
     http: ?*std.http.Client = null,
-    /// How long one read of a server's answer may wait, in milliseconds.
-    read_ms: u64 = default_read_ms,
+    /// How long one write to a server or one read of its answer may wait, in milliseconds.
+    read_ms: u64,
 
     /// Starts or reaches each server, opens it, and lists its tools. `environ` is the host's
-    /// environment, which a stdio server inherits.
+    /// environment, which a stdio server inherits, and `read_ms` is `default_read_ms` outside a
+    /// simulation.
     pub fn connect(
         gpa: std.mem.Allocator,
         io: std.Io,
         servers: []const Server,
         environ: ?*const std.process.Environ.Map,
+        read_ms: u64,
     ) Error!*Mcp {
         if (servers.len > max_servers) return error.InvalidServer;
         const self = try gpa.create(Mcp);
         errdefer gpa.destroy(self);
-        self.* = .{ .gpa = gpa, .io = io, .arena = .init(gpa), .connections = &.{}, .tools = &.{} };
+        self.* = .{
+            .gpa = gpa,
+            .io = io,
+            .arena = .init(gpa),
+            .connections = &.{},
+            .tools = &.{},
+            .read_ms = read_ms,
+        };
         errdefer self.arena.deinit();
         const a = self.arena.allocator();
         const connections = try a.alloc(Connection, servers.len);
@@ -212,13 +253,13 @@ pub const Mcp = struct {
             arena,
             "tools/call",
             params,
-            found.tool.params,
+            found.tool.params orelse &.{},
         ) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => .{
                 .text = try arena.print(
                     "The MCP server {s} failed: {s}.",
-                    .{ found.connection.name, @errorName(err) },
+                    .{ found.connection.name, reason(err) },
                 ),
                 .failed = true,
             },
@@ -266,10 +307,55 @@ const Connection = struct {
     era: protocol.Era = .modern,
     instructions: []const u8 = "",
     tools: []const protocol.Tool = &.{},
+    /// Guards `next_id`, and an HTTP server's `session`.
+    mutex: std.Io.Mutex = .init,
     next_id: u32 = 1,
     transport: union(enum) { stdio: Stdio, http: Http },
 
-    const Stdio = struct { child: std.process.Child, buffer: []u8, reader: std.Io.File.Reader };
+    const Stdio = struct {
+        child: std.process.Child,
+        buffer: []u8,
+        reader: std.Io.File.Reader,
+        /// Held from a request's write to its answer, since one reader reads every answer.
+        exchange: std.Io.Mutex = .init,
+        /// A write ended inside a line, so the server would read the next request as its rest.
+        broken: bool = false,
+
+        /// Writes `line`. A cancel or an error before its first byte leaves the server usable.
+        fn send(
+            s: *Stdio,
+            io: std.Io,
+            stdin: std.Io.File,
+            line: []const u8,
+        ) std.Io.File.Writer.Error!void {
+            std.debug.assert(!s.broken);
+            var rest = line;
+            errdefer s.broken = rest.len < line.len;
+            while (rest.len > 0) rest = rest[try stdin.writeStreaming(io, "", &.{rest}, 1)..];
+        }
+
+        /// Closes the server's stdin, which asks it to exit, and signals it. A server still there
+        /// after `stop_ms` is killed.
+        fn stop(s: *Stdio, io: std.Io) void {
+            const pid = s.child.id orelse return;
+            if (s.child.stdin) |stdin| stdin.close(io);
+            s.child.stdin = null;
+            std.posix.kill(pid, .TERM) catch {};
+            if (within(io, stop_ms, std.process.Child.wait, .{ &s.child, io })) |_| return;
+            std.posix.kill(pid, .KILL) catch {};
+            // The wait forgot the process, which still has to be reaped.
+            var killed: std.process.Child = .{
+                .id = pid,
+                .thread_handle = {},
+                .stdin = null,
+                .stdout = null,
+                .stderr = null,
+                .request_resource_usage_statistics = false,
+            };
+            killed.kill(io);
+            std.debug.assert(s.child.id == null);
+        }
+    };
     const Http = struct {
         url: []const u8,
         headers: []const protocol.Header,
@@ -291,7 +377,7 @@ const Connection = struct {
             };
         } else return error.InvalidServer;
         errdefer c.close(mcp.io);
-        try c.handshake(mcp);
+        try c.handshake(mcp, server, environ);
         c.tools = try c.list(mcp);
         std.debug.assert(c.next_id > 1);
         return c;
@@ -333,18 +419,19 @@ const Connection = struct {
 
     fn close(c: *Connection, io: std.Io) void {
         switch (c.transport) {
-            .stdio => |*s| {
-                // Closing stdin asks the server to exit, and the kill reaps it.
-                if (s.child.stdin) |stdin| stdin.close(io);
-                s.child.stdin = null;
-                s.child.kill(io);
-            },
+            .stdio => |*s| s.stop(io),
             .http => {},
         }
     }
 
-    /// Opens the modern era, or the 2025 era when the server refuses discovery.
-    fn handshake(c: *Connection, mcp: *Mcp) Error!void {
+    /// Opens the modern era, or the 2025 era when the server refuses discovery, ends on it, or
+    /// does not answer it.
+    fn handshake(
+        c: *Connection,
+        mcp: *Mcp,
+        server: Server,
+        environ: ?*const std.process.Environ.Map,
+    ) Error!void {
         const a = mcp.arena.allocator();
         const discovered = c.request(
             mcp,
@@ -354,6 +441,14 @@ const Connection = struct {
             &.{},
         ) catch |err| switch (err) {
             error.ServerRefused => null,
+            error.ConnectFailed => refused: {
+                if (c.transport != .stdio) return err;
+                c.close(mcp.io);
+                // `close` left nothing to close should the second start fail.
+                c.transport = .{ .stdio = try spawn(mcp, server.command.?, server, environ) };
+                break :refused null;
+            },
+            error.TimedOut => if (c.transport == .stdio) null else return err,
             else => return err,
         };
         if (discovered) |m| if (m.result) |result| {
@@ -380,7 +475,9 @@ const Connection = struct {
                 message.result orelse return error.ServerRefused,
             );
             if (tools.items.len + page.tools.len > max_tools) return error.TooManyTools;
-            try tools.appendSlice(a, page.tools);
+            // A modern HTTP client must drop a tool whose header it may not send.
+            const mirrors = c.transport == .http and c.era == .modern;
+            for (page.tools) |tool| if (!mirrors or tool.params != null) try tools.append(a, tool);
             cursor = page.next orelse return tools.items;
         }
         return error.TooManyTools;
@@ -395,8 +492,12 @@ const Connection = struct {
         params: protocol.Params,
         header_params: []const protocol.Tool.HeaderParam,
     ) Error!protocol.Message {
-        const id = c.next_id;
-        c.next_id += 1;
+        const id = id: {
+            c.mutex.lockUncancelable(mcp.io);
+            defer c.mutex.unlock(mcp.io);
+            defer c.next_id += 1;
+            break :id c.next_id;
+        };
         var body: std.Io.Writer.Allocating = .init(arena);
         protocol.writeMessage(
             &body.writer,
@@ -407,7 +508,11 @@ const Connection = struct {
             params,
         ) catch return error.OutOfMemory;
         const message = switch (c.transport) {
-            .stdio => try c.stdioExchange(mcp, arena, body.written(), id),
+            .stdio => stdio: {
+                const probe = std.mem.eql(u8, method, "server/discover");
+                const wait_ms = if (probe) @min(probe_ms, mcp.read_ms) else mcp.read_ms;
+                break :stdio try c.stdioExchange(mcp, arena, &body, id, wait_ms);
+            },
             .http => try c.httpExchange(
                 mcp,
                 arena,
@@ -438,52 +543,81 @@ const Connection = struct {
             .none,
         ) catch return error.OutOfMemory;
         switch (c.transport) {
-            .stdio => try c.writeLine(mcp, body.written()),
+            .stdio => try c.writeLine(mcp, &body),
             .http => _ = try c.post(mcp, arena, body.written(), method, null),
         }
     }
 
-    fn writeLine(c: *Connection, mcp: *Mcp, line: []const u8) Error!void {
-        const stdin = c.transport.stdio.child.stdin orelse return error.ConnectFailed;
-        var writer = stdin.writerStreaming(mcp.io, &.{});
-        writer.interface.writeAll(line) catch return error.ConnectFailed;
-        writer.interface.writeAll("\n") catch return error.ConnectFailed;
+    /// Ends `body` with a line break and writes it.
+    fn writeLine(c: *Connection, mcp: *Mcp, body: *std.Io.Writer.Allocating) Error!void {
+        const s = &c.transport.stdio;
+        if (s.broken) return error.ConnectFailed;
+        body.writer.writeByte('\n') catch return error.OutOfMemory;
+        const line = body.written();
+        std.debug.assert(std.mem.countScalar(u8, line, '\n') == 1);
+        const stdin = s.child.stdin orelse return error.ConnectFailed;
+        // A server that reads nothing lets its pipe fill, so a write waits as a read does.
+        const wrote = within(
+            mcp.io,
+            mcp.read_ms,
+            Stdio.send,
+            .{ s, mcp.io, stdin, line },
+        ) orelse return error.TimedOut;
+        wrote catch return error.ConnectFailed;
+        std.debug.assert(!s.broken);
     }
 
-    /// Writes one line and reads lines until the response with `id`. A server's own request
-    /// gets `-32601`, and a notification is skipped.
+    /// Writes one line and reads lines until the response with `id`, each within `wait_ms`. A
+    /// server's own request gets `-32601`, and any other line is skipped.
     fn stdioExchange(
         c: *Connection,
         mcp: *Mcp,
         arena: std.mem.Allocator,
-        line: []const u8,
+        body: *std.Io.Writer.Allocating,
         id: u32,
+        wait_ms: u64,
     ) Error!protocol.Message {
-        try c.writeLine(mcp, line);
-        const reader = &c.transport.stdio.reader;
+        const s = &c.transport.stdio;
+        s.exchange.lock(mcp.io) catch {
+            // The caller's next wait reports the cancelation, as after `within`.
+            mcp.io.recancel();
+            return error.TimedOut;
+        };
+        defer s.exchange.unlock(mcp.io);
+        try c.writeLine(mcp, body);
+        // A skipped line leaves nothing behind.
+        var scratch: std.heap.ArenaAllocator = .init(mcp.gpa);
+        defer scratch.deinit();
         while (true) {
+            _ = scratch.reset(.retain_capacity);
             const read = within(
                 mcp.io,
-                mcp.read_ms,
+                wait_ms,
                 takeLine,
-                .{&reader.interface},
+                .{&s.reader.interface},
             ) orelse return error.TimedOut;
-            const got = (read catch return error.InvalidMessage) orelse return error.ConnectFailed;
-            const copy = try arena.dupe(u8, std.mem.trimEnd(u8, got, "\r"));
-            if (copy.len == 0) continue;
-            const message = try protocol.readMessage(arena, copy);
+            const taken = read catch |err| return switch (err) {
+                error.StreamTooLong => error.InvalidMessage,
+                error.EndOfStream, error.ReadFailed => error.ConnectFailed,
+            };
+            const got = taken orelse return error.ConnectFailed;
+            const line = std.mem.trimEnd(u8, got, "\r");
+            const message = protocol.readMessage(scratch.allocator(), line) catch |err| switch (err) {
+                error.InvalidMessage => continue,
+                error.OutOfMemory => return error.OutOfMemory,
+            };
+            const from = message.id orelse continue;
             if (message.method != null) {
-                if (message.id) |n| try c.writeLine(
-                    mcp,
-                    try arena.print(
-                        "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message" ++
-                            "\":\"Method not found\"}}}}",
-                        .{n},
-                    ),
-                );
+                var refusal: std.Io.Writer.Allocating = .init(scratch.allocator());
+                refusal.writer.print(
+                    "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":" ++
+                        "\"Method not found\"}}}}",
+                    .{from},
+                ) catch return error.OutOfMemory;
+                try c.writeLine(mcp, &refusal);
                 continue;
             }
-            if (message.id != null and message.id.? == id) return message;
+            if (from == id) return protocol.readMessage(arena, try arena.dupe(u8, line));
         }
     }
 
@@ -507,10 +641,7 @@ const Connection = struct {
             if (message.id != null and message.id.? == id) return message;
         }
         // A refusal without a JSON-RPC body, such as the legacy server's HTTP 400 to discovery.
-        if (answer.status >= 400) return .{
-            .id = id,
-            .@"error" = .{ .code = 0, .message = "HTTP error" },
-        };
+        if (answer.status >= 400) return error.ServerRefused;
         return error.InvalidMessage;
     }
 
@@ -525,10 +656,15 @@ const Connection = struct {
         call: ?protocol.HeaderOptions.Call,
     ) Error!Posted {
         const h = &c.transport.http;
+        const session = session: {
+            c.mutex.lockUncancelable(mcp.io);
+            defer c.mutex.unlock(mcp.io);
+            break :session h.session;
+        };
         var extra: std.ArrayList(std.http.Header) = .empty;
         for (try protocol.headers(
             arena,
-            .{ .era = c.era, .method = method, .session = h.session, .call = call },
+            .{ .era = c.era, .method = method, .session = session, .call = call },
         )) |header| try extra.append(arena, .{ .name = header.name, .value = header.value });
         for (h.headers) |header| try extra.append(
             arena,
@@ -536,17 +672,10 @@ const Connection = struct {
         );
         const client = try mcp.httpClient();
         const uri = std.Uri.parse(h.url) catch return error.InvalidServer;
-        var req = client.request(.POST, uri, .{
-            .headers = .{
-                .content_type = .{ .override = "application/json" },
-                .accept_encoding = .{ .override = "identity" },
-            },
-            .extra_headers = extra.items,
-            .redirect_behavior = .unhandled,
-        }) catch return error.ConnectFailed;
+        // A `within` that ends first returns once the canceled send has closed its connection.
+        var req = (within(mcp.io, mcp.read_ms, sendRequest, .{ client, uri, extra.items, body }) orelse
+            return error.TimedOut) catch return error.ConnectFailed;
         defer req.deinit();
-        req.transfer_encoding = .{ .content_length = body.len };
-        req.sendBodyComplete(@constCast(body)) catch return error.ConnectFailed;
         var response = (within(
             mcp.io,
             mcp.read_ms,
@@ -557,6 +686,10 @@ const Connection = struct {
         const content_type = if (response.head.content_type) |t| try arena.dupe(u8, t) else null;
         var it = response.head.iterateHeaders();
         while (it.next()) |header| if (std.ascii.eqlIgnoreCase(header.name, "mcp-session-id")) {
+            c.mutex.lockUncancelable(mcp.io);
+            defer c.mutex.unlock(mcp.io);
+            // A server repeats the name on each answer, and `mcp` keeps each copy.
+            if (h.session) |named| if (std.mem.eql(u8, named, header.value)) continue;
             h.session = try mcp.arena.allocator().dupe(u8, header.value);
         };
         var transfer: [4096]u8 = undefined;
@@ -566,25 +699,55 @@ const Connection = struct {
             mcp.read_ms,
             std.Io.Reader.allocRemaining,
             .{ reader, arena, std.Io.Limit.limited(max_message_bytes) },
-        ) orelse return error.TimedOut) catch return error.InvalidMessage;
+        ) orelse return error.TimedOut) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.StreamTooLong => error.InvalidMessage,
+            error.ReadFailed => error.ConnectFailed,
+        };
         return .{ .status = status, .content_type = content_type, .body = text };
     }
 };
+
+/// Connects to a server and sends a POST with `body`.
+fn sendRequest(
+    client: *std.http.Client,
+    uri: std.Uri,
+    extra: []const std.http.Header,
+    body: []const u8,
+) !std.http.Client.Request {
+    std.debug.assert(body.len > 0);
+    var req = try client.request(.POST, uri, .{
+        .headers = .{
+            .content_type = .{ .override = "application/json" },
+            .accept_encoding = .{ .override = "identity" },
+        },
+        .extra_headers = extra,
+        .keep_alive = false,
+        .redirect_behavior = .unhandled,
+    });
+    errdefer dialer.abandon(&req);
+    req.transfer_encoding = .{ .content_length = body.len };
+    try req.sendBodyComplete(@constCast(body));
+    return req;
+}
 
 /// One line of a stdio server's output, or null at its end.
 fn takeLine(reader: *std.Io.Reader) std.Io.Reader.DelimiterError!?[]u8 {
     return reader.takeDelimiter('\n');
 }
 
+/// Copies a config's headers.
 fn dupeHeaders(
     a: std.mem.Allocator,
     headers: []const protocol.Header,
-) error{OutOfMemory}![]const protocol.Header {
+) error{ OutOfMemory, InvalidServer }![]const protocol.Header {
     const out = try a.alloc(protocol.Header, headers.len);
-    for (out, headers) |*o, h| o.* = .{
-        .name = try a.dupe(u8, h.name),
-        .value = try a.dupe(u8, h.value),
-    };
+    for (out, headers) |*o, h| {
+        // A line break in a header would start another.
+        if (!protocol.isToken(h.name)) return error.InvalidServer;
+        if (std.mem.indexOfAny(u8, h.value, "\r\n\x00") != null) return error.InvalidServer;
+        o.* = .{ .name = try a.dupe(u8, h.name), .value = try a.dupe(u8, h.value) };
+    }
     return out;
 }
 

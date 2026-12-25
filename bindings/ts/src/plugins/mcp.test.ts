@@ -18,6 +18,9 @@ import * as Replay from '../../test/Replay.js'
 const root = new URL('../../../../', import.meta.url).pathname
 const mock = process.env.ZEPTOS_MOCK ?? `${root}zig-out/bin/zeptos-mock`
 
+/** The path of the MCP fixture `name`. */
+const fixture = (name: string) => `${root}tests/fixtures/mcp/${name}.json`
+
 type Tool = { name: string }
 type Result = { content: unknown; is_error?: boolean; tool_use_id: string; type: string }
 type Body = {
@@ -126,7 +129,7 @@ describe('mcp', () => {
         mcp({
           servers: [
             {
-              args: ['mcp', `${root}tests/fixtures/mcp/quiet-stdio.json`],
+              args: ['mcp', fixture('quiet-stdio')],
               command: mock,
               name: 'quiet',
             },
@@ -139,6 +142,40 @@ describe('mcp', () => {
 
     expect(session.id).toBe('quiet')
     await client.dispose()
+  })
+
+  test('kills a server that ignores the end of its stdin and SIGTERM', async () => {
+    const temporary = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-mcp-'))
+    const pidFile = Path.join(temporary, 'pid')
+    const script = `trap '' TERM; echo $$ > "$2"; "$0" mcp "$1"; while :; do sleep 0.2; done`
+    const client = Client.create({
+      plugins: [
+        mcp({
+          servers: [
+            {
+              args: ['-c', script, mock, fixture('silent-stdio'), pidFile],
+              command: 'sh',
+              name: 'stubborn',
+            },
+          ],
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: 'http://127.0.0.1:9' })],
+    })
+    await client.session.create({ model: 'claude-opus-5-5' })
+    const pid = Number(await Fs.readFile(pidFile, 'utf8'))
+    const alive = () => {
+      try {
+        return process.kill(pid, 0)
+      } catch {
+        return false
+      }
+    }
+    expect(alive()).toBe(true)
+
+    await client.dispose()
+    await expect.poll(alive, { timeout: 10_000 }).toBe(false)
+    await Fs.rm(temporary, { force: true, recursive: true })
   })
 
   test('fails the session when a server cannot start', async () => {

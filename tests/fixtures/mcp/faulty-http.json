@@ -1,0 +1,270 @@
+{
+  "transport": "http",
+  "exchanges": [
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover"
+      },
+      "status": 200,
+      "content_type": "Text/Event-Stream; charset=utf-8",
+      "raw": "﻿: hello\rid: 1\revent: message\rdata: {\"jsonrpc\":\"2.0\",\rdata: \"id\":{id},\"result\":{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"faulty\",\"version\":\"1\"},\"instructions\":\"A server that misbehaves.\"}}\r\r",
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "supportedVersions": [
+            "2026-07-28"
+          ],
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "faulty",
+            "version": "1"
+          },
+          "instructions": "A server that misbehaves."
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+      },
+      "status": 200,
+      "content_type": "application/json",
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"nested\",\"description\":\"Mirrors a nested argument.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"where\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\",\"x-mcp-header\":\"City\"}}},\"code\":{\"type\":\"string\",\"x-mcp-header\":\"Code\"},\"days\":{\"type\":\"integer\",\"x-mcp-header\":\"Days\"}}}},{\"name\":\"pogoda w Łodzi\",\"description\":\"Has a name no plain header carries.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"bad-token\",\"description\":\"Names a header with a space.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"Bad Name\"}}}},{\"name\":\"bad-break\",\"description\":\"Names a header with a line break.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"Bad\\r\\nX-Admin: 1\"}}}},{\"name\":\"bad-number\",\"description\":\"Marks a number.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"number\",\"x-mcp-header\":\"Number\"}}}},{\"name\":\"bad-twice\",\"description\":\"Names one header twice.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"x-mcp-header\":\"Same\"},\"b\":{\"type\":\"string\",\"x-mcp-header\":\"same\"}}}},{\"name\":\"stream\",\"description\":\"Answers with a stream in every spelling.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"open-end\",\"description\":\"Ends its stream without a blank line.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"server-error\",\"description\":\"Fails with HTTP 500 and no JSON.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"cut\",\"description\":\"Answers with half a message.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}",
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tools": [
+            {
+              "name": "nested",
+              "description": "Mirrors a nested argument.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "where": {
+                    "type": "object",
+                    "properties": {
+                      "city": {
+                        "type": "string",
+                        "x-mcp-header": "City"
+                      }
+                    }
+                  },
+                  "code": {
+                    "type": "string",
+                    "x-mcp-header": "Code"
+                  },
+                  "days": {
+                    "type": "integer",
+                    "x-mcp-header": "Days"
+                  }
+                }
+              }
+            },
+            {
+              "name": "pogoda w Łodzi",
+              "description": "Has a name no plain header carries.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "bad-token",
+              "description": "Names a header with a space.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "string",
+                    "x-mcp-header": "Bad Name"
+                  }
+                }
+              }
+            },
+            {
+              "name": "bad-break",
+              "description": "Names a header with a line break.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "string",
+                    "x-mcp-header": "Bad\r\nX-Admin: 1"
+                  }
+                }
+              }
+            },
+            {
+              "name": "bad-number",
+              "description": "Marks a number.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "number",
+                    "x-mcp-header": "Number"
+                  }
+                }
+              }
+            },
+            {
+              "name": "bad-twice",
+              "description": "Names one header twice.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "a": {
+                    "type": "string",
+                    "x-mcp-header": "Same"
+                  },
+                  "b": {
+                    "type": "string",
+                    "x-mcp-header": "same"
+                  }
+                }
+              }
+            },
+            {
+              "name": "stream",
+              "description": "Answers with a stream in every spelling.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "open-end",
+              "description": "Ends its stream without a blank line.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "server-error",
+              "description": "Fails with HTTP 500 and no JSON.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "cut",
+              "description": "Answers with half a message.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "nested",
+          "arguments": {
+            "where": {
+              "city": "Łódź"
+            },
+            "code": "=?base64?eA==?=",
+            "days": 3
+          }
+        }
+      },
+      "status": 200,
+      "content_type": "application/json",
+      "raw": "\n  {\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"mirrored\"}]}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "pogoda w Łodzi",
+          "arguments": {}
+        }
+      },
+      "status": 200,
+      "content_type": "application/json",
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"deszcz\"}]}}"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "stream",
+          "arguments": {}
+        }
+      },
+      "status": 200,
+      "content_type": "text/event-stream",
+      "raw": "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\r\n\r\ndata:not JSON\n\n:ping\n\ndata\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":9999,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"other\"}]}}\n\ndata:{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"streamed\"}]}}\n\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "open-end",
+          "arguments": {}
+        }
+      },
+      "status": 200,
+      "content_type": "text/event-stream",
+      "raw": "data: {\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"whole\"}]}}"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "server-error",
+          "arguments": {}
+        }
+      },
+      "status": 500,
+      "content_type": "text/plain",
+      "raw": "Internal Server Error"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "cut",
+          "arguments": {}
+        }
+      },
+      "status": 200,
+      "content_type": "application/json",
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"con"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "web": {
+      "type": "http",
+      "url": "http://127.0.0.1:9/mcp",
+      "headers": {
+        "X-Note": "a\r\nX-Admin: 1"
+      }
+    }
+  }
+}

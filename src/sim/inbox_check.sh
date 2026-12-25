@@ -13,6 +13,6 @@ printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = 
 # inbox.zig imports its neighbors, so the copy sits in a copy of src/host.
 cp -r src/host "$out/host"
 cp "$file" "$out/host/inbox.zig"
-"$zig" build-exe -O Debug --cache-dir "$out/cache" --dep engine --dep host -Mroot=src/sim/inbox.zig --dep core --dep families --dep cells -Mengine=src/engine.zig --dep core --dep engine --dep workspace --dep tree --dep hand --dep mcp -Mhost="$out/host/host.zig" -Mcore=src/core/core.zig -Mfamilies="$out/families.zig" -Mworkspace=src/workspace/workspace.zig --dep core -Mtree=src/tree/tree.zig --dep core --dep cells -Mhand=src/hand/server.zig --dep core -Mcells=src/cells/cells.zig -Mmcp=src/mcp/client.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
+"$zig" build-exe -O Debug --cache-dir "$out/cache" --dep engine --dep host -Mroot=src/sim/inbox.zig --dep core --dep families --dep cells -Mengine=src/engine.zig --dep core --dep engine --dep workspace --dep tree --dep hand --dep mcp -Mhost="$out/host/host.zig" -Mcore=src/core/core.zig -Mfamilies="$out/families.zig" -Mworkspace=src/workspace/workspace.zig --dep core -Mtree=src/tree/tree.zig --dep core --dep cells -Mhand=src/hand/server.zig --dep core -Mcells=src/cells/cells.zig --dep core -Mmcp=src/mcp/client.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
 # The first failing seed ends the run, so a caught mutant costs only the seeds before it.
 "$out/sim" "$2" "$3" >/dev/null 2>&1

@@ -1,0 +1,173 @@
+{
+  "transport": "stdio",
+  "exchanges": [
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover"
+      },
+      "raw": "Listening on stdio\n\n{\"broken\":\n[]\n{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"faulty\",\"version\":\"1\"},\"instructions\":\"A server that misbehaves.\"}}\r\n",
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "supportedVersions": [
+            "2026-07-28"
+          ],
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "faulty",
+            "version": "1"
+          },
+          "instructions": "A server that misbehaves."
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"noise\",\"description\":\"Answers after lines a client skips.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"null-error\",\"description\":\"Answers with a result and a null error.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"no-id\",\"description\":\"Sends a message with a result, an error and no id first.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"late\",\"description\":\"Answers the previous call once more first.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"rpc-error\",\"description\":\"Answers with a JSON-RPC error.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"empty-error\",\"description\":\"Reports an error without a text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"blank-text\",\"description\":\"Answers with empty text blocks.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"null-structured\",\"description\":\"Answers with a null structuredContent.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"no-result\",\"description\":\"Answers with neither a result nor an error.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"gone\",\"description\":\"Ends the server without an answer.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "noise",
+          "arguments": {
+            "line": "a\nb"
+          }
+        }
+      },
+      "raw": "progress: 50%\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"roots/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":9999,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Another call's answer.\"}]}}\n{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"heard\"}]}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "null-error",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no error\"}]},\"error\":null}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "no-id",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"result\":{},\"error\":{\"code\":1,\"message\":\"x\"}}\n{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"still here\"}]}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "late",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{previous},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Too late.\"}]}}\n{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"on time\"}]}}\n{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Twice.\"}]}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "rpc-error",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{\"code\":-32000,\"message\":\"It broke.\"}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "empty-error",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[],\"isError\":true}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "blank-text",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"kept\"},{\"type\":\"text\",\"text\":\" \\n\"}]}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "null-structured",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"plain\"}],\"structuredContent\":null}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "no-result",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "gone",
+          "arguments": {}
+        }
+      },
+      "raw": "Segmentation fault\n",
+      "exit": true
+    }
+  ]
+}

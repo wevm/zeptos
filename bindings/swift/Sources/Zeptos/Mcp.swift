@@ -9,9 +9,13 @@ import Foundation
 /// `connect` opens each server in the 2026-07-28 era and falls back to the 2025 era when the
 /// server refuses `server/discover`. It then lists the server's tools, page by page. A stdio
 /// server runs with the host's environment and its own `env`, and its stderr is dropped, as Codex
-/// CLI drops it. A request the server sends gets `-32601`. A call sends the input as `JSON.text`
-/// writes it, as TypeScript sends `JSON.stringify`. iOS lets an app start no process, so there a
-/// stdio server fails with `connect-failed`.
+/// CLI drops it. A request the server sends gets `-32601`, and a line that is no JSON-RPC message
+/// is skipped. A stdio server that ends on `server/discover` is started again, and one silent for
+/// `probeSeconds` keeps its process. Both then open in the 2025 era.
+///
+/// A call sends the input as `JSON.text` writes it, as TypeScript sends `JSON.stringify`, and a
+/// deadline bounds only the requests that open a server, since the session's own signal ends a
+/// call. iOS lets an app start no process, so there a stdio server fails with `connect-failed`.
 public enum Mcp {
   /// The most bytes one message holds, `max_message_bytes` in `src/host/mcp.zig`.
   static let maxMessageBytes = 8 << 20
@@ -21,6 +25,14 @@ public enum Mcp {
   static let maxTools = 1024
   /// The most servers a session opens, `max_servers`.
   static let maxServers = 32
+  /// The longest wait for each answer that opens a server, `default_read_ms`.
+  static let openSeconds = 300.0
+  /// The longest wait for a stdio server's answer to `server/discover`, `probe_ms`.
+  static let probeSeconds = 60.0
+  /// How long an exited server's stdout may still deliver an answer.
+  static let exitSeconds = 0.1
+  /// How long a server has to exit before it is killed, `stop_ms`.
+  static let stopSeconds = 2.0
 
   /// The options of `mcp`.
   public struct Options: Sendable {
@@ -67,7 +79,7 @@ public enum Mcp {
     public let shortMessage = "The MCP servers could not be opened."
     /// Why the servers could not be opened, as the native host's error set names it:
     /// `cancelled`, `connect-failed`, `invalid-message`, `invalid-server`, `out-of-memory`,
-    /// `server-refused`, `too-many-tools`, or `tool-name-collision`.
+    /// `server-refused`, `timed-out`, `too-many-tools`, or `tool-name-collision`.
     public let reason: String
     public var details: String { reason }
 
@@ -97,6 +109,8 @@ public enum Mcp {
   struct PageTool {
     var description: String
     var inputSchema: JSON
+    /// An `x-mcp-header` breaks the specification's rules, so a modern HTTP client drops the tool.
+    var invalidHeaders: Bool
     var name: String
     var tool: String
   }
@@ -114,7 +128,8 @@ public enum Mcp {
   /// One open server.
   @ZeptosActor final class Connection {
     let name: String
-    let channel: any Channel
+    /// Replaced when a server that ended on discovery is started again.
+    var channel: any Channel
     var era: Era = 0
     var nextId = 1
     var instructions = ""
@@ -143,8 +158,28 @@ public enum Mcp {
       let body = try Bridge.message(
         era: era, id: Int64(id), method: method, params: params,
         a: call?.name ?? cursor ?? "", b: call?.arguments ?? "")
-      let message = try await channel.request(
-        body: body, call: call, id: id, method: method, signal: signal)
+      let message = try await {
+        // Only a tool call has a signal of its own.
+        if call != nil {
+          return try await channel.request(
+            body: body, call: call, id: id, method: method, signal: signal)
+        }
+        let deadline = AbortController()
+        let probe = method == "server/discover" && channel is Stdio
+        let seconds = probe ? Mcp.probeSeconds : Mcp.openSeconds
+        let timer = Task { @ZeptosActor in
+          try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+          deadline.abort()
+        }
+        defer { timer.cancel() }
+        do {
+          return try await channel.request(
+            body: body, call: nil, id: id, method: method,
+            signal: deadline.signal)
+        } catch let error as ConnectError {
+          throw error.reason == "cancelled" ? ConnectError("timed-out") : error
+        }
+      }()
       guard let message else { return nil }
       if method == "server/discover" && message.result == nil { return nil }
       return message
@@ -247,25 +282,15 @@ public enum Mcp {
 
   /// Opens `server`: the channel, the handshake with its fallback, and the tool pages.
   @ZeptosActor private static func open(_ server: Server) async throws -> Connection {
-    let channel: any Channel
-    if let command = server.command, server.url == nil {
-      channel = Stdio(command: command, args: server.args ?? [], env: server.env ?? [:])
-    } else if let url = server.url, server.command == nil {
-      channel = Http(url: url, headers: server.headers ?? [:])
-    } else {
-      throw ConnectError("invalid-server")
-    }
-    let connection = Connection(name: server.name, channel: channel)
+    let connection = Connection(name: server.name, channel: try start(server))
     do {
-      if let discovered = try await connection.send("server/discover"),
-        let result = discovered.result
-      {
+      if let discovered = try await discover(server, connection), let result = discovered.result {
         connection.instructions = try Bridge.instructions(result)
       } else {
         connection.era = 1
         guard let opened = try await connection.send("initialize"), let result = opened.result
         else { throw ConnectError("server-refused") }
-        try await channel.notify(
+        try await connection.channel.notify(
           Bridge.message(
             era: 1, id: -1, method: "notifications/initialized", params: 0, a: "", b: ""),
           method: "notifications/initialized")
@@ -282,15 +307,56 @@ public enum Mcp {
         if connection.tools.count + read.tools.count > maxTools {
           throw ConnectError("too-many-tools")
         }
-        connection.tools += read.tools
+        let mirrors = server.url != nil && connection.era == 0
+        connection.tools += read.tools.filter { !mirrors || !$0.invalidHeaders }
         guard let next = read.next else { break }
         cursor = next
       }
       return connection
     } catch {
-      channel.close()
+      connection.channel.close()
       throw error
     }
+  }
+
+  @ZeptosActor private static func start(_ server: Server) throws -> any Channel {
+    if let command = server.command, server.url == nil {
+      return Stdio(command: command, args: server.args ?? [], env: server.env ?? [:])
+    }
+    if let url = server.url, server.command == nil {
+      let headers = server.headers ?? [:]
+      if !headers.allSatisfy({ isHeader($0.key, $0.value) }) { throw ConnectError("invalid-server") }
+      return Http(url: url, headers: headers)
+    }
+    throw ConnectError("invalid-server")
+  }
+
+  /// Asks a server for the 2026-07-28 era. Nil leads to the 2025 era: a refusal, or a stdio server
+  /// that ended, which is started again, or stayed silent.
+  @ZeptosActor private static func discover(_ server: Server, _ connection: Connection) async throws
+    -> Message?
+  {
+    do {
+      return try await connection.send("server/discover")
+    } catch let error as ConnectError where server.command != nil {
+      if error.reason == "timed-out" { return nil }
+      if error.reason != "connect-failed" { throw error }
+      connection.channel.close()
+      connection.channel = try start(server)
+      return nil
+    }
+  }
+
+  /// Whether HTTP can carry the header, as `fetch` and the native host check it: a token for its
+  /// name, and a value without a control character.
+  static func isHeader(_ name: String, _ value: String) -> Bool {
+    let symbols = Set("!#$%&'*+-.^_`|~".utf8)
+    let token = name.utf8.allSatisfy { c in
+      symbols.contains(c) || (0x30...0x39).contains(c) || (0x41...0x5a).contains(c)
+        || (0x61...0x7a).contains(c)
+    }
+    let printable = value.utf8.allSatisfy { $0 == 0x09 || ($0 >= 0x20 && $0 != 0x7f) }
+    return !name.isEmpty && token && printable
   }
 
   /// A stdio server: newline-delimited JSON-RPC on the stdin and stdout of a child process.
@@ -388,11 +454,19 @@ public enum Mcp {
           case let .chunk(chunk):
             self?.receive(chunk)
             credits.signal()
-          case .eof, .exit:
-            // The process is reaped, so its pid may name another process now.
-            if case .exit = event { self?.pid = 0 }
-            self?.fail("connect-failed")
+          case .eof:
+            // The last line may lack its line break.
+            self?.finish()
             ended += 1
+          case .exit:
+            // The process is reaped, so its pid may name another process now. The pipe may still
+            // hold an answer. A descendant can keep it open for good, so the wait is short.
+            self?.pid = 0
+            ended += 1
+            Task { @ZeptosActor in
+              try? await Task.sleep(nanoseconds: UInt64(Mcp.exitSeconds * 1e9))
+              self?.fail("connect-failed")
+            }
           }
           if ended == 2 { continuation.finish() }
         }
@@ -439,8 +513,15 @@ public enum Mcp {
       }
     }
 
+    /// The end of stdout, after which no answer comes.
+    private func finish() {
+      if failure == nil && !buffered.isEmpty { handle(buffered) }
+      buffered = []
+      fail("connect-failed")
+    }
+
     private func handle(_ line: [UInt8]) {
-      guard let message = Bridge.read(line) else { return fail("invalid-message") }
+      guard let message = Bridge.read(line) else { return }
       if message.method != nil {
         if let id = message.id {
           try? write(
@@ -494,8 +575,13 @@ public enum Mcp {
       let fd = stdin
       if fd >= 0 { writes.async { _ = Darwin.close(fd) } }
       stdin = -1
-      if pid > 0 { kill(pid, SIGTERM) }
-      pid = 0
+      if pid == 0 { return }
+      kill(pid, SIGTERM)
+      // `pid` turns 0 once the process is reaped. This task holds the channel until then.
+      Task { @ZeptosActor in
+        try? await Task.sleep(nanoseconds: UInt64(Mcp.stopSeconds * 1e9))
+        if pid > 0 { kill(pid, SIGKILL) }
+      }
     }
 
     func notify(_ body: String, method: String) async throws { try write(body) }
@@ -504,6 +590,7 @@ public enum Mcp {
       async throws -> Message?
     {
       if let failure { throw failure }
+      if signal?.aborted == true { throw ConnectError("cancelled") }
       return try await withCheckedThrowingContinuation { continuation in
         pending[id] = continuation
         signal?.onAbort { [weak self] in
@@ -696,6 +783,7 @@ public enum Mcp {
         PageTool(
           description: tool["description"]?.string ?? "",
           inputSchema: tool["inputSchema"] ?? .object([]),
+          invalidHeaders: tool["invalidHeaders"]?.bool == true,
           name: tool["name"]?.string ?? "", tool: tool["tool"]?.string ?? "")
       }
       return (page["next"]?.string, tools)

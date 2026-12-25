@@ -18,7 +18,12 @@
 //! A tool's name for the model is `mcp__<server>__<tool>`, with each character outside
 //! `[A-Za-z0-9_-]` replaced by `_`, as Claude Code 2.1.337 names it
 //! (`tests/oracle/claude-code/mcp.json`). A call goes to the server under the tool's own name.
+//!
+//! A property names a header only on a chain of `properties` from the schema's root. An
+//! annotation elsewhere, such as under `items`, is ignored, where the specification asks a client
+//! to drop the tool.
 const std = @import("std");
+const core = @import("core");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 
@@ -80,7 +85,10 @@ pub fn writeMessage(
             try w.writeAll("\"name\":");
             try std.json.Stringify.encodeJsonString(call.name, .{}, w);
             try w.writeAll(",\"arguments\":");
-            try w.writeAll(if (call.arguments.len == 0) "{}" else call.arguments);
+            // A raw line break is white space between two tokens, and over stdio it would end the
+            // message.
+            if (call.arguments.len == 0) try w.writeAll("{}");
+            for (call.arguments) |c| try w.writeByte(if (c == '\n' or c == '\r') ' ' else c);
             first = false;
         },
     }
@@ -136,7 +144,7 @@ pub fn headers(arena: Allocator, options: HeaderOptions) error{OutOfMemory}![]co
     if (options.era == .legacy) return list.items;
     try list.append(arena, .{ .name = "mcp-method", .value = options.method });
     const call = options.call orelse return list.items;
-    try list.append(arena, .{ .name = "mcp-name", .value = call.name });
+    try list.append(arena, .{ .name = "mcp-name", .value = try encodedText(arena, call.name) });
     if (call.params.len == 0) return list.items;
     const arguments = std.json.parseFromSliceLeaky(
         std.json.Value,
@@ -146,7 +154,7 @@ pub fn headers(arena: Allocator, options: HeaderOptions) error{OutOfMemory}![]co
     ) catch return list.items;
     if (arguments != .object) return list.items;
     for (call.params) |param| {
-        const value = arguments.object.get(param.property) orelse continue;
+        const value = valueAt(arguments, param.path) orelse continue;
         const text = try headerValue(arena, value) orelse continue;
         try list.append(
             arena,
@@ -160,8 +168,19 @@ pub fn headers(arena: Allocator, options: HeaderOptions) error{OutOfMemory}![]co
     return list.items;
 }
 
-/// A header's value for an argument: a string, a number, or a boolean as text, in the base64
-/// form when it holds a byte outside printable ASCII, or null for any other value.
+/// The value `path` leads to in `arguments`, or null when a call leaves it out.
+fn valueAt(arguments: std.json.Value, path: []const []const u8) ?std.json.Value {
+    std.debug.assert(path.len > 0);
+    var value = arguments;
+    for (path) |name| {
+        if (value != .object) return null;
+        value = value.object.get(name) orelse return null;
+    }
+    return value;
+}
+
+/// A header's value for an argument: a string, a number, or a boolean as text, or null for any
+/// other value.
 fn headerValue(arena: Allocator, value: std.json.Value) error{OutOfMemory}!?[]const u8 {
     const text = switch (value) {
         .string => |s| s,
@@ -171,9 +190,15 @@ fn headerValue(arena: Allocator, value: std.json.Value) error{OutOfMemory}!?[]co
         .bool => |b| if (b) "true" else "false",
         else => return null,
     };
+    return try encodedText(arena, text);
+}
+
+/// `text` as a header carries it: as it is, or in the base64 form when it holds a byte outside
+/// printable ASCII, a space at an end, or what reads as that form.
+fn encodedText(arena: Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
     const plain = for (text) |c| {
         if (c < 0x20 or c > 0x7e) break false;
-    } else true;
+    } else !std.mem.startsWith(u8, text, "=?base64?") or !std.mem.endsWith(u8, text, "?=");
     if (plain and std.mem.trim(u8, text, " ").len == text.len) return text;
     const encoder = std.base64.standard.Encoder;
     const encoded = try arena.alloc(u8, encoder.calcSize(text.len));
@@ -188,6 +213,7 @@ pub const Message = struct {
     method: ?[]const u8 = null,
     /// The `result` member's bytes as the server wrote them.
     result: ?[]const u8 = null,
+    /// The server's error, or null for a member that is `null`.
     @"error": ?Failure = null,
 
     pub const Failure = struct { code: i64, message: []const u8 };
@@ -225,10 +251,13 @@ pub fn readMessage(arena: Allocator, bytes: []const u8) ReadError!Message {
             else => null,
         } else if (std.mem.eql(u8, key, "method")) {
             if (value == .string) message.method = value.string;
-        } else if (std.mem.eql(u8, key, "error")) message.@"error" = readError(value);
+        } else if (std.mem.eql(u8, key, "error") and value != .null)
+            message.@"error" = readError(value);
     }
-    // A message that carries both a result and an error is a response, so it has an id.
-    if (message.result != null and message.@"error" != null) std.debug.assert(message.id != null);
+    // A line that holds more than one value is no message, as `JSON.parse` in the SDKs reads it.
+    const last = scanner.next() catch return error.InvalidMessage;
+    if (last != .end_of_document) return error.InvalidMessage;
+    if (message.result) |result| std.debug.assert(result.len > 0);
     return message;
 }
 
@@ -247,25 +276,29 @@ fn readError(value: std.json.Value) Message.Failure {
 }
 
 /// The messages of an HTTP response body: one JSON value, or the `data` of each event of an
-/// event stream. Each borrows from `body`.
+/// event stream. A body may end without the blank line that ends its last event. Each message
+/// borrows from `body` or `arena`.
 pub fn bodyMessages(
     arena: Allocator,
     content_type: ?[]const u8,
     body: []const u8,
 ) error{OutOfMemory}![]const []const u8 {
     var list: std.ArrayList([]const u8) = .empty;
-    const stream = if (content_type) |t| std.mem.startsWith(u8, t, "text/event-stream") else false;
+    const event_stream = "text/event-stream";
+    const stream = if (content_type) |t| std.ascii.startsWithIgnoreCase(t, event_stream) else false;
     if (!stream) {
         const trimmed = std.mem.trim(u8, body, " \t\r\n");
         if (trimmed.len > 0) try list.append(arena, trimmed);
         return list.items;
     }
-    var lines = std.mem.splitScalar(u8, body, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        if (!std.mem.startsWith(u8, line, "data:")) continue;
-        const data = std.mem.trimStart(u8, line["data:".len..], " ");
-        if (data.len > 0) try list.append(arena, data);
+    const end = "\n\n";
+    var framer: core.sse.Framer = .init(try arena.alloc(u8, body.len + end.len));
+    // The buffer holds the whole body.
+    framer.push(body) catch unreachable;
+    framer.push(end) catch unreachable;
+    // An event name past the framer's bound ends the stream there.
+    while (framer.next() catch null) |event| {
+        if (event.data.len > 0) try list.append(arena, event.data);
     }
     std.debug.assert(list.items.len <= body.len);
     return list.items;
@@ -292,10 +325,13 @@ pub const Tool = struct {
     description: []const u8,
     /// The input schema's bytes as the server wrote them.
     input_schema: []const u8,
-    /// The properties marked with `x-mcp-header`, for the headers of a call over HTTP.
-    params: []const HeaderParam,
+    /// The properties marked with `x-mcp-header`, for the headers of a call over HTTP, or null
+    /// when one breaks the specification's rules. A client then drops the tool of a modern HTTP
+    /// server.
+    params: ?[]const HeaderParam,
 
-    pub const HeaderParam = struct { property: []const u8, header: []const u8 };
+    /// `path` holds the property names that lead from the schema's root to the property.
+    pub const HeaderParam = struct { path: []const []const u8, header: []const u8 };
 };
 
 /// A page of `tools/list`: its tools and the cursor of the next page, or null on the last.
@@ -326,7 +362,6 @@ pub fn readTools(arena: Allocator, result: []const u8) ReadError!Page {
             _ = scanner.next() catch return error.InvalidMessage;
         } else scanner.skipValue() catch return error.InvalidMessage;
     }
-    if (next) |cursor| std.debug.assert(cursor.len >= 0);
     return .{ .tools = tools.items, .next = next };
 }
 
@@ -366,32 +401,74 @@ fn readTool(arena: Allocator, scanner: *std.json.Scanner, bytes: []const u8) Rea
         if (std.mem.eql(u8, key, "description")) tool.description = value.string;
     }
     if (tool.name.len == 0) return error.InvalidMessage;
-    tool.params = try headerParams(arena, tool.input_schema);
+    if (tool.input_schema[0] != '{') return error.InvalidMessage;
+    tool.params = headerParams(arena, tool.input_schema) catch |err| switch (err) {
+        error.InvalidHeader => null,
+        error.OutOfMemory => return error.OutOfMemory,
+    };
     return tool;
 }
 
+/// The deepest property that can name a header, zeptos's own bound. A deeper annotation is ignored.
+const max_header_depth = 64;
+
 /// The properties of `schema` whose schema names `x-mcp-header`, with the header name it gives.
+/// The name must be an HTTP token that no other property gives, and the property a string, an
+/// integer or a boolean.
 pub fn headerParams(
     arena: Allocator,
     schema: []const u8,
-) error{OutOfMemory}![]const Tool.HeaderParam {
+) error{ OutOfMemory, InvalidHeader }![]const Tool.HeaderParam {
     const parsed = std.json.parseFromSliceLeaky(
         std.json.Value,
         arena,
         schema,
         .{ .parse_numbers = false },
     ) catch return &.{};
-    if (parsed != .object) return &.{};
-    const properties = parsed.object.get("properties") orelse return &.{};
-    if (properties != .object) return &.{};
+    const Level = struct { schema: std.json.Value, path: []const []const u8 };
     var list: std.ArrayList(Tool.HeaderParam) = .empty;
-    for (properties.object.keys(), properties.object.values()) |property, value| {
-        if (value != .object) continue;
-        const header = value.object.get("x-mcp-header") orelse continue;
-        if (header != .string or header.string.len == 0) continue;
-        try list.append(arena, .{ .property = property, .header = header.string });
+    var levels: std.ArrayList(Level) = .empty;
+    try levels.append(arena, .{ .schema = parsed, .path = &.{} });
+    // Each pass takes one object out of the parsed value, so the value's size bounds the loop.
+    while (levels.pop()) |level| {
+        if (level.schema != .object or level.path.len == max_header_depth) continue;
+        const properties = level.schema.object.get("properties") orelse continue;
+        if (properties != .object) continue;
+        for (properties.object.keys(), properties.object.values()) |property, value| {
+            if (value != .object) continue;
+            const path = try std.mem.concat(arena, []const u8, &.{ level.path, &.{property} });
+            std.debug.assert(path.len == level.path.len + 1);
+            try levels.append(arena, .{ .schema = value, .path = path });
+            const header = value.object.get("x-mcp-header") orelse continue;
+            if (header != .string or !isToken(header.string)) return error.InvalidHeader;
+            if (!isPrimitive(value.object.get("type"))) return error.InvalidHeader;
+            for (list.items) |earlier| if (std.ascii.eqlIgnoreCase(
+                earlier.header,
+                header.string,
+            )) return error.InvalidHeader;
+            try list.append(arena, .{ .path = path, .header = header.string });
+        }
     }
     return list.items;
+}
+
+/// Whether a schema's `type` is one that a header can carry.
+fn isPrimitive(kind: ?std.json.Value) bool {
+    const value = kind orelse return false;
+    if (value != .string) return false;
+    for ([_][]const u8{ "string", "integer", "boolean" }) |name| {
+        if (std.mem.eql(u8, value.string, name)) return true;
+    }
+    return false;
+}
+
+/// Whether `text` can name an HTTP header: one or more `tchar` (RFC 9110, section 5.6.2).
+pub fn isToken(text: []const u8) bool {
+    for (text) |c| {
+        if (std.ascii.isAlphanumeric(c)) continue;
+        if (std.mem.indexOfScalar(u8, "!#$%&'*+-.^_`|~", c) == null) return false;
+    }
+    return text.len > 0;
 }
 
 /// Appends the name the model calls `tool` of `server` by: `mcp__<server>__<tool>`, each part

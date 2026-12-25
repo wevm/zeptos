@@ -8,6 +8,11 @@
 //! notifications the server sent before it. A request that matches none is answered with a
 //! JSON-RPC error that names why, as replay mode answers a mismatch.
 //!
+//! A hand-written fixture can also make a server misbehave. An exchange's `raw` is sent byte for
+//! byte in place of messages, with the request's id for each `{id}` and the id before it for each
+//! `{previous}`, while `response` still tells whether an opening succeeded. Its `delay_ms` holds
+//! the answer back, and `exit` ends a stdio server after it.
+//!
 //! The eras follow the 2026-07-28 specification's version negotiation. A modern client sends
 //! `server/discover` first and `_meta` with the protocol version, client info, and capabilities
 //! on every request. A 2025-era client sends `initialize`, then `notifications/initialized`,
@@ -48,6 +53,11 @@ pub const Recorded = struct {
     /// HTTP: the recorded status and content type.
     status: ?u16,
     content_type: ?[]const u8,
+    /// The answer's bytes, with its placeholders, in place of `response` and `notifications`.
+    raw: ?[]const u8,
+    delay_ms: u32,
+    /// Stdio: the server ends after the answer.
+    exit: bool,
 };
 
 /// A loaded fixture.
@@ -96,6 +106,15 @@ fn loadOne(item: Value) LoadError!Recorded {
         .string => |text| text,
         else => return error.InvalidFixture,
     } else null;
+    const raw = if (item.object.get("raw")) |r| switch (r) {
+        .string => |text| text,
+        else => return error.InvalidFixture,
+    } else null;
+    const delay_ms: u32 = if (item.object.get("delay_ms")) |d| switch (d) {
+        .integer => |i| std.math.cast(u32, i) orelse return error.InvalidFixture,
+        else => return error.InvalidFixture,
+    } else 0;
+    const exit = item.object.get("exit");
     std.debug.assert(method.len > 0);
     return .{
         .era = era,
@@ -106,6 +125,9 @@ fn loadOne(item: Value) LoadError!Recorded {
         .notifications = notifications,
         .status = status,
         .content_type = content_type,
+        .raw = raw,
+        .delay_ms = delay_ms,
+        .exit = exit != null and exit.? == .bool and exit.?.bool,
     };
 }
 
@@ -151,6 +173,12 @@ pub const Reply = struct {
     content_type: ?[]const u8,
     /// The JSON-RPC messages to send, in order: notifications, then the response.
     messages: []const []const u8,
+    /// Bytes to send in place of `messages`, with no framing added.
+    raw: ?[]const u8 = null,
+    /// How long to wait before the answer.
+    delay_ms: u32 = 0,
+    /// Stdio: end the process after the answer.
+    exit: bool = false,
     /// HTTP: the session the server names in `Mcp-Session-Id`.
     session: ?[]const u8 = null,
     /// The contract rules the message broke.
@@ -209,13 +237,25 @@ pub fn answer(
     };
     const content_type = if (messages.items.len == 0) null else recorded.content_type orelse
         "application/json";
+    const raw = if (recorded.raw) |text| try fill(arena, text, message.id) else null;
     return .{
         .status = recorded.status orelse if (message.id == null) 202 else 200,
-        .content_type = content_type,
+        .content_type = if (raw == null) content_type else recorded.content_type,
         .messages = messages.items,
+        .raw = raw,
+        .delay_ms = recorded.delay_ms,
+        .exit = recorded.exit,
         .session = session,
         .violations = violations.items,
     };
+}
+
+/// The bytes of `raw` with the request's id in its placeholders.
+fn fill(arena: Allocator, raw: []const u8, id: ?Value) Allocator.Error![]const u8 {
+    const n: i64 = if (id != null and id.? == .integer) id.?.integer else 0;
+    const own = try std.mem.replaceOwned(u8, arena, raw, "{id}", try arena.print("{d}", .{n}));
+    const text = try arena.print("{d}", .{n -| 1});
+    return std.mem.replaceOwned(u8, arena, own, "{previous}", text);
 }
 
 /// Parses the body and works out its era, or returns null with a violation.
@@ -477,27 +517,39 @@ fn checkModernHeaders(
     const named = try decoded(arena, header(request, "mcp-name") orelse "");
     if (!std.mem.eql(u8, named, name))
         try violations.append(arena, try arena.print("Mcp-Name {s} is not {s}", .{ named, name }));
+    const Level = struct { properties: std.json.ObjectMap, arguments: std.json.ObjectMap };
+    var levels: std.ArrayList(Level) = .empty;
     const properties = schemaProperties(fixture, name) orelse return;
     const arguments = message.params.?.object.get("arguments") orelse return;
     if (arguments != .object) return;
-    var it = properties.iterator();
-    while (it.next()) |entry| {
-        const property = entry.value_ptr.*;
-        const mirror = if (property == .object) property.object.get("x-mcp-header") else null;
-        if (mirror == null or mirror.? != .string) continue;
-        const argument = arguments.object.get(entry.key_ptr.*) orelse continue;
-        const expected = switch (argument) {
-            .string => |s| s,
-            .integer, .float, .bool => try json(arena, argument),
-            else => continue,
-        };
-        const name_text = try arena.print("mcp-param-{s}", .{mirror.?.string});
-        const key = try std.ascii.allocLowerString(arena, name_text);
-        const got = try decoded(arena, header(request, key) orelse "");
-        if (!std.mem.eql(u8, got, expected)) try violations.append(
-            arena,
-            try arena.print("{s} is \"{s}\", not the argument \"{s}\"", .{ key, got, expected }),
-        );
+    try levels.append(arena, .{ .properties = properties, .arguments = arguments.object });
+    // Each pass takes one object of the fixture's schema, so the fixture bounds the loop.
+    while (levels.pop()) |level| {
+        var it = level.properties.iterator();
+        while (it.next()) |entry| {
+            const property = entry.value_ptr.*;
+            if (property != .object) continue;
+            const argument = level.arguments.get(entry.key_ptr.*) orelse continue;
+            const inner = property.object.get("properties");
+            if (inner != null and inner.? == .object and argument == .object) try levels.append(
+                arena,
+                .{ .properties = inner.?.object, .arguments = argument.object },
+            );
+            const mirror = property.object.get("x-mcp-header") orelse continue;
+            if (mirror != .string) continue;
+            const expected = switch (argument) {
+                .string => |s| s,
+                .integer, .float, .bool => try json(arena, argument),
+                else => continue,
+            };
+            const name_text = try arena.print("mcp-param-{s}", .{mirror.string});
+            const key = try std.ascii.allocLowerString(arena, name_text);
+            const got = try decoded(arena, header(request, key) orelse "");
+            if (!std.mem.eql(u8, got, expected)) try violations.append(
+                arena,
+                try arena.print("{s} is \"{s}\", not the argument \"{s}\"", .{ key, got, expected }),
+            );
+        }
     }
 }
 
