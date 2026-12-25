@@ -9403,6 +9403,41 @@
     ]
   },
   {
+    "name": "cell-ids-reopen",
+    "note": "Turn 1 ends while its cell 1 runs. After a reopen, turn 2 starts a cell, which is cell 2, so a wait on cell 1 never reads another cell. The first cell prints a running status with the largest id, which no later id follows.",
+    "fixture": "zeptos/cell-ids.json",
+    "provider": "openai",
+    "codeMode": true,
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "yield-cell",
     "note": "The session yields while an exec cell runs on after its yield. The turn does not stop while the cell lives, stops before the third call once a wait took the cell's end, and a session created on the same store finishes (J11).",
     "fixture": "zeptos/codex-cell-wait.json",
@@ -10576,6 +10611,138 @@
       {
         "send": {
           "prompt": "go on",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "reply-at-limit",
+    "note": "A reply that ends at the token limit runs no call. History holds each call with a result, and {} for the input the limit cut, so the next request is valid.",
+    "fixture": "zeptos/reply-at-limit.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "reply-shared-id",
+    "note": "Two calls with one id fail the run and leave history as it was.",
+    "fixture": "zeptos/reply-shared-id.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "reply-input-list",
+    "note": "A Messages tool input that is no JSON object fails the run before any permit or call.",
+    "fixture": "zeptos/reply-input-list.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "again",
           "requestId": "r2"
         }
       },

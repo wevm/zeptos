@@ -45,11 +45,11 @@ const Custom = struct {
     protocol: catalog.Protocol = .@"openai-chat-completions",
     endpoints: std.json.ArrayHashMap([]const u8) = .{},
     keyEnv: []const []const u8 = &.{},
-    models: std.json.ArrayHashMap(struct {
-        contextWindow: u32 = 0,
-        protocol: ?catalog.Protocol = null,
-    }) = .{},
+    /// An object of `CustomModel` by id, or text with a model on each line.
+    models: std.json.Value = .null,
 };
+
+const CustomModel = struct { contextWindow: u32 = 0, protocol: ?catalog.Protocol = null };
 
 /// The harness and the provider that `--provider` picks, or null after printing why it cannot.
 /// `home` is null when neither `--home` nor `HOME` names one. Everything lives in the process's
@@ -337,7 +337,7 @@ fn readCustoms(init: std.process.Init, home: ?[]const u8) !?[]const Definition {
 }
 
 /// A definition from an entry of `providers.json`, or null when its id is no plain name, which
-/// names a file, or an endpoint names no protocol.
+/// names a file, an endpoint names no protocol, or a model is not one.
 fn define(arena: Allocator, id: []const u8, custom: Custom) !?Definition {
     if (id.len == 0 or id.len > 64 or custom.baseUrl.len == 0) return null;
     for (id) |c| if (!std.ascii.isAlphanumeric(c) and c != '-' and c != '_') return null;
@@ -346,13 +346,6 @@ fn define(arena: Allocator, id: []const u8, custom: Custom) !?Definition {
         e.* = .{
             .protocol = std.meta.stringToEnum(catalog.Protocol, name) orelse return null,
             .base_url = url,
-        };
-    const models = try arena.alloc(catalog.Model, custom.models.map.count());
-    for (models, custom.models.map.keys(), custom.models.map.values()) |*m, name, known|
-        m.* = .{
-            .id = name,
-            .context_window = known.contextWindow,
-            .protocol = known.protocol,
         };
     return .{
         .id = id,
@@ -365,8 +358,35 @@ fn define(arena: Allocator, id: []const u8, custom: Custom) !?Definition {
             []const u8,
             &.{try variableOf(arena, id, "_API_KEY")},
         ),
-        .models = models,
+        .models = try modelsOf(arena, custom.models) orelse return null,
     };
+}
+
+/// The models of an entry in either form `Provider.define` takes, or null when one is malformed.
+fn modelsOf(arena: Allocator, value: std.json.Value) error{OutOfMemory}!?[]const catalog.Model {
+    var models: std.ArrayList(catalog.Model) = .empty;
+    switch (value) {
+        .null => {},
+        .object => |object| for (object.keys(), object.values()) |id, model| {
+            const known = std.json.parseFromValueLeaky(CustomModel, arena, model, .{}) catch |err|
+                switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return null,
+                };
+            try models.append(arena, .{
+                .id = id,
+                .context_window = known.contextWindow,
+                .protocol = known.protocol,
+            });
+        },
+        .string => |text| {
+            var lines = std.mem.tokenizeScalar(u8, text, '\n');
+            while (lines.next()) |line|
+                try models.append(arena, catalog.readModel(line) orelse return null);
+        },
+        else => return null,
+    }
+    return models.items;
 }
 
 fn holds(customs: []const Definition, id: []const u8) bool {
