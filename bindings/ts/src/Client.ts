@@ -340,7 +340,10 @@ export declare namespace create {
     eagerCalls?: boolean | undefined
     /** The bounds of each session's engine. @default { modelCalls: 500 } */
     limits?: create.Limits | undefined
-    /** Whether the engine runs a reply's tool calls beside each other. @default false */
+    /**
+     * Whether the engine runs every tool call of a reply beside the others. Without it, only
+     * consecutive calls of tools whose `effect` is `none` do. @default false
+     */
     parallelTools?: boolean | undefined
     /**
      * `bypass` runs every tool call without asking, as `zeptos exec` does. `ask` calls `permit` before

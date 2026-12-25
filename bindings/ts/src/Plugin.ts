@@ -218,7 +218,7 @@ export type Tool = {
   /**
    * What running the tool does: `external` changes something outside the session, which a restart
    * must not repeat unknowingly, `idempotent` is safe to run again, and `none` changes nothing.
-   * The engine runs `none` calls beside each other, and asks `permit` before the others in `ask`
+   * The engine runs consecutive `none` calls beside each other, and asks `permit` before the others in `ask`
    * mode. @default 'external'
    */
   effect?: 'external' | 'idempotent' | 'none' | undefined

@@ -6,13 +6,14 @@
 (* the world action that triggers it, because step does no I/O.           *)
 (*                                                                         *)
 (* The calls are split, in order, into batches. With parallel on the      *)
-(* whole reply is one batch, and with it off every call is a batch alone. *)
-(* Batches run one after another. A gated call asks for a permit before   *)
-(* it runs. Cancel interrupts every call without a result.                *)
+(* whole reply is one batch. With it off, consecutive safe calls are one   *)
+(* batch, and every other call is a batch alone. Batches run one after     *)
+(* another. A gated call asks for a permit before it runs. Cancel          *)
+(* interrupts every call without a result.                                 *)
 (*                                                                         *)
 (* The world: the engine starts the reply once, the host answers each     *)
 (* permit, each running call reports once, a call may report again late,  *)
-(* and the user may cancel at any time. parallel and gated are           *)
+(* and the user may cancel at any time. parallel, gated and safe are       *)
 (* chosen in Init and never change, so one run covers every reply shape.  *)
 (* Bug selects one planted defect, and check.tsv names the law that must  *)
 (* catch it.                                                               *)
@@ -34,6 +35,7 @@ Active   == {"permitting", "running"}
 VARIABLES
     parallel,   \* the reply's parallel flag (fixed)
     gated,      \* gated[i]: call i needs a permit (fixed)
+    safe,       \* safe[i]: call i only reads (fixed)
     phase,      \* phase[i]: waiting, permitting, running, or done
     outcome,    \* outcome[i]: none until done
     started,    \* the start event arrived
@@ -44,7 +46,7 @@ VARIABLES
     granted,    \* granted[i]: an allowed permit answer was applied to call i (history)
     startedAfterCancel  \* some call was asked a permit or started after cancel (history)
 
-vars == <<parallel, gated, phase, outcome, started, cancelled, finished,
+vars == <<parallel, gated, safe, phase, outcome, started, cancelled, finished,
           permits, runs, granted, startedAfterCancel>>
 
 \* The counters saturate one past the law's bound, so only run_twice reaches 2 and the state space
@@ -57,11 +59,12 @@ Cap(n) == IF n > 2 THEN 2 ELSE n
 Lo(i, j) == IF i <= j THEN i ELSE j
 Hi(i, j) == IF i <= j THEN j ELSE i
 
-\* A call may share a batch when parallel is on. zeptos's parallel-safe set is empty.
-Shareable(i) == parallel
+\* A call may share a batch when parallel is on, or when it only reads.
+Shareable(i) == parallel \/ safe[i]
 
-\* Calls i and j share a batch: the same call, or any two calls with parallel on.
-Same(i, j) == i = j \/ parallel
+\* Calls i and j share a batch: the same call, or two calls with only shareable calls from one to
+\* the other.
+Same(i, j) == i = j \/ \A k \in Lo(i, j)..Hi(i, j) : Shareable(k)
 
 Batch(i) == {j \in Calls : Same(i, j)}
 
@@ -77,7 +80,7 @@ Unsafe(i) == ~Shareable(i)
 \* The module's batch relation. Planted unsafe_in_batch lets an ungated call join the call just
 \* before it, so it runs at once beside that call and every bad state breaks T2 (see tools.cfg
 \* for why T1 is listed after T2). With parallel on no call is unsafe, so this bug shows only
-\* with parallel off.
+\* with parallel off and one of the two calls unsafe.
 MSame(i, j) ==
     IF Bug = "unsafe_in_batch"
     THEN Same(i, j) \/ (Hi(i, j) = Lo(i, j) + 1 /\ ~gated[Hi(i, j)])
@@ -133,13 +136,15 @@ Settle(ph1, out) ==
        /\ finished' = (finished \/ AllDone(ph2))
        /\ startedAfterCancel' = (startedAfterCancel \/ (cancelled /\ (newP \cup newR) # {}))
 
-Fixed == UNCHANGED <<parallel, gated>>
+Fixed == UNCHANGED <<parallel, gated, safe>>
 
 -----------------------------------------------------------------------------
 (* The world's actions, each with the module's reaction folded in.        *)
 
+\* With parallel on safe changes nothing, so one choice of it covers them all.
 Init == /\ parallel \in BOOLEAN
         /\ gated \in [Calls -> BOOLEAN]
+        /\ safe \in IF parallel THEN {[i \in Calls |-> FALSE]} ELSE [Calls -> BOOLEAN]
         /\ phase = [i \in Calls |-> "waiting"]
         /\ outcome = [i \in Calls |-> "none"]
         /\ started = FALSE /\ cancelled = FALSE /\ finished = FALSE
@@ -231,6 +236,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK == /\ parallel \in BOOLEAN
           /\ gated \in [Calls -> BOOLEAN]
+          /\ safe \in [Calls -> BOOLEAN]
           /\ phase \in [Calls -> Phases]
           /\ outcome \in [Calls -> Outcomes]
           /\ started \in BOOLEAN /\ cancelled \in BOOLEAN /\ finished \in BOOLEAN

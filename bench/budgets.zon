@@ -385,7 +385,9 @@
     // Verdicts that a resumed turn takes from its own reply's records only, and the context of a
     // PreToolUse hook stored with its call. An orb measured 705,941 bytes for both, plus 256
     // (2026-12-25, resumed hooks).
-    .wasm_bytes = 706_197,
+    // Reads that share a batch, and the batches of an older journal (`keepBatches`): an orb measured
+    // 317 bytes over the row, plus 256 (2026-12-25, parallel reads).
+    .wasm_bytes = 706_770,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -899,7 +901,8 @@
     // (2026-12-25, cell output).
     // A turn's end read back from its records adds 3,465 bytes, as wasm_bytes above.
     // Resumed hooks, as wasm_bytes above.
-    .wasm_anthropic_bytes = 431_108,
+    // Parallel reads, as wasm_bytes above.
+    .wasm_anthropic_bytes = 431_672,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -991,7 +994,8 @@
     // (2026-12-25, cell output).
     // A turn's end read back from its records adds 2,661 bytes, as wasm_bytes above.
     // Resumed hooks, as wasm_bytes above.
-    .wasm_openai_bytes = 509_210,
+    // Parallel reads, as wasm_bytes above.
+    .wasm_openai_bytes = 509_624,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1197,7 +1201,8 @@
     // Rules and skills add 1,466 bytes, plus 256, as wasm_bytes above.
     // A turn's end read back from its records adds 2,458 bytes, as wasm_bytes above.
     // Resumed hooks, as wasm_bytes above.
-    .wasm_chat_bytes = 239_397,
+    // Parallel reads, as wasm_bytes above.
+    .wasm_chat_bytes = 239_653,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

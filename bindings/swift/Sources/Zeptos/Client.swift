@@ -52,7 +52,8 @@
     public var hooks: Hook.Hooks?
     /// The engine's limits.
     public var limits: Limits?
-    /// Whether one reply's tool calls run at once. @default false
+    /// Whether every tool call of a reply runs beside the others. Without it, only consecutive
+    /// calls of tools whose `effect` is `none` do. @default false
     public var parallelTools: Bool?
     /// `ask` gates calls through `permit`, and `bypass` runs every call. @default 'bypass'
     public var permissionMode: String?

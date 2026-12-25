@@ -3,10 +3,9 @@
 //! call array, sized by its limits.
 //!
 //! Model: `specs/002-tools/tla/Tools.tla`. Laws: `specs/002-tools/README.md`. Each rule below names
-//! its law. With `parallel` on the whole reply is one batch, and with it off every call is a batch
-//! alone. Batches run in order, and results are kept by call position. Cancel does not wait for
-//! running calls. The oracle's per-tool parallel-safe set is empty in zeptos, so no call shares a
-//! batch by its tool alone.
+//! its law. With `parallel` on the whole reply is one batch. With it off, consecutive safe calls
+//! are one batch, and every other call is a batch alone. Batches run in order, and results are
+//! kept by call position. Cancel does not wait for running calls.
 const std = @import("std");
 
 pub const Phase = enum(u8) { waiting, permitting, running, done };
@@ -16,13 +15,15 @@ pub const Outcome = enum(u8) { none, ok, failed, denied, interrupted };
 pub const Call = struct {
     /// The tool needs a permit from the host before it runs.
     gated: bool,
+    /// The tool only reads, so the call may share a batch with the safe calls next to it.
+    safe: bool = false,
     phase: Phase = .waiting,
     outcome: Outcome = .none,
 };
 
 pub const Reply = struct {
     calls: []Call,
-    /// Every call may share a batch. Off in `zeptos exec`.
+    /// Every call may share a batch, safe or not. Off by default.
     parallel: bool,
     started: bool = false,
     cancelled: bool = false,
@@ -115,11 +116,23 @@ fn nextBatch(reply: *Reply) Plan {
         reply.finished = true;
         return .{ .finished = true };
     }
-    // T1 and T2: with `parallel` on the rest of the reply is one batch, else one call.
+    // T1 and T2: with `parallel` on the rest of the reply is one batch. Else a run of safe calls
+    // is one, and an unsafe call is one alone.
     const begin = reply.batch_end;
-    const end: u16 = if (reply.parallel) @intCast(reply.calls.len) else begin + 1;
+    const count: u16 = @intCast(reply.calls.len);
+    const end = if (reply.parallel) count else begin + @max(1, safeRun(reply.calls[begin..]));
+    std.debug.assert(end > begin);
+    std.debug.assert(end <= count);
     reply.batch_start = begin;
     reply.batch_end = end;
     for (reply.calls[begin..end]) |*call| call.phase = if (call.gated) .permitting else .running;
     return .{ .started_begin = begin, .started_end = end };
+}
+
+/// How many calls at the head of `calls` are safe.
+fn safeRun(calls: []const Call) u16 {
+    std.debug.assert(calls.len > 0);
+    std.debug.assert(calls.len <= std.math.maxInt(u16));
+    for (calls, 0..) |call, i| if (!call.safe) return @intCast(i);
+    return @intCast(calls.len);
 }

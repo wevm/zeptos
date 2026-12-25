@@ -108,7 +108,7 @@ const usage =
     \\                            harness for the model unless --harness names one
     \\      --permission-mode M   bypass (default) or ask, which asks on the terminal before
     \\                            each call and denies it without a terminal
-    \\      --parallel-tools      run a reply's tool calls together
+    \\      --parallel-tools      run a reply's tool calls together, not only its reads
     \\      --no-rules            do not load AGENTS.md, CLAUDE.md, or skills
     \\      --max-depth N         let the model start agents up to N levels deep with
     \\                            the agent tree tools (claude or codex harness,

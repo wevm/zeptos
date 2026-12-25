@@ -76,7 +76,8 @@
 //!   together and a host stores them with one sync, and each call runs once its own intent is
 //!   stored. Steps are numbered, and each record names its offset in its batch. A resume that
 //!   batches the calls otherwise, as without `parallel_tools` after a run with it, refuses the
-//!   turn.
+//!   turn. A log whose read-only calls each ran alone, as before they shared a batch, keeps its
+//!   own batches (`keepBatches`).
 //! - A completed model step replays only for the same conversation. A model step with no reply
 //!   is sent again with its stored history, never a regenerated prompt.
 //! - Replay emits `assistant.message` for a stored reply and no deltas, tool events, or hold, and
@@ -5086,11 +5087,35 @@ pub const Engine = struct {
             hook.logged = null;
             hook.permit = (if (info) |i| i.gated else false) or
                 (self.permission_mode == .ask and effect != .none);
-            // A batch holds more than one call only with `parallel_tools`. PreToolUse hooks answer
-            // in the permit's place, before it.
+            // T2: calls that only read share a batch without `parallel_tools`. PreToolUse hooks
+            // answer in the permit's place, before it.
             state.gated = hook.permit or self.preHooked(call);
+            state.safe = effect == .none;
         }
+        self.keepBatches() catch return self.fail("out of memory for a tool call", .{});
         self.carryOut(tools.step(&self.tool_reply, .start));
+    }
+
+    /// Splits the safe calls that a resumed log holds as batches alone, since a record names its
+    /// offset in its batch (J9). An engine before safe calls shared a batch wrote such a log. A
+    /// call ends its batch when the next logged safe call of its run began one.
+    fn keepBatches(self: *Engine) error{OutOfMemory}!void {
+        if (!self.journal_on or self.jlog.len == 0) return;
+        const calls = self.calls[0..self.reply.calls.items.len];
+        std.debug.assert(calls.len > 0);
+        std.debug.assert(self.jlog.len == self.jpayloads.len);
+        var before: ?u16 = null;
+        for (calls, 0..) |call, i| {
+            if (!call.safe) {
+                before = null;
+                continue;
+            }
+            const at = try self.intentOf(@intCast(i)) orelse continue;
+            if (before) |b| if (self.jlog[at].offset == 0) {
+                calls[b].safe = false;
+            };
+            before = @intCast(i);
+        }
     }
 
     /// Names the host tool each namespaced call of the reply runs. A call no MCP tool matches runs
@@ -10834,86 +10859,6 @@ test "a summary call that fails or is cancelled ends the turn and leaves history
     );
     try testing.expectEqual(@as(u32, 4), engine.history.items.len);
     try testing.expectEqual(Phase.idle, engine.phase);
-}
-
-fn reverseRead(header: OpHeader, payload: []const u8) ?TestHost.ToolAnswer {
-    _ = header;
-    // Leave the first call unanswered so the test can answer the calls out of order itself.
-    if (std.mem.indexOf(u8, payload, "\"id\":\"a\"") != null) return null;
-    return .{ .status = 0, .text = "second" };
-}
-
-test "consecutive Reads share a batch only with parallel tools, and the requests stay the same" {
-    // No tool is parallel safe, so without parallel tools each Read is a batch of its own and b
-    // waits for a. A catalog that marks Read parallel safe dispatches both at once in either run.
-    var second_requests: [2][]u8 = undefined;
-    for ([_]bool{ false, true }, 0..) |parallel, run| {
-        var host: TestHost = .{ .gpa = testing.allocator };
-        defer host.deinit();
-        const engine = try Engine.open(testing.allocator, .{}, host.sink());
-        defer engine.close();
-        var settings_buffer: [128]u8 = undefined;
-        try engine.command(
-            try std.fmt.bufPrint(
-                &settings_buffer,
-                "{{\"type\":\"settings\",\"workdir\":\"/w\",\"date\":\"2026-11-17\",\"parallel_t" ++
-                    "ools\":{}}}",
-                .{parallel},
-            ),
-        );
-        try engine.command("{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"read both\"}");
-        const first = try scriptedReply(
-            testing.allocator,
-            "",
-            &.{
-                .{ "a", "Read", "{\"file_path\":\"/w/a\"}" },
-                .{ "b", "Read", "{\"file_path\":\"/w/b\"}" },
-            },
-        );
-        defer testing.allocator.free(first);
-        const second = try scriptedReply(testing.allocator, "ok", &.{});
-        defer testing.allocator.free(second);
-        try host.serveScript(engine, &.{ first, second }, reverseRead);
-        // With parallel tools both Read calls were dispatched before either answered, and b
-        // answered first. Without them only a was dispatched.
-        var tool_ops: u32 = 0;
-        var first_op: u64 = 0;
-        for (host.ops.items) |op| if (op.header.kind == .tool) {
-            if (tool_ops == 0) first_op = op.header.id;
-            tool_ops += 1;
-        };
-        try testing.expectEqual(@as(u32, if (parallel) 2 else 1), tool_ops);
-        try testing.expectEqual(Phase.tools, engine.phase);
-        host.ops.clearRetainingCapacity();
-        for (host.payloads.items) |p| testing.allocator.free(p);
-        host.payloads.clearRetainingCapacity();
-        try engine.complete(first_op, 0, "first");
-        if (!parallel) {
-            // The answer of `a` started the batch of `b`.
-            try testing.expectEqual(OpKind.tool, host.ops.items[0].header.kind);
-            try testing.expect(std.mem.indexOf(u8, host.payloads.items[0], "\"id\":\"b\"") != null);
-            try engine.complete(host.ops.items[0].header.id, 0, "second");
-        }
-        // The engine sent the next request: answer it.
-        try host.serveScriptContinue(engine, second);
-        try testing.expectEqual(@as(u32, 2), host.requests.items.len);
-        const parsed = try std.json.parseFromSlice(
-            WireBody,
-            testing.allocator,
-            requestBody(host.requests.items[1]),
-            .{ .ignore_unknown_fields = true },
-        );
-        defer parsed.deinit();
-        const results = parsed.value.messages[parsed.value.messages.len - 1].content;
-        try testing.expectEqualStrings("a", results[0].tool_use_id.?);
-        try testing.expectEqualStrings("first", results[0].content.?);
-        try testing.expectEqualStrings("b", results[1].tool_use_id.?);
-        try testing.expectEqualStrings("second", results[1].content.?);
-        second_requests[run] = try testing.allocator.dupe(u8, requestBody(host.requests.items[1]));
-    }
-    defer for (second_requests) |r| testing.allocator.free(r);
-    // The batches change when calls run, not what the model reads.
-    try testing.expectEqualStrings(second_requests[0], second_requests[1]);
 }
 
 fn denyAll(header: OpHeader, payload: []const u8) ?TestHost.ToolAnswer {

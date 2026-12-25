@@ -2335,15 +2335,15 @@
     "fields": []
    },
    {
+    "record": "0400000000020100",
+    "fields": []
+   },
+   {
     "record": "0300000001020000",
     "fields": []
    },
    {
-    "record": "0400000000020000",
-    "fields": []
-   },
-   {
-    "record": "0400000001020000",
+    "record": "0400000001020100",
     "fields": []
    },
    {
@@ -2412,23 +2412,23 @@
     "fields": []
    },
    {
+    "record": "0d00000000020100",
+    "fields": []
+   },
+   {
+    "record": "0e00000000020200",
+    "fields": []
+   },
+   {
     "record": "0c00000001020000",
     "fields": []
    },
    {
-    "record": "0d00000000020000",
+    "record": "0d00000001020100",
     "fields": []
    },
    {
-    "record": "0d00000001020000",
-    "fields": []
-   },
-   {
-    "record": "0e00000000020000",
-    "fields": []
-   },
-   {
-    "record": "0e00000001020000",
+    "record": "0e00000001020200",
     "fields": []
    },
    {
@@ -2478,47 +2478,47 @@
     "fields": []
    },
    {
+    "record": "1400000000020100",
+    "fields": []
+   },
+   {
+    "record": "1500000000020200",
+    "fields": []
+   },
+   {
+    "record": "1600000000020300",
+    "fields": []
+   },
+   {
+    "record": "1700000000020400",
+    "fields": []
+   },
+   {
+    "record": "1800000000020500",
+    "fields": []
+   },
+   {
     "record": "1300000001020000",
     "fields": []
    },
    {
-    "record": "1400000000020000",
+    "record": "1400000001020100",
     "fields": []
    },
    {
-    "record": "1400000001020000",
+    "record": "1500000001020200",
     "fields": []
    },
    {
-    "record": "1500000000020000",
+    "record": "1600000001020300",
     "fields": []
    },
    {
-    "record": "1500000001020000",
+    "record": "1700000001020400",
     "fields": []
    },
    {
-    "record": "1600000000020000",
-    "fields": []
-   },
-   {
-    "record": "1600000001020000",
-    "fields": []
-   },
-   {
-    "record": "1700000000020000",
-    "fields": []
-   },
-   {
-    "record": "1700000001020000",
-    "fields": []
-   },
-   {
-    "record": "1800000000020000",
-    "fields": []
-   },
-   {
-    "record": "1800000001020000",
+    "record": "1800000001020500",
     "fields": []
    },
    {
@@ -2615,18 +2615,6 @@
     "protocol_version": 1,
     "request_id": "r1",
     "seq": 5,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcR1",
-     "tool": "read_file",
-     "status": "completed",
-     "result": "<path>sub/dir/a.txt</path>\n<content>\n2\ttwo\n3\tthree\n... [showing 2 of 4 lines; use start_line/line_count to read more.]\n</content>"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 6,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcR2",
@@ -2635,6 +2623,18 @@
       "path": "missing.txt"
      },
      "model_call_index": 1
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 6,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcR1",
+     "tool": "read_file",
+     "status": "completed",
+     "result": "<path>sub/dir/a.txt</path>\n<content>\n2\ttwo\n3\tthree\n... [showing 2 of 4 lines; use start_line/line_count to read more.]\n</content>"
     }
    },
    {
@@ -2833,18 +2833,6 @@
     "protocol_version": 1,
     "request_id": "r1",
     "seq": 21,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcG1",
-     "tool": "glob_files",
-     "status": "completed",
-     "result": "[glob] 1 matches for **/*.txt\n - sub/dir/a.txt\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 22,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcG2",
@@ -2858,19 +2846,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 23,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcG2",
-     "tool": "glob_files",
-     "status": "completed",
-     "result": "[glob] 1 matches for *.md\n - README.md\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 24,
+    "seq": 22,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcG3",
@@ -2880,6 +2856,30 @@
       "mode": "count"
      },
      "model_call_index": 2
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 23,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcG1",
+     "tool": "glob_files",
+     "status": "completed",
+     "result": "[glob] 1 matches for **/*.txt\n - sub/dir/a.txt\n"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 24,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcG2",
+     "tool": "glob_files",
+     "status": "completed",
+     "result": "[glob] 1 matches for *.md\n - README.md\n"
     }
    },
    {
@@ -2967,18 +2967,6 @@
     "protocol_version": 1,
     "request_id": "r1",
     "seq": 31,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcP1",
-     "tool": "grep_files",
-     "status": "completed",
-     "result": "[grep] 2 matches for TWO\n - sub/dir/a.txt:2: two\n - sub/dir/a.txt:4: two\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 32,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcP2",
@@ -2992,19 +2980,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 33,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcP2",
-     "tool": "grep_files",
-     "status": "completed",
-     "result": "[grep] no matches for zzz\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 34,
+    "seq": 32,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcP3",
@@ -3019,19 +2995,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 35,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcP3",
-     "tool": "grep_files",
-     "status": "completed",
-     "result": "[grep] 1 files with matches for t\n - sub/dir/a.txt\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 36,
+    "seq": 33,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcP4",
@@ -3046,19 +3010,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 37,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcP4",
-     "tool": "grep_files",
-     "status": "completed",
-     "result": "[grep] count 2 matching lines in 1 files for t\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 38,
+    "seq": 34,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcP5",
@@ -3073,19 +3025,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 39,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcP5",
-     "tool": "grep_files",
-     "status": "completed",
-     "result": "[grep] no matches for three\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 40,
+    "seq": 35,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcP6",
@@ -3096,6 +3036,66 @@
       "offset": 1
      },
      "model_call_index": 4
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 36,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcP1",
+     "tool": "grep_files",
+     "status": "completed",
+     "result": "[grep] 2 matches for TWO\n - sub/dir/a.txt:2: two\n - sub/dir/a.txt:4: two\n"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 37,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcP2",
+     "tool": "grep_files",
+     "status": "completed",
+     "result": "[grep] no matches for zzz\n"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 38,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcP3",
+     "tool": "grep_files",
+     "status": "completed",
+     "result": "[grep] 1 files with matches for t\n - sub/dir/a.txt\n"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 39,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcP4",
+     "tool": "grep_files",
+     "status": "completed",
+     "result": "[grep] count 2 matching lines in 1 files for t\n"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 40,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcP5",
+     "tool": "grep_files",
+     "status": "completed",
+     "result": "[grep] no matches for three\n"
     }
    },
    {
