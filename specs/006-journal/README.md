@@ -179,14 +179,18 @@ keep any subset of its pages. The host therefore reads a bad frame by what follo
   host drops it, truncates the file and syncs.
 - **A valid frame follows.** An acknowledged append is damaged. The host refuses the file with
   `Corrupt`.
+- **The frame starts the file and holds a checkpoint.** The host refuses the file too. A
+  [checkpoint](#checkpoints) reaches the drive before the file has its name, so no crash cuts one. Most
+  sessions rest as one checkpoint, and dropping it would drop the whole session.
 
 `zeptos exec --resume ID --salvage` keeps the frames before the damage. It first copies the whole file
 to `<name>.corrupt`.
 
-The rule has two blind spots. A flipped bit in the last acknowledged append looks like a torn tail, and
-the host drops that append. A torn append that lost its head and whose payload holds the bytes of a
-whole frame looks like damage, and the host refuses the file. Salvage then loses no acknowledged
-record. If the head survives, the host trusts its length and searches only after the payload.
+The rule has two blind spots. A flipped bit in the last acknowledged append, other than such a
+checkpoint, looks like a torn tail, and the host drops that append. A torn append that lost its head and
+whose payload holds the bytes of a whole frame looks like damage, and the host refuses the file. Salvage
+then loses no acknowledged record. If the head survives, the host trusts its length and searches only
+after the payload.
 
 An open must not return a record that a power loss can still take. A process that died before its sync
 left the last frame in the page cache alone. A failed sync is worse, since the kernel marks the pages
@@ -433,7 +437,7 @@ The [store simulation](../../src/sim/store.zig) runs the real file code on a mod
 keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
 power losses, crashes, checkpoints and flipped bits.
 
-The gate runs 100 seeds and the full run 200. All ten [planted bugs](dst/store.mutations.json) fail it,
+The gate runs 200 seeds and the full run 2,000. All 17 [planted bugs](dst/store.mutations.json) fail it,
 such as a missing directory sync.
 
 The [sandbox simulation](../../src/sim/sandbox.zig) kills two brains in a row inside one script. Its 64
