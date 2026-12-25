@@ -160,7 +160,13 @@ pub const Text = struct {
     text: []const u8,
 };
 
-pub const Usage = struct { input_tokens: u64, output_tokens: u64 };
+pub const Usage = struct {
+    input_tokens: u64,
+    output_tokens: u64,
+    /// The turn's model calls at the provider's list price, in dollars. Null when the price is
+    /// unknown or a subscription pays.
+    cost_usd: ?f64 = null,
+};
 
 pub const Status = enum { completed, cancelled, failed };
 

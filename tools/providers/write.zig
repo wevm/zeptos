@@ -17,6 +17,7 @@ const handwritten = [_][]const u8{ "anthropic", "openai" };
 
 const files = [_]struct { []const u8, *const fn (*Writer) Writer.Error!void }{
     .{ "bindings/swift/Sources/Zeptos/Providers.swift", swift },
+    .{ "bindings/ts/src/internal/Vendors.ts", vendors },
     .{ "bindings/ts/src/providers/index.ts", typescript },
     .{ "site/src/content/docs/models/provider-list.md", docs },
     .{ "src/sdk/providers.zig", zig },
@@ -206,12 +207,36 @@ fn typescript(w: *Writer) Writer.Error!void {
     }
 }
 
+/// The models of the two vendors whose functions the TypeScript package writes by hand.
+fn vendors(w: *Writer) Writer.Error!void {
+    try w.writeAll("/**\n * " ++ generated ++ "\n" ++
+        \\ *
+        \\ * The models of `anthropic` and `openai`, one a line, as `Provider.define` reads them.
+        \\ * @module
+        \\ */
+        \\
+    );
+    for ([_]*const Definition{ &catalog.providers.anthropic, &catalog.providers.openai }) |d| {
+        std.debug.assert(d.model_lines.len > 0);
+        try w.print("\n/** The models of `{s}`. */\nexport const {s} = `\n{s}\n`\n", .{
+            d.id, d.id, d.model_lines,
+        });
+    }
+}
+
 fn swift(w: *Writer) Writer.Error!void {
     try w.writeAll("// " ++ generated ++ "\n" ++
         \\// The model vendors a session sends its model requests to, one function each, after the
         \\// TypeScript package's `zeptos/providers`. `Provider.swift` holds those written by hand.
         \\
     );
+    for ([_]*const Definition{ &catalog.providers.anthropic, &catalog.providers.openai }) |d| {
+        std.debug.assert(d.model_lines.len > 0);
+        try w.print("\n/// The models of `{s}`, one a line.\nlet {s}Models = \"\"\"\n", .{ d.id, d.id });
+        var lines = std.mem.splitScalar(u8, d.model_lines, '\n');
+        while (lines.next()) |line| if (line.len > 0) try w.print("  {s}\n", .{line});
+        try w.writeAll("  \"\"\"\n");
+    }
     for (defined()) |d| {
         const options = if (hosted(d)) "HostedOptions" else "Options";
         const default = if (hosted(d)) "" else " = .init()";

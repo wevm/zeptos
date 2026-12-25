@@ -55,6 +55,9 @@ pub const Model = struct {
     context_window: u32 = 0,
     /// The protocol the model answers on. Null is the provider's default.
     protocol: ?Protocol = null,
+    /// Dollars for a million tokens of input, output, cache reads, and cache writes, such as
+    /// `4/20/0.2/5` (`price.zig`), or empty when it is unknown.
+    price: []const u8 = "",
 };
 
 /// How far zeptos has checked a provider.
@@ -88,9 +91,9 @@ pub const Definition = struct {
     base_url_env: []const u8 = "",
     /// Models whose window or protocol is known.
     models: []const Model = &.{},
-    /// More models, one a line: its id, its window, and the `word` of its protocol when it is not
-    /// the provider's default. The imported definitions use it, since 9,000 lines of text cost
-    /// less than as many structs.
+    /// More models, one a line: its id, its window, the `word` of its protocol when it is not the
+    /// provider's default, and its price when it is known. The imported definitions use it, since
+    /// 9,000 lines of text cost less than as many structs.
     model_lines: []const u8 = "",
     checked: Checked = .listed,
 
@@ -193,15 +196,22 @@ pub fn readModel(line: []const u8) ?Model {
     var parts = std.mem.splitScalar(u8, line, ' ');
     const id = parts.first();
     const window = parts.next() orelse return null;
-    const last = parts.next();
-    if (id.len == 0 or parts.next() != null) return null;
-    return .{
+    if (id.len == 0) return null;
+    var model: Model = .{
         .id = id,
         .context_window = std.fmt.parseInt(u32, window, 10) catch return null,
-        .protocol = if (last) |text| for (std.enums.values(Protocol)) |p| {
-            if (std.mem.eql(u8, word(p), text)) break p;
-        } else return null else null,
     };
+    var next = parts.next();
+    if (next) |text| for (std.enums.values(Protocol)) |p| if (std.mem.eql(u8, word(p), text)) {
+        model.protocol = p;
+        next = parts.next();
+        break;
+    };
+    // Only a price holds a slash.
+    if (next) |text| if (std.mem.findScalar(u8, text, '/') == null) return null;
+    if (parts.next() != null) return null;
+    model.price = next orelse "";
+    return model;
 }
 
 /// Ollama on this machine, which takes no key and lists no models: they are the ones it pulled.

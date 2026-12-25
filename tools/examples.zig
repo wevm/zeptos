@@ -170,6 +170,11 @@ const cases = [_]Case{
         .stdout = "one\ntwo\nDone.\ntogether: true\n",
     },
     .{
+        .example = "cost",
+        .fixture = "anthropic/hello.json",
+        .stdout = "Hello from zeptos.\n$0.000216\n",
+    },
+    .{
         .example = "retries",
         .fixture = "anthropic/server-error.json",
         .stdout = "http_server: attempt 2 of 11 in 585 ms\nHello from zeptos.\n",

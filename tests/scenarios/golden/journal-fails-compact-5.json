@@ -166,7 +166,8 @@
    "message": "Done.",
    "model": "claude-sonnet-5-5",
    "inputTokens": 170000,
-   "outputTokens": 3
+   "outputTokens": 3,
+   "costUsd": 0.34003
   },
   {
    "error": "Closed"
@@ -177,7 +178,8 @@
    "message": "<analysis>\nThe user said go.\n</analysis>\n\n<summary>\nThe user asked to print hi, and the assistant ran echo hi.\n</summary>",
    "model": "claude-sonnet-5-5",
    "inputTokens": 170000,
-   "outputTokens": 40
+   "outputTokens": 40,
+   "costUsd": 0.3404
   }
  ],
  "store": {
@@ -276,7 +278,8 @@
      "model": "claude-sonnet-5-5",
      "usage": {
       "input_tokens": 170000,
-      "output_tokens": 3
+      "output_tokens": 3,
+      "cost_usd": 0.34003
      }
     }
    },
@@ -373,7 +376,8 @@
      "model": "claude-sonnet-5-5",
      "usage": {
       "input_tokens": 170000,
-      "output_tokens": 40
+      "output_tokens": 40,
+      "cost_usd": 0.3404
      }
     }
    }

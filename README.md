@@ -26,7 +26,7 @@
 - [**Model switching**](#model-switching): later requests on another model, with the whole conversation
 - [**Reasoning effort**](#reasoning-effort): the effort the model spends, in place of its default
 - [**Structured output**](#structured-output): answers that follow a JSON Schema
-- [**Providers**](#providers): more than 300 model vendors, Ollama, or a custom endpoint
+- [**Providers**](#providers): more than 300 model vendors, Ollama, or a custom endpoint, with the cost of each request
 - [**Subscription plans**](#subscription-plans): a Claude or ChatGPT subscription in place of an API key
 - [**Claude Code**](#claude-code): turns on the login of the installed `claude`, with the session's tools
 - [**Events**](#events): typed events in one versioned wire format
@@ -612,6 +612,29 @@ zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
 ```
 
 Examples: [`vendors.ts`](./bindings/ts/examples/vendors.ts), [`vendors.zig`](./examples/vendors.zig), and the [Swift example](./bindings/swift/Examples/Vendors/main.swift).
+
+#### Costs
+
+A finished request's usage holds what it cost in dollars, at the vendor's list price for each of its model calls, summaries and cached tokens included. It is left out when the price is unknown, and on a subscription. The index holds the prices of [models.dev](https://models.dev), and `models: { 'acme-large': { price: '4/20/0.2/5' } }` sets one: input, output, cache reads and cache writes, for a million tokens.
+
+```ts
+// Print what a request cost.
+import { Client } from 'zeptos'
+import { anthropic } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+})
+const session = await client.session.create({ model: 'claude-opus-5-5' })
+
+const finished = await session.wait(await session.send({ prompt: 'ping' }))
+if (finished.result?.ok) {
+  const { message, usage } = finished.result.ok
+  process.stdout.write(`${message}\n$${usage.costUsd}\n`)
+}
+```
+
+Examples: [`cost.ts`](./bindings/ts/examples/cost.ts), [`cost.zig`](./examples/cost.zig), and the [Swift example](./bindings/swift/Examples/Cost/main.swift).
 
 #### Custom endpoints
 

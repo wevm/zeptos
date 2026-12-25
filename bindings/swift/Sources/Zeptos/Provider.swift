@@ -16,6 +16,9 @@ public struct Provider: Sendable {
   /// one. Returns nil when the provider does not serve the harness's protocol. A session on a
   /// provider with it needs a model. Nil runs the `claude` harness at `baseUrl`.
   public let route: (@Sendable (_ model: String, _ harness: String?) -> Route?)?
+  /// A model's list price, as `Model.price` writes it, or nil when it is unknown. Each finished
+  /// request's usage then holds its cost.
+  public let price: (@Sendable (_ model: String) -> String?)?
   /// Whether the provider signs in with a subscription plan, which the engine's requests name.
   public let plan: Bool
   /// How requests reach the vendor.
@@ -26,18 +29,19 @@ public struct Provider: Sendable {
     baseUrl: String, id: String, transport: Transport,
     headers: (@ZeptosActor @Sendable (Transport.Request) async throws -> [(String, String)])? = nil,
     limiter: Limiter? = nil, plan: Bool = false,
+    price: (@Sendable (_ model: String) -> String?)? = nil,
     route: (@Sendable (_ model: String, _ harness: String?) -> Route?)? = nil
   ) -> Provider {
     Provider(
-      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, plan: plan,
-      transport: transport)
+      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, price: price,
+      plan: plan, transport: transport)
   }
 
   /// The provider with its requests at `baseUrl`.
   func at(_ baseUrl: String) -> Provider {
     Provider(
-      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, plan: plan,
-      transport: transport)
+      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, price: price,
+      plan: plan, transport: transport)
   }
 
   /// The wire protocols the engine speaks.
@@ -86,12 +90,19 @@ public struct Provider: Sendable {
   public struct Model: Sendable {
     /// The context window in tokens, at which a long session compacts.
     public var contextWindow: Int?
+    /// Dollars for a million tokens of input, output, cache reads, and cache writes, such as
+    /// `4/20/0.2/5`. A cache price left out is the input's. `2/10>272000:4/15` charges the second
+    /// prices for a call whose input passes 272,000 tokens.
+    public var price: String?
     /// The protocol the model answers on. Nil is the provider's default.
     public var wireProtocol: WireProtocol?
 
     /// Creates the model.
-    public init(contextWindow: Int? = nil, wireProtocol: WireProtocol? = nil) {
+    public init(
+      contextWindow: Int? = nil, price: String? = nil, wireProtocol: WireProtocol? = nil
+    ) {
       self.contextWindow = contextWindow
+      self.price = price
       self.wireProtocol = wireProtocol
     }
   }
@@ -110,7 +121,8 @@ public struct Provider: Sendable {
     /// What is known of the models, by id.
     public var models: [String: Model]
     /// More models, one a line, as the generated providers list them: the id, the context window,
-    /// and `chat`, `messages`, or `responses` when it is not the provider's `wireProtocol`.
+    /// `chat`, `messages`, or `responses` when it is not the provider's `wireProtocol`, and the
+    /// price.
     var modelLines = ""
 
     /// Creates the definition.
@@ -135,17 +147,23 @@ public struct Provider: Sendable {
 
     /// What the definition knows of the model `id`.
     func model(_ id: String) -> Model? {
-      if let model = models[id] { return model }
+      models[id] ?? Definition.find(modelLines, id)
+    }
+
+    /// What `lines` say of the model `id`, as `readModel` in `src/core/catalog.zig` reads a line.
+    static func find(_ lines: String, _ id: String) -> Model? {
       // The lines are ASCII, and comparing bytes keeps a search of 300 lines under 0.1 ms.
       let wanted = Array(id.utf8) + [UInt8(ascii: " ")]
-      for line in modelLines.utf8.split(separator: UInt8(ascii: "\n"))
+      for line in lines.utf8.split(separator: UInt8(ascii: "\n"))
       where line.starts(with: wanted) {
         let parts = line.dropFirst(wanted.count).split(separator: UInt8(ascii: " "))
-        let window = Int(String(decoding: parts[0], as: UTF8.self)) ?? 0
+          .map { String(decoding: $0, as: UTF8.self) }
+        let window = Int(parts[0]) ?? 0
         return Model(
           contextWindow: window > 0 ? window : nil,
-          wireProtocol: parts.count > 1
-            ? Definition.words[String(decoding: parts[1], as: UTF8.self)] : nil)
+          // Only a price holds a slash.
+          price: parts.dropFirst().first { $0.contains("/") },
+          wireProtocol: parts.count > 1 ? words[parts[1]] : nil)
       }
       return nil
     }
@@ -219,6 +237,7 @@ public struct Provider: Sendable {
           return path.hasSuffix("/v1/messages")
             ? [("x-api-key", key)] : [("authorization", "Bearer \(key)")]
         },
+        price: { model in definition.model(model)?.price },
         route: { model, harness in
           let known = definition.model(model)
           let spoken =
@@ -232,6 +251,12 @@ public struct Provider: Sendable {
             contextWindow: known?.contextWindow, harness: harness ?? spoken.harness)
         })
     }
+  }
+
+  /// Reads the list prices in `lines`. A subscription charges nothing for each token.
+  static func listPrice(_ lines: String, plan: Bool) -> (@Sendable (String) -> String?)? {
+    if plan { return nil }
+    return { model in Definition.find(lines, model)?.price }
   }
 
   /// Holds requests after a throttled answer, as `Provider.Limiter`.
@@ -318,7 +343,8 @@ public func anthropic(_ options: Anthropic.Options = .init()) -> Provider {
       if let plan { return [("authorization", "Bearer \(try await plan())")] }
       guard let key = try await apiKey?.resolve(), !key.isEmpty else { return [] }
       return [("x-api-key", key)]
-    }, plan: plan != nil)
+    }, plan: plan != nil,
+    price: Provider.listPrice(anthropicModels, plan: plan != nil))
 }
 
 /// Types of `openai`.
@@ -405,7 +431,8 @@ public func openai(_ options: OpenAI.Options = .init()) -> Provider {
       }
       guard let key = try await apiKey?.resolve(), !key.isEmpty else { return [] }
       return [("authorization", "Bearer \(key)")]
-    }, plan: plan != nil)
+    }, plan: plan != nil,
+    price: Provider.listPrice(openaiModels, plan: plan != nil))
 }
 
 /// Types of `openaiCompatible`.

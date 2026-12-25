@@ -3,6 +3,8 @@
  * @module
  */
 import type * as Provider from '../Provider.js'
+import * as Models from '../internal/Models.js'
+import { openai as models } from '../internal/Vendors.js'
 import * as Transport from '../Transport.js'
 import { http } from '../transports/http.js'
 
@@ -45,6 +47,8 @@ export function openai(options: openai.Options = {}): Provider.Provider<'openai'
     },
     id: 'openai',
     plan: plan !== undefined,
+    // A subscription charges nothing for each token.
+    price: (model) => (plan ? undefined : Models.find(models, model)?.price),
     transport: plan
       ? Transport.from({
           request: (request) => transport.request({ ...request, body: zstd(request.body) }),

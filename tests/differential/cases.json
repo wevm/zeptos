@@ -414,6 +414,7 @@
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 10, "type": "run.started", "payload": { "model": "m" } } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 11, "type": "run.completed", "payload": { "status": "completed", "model": "m", "usage": { "input_tokens": 5, "output_tokens": 6 } } } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 11, "type": "run.completed", "payload": { "status": "completed", "model": "m", "usage": { "input_tokens": 5, "output_tokens": 6 }, "output": { "a": [1, 2.5] } } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 11, "type": "run.completed", "payload": { "status": "completed", "model": "m", "usage": { "input_tokens": 5, "output_tokens": 6, "cost_usd": 0.0041 } } } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 12, "type": "run.failed", "payload": { "status": "failed", "model": "m", "error": { "message": "boom" } } } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 12, "type": "run.failed", "payload": { "status": "failed", "model": "m", "error": { "code": "model_calls", "message": "cap" } } } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 13, "type": "run.steered", "payload": { "message_id": "m1", "steer_index": 0, "instruction_bytes": 12 } } },

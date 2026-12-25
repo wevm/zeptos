@@ -402,7 +402,8 @@ import Foundation
     let named = commands[1]
     children[node] = (child, named["model"]?.string ?? "", named["effort"]?.string ?? "")
     let window = session.windowOf?(named["model"]?.string ?? "") ?? 0
-    // The settings leave out the root's window, since a child may run another model.
+    let price = session.priceOf?(named["model"]?.string ?? "")
+    // The settings leave out the root's window and price, since a child may run another model.
     let sized: [JSON] =
       window > 0
       ? [
@@ -410,7 +411,8 @@ import Foundation
           ("type", "settings"), ("context_window_tokens", .number(Double(window))),
         ])
       ] : []
-    for command in commands + sized {
+    let priced: [JSON] = price.map { [.object([("type", "settings"), ("price", .string($0))])] } ?? []
+    for command in commands + sized + priced {
       let status = child.command(command)
       if status != "ok" { throw BaseError("the host cannot open the agent's session: \(status)") }
     }

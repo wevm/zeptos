@@ -78,7 +78,8 @@
    "message": "Done.",
    "model": "claude-sonnet-5-5",
    "inputTokens": 170000,
-   "outputTokens": 3
+   "outputTokens": 3,
+   "costUsd": 0.34003
   },
   {
    "error": "Closed"
@@ -167,7 +168,8 @@
      "model": "claude-sonnet-5-5",
      "usage": {
       "input_tokens": 170000,
-      "output_tokens": 3
+      "output_tokens": 3,
+      "cost_usd": 0.34003
      }
     }
    },

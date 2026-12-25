@@ -295,6 +295,8 @@ type Internal = {
   status: Status
   /** Every durable write outside the inbox uses the root's lease. */
   store: Store.Store
+  /** The list price of a model on the session's provider, or undefined when it is unknown. */
+  priceOf: Provider.Provider['price']
   /** The agent tree, with `maxDepth` above 0. */
   tree: AgentTree.Host | undefined
   /** The timer of the `deadline` option, cleared by {@link dispose}. */
@@ -468,6 +470,7 @@ export async function create<
     messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
     models: new Map(),
+    priceOf: chosen.price,
     prior: written ? opened.recovery?.request : undefined,
     requests: new Map(),
     resourceId: options.resourceId,
@@ -1086,6 +1089,7 @@ export async function create<
           }
         })
       },
+      priceOf: state.priceOf,
       settings: JSON.stringify(opening).slice(0, -1),
       stopped(node) {
         // A close drops unserved mail. Wait for the last cancellation result before waking waits.
@@ -1273,8 +1277,9 @@ export async function create<
   const window = state.windowOf?.(state.model) ?? 0
   const status = state.engine.command({
     ...opening,
-    // Each agent takes the window of its own model.
+    // Each agent takes the window and the price of its own model.
     ...(window > 0 ? { context_window_tokens: window } : {}),
+    price: state.priceOf?.(state.model),
     default_hand: defaultHand,
     session_id: id,
     journal: true,
@@ -1392,6 +1397,7 @@ async function share(
     messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
     models: new Map(),
+    priceOf: undefined,
     prior: undefined,
     requests: new Map(),
     resourceId: options.resourceId,
@@ -2849,6 +2855,7 @@ export async function settings(session: Session, options: settings.Options): Pro
     type: 'switch',
     context_window_tokens: state.windowOf?.(options.model),
     model: options.model,
+    price: state.priceOf?.(options.model),
   })
   if (status !== 'ok') throw new CommandError({ code: status })
 }

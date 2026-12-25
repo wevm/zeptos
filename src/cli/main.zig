@@ -1348,14 +1348,24 @@ fn exec(
             output_schema,
         },
     );
-    // Each agent takes the window of its own model.
-    if (routed) |*r| {
-        const window = providers.Routed.window(r, options.model.?);
-        if (window > 0) try e.command(try init.arena.allocator().print(
-            "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}",
-            .{window},
-        ));
-    }
+    // Each agent takes the window and the price of its own model.
+    const models: providers.Models = .{
+        .definition = if (routed) |r| r.definition else if (codex)
+            &core.catalog.providers.openai
+        else
+            &core.catalog.providers.anthropic,
+        .windows = routed != null,
+        .prices = !signed_in and (routed != null or !generic),
+    };
+    const known = providers.Models.of(&models, options.model orelse engine.default_model);
+    if (known.window > 0) try e.command(try init.arena.allocator().print(
+        "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}",
+        .{known.window},
+    ));
+    if (known.price.len > 0) try e.command(try init.arena.allocator().print(
+        "{{\"type\":\"settings\",\"price\":{f}}}",
+        .{std.json.fmt(known.price, .{})},
+    ));
     e.command(settings) catch |err| {
         if (err != error.InvalidCommand or output_schema.len == 0) return err;
         std.debug.print("zeptos: {s} is not a JSON Schema zeptos can apply\n", .{options.output_schema.?});
@@ -1409,7 +1419,7 @@ fn exec(
         .environ = init.environ_map,
         .counted_task_ids = build_options.counted_task_ids,
         .settings = shared.written(),
-        .window = if (routed) |*r| .{ .ctx = r, .of = providers.Routed.window } else null,
+        .models = .{ .ctx = &models, .of = providers.Models.of },
         .max_depth = options.max_depth,
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,

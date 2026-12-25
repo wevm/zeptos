@@ -45,6 +45,8 @@ pub const Provider = struct {
     definition: ?*const Definition = null,
     /// `base_url` is the caller's, which serves every protocol of `definition`.
     base_url_set: bool = false,
+    /// Where `anthropic` and `openai`, which have no `definition`, read a model's price.
+    prices: ?*const Definition = null,
 
     /// A provider as data: its base URL, the protocols it serves, and its models.
     pub const Definition = catalog.Definition;
@@ -78,6 +80,14 @@ pub const Provider = struct {
                 };
             }
         }.provider;
+    }
+
+    /// The list price of `model` (`src/core/price.zig`), or empty when it is unknown or a
+    /// subscription pays.
+    pub fn price(self: *const Provider, model: []const u8) []const u8 {
+        if (self.plan != null) return "";
+        const definition = self.definition orelse self.prices orelse return "";
+        return if (definition.model(model)) |known| known.price else "";
     }
 
     /// Where a session sends `model`, on `harness` when the caller names one. Null when the
@@ -147,6 +157,7 @@ pub fn anthropic(options: AnthropicOptions) Provider {
         .base_url = options.base_url,
         .api_key = options.api_key orelse "",
         .plan = if (options.plan) |p| .{ .home = p.home, .kind = .claude } else null,
+        .prices = &catalog.providers.anthropic,
         .transport = options.transport,
     };
 }
@@ -176,6 +187,7 @@ pub fn openai(options: OpenAIOptions) Provider {
         .api_key = options.api_key orelse "",
         .bearer = true,
         .plan = if (options.plan) |p| .{ .home = p.home, .kind = .chatgpt } else null,
+        .prices = &catalog.providers.openai,
         .transport = options.transport,
     };
 }

@@ -102,7 +102,10 @@ enum Differential {
           ("model", .string(model)), ("output", output), ("status", "completed"),
           (
             "usage",
-            .object([("inputTokens", int(usage.inputTokens)), ("outputTokens", int(usage.outputTokens))])
+            .object([
+              ("costUsd", usage.costUsd.map { .number($0) }),
+              ("inputTokens", int(usage.inputTokens)), ("outputTokens", int(usage.outputTokens)),
+            ])
           ),
         ])
       case let .runFailed(error, model, status):

@@ -122,16 +122,20 @@ public struct Event: Sendable, Equatable, Codable {
   /// The tokens a request spent.
   public struct Usage: Sendable, Equatable, Codable {
     private enum CodingKeys: String, CodingKey {
-      case inputTokens = "input_tokens", outputTokens = "output_tokens"
+      case costUsd = "cost_usd", inputTokens = "input_tokens", outputTokens = "output_tokens"
     }
 
+    /// The request's model calls at the provider's list price, in dollars. Nil when the price is
+    /// unknown or a subscription pays.
+    public let costUsd: Double?
     /// Input tokens.
     public let inputTokens: Int
     /// Output tokens.
     public let outputTokens: Int
 
     /// Creates a usage, as a host restores one it saved.
-    public init(inputTokens: Int, outputTokens: Int) {
+    public init(costUsd: Double? = nil, inputTokens: Int, outputTokens: Int) {
+      self.costUsd = costUsd
       self.inputTokens = inputTokens
       self.outputTokens = outputTokens
     }
@@ -227,7 +231,7 @@ public struct Event: Sendable, Equatable, Codable {
         return .runCompleted(
           model: str("model"), output: p["output"],
           usage: Usage(
-            inputTokens: u["input_tokens"]?.int ?? 0, outputTokens: u["output_tokens"]?.int ?? 0))
+            costUsd: u["cost_usd"]?.number, inputTokens: u["input_tokens"]?.int ?? 0, outputTokens: u["output_tokens"]?.int ?? 0))
       case "run.failed":
         let e = p["error"] ?? .object([])
         return .runFailed(

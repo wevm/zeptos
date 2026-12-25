@@ -495,7 +495,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 60,
-   "outputTokens": 43
+   "outputTokens": 43,
+   "costUsd": 0.0011
   }
  ],
  "store": {
@@ -697,7 +698,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 60,
-      "output_tokens": 43
+      "output_tokens": 43,
+      "cost_usd": 0.0011
      }
     }
    }

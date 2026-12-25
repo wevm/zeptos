@@ -47,6 +47,7 @@ enum Scenario {
         "acme-claude-small": .init(contextWindow: 100_000, wireProtocol: .anthropicMessages),
         "acme-gpt": .init(wireProtocol: .openaiResponses),
         "acme-long": .init(contextWindow: 1_000_000),
+        "acme-priced": .init(price: "2/10/0.2>1000:4/15/0.4"),
       ]))
 
   static let zeptos = root.appendingPathComponent("zig-out/bin/zeptos").path
@@ -647,7 +648,8 @@ enum Scenario {
         ("requestId", .string(request.requestId)), ("status", .string(request.status.rawValue)),
         ("message", .string(ok.message)), ("model", .string(ok.model)),
         ("inputTokens", .number(Double(ok.usage.inputTokens))),
-        ("outputTokens", .number(Double(ok.usage.outputTokens))), ("output", ok.output),
+        ("outputTokens", .number(Double(ok.usage.outputTokens))),
+        ("costUsd", ok.usage.costUsd.map { .number($0) }), ("output", ok.output),
       ])
     }
     return .object([

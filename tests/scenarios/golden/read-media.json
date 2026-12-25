@@ -1387,7 +1387,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 90,
-   "outputTokens": 12
+   "outputTokens": 12,
+   "costUsd": 0.0006
   },
   {
    "requestId": "r2",
@@ -1395,7 +1396,8 @@
    "message": "Again.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 4
+   "outputTokens": 4,
+   "costUsd": 0.0002
   }
  ],
  "store": {
@@ -1897,7 +1899,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 90,
-      "output_tokens": 12
+      "output_tokens": 12,
+      "cost_usd": 0.0006
      }
     }
    },
@@ -1955,7 +1958,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 4
+      "output_tokens": 4,
+      "cost_usd": 0.0002
      }
     }
    }

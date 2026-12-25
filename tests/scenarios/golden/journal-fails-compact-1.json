@@ -283,7 +283,8 @@
      "model": "claude-sonnet-5-5",
      "usage": {
       "input_tokens": 170000,
-      "output_tokens": 40
+      "output_tokens": 40,
+      "cost_usd": 0.3404
      }
     }
    }

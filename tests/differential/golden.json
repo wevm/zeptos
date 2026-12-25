@@ -710,6 +710,22 @@
   {
    "ok": {
     "payload": {
+     "model": "m",
+     "status": "completed",
+     "usage": {
+      "costUsd": 0.0041,
+      "inputTokens": 5,
+      "outputTokens": 6
+     }
+    },
+    "requestId": "r",
+    "seq": 11,
+    "type": "run.completed"
+   }
+  },
+  {
+   "ok": {
+    "payload": {
      "error": {
       "message": "boom"
      },

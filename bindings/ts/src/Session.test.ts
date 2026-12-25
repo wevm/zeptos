@@ -822,7 +822,7 @@ describe('send', () => {
         ok: {
           message: 'Hello again.',
           model: 'claude-opus-5-5',
-          usage: { inputTokens: 40, outputTokens: 8 },
+          usage: { costUsd: 0.00032, inputTokens: 40, outputTokens: 8 },
         },
         status: 'completed',
       },

@@ -286,6 +286,8 @@ export declare namespace open {
      */
     open(child: Child): Engine.Engine
     policy?: Tree.Policy | undefined
+    /** The list price of a child's own model, or undefined when it is unknown. */
+    priceOf?: ((model: string) => string | undefined) | undefined
     /** The root's harness, which every node runs. @default 'claude' */
     harness?: 'claude' | 'codex' | undefined
     /** The agent tools' relative forms: `"parent"` and `relation` (D-7). */
@@ -547,6 +549,8 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     const window = options.windowOf?.(named.model ?? '') ?? 0
     if (window > 0)
       commands.push(JSON.stringify({ type: 'settings', context_window_tokens: window }))
+    const price = options.priceOf?.(named.model ?? '')
+    if (price) commands.push(JSON.stringify({ type: 'settings', price }))
     for (const command of commands) {
       const status = engine.command(JSON.parse(command) as Engine.Command)
       if (status !== 'ok') {

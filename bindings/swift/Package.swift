@@ -22,6 +22,7 @@ let package = Package(
     .executableTarget(
       name: "CodeModeCells", dependencies: ["Zeptos"], path: "Examples/CodeModeCells"),
     .executableTarget(name: "Compact", dependencies: ["Zeptos"], path: "Examples/Compact"),
+    .executableTarget(name: "Cost", dependencies: ["Zeptos"], path: "Examples/Cost"),
     .executableTarget(name: "Drives", dependencies: ["Zeptos"], path: "Examples/Drives"),
     .executableTarget(name: "Effort", dependencies: ["Zeptos"], path: "Examples/Effort"),
     .executableTarget(name: "GeminiVoice", dependencies: ["Zeptos"], path: "Examples/GeminiVoice"),

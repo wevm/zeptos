@@ -630,15 +630,20 @@ pub const Session = struct {
         return attached;
     }
 
-    /// What an agent's window is read from.
+    /// What an agent's window and price are read from.
     const Opened = struct {
         provider: *const Provider,
         harness: Harness,
+        /// The caller set the window, which every agent keeps.
+        window_set: bool,
 
-        fn window(ctx: *const anyopaque, model: []const u8) u32 {
+        fn known(ctx: *const anyopaque, model: []const u8) host.tree.Known {
             const self: *const Opened = @ptrCast(@alignCast(ctx));
-            const target = Target.of(self.provider, model, self.harness) catch return 0;
-            return target.context_window;
+            const target = Target.of(self.provider, model, self.harness) catch return .{};
+            return .{
+                .window = if (self.window_set) 0 else target.context_window,
+                .price = self.provider.price(model),
+            };
         }
     };
 
@@ -779,7 +784,7 @@ pub const Session = struct {
             .provider_at = @intCast(at),
             .harness = runs.harness,
             .window_set = window_set,
-            .opened = .{ .provider = &providers[at], .harness = runs.harness },
+            .opened = .{ .provider = &providers[at], .harness = runs.harness, .window_set = window_set },
             .engine = undefined,
             .net = net: {
                 var net: host.net.Net = .init(
@@ -877,7 +882,7 @@ pub const Session = struct {
         const shared = try self.openSettings(
             options,
             facts,
-            if (window_set) 0 else runs.context_window,
+            Opened.known(&self.opened, options.model orelse engine.default_model),
         );
         if (client.options.store) |whole| {
             // A store over HTTP names the session in each call, also for its agents' scopes.
@@ -951,7 +956,7 @@ pub const Session = struct {
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
             .settings = shared,
-            .window = if (window_set) null else .{ .ctx = &self.opened, .of = Opened.window },
+            .models = .{ .ctx = &self.opened, .of = Opened.known },
             .max_depth = options.max_depth,
             .max_nodes = options.max_agents + 1,
             .max_drives = options.max_drives,
@@ -2356,6 +2361,7 @@ pub const Session = struct {
                 .type = "switch",
                 .model = model,
                 .context_window_tokens = self.windowOf(target),
+                .price = provider.price(model),
             });
         };
         const model = options.model orelse return error.InvalidCommand;
@@ -2398,6 +2404,7 @@ pub const Session = struct {
             .harness = @tagName(harness),
             .provider = identity,
             .context_window_tokens = self.windowOf(target),
+            .price = provider.price(model),
             .instructions = rules.instructions,
             .skills = rules.skills,
         });
@@ -2470,7 +2477,7 @@ pub const Session = struct {
         self: *Session,
         options: Options,
         facts: host.environment.Environment,
-        window: u32,
+        known: host.tree.Known,
     ) engine.Error![]const u8 {
         // A model without a workspace learns the sandbox's tools from their declaration.
         const workspace = self.workspace != null or self.hand != null or self.default_hand != null;
@@ -2495,7 +2502,7 @@ pub const Session = struct {
         const prefix = try self.data.allocator().dupe(u8, shared.written());
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
-        writeOwn(&bytes.writer, self, prefix, window) catch return error.OutOfMemory;
+        writeOwn(&bytes.writer, self, prefix, known) catch return error.OutOfMemory;
         try self.engine.command(bytes.written());
         return prefix;
     }
@@ -2505,11 +2512,12 @@ pub const Session = struct {
         w: *std.Io.Writer,
         self: *const Session,
         prefix: []const u8,
-        window: u32,
+        known: host.tree.Known,
     ) std.Io.Writer.Error!void {
         try w.writeAll(prefix);
-        // Each agent takes the window of its own model.
-        if (window > 0) try w.print(",\"context_window_tokens\":{d}", .{window});
+        // Each agent takes the window and the price of its own model.
+        if (known.window > 0) try w.print(",\"context_window_tokens\":{d}", .{known.window});
+        if (known.price.len > 0) try w.print(",\"price\":{f}", .{std.json.fmt(known.price, .{})});
         if (self.default_hand) |name| {
             try w.writeAll(",\"default_hand\":");
             try std.json.Stringify.value(name, .{}, w);
