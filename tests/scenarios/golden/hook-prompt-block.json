@@ -24,10 +24,11 @@
     ]
    },
    {
-    "record": "0000000004010000",
+    "record": "0000000004030000",
     "fields": [
      "r1",
-     "ping"
+     "ping",
+     "UserPromptSubmit operation blocked by hook: Prompts about ping are blocked."
     ]
    },
    {

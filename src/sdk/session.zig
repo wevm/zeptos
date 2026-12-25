@@ -1149,7 +1149,10 @@ pub const Session = struct {
     /// decides what can run.
     fn reportEnds(self: *Session) OpenError!void {
         for (self.engine.requests.items, 0..) |request, known| {
-            const ran = if (self.engine.last_end) |end| end.known == known else false;
+            // The end of a turn, and of a request that failed before its turn stored a record, names
+            // how it ended. Any other request here was cancelled.
+            const ran = request.failure.len > 0 or
+                if (self.engine.last_end) |end| end.known == known else false;
             if (!ran and request.state != .dequeued and request.state != .steered) continue;
             if (self.requests.contains(request.id)) continue;
             const id = try self.data.allocator().dupe(u8, request.id);

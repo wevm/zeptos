@@ -629,6 +629,9 @@ const Request = struct {
     files: []u8 = &.{},
     /// The host's metadata, a JSON object, owned and freed with `text`. The model never reads it.
     meta: []u8 = &.{},
+    /// Why a `dequeued` request failed before its turn stored a record, as the journal holds it,
+    /// owned. Empty for one that was cancelled.
+    failure: []u8 = &.{},
     /// The prompt's FNV-1a digest, which tells a resend from a conflict.
     digest: u64,
     state: enum { queued, started, steered, dequeued },
@@ -1344,6 +1347,7 @@ pub const Engine = struct {
             gpa.free(request.text);
             gpa.free(request.files);
             gpa.free(request.meta);
+            gpa.free(request.failure);
         }
         self.requests.deinit(gpa);
         if (self.next_model) |model| gpa.free(model);
@@ -2114,6 +2118,11 @@ pub const Engine = struct {
             return self.emitFor(request.id, end.report(model, priced));
         };
         if (request.state != .steered and request.state != .dequeued) return error.InvalidCommand;
+        if (request.failure.len > 0) return self.emitFor(request.id, .{ .run_failed = .{
+            .status = .failed,
+            .model = model,
+            .message = request.failure,
+        } });
         self.reportEnd(known);
     }
 
@@ -7720,7 +7729,7 @@ pub const Engine = struct {
             if (!self.manual) self.emit(payload);
             return self.release(outcome, false);
         }
-        if (waited) self.storeRunEnd(unrecorded);
+        if (waited) self.storeRunEnd(payload, unrecorded);
         if (self.broken != null) return;
         self.ending = .{ .payload = payload, .outcome = outcome };
         // The run's operations are over, and their late answers are dropped.
@@ -7757,9 +7766,9 @@ pub const Engine = struct {
 
     /// Stores the end record of the running request, which waited and ends before its turn
     /// stores a record, as a dequeued request's. A restart then knows it ended and runs it no
-    /// more. With `run` set, the run's end goes out once the record is stored. Otherwise the
-    /// turn's finished record, stored after it, carries the end.
-    fn storeRunEnd(self: *Engine, run: bool) void {
+    /// more, and why when it failed. With `run` set, the run's end goes out once the record is
+    /// stored. Otherwise the turn's finished record, stored after it, carries the end.
+    fn storeRunEnd(self: *Engine, payload: events.Payload, run: bool) void {
         const request = &self.requests.items[self.inbox.running];
         std.debug.assert(request.state == .started);
         std.debug.assert(request.announced);
@@ -7773,12 +7782,18 @@ pub const Engine = struct {
         self.writeBytes(
             request.text,
         ) catch return self.storeFailed("out of memory for a journal record");
+        const failure = if (payload == .run_failed and payload.run_failed.status == .failed)
+            payload.run_failed.message
+        else
+            "";
         // Files follow the text only when the prompt has some, so a record without them reads
-        // as before.
-        if (request.files.len > 0) self.writeBytes(request.files) catch
+        // as before. A failed request's record always has them, since its reason follows.
+        if (request.files.len > 0 or failure.len > 0) self.writeBytes(request.files) catch
+            return self.storeFailed("out of memory for a journal record");
+        if (failure.len > 0) self.writeBytes(failure) catch
             return self.storeFailed("out of memory for a journal record");
         self.store_buf.items[12] = request_record;
-        self.store_buf.items[13] = 1;
+        self.store_buf.items[13] = if (failure.len > 0) 3 else 1;
         const id = self.nextId();
         self.request_stores.appendAssumeCapacity(.{ .id = id, .ends = null, .run = run });
         self.sendStoreBuf(id, self.store_buf.items);
@@ -7897,6 +7912,7 @@ pub const Engine = struct {
             std.debug.assert(request.state != .queued);
             self.gpa.free(request.id);
             self.gpa.free(request.hand);
+            self.gpa.free(request.failure);
         }
         const rest = self.requests.items.len - k;
         @memmove(self.requests.items[0..rest], self.requests.items[k..]);
@@ -8579,6 +8595,7 @@ pub const Engine = struct {
             text: []const u8,
             files: []const u8,
             meta: []const u8,
+            failure: []const u8,
             kind: u8,
         };
         var lone: std.ArrayList(Lone) = .empty;
@@ -8616,12 +8633,14 @@ pub const Engine = struct {
                     u8,
                     bytes[0..12],
                     0,
-                ) or bytes[13] > 2 or !std.mem.allEqual(u8, bytes[14..16], 0)) return error.Corrupt;
+                ) or bytes[13] > 3 or !std.mem.allEqual(u8, bytes[14..16], 0)) return error.Corrupt;
                 var r: reply_mod.Reader = .{ .bytes = bytes[16..] };
                 const key = try readKey(&r);
                 const text = try r.field();
                 const files = if (r.at != r.bytes.len) try r.field() else "";
+                const failure = if (bytes[13] == 3) try r.field() else "";
                 if (text.len == 0 or r.at != r.bytes.len) return error.Corrupt;
+                if (bytes[13] == 3 and failure.len == 0) return error.Corrupt;
                 try checkFiles(files);
                 try lone.append(arena, .{
                     .id = key.id,
@@ -8630,6 +8649,7 @@ pub const Engine = struct {
                     .text = text,
                     .files = files,
                     .meta = key.meta,
+                    .failure = failure,
                     .kind = bytes[13],
                 });
                 continue;
@@ -8656,7 +8676,7 @@ pub const Engine = struct {
         for (lone.items, 1..) |request, at| {
             const state: @FieldType(Request, "state") = switch (request.kind) {
                 0 => .steered,
-                1 => .dequeued,
+                1, 3 => .dequeued,
                 else => .queued,
             };
             if (self.findRequest(request.id)) |known| {
@@ -8669,6 +8689,10 @@ pub const Engine = struct {
                 const files_copy = try self.gpa.dupe(u8, if (state == .queued) request.files else "");
                 errdefer self.gpa.free(files_copy);
                 const meta_copy = try self.gpa.dupe(u8, if (state == .queued) request.meta else "");
+                errdefer self.gpa.free(meta_copy);
+                const failure_copy = try self.gpa.dupe(u8, request.failure);
+                self.gpa.free(held.failure);
+                held.failure = failure_copy;
                 self.gpa.free(held.text);
                 held.text = text_copy;
                 self.gpa.free(held.meta);
@@ -8689,12 +8713,15 @@ pub const Engine = struct {
             const files_copy = try self.gpa.dupe(u8, if (state == .queued) request.files else "");
             errdefer self.gpa.free(files_copy);
             const meta_copy = try self.gpa.dupe(u8, if (state == .queued) request.meta else "");
+            errdefer self.gpa.free(meta_copy);
+            const failure_copy = try self.gpa.dupe(u8, request.failure);
             self.requests.appendAssumeCapacity(.{
                 .id = id_copy,
                 .hand = hand_copy,
                 .text = text_copy,
                 .files = files_copy,
                 .meta = meta_copy,
+                .failure = failure_copy,
                 .digest = promptDigest(request.text, request.files),
                 .state = state,
                 .announced = true,
@@ -9136,6 +9163,7 @@ pub const Engine = struct {
             self.gpa.free(request.text);
             self.gpa.free(request.files);
             self.gpa.free(request.meta);
+            self.gpa.free(request.failure);
         }
         self.requests.clearRetainingCapacity();
         self.inbox = .{ .limit = self.inbox.limit };
@@ -9367,8 +9395,9 @@ pub const Engine = struct {
 
 /// The type byte of a record that names a request which waits or ended without a turn. Its
 /// payload is the request's id and text, then its files when it has some, and its kind byte is 0
-/// when the request was steered, 1 when dequeued, and 2 when it waits. A later record of the same id supersedes it. The journal
-/// core never sees it: `decodeRecord` rejects it.
+/// when the request was steered, 1 when dequeued, 2 when it waits, and 3 when it failed before its
+/// turn stored a record, which adds the reason after the files. A later record of the same id
+/// supersedes it. The journal core never sees it: `decodeRecord` rejects it.
 const request_record: u8 = 4;
 
 /// The type byte of a checkpoint record, whose kind byte is `checkpoint_version` and whose
