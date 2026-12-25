@@ -106,6 +106,9 @@ const Proc = struct {
     /// it before the deletion, in virtual ms.
     refused: bool = false,
     deleting_at: ?i64 = null,
+    /// When it then opened the login, by the wall clock. A sleep before it decides leaves it with
+    /// the login of that moment.
+    reread_ms: i64 = 0,
 
     /// Whether the process was paused at some moment since `from`.
     fn pausedSince(p: *const Proc, from: i64) bool {
@@ -385,7 +388,7 @@ fn signedOut(w: *World, p: *Proc, opened: *const login.Login) void {
     const newest = w.issued.items[w.issued.items.len - 1];
     const rotated = newest.expires_ms - @as(i64, w.ttl_s) * 1000;
     if (std.mem.eql(u8, newest.access, opened.access)) return;
-    if (w.nowMs() - rotated > 3000 and w.nowMs() + 1000 < newest.expires_ms) w.fail(
+    if (p.reread_ms - rotated > 3000 and w.nowMs() + 1000 < newest.expires_ms) w.fail(
         "G4: p{d} was signed out beside the live login {s}",
         .{ p.id, newest.access },
     );
@@ -558,11 +561,11 @@ fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) vo
         const lock = std.mem.endsWith(u8, bytes, ".node-lock");
         if (lock and p.stamps < 2) p.checked_at = w.elapsedMs();
         if (lock and p.refused and p.deleting_at == null) p.deleting_at = w.elapsedMs();
+        const login_file = std.mem.endsWith(u8, bytes, "claude.json");
+        if (login_file and p.refused and p.deleting_at == null) p.reread_ms = w.nowMs();
         // A refused holder that lost its lock sleeps with the old login open, while the lock's
         // owner saves the next one.
-        if (!lock and p.refused and p.late and p.deleting_at == null and
-            std.mem.endsWith(u8, bytes, "claude.json"))
-        {
+        if (login_file and p.refused and p.late and p.deleting_at == null) {
             w.max_pauses = w.pauses + 1;
             w.note("p{d} reads the login again after its refusal", .{p.id});
             w.sleep(p);
