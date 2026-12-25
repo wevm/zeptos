@@ -514,7 +514,7 @@ const second = await session.send({ prompt: 'Then summarize it', requestId: 'sec
 
 ### Reasoning effort
 
-`effort` sets the reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's `model_reasoning_effort` do. The provider decides which levels a model takes:
+`effort` sets the reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's `model_reasoning_effort` do, for a model of any provider. The provider decides which levels a model takes, and refuses the others:
 
 ```ts
 // A session whose model spends high effort.

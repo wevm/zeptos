@@ -333,7 +333,8 @@
     // The calls of a reply that was cut off have results: +402 bytes (2026-12-25, unrun calls).
     // The bound on the search for reasoning adds 82 bytes (2026-12-25).
     // A switch that takes the new model's window adds 400 bytes (2026-12-25, provider index).
-    .wasm_bytes = 687_499,
+    // `reasoning_effort` adds 235 bytes (2026-12-25, generic effort).
+    .wasm_bytes = 687_734,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -1023,7 +1024,8 @@
     // Results for unrun calls add 308 bytes, as wasm_bytes above.
     // The bound on the search for reasoning adds 66 bytes (2026-12-25).
     // A switch that takes the new model's window adds 336 bytes (2026-12-25, provider index).
-    .wasm_chat_bytes = 229_985,
+    // `reasoning_effort` adds 245 bytes (2026-12-25, generic effort).
+    .wasm_chat_bytes = 230_230,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

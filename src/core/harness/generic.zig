@@ -65,6 +65,9 @@ pub const Options = struct {
     /// the permission text. Off, the request offers only the host's tools. Off is zeptos's own,
     /// for a host with no workspace to run fx's tools.
     tools: bool = true,
+    /// The reasoning effort the caller asked for, sent as `reasoning_effort`, the field of OpenAI's
+    /// Chat Completions that other providers read too. Empty sends none, zeptos's own.
+    effort: []const u8 = "",
 };
 
 /// Admission facts for a tool name in this catalog, or null for an unknown name. The tools that
@@ -109,6 +112,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
             .messages = &.{},
             .tools = if (options.tools) &catalog else &.{},
             .host_tools = options.host_tools,
+            .effort = options.effort,
         },
     );
     std.debug.assert(out.len > before);

@@ -376,10 +376,11 @@ pub const Session = struct {
         /// The most tokens one model response may hold. Null keeps the engine's, 32,768.
         max_tokens: ?u32 = null,
         /// The reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's
-        /// `model_reasoning_effort` set it: `output_config.effort` on the claude harness and
-        /// `reasoning.effort` on the codex harness, so the provider decides which levels a model
-        /// takes. Agents the model starts use it unless it names another. Null keeps each
-        /// harness's default for the model. TypeScript's `effort` option is the same.
+        /// `model_reasoning_effort` set it: `output_config.effort` on the claude harness,
+        /// `reasoning.effort` on codex, and `reasoning_effort` on generic, so the provider decides
+        /// which levels a model takes. Agents the model starts use it unless it names another.
+        /// Null keeps each harness's default for the model, and on generic the provider's.
+        /// TypeScript's `effort` option is the same.
         effort: ?Effort = null,
         /// A JSON Schema, as JSON, that each request's answer follows, as Claude Code's
         /// `--json-schema` and Codex CLI's `--output-schema` ask for one. The claude harness offers

@@ -1993,10 +1993,10 @@ export declare namespace create {
     compaction?: Compaction | undefined
     /**
      * The reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's
-     * `model_reasoning_effort` set it. The claude harness sends it as `output_config.effort` and
-     * the codex harness as `reasoning.effort`, so the provider decides which levels a model takes.
-     * Agents the model starts use it unless it names another. @default each harness's default
-     * for the model
+     * `model_reasoning_effort` set it. The claude harness sends it as `output_config.effort`,
+     * codex as `reasoning.effort`, and generic as `reasoning_effort`, so the provider decides which
+     * levels a model takes. Agents the model starts use it unless it names another.
+     * @default each harness's default for the model, and on generic the provider's
      */
     effort?: Effort | undefined
     /**
