@@ -31,6 +31,9 @@ const login_mod = @import("login.zig");
 pub const Provider = struct {
     /// Scheme and host, such as `https://api.anthropic.com`. The engine's path is appended.
     base_url: []const u8,
+    /// Follows `base_url`, before the engine's path, such as `/anthropic` on a caller's own base
+    /// URL (`catalog.Route.rebase`).
+    base_path: []const u8 = "",
     /// Sent as `x-api-key`, Anthropic's API key header, or with `bearer` as
     /// `authorization: Bearer KEY`, as OpenAI takes it. Empty sends none.
     api_key: []const u8,
@@ -611,7 +614,9 @@ pub const Net = struct {
             self.io.recancel();
             return error.RequestFailed;
         };
-        const url = try std.mem.concat(self.gpa, u8, &.{ self.provider.base_url, path });
+        const url = try std.mem.concat(self.gpa, u8, &.{
+            self.provider.base_url, self.provider.base_path, path,
+        });
         defer self.gpa.free(url);
         const uri = std.Uri.parse(url) catch return error.InvalidUrl;
 

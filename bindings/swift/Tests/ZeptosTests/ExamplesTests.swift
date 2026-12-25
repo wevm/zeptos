@@ -154,6 +154,12 @@ import Testing
       name: "Providers", args: ["ollama", "qwen2.5:0.5b", "ping"],
       env: ("OLLAMA_BASE_URL", "/v1"), fixture: "ollama/ping.json", stdout: "PONG!\n"),
     Row(
+      name: "Vendors", args: ["groq", "openai/gpt-oss-120b", "ping"],
+      env: ("GROQ_BASE_URL", "/openai/v1"), fixture: "zeptos/generic-ping.json", stdout: "pong\n"),
+    Row(
+      name: "Vendors", args: ["acme", "acme-large", "ping"], env: ("ACME_BASE_URL", "/v1"),
+      fixture: "zeptos/generic-ping.json", stdout: "pong\n"),
+    Row(
       name: "Queue", args: ["follow"], fixture: "zeptos/queue-follow.json",
       stdout: "second: queued\nfirst: First done.\nsecond: Second done.\n"),
     Row(

@@ -653,6 +653,57 @@ test "a provider from parts sends its key by its protocol's auth rule" {
     }
 }
 
+test "a defined provider runs each model on its protocol, path, and key header" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const acme = zeptos.Provider.define(.{
+        .id = "acme",
+        .base_url = "https://acme.test/openai/v1",
+        .endpoints = &.{
+            .{ .protocol = .@"anthropic-messages", .base_url = "https://acme.test/anthropic" },
+        },
+        .models = &.{.{ .id = "acme-claude", .protocol = .@"anthropic-messages" }},
+    });
+    const Case = struct { []const u8, []const u8, []const u8, []const u8, []const u8 };
+    for ([_]Case{
+        // A model the definition does not list runs on the provider's own protocol.
+        .{
+            "zeptos/generic-ping.json",    "a-model-added-later", "pong",
+            "/openai/v1/chat/completions", "authorization",
+        },
+        .{
+            "anthropic/hello.json",   "acme-claude", "Hello from zeptos.",
+            "/anthropic/v1/messages", "x-api-key",
+        },
+    }) |case| {
+        const fixture, const model, const text, const path, const header = case;
+        const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        var mock: Mock = try .start(fixture, record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{ .providers = &.{acme(.{
+            .api_key = "sk-acme",
+            .base_url = try arena.print("{s}/openai/v1", .{mock.url()}),
+        })} });
+        defer client.deinit();
+        try testing.expectError(error.NoModel, client.session(.{}));
+        try testing.expectError(
+            error.HarnessUnavailable,
+            client.session(.{ .model = model, .harness = .codex }),
+        );
+        const session = try client.session(.{ .model = model });
+        defer session.deinit();
+        const finished = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try testing.expectEqualStrings(text, finished.result.?.ok.message);
+        const sent = try head(arena, record, 0);
+        try testing.expectEqualStrings(path, sent.path);
+        for ([_][]const u8{ "authorization", "x-api-key" }) |name|
+            try testing.expectEqual(std.mem.eql(u8, name, header), sent.headers.contains(name));
+    }
+}
+
 /// A response body that a transport hands out `step` bytes per read, so the engine's SSE parser
 /// meets each field split across reads.
 const Drip = struct {
@@ -3097,6 +3148,69 @@ const Forward = struct {
         return .{ .status = @backingInt(result.status), .body = reader };
     }
 };
+
+test "a harness switch fits history to the new model's window and keeps the transport's session" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const acme = zeptos.Provider.define(.{
+        .id = "acme",
+        .base_url = "forward:///v1",
+        .endpoints = &.{.{ .protocol = .@"anthropic-messages", .base_url = "forward://" }},
+        .models = &.{
+            .{ .id = "acme-long", .context_window = 1_000_000 },
+            .{
+                .id = "acme-small",
+                .context_window = 32_000,
+                .protocol = .@"anthropic-messages",
+            },
+        },
+    });
+    // 600,000 bytes fit in half of the first model's window, and in half of neither other one's.
+    // Haiku's 200,000 tokens come from the claude harness, since `anthropic` knows no windows.
+    const prompt = try arena.alloc(u8, 600_000);
+    @memset(prompt, 'x');
+    for ([_]zeptos.Session.SettingsOptions{
+        .{ .harness = .claude, .model = "acme-small" },
+        .{ .harness = .claude, .model = "claude-haiku-4-5", .provider = "anthropic" },
+    }) |settings| {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        var first: Mock = try .start("zeptos/generic-ping.json", null);
+        defer first.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var second: Mock = try .start("anthropic/hello.json", record);
+        defer second.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var forward: Forward = .{
+            .arena = arena,
+            .mock = first.url(),
+            .client = .{ .allocator = testing.allocator, .io = io },
+        };
+        defer forward.client.deinit();
+        var client: zeptos.Client = try .init(testing.allocator, io, .{ .providers = &.{
+            acme(.{ .transport = forward.transport() }),
+            zeptos.providers.anthropic(.{
+                .base_url = "forward://",
+                .transport = forward.transport(),
+            }),
+        } });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s", .model = "acme-long" });
+        defer session.deinit();
+        const pong = try session.wait((try session.send(.{ .prompt = prompt })).id);
+        try testing.expectEqualStrings("pong", pong.result.?.ok.message);
+
+        forward.mock = second.url();
+        try session.settings(settings);
+        const hello = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try testing.expectEqualStrings("Hello from zeptos.", hello.result.?.ok.message);
+        const sent = try tmp.dir.readFileAlloc(io, "req-0.json", arena, .limited(1 << 22));
+        try testing.expect(std.mem.find(u8, sent, "oldest entries are left out") != null);
+        try testing.expect(std.mem.find(u8, sent, prompt[0..1000]) == null);
+        try testing.expectEqual(2, forward.sessions.items.len);
+        for (forward.sessions.items) |id| try testing.expectEqualStrings("s", id);
+    }
+}
 
 test "an agent of a session on a transport sends its requests through it, as its own session" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);

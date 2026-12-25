@@ -26,7 +26,7 @@
 - [**Model switching**](#model-switching): later requests on another model, with the whole conversation
 - [**Reasoning effort**](#reasoning-effort): the effort the model spends, in place of its default
 - [**Structured output**](#structured-output): answers that follow a JSON Schema
-- [**Providers**](#providers): Anthropic, OpenAI, Chat Completions servers, Ollama, or a custom one
+- [**Providers**](#providers): more than 300 model vendors, Ollama, or a custom endpoint
 - [**Subscription plans**](#subscription-plans): a Claude or ChatGPT subscription in place of an API key
 - [**Claude Code**](#claude-code): turns on the login of the installed `claude`, with the session's tools
 - [**Events**](#events): typed events in one versioned wire format
@@ -563,7 +563,45 @@ const finished = await session.wait(request)
 
 ### Providers
 
-A provider holds a vendor's base URL and credentials, so the engine never holds a token. Each protocol has its harness: `anthropic()` runs `claude`, Claude Code's prompt and tools, `openai()` runs `codex`, Codex CLI's, and `openaiCompatible()` and `ollama()` run `generic`, a prompt and tools over Chat Completions. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider. The `plain` harness sends only a `system` prompt. `Provider.from` adds any other endpoint, and `http({ fetch })` sends requests through another `fetch`:
+A provider holds a vendor's base URL and credentials, so the engine never holds a token. `zeptos/providers` has a function for each of more than 300 vendors, and a bundler keeps only those an application imports. The [provider list](https://zeptos.sh/models/provider-list) names each one with the variable of its key, and says how far zeptos has checked it. `Provider.define` adds any other vendor as data:
+
+```ts
+// A vendor from the index, and one the index does not list.
+import { Client, Provider } from 'zeptos'
+import { groq } from 'zeptos/providers'
+
+const acme = Provider.define({
+  baseUrl: 'https://api.acme.example/v1',
+  id: 'acme',
+  models: { 'acme-large': { contextWindow: 200_000 } },
+})
+
+const client = Client.create({
+  providers: [
+    groq({ apiKey: process.env.GROQ_API_KEY }),
+    acme({ apiKey: process.env.ACME_API_KEY }),
+  ],
+})
+const session = await client.session.create({ model: 'openai/gpt-oss-120b', provider: 'groq' })
+```
+
+The model picks its protocol, and the protocol picks the harness: Messages runs `claude`, Claude Code's prompt and tools, Responses runs `codex`, Codex CLI's, and Chat Completions runs `generic`, a prompt and tools for any other model. A session's `harness` option overrides the choice. A session compacts at the context window the vendor lists for the model. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider.
+
+The command line reads the key from the vendor's variable, and prints one line on stderr when nobody has completed a turn there with zeptos:
+
+```sh
+# Each provider's id, how far zeptos has checked it, and the variable of its key
+zeptos providers
+
+# One request on Groq
+GROQ_API_KEY=… zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
+```
+
+Examples: [`vendors.ts`](./bindings/ts/examples/vendors.ts), [`vendors.zig`](./examples/vendors.zig), and the [Swift example](./bindings/swift/Examples/Vendors/main.swift).
+
+#### Custom endpoints
+
+`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own, and a session on the last three names its harness. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
 
 ```ts
 // Five providers on one client, and a session on any of them.
@@ -589,7 +627,7 @@ const client = Client.create({
 })
 ```
 
-`zeptos exec --provider NAME -m MODEL` uses the same providers. Examples: [`providers.ts`](./bindings/ts/examples/providers.ts), [`providers.zig`](./examples/providers.zig), and the [Swift example](./bindings/swift/Examples/Providers/main.swift).
+Examples: [`providers.ts`](./bindings/ts/examples/providers.ts), [`providers.zig`](./examples/providers.zig), and the [Swift example](./bindings/swift/Examples/Providers/main.swift).
 
 ### Transports
 

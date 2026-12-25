@@ -207,3 +207,4 @@ The `generic-` scripts derive from the chunk shapes fx's `Reducer` reads (`src/g
 - `codex-switch-compaction.json`: `pong` from `gpt-5.5`, then two `compaction` items, `gAAAAzc-gpt-5.5` and `gAAAAzc-switch`, then `Done.` from `gpt-6.1-sol`, then a `compaction` item `gAAAAzc-back` and `Done.` from `gpt-5.5`. Built with `.amp/in/orb-backup/gen_compact_fixtures.py`.
 - `compact-switch.json`: `tests/fixtures/anthropic/compact.json`'s two replies, then its first reply with the model `claude-sonnet-5-5`. Built the same way.
 - `tool-unrun.json` and `generic-tool-unrun.json`: a complete `weather` call in a reply that ends with `max_tokens` or `length`, then `Done.`.
+- `agents-child-window.json`: `agents-spawn.json` with an agent on `acme-claude-small` whose first reply reports 90,000 input tokens, then a summary for the request that asks for one. Built with `.amp/in/orb-backup/child_window_fixture.py`.

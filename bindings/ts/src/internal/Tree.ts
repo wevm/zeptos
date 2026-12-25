@@ -290,6 +290,11 @@ export declare namespace open {
     harness?: 'claude' | 'codex' | undefined
     /** The agent tools' relative forms: `"parent"` and `relation` (D-7). */
     relativeAddressing?: boolean | undefined
+    /**
+     * The context window of a child's own model, which `settings` leaves out, or 0 when it is
+     * unknown.
+     */
+    windowOf?: ((model: string) => number) | undefined
     /** Reports mail the engine rejected after the tree admitted it. */
     rejected(options: { node: number; request: string; status: Engine.Status }): void
     /**
@@ -539,6 +544,9 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     const engine = options.open({ id: node, session: snapshot.session })
     const named = JSON.parse(commands[1] ?? '{}') as { effort?: string; model?: string }
     children.set(node, { effort: named.effort ?? '', engine, model: named.model ?? '' })
+    const window = options.windowOf?.(named.model ?? '') ?? 0
+    if (window > 0)
+      commands.push(JSON.stringify({ type: 'settings', context_window_tokens: window }))
     for (const command of commands) {
       const status = engine.command(JSON.parse(command) as Engine.Command)
       if (status !== 'ok') {

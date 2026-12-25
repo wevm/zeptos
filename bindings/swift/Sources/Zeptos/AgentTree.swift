@@ -401,7 +401,16 @@ import Foundation
     let child = try open(node, id, entries?.count ?? 0)
     let named = commands[1]
     children[node] = (child, named["model"]?.string ?? "", named["effort"]?.string ?? "")
-    for command in commands {
+    let window = session.windowOf?(named["model"]?.string ?? "") ?? 0
+    // The settings leave out the root's window, since a child may run another model.
+    let sized: [JSON] =
+      window > 0
+      ? [
+        .object([
+          ("type", "settings"), ("context_window_tokens", .number(Double(window))),
+        ])
+      ] : []
+    for command in commands + sized {
       let status = child.command(command)
       if status != "ok" { throw BaseError("the host cannot open the agent's session: \(status)") }
     }

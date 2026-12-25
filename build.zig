@@ -306,7 +306,7 @@ pub fn build(b: *std.Build) void {
 
     // Examples import the SDK by the name a dependent package uses. `tools/examples.zig` runs
     // each against zeptos-mock, as `zig build examples` and `verify` do.
-    const example_names = [_][]const u8{ "basic", "attachments", "providers", "tools", "background", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "local", "inbox", "shared", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
+    const example_names = [_][]const u8{ "basic", "attachments", "providers", "vendors", "tools", "background", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "local", "inbox", "shared", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
     var example_exes: [example_names.len]*std.Build.Step.Compile = undefined;
     const examples = b.step("examples", "Build examples/ into zig-out/bin and run each against zeptos-mock");
     for (example_names, &example_exes) |name, *exe| {
@@ -406,6 +406,30 @@ pub fn build(b: *std.Build) void {
     conventions_run.setCwd(b.path("."));
     conventions_run.has_side_effects = true;
     b.step("conventions", "Write the unit-test and parity checks as Uphill metric lines").dependOn(&conventions_run.step);
+
+    // The provider index of every binding. With `-Dmodels=FILE`, the list that
+    // `tools/providers/list.ts` writes from the revision in oracle.lock, it first imports the
+    // definitions into `src/core/providers.zig`, and a second run without it writes the bindings.
+    const core_import: std.Build.Module.Import = .{ .name = "core", .module = core };
+    const providers = b.step("providers", "Write each binding's provider index, or import -Dmodels=FILE");
+    if (b.option([]const u8, "models", "The provider list `zig build providers` imports")) |list| {
+        const import = b.addRunArtifact(devTool(b, "providers-import", "tools/providers/import.zig", &.{core_import}));
+        import.setCwd(b.path("."));
+        import.addArgs(&.{ list, "tests/fixtures/providers", "src/core/providers.zig" });
+        import.has_side_effects = true;
+        providers.dependOn(&import.step);
+    } else {
+        const write = devTool(b, "providers-write", "tools/providers/write.zig", &.{core_import});
+        const write_run = b.addRunArtifact(write);
+        write_run.setCwd(b.path("."));
+        write_run.has_side_effects = true;
+        providers.dependOn(&write_run.step);
+        // A committed index that differs from the definitions fails tidy.
+        const written = parallel(b.addRunArtifact(write));
+        written.setCwd(b.path("."));
+        written.addArg("--check");
+        tidy.dependOn(&written.step);
+    }
 
     // Spec, lab, mutate, trace.
     const graph_mod = b.createModule(.{ .root_source_file = b.path("tools/graph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });

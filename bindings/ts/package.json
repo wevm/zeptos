@@ -48,6 +48,7 @@
   "files": [
     "dist",
     "src",
+    "THIRD_PARTY_NOTICES.md",
     "!src/**/*.test-d.ts",
     "!src/**/*.test.ts"
   ],

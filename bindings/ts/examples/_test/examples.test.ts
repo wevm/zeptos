@@ -466,6 +466,20 @@ const examples: readonly {
     stdout: 'transport: POST /v1/messages\nHello from zeptos.\n',
   },
   {
+    args: ['groq', 'openai/gpt-oss-120b', 'ping'],
+    env: 'ZEPTOS_GROQ_BASE_URL',
+    file: 'examples/vendors.ts',
+    fixture: 'zeptos/generic-ping.json',
+    stdout: 'pong\n',
+  },
+  {
+    args: ['acme', 'acme-large', 'ping'],
+    env: 'ZEPTOS_ACME_BASE_URL',
+    file: 'examples/vendors.ts',
+    fixture: 'zeptos/generic-ping.json',
+    stdout: 'pong\n',
+  },
+  {
     file: 'examples/voice.ts',
     fixture: 'zeptos/voice-hello.json',
     openai: true,
