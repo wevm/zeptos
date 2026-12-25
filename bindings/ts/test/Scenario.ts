@@ -683,6 +683,7 @@ function journalRow(row: string) {
  */
 const refusals: Readonly<Record<string, string>> = {
   'Session.ClosedError': 'Closed',
+  'Session.CommandError invalid-command': 'InvalidCommand',
   'Session.CommandError queue-full': 'QueueFull',
   'Session.CompactionError': 'CompactionFailed',
   'Session.RequestNotFoundError': 'RequestNotFound',
