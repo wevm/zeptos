@@ -407,6 +407,8 @@ pub const Owner = struct {
     /// deadline follows.
     taken_wall: u64 = 0,
     taken_at: u64 = 0,
+    /// The answer row that the store did not take, which the next `poll` writes.
+    owed: ?[]u8 = null,
     /// Another process took the lease, or the term ran out without a renewal. The owner then
     /// acts on nothing: `hold`, `poll`, and `answer` return `error.LeaseLost`.
     lost: bool = false,
@@ -464,6 +466,7 @@ pub const Owner = struct {
     }
 
     pub fn deinit(self: *Owner, gpa: std.mem.Allocator) void {
+        if (self.owed) |row| gpa.free(row);
         self.log.deinit();
         gpa.free(self.scope);
     }
@@ -533,6 +536,7 @@ pub const Owner = struct {
     /// answers through `answer` before the next `poll`.
     pub fn poll(self: *Owner, io: std.Io, due: bool) OwnerError!?Claim {
         try self.hold(io);
+        try self.settle();
         const at = monotonic(io);
         if (due and at -| self.read_at < poll_ms) return null;
         self.read_at = at;
@@ -569,17 +573,24 @@ pub const Owner = struct {
             };
             return .{
                 .seq = seq,
-                .command = if (rows.len == 1) try self.log.body(seq, rows[0]) else "",
+                .command = try self.log.body(seq, if (rows.len == 1) rows[0] else ""),
             };
         }
         return null;
     }
 
     /// Writes the answer to a claimed message, unless another process took the lease, which
-    /// leaves the message unanswered, so its sender reads it as lost (X5).
+    /// leaves the message unanswered, so its sender reads it as lost (X5). An answer that the
+    /// store does not take goes again at the next `poll`, since the command already ran.
     pub fn answer(self: *Owner, claim: Claim, text: []const u8) OwnerError!void {
-        const row = try self.log.answerRow(claim.seq, text);
-        defer self.log.gpa.free(row);
+        std.debug.assert(self.owed == null);
+        self.owed = try self.log.answerRow(claim.seq, text);
+        try self.settle();
+    }
+
+    /// Writes the answer that is owed. A second row for one message changes nothing.
+    fn settle(self: *Owner) OwnerError!void {
+        const row = self.owed orelse return;
         while (true) {
             if (!self.log.owned()) {
                 self.lost = true;
@@ -588,6 +599,8 @@ pub const Owner = struct {
             if (try append(&self.log, self.store, self.scope, self.log.length, row)) break;
             try readNew(&self.log, self.store, self.scope);
         }
+        self.log.gpa.free(row);
+        self.owed = null;
         self.log.answered();
     }
 
@@ -599,8 +612,9 @@ pub const Owner = struct {
     /// Releases the lease unless a message waits, and returns whether it did. An owner that did
     /// not still holds the lease and serves on. TypeScript's `quit`.
     pub fn quit(self: *Owner, io: std.Io) OwnerError!bool {
-        std.debug.assert(self.log.claiming == null);
         try self.confirm(io);
+        try self.settle();
+        std.debug.assert(self.log.claiming == null);
         if (try self.log.next() != null) return false;
         const row = try self.log.leaseRow(0);
         defer self.log.gpa.free(row);
@@ -616,6 +630,7 @@ pub const Owner = struct {
     pub fn release(self: *Owner, io: std.Io, options: struct { cut: bool = false }) void {
         if (self.lost) return;
         readNew(&self.log, self.store, self.scope) catch return;
+        self.settle() catch return;
         if (!self.log.quiet()) return;
         const row = self.log.leaseRow(if (options.cut) wall(io) else 0) catch return;
         defer self.log.gpa.free(row);

@@ -366,16 +366,23 @@ enum InboxCore {
       }
     }
 
+    // Writes the answer that is owed. A second row for one message changes nothing.
+    let settle = { () async throws in
+      guard let row = state.owed else { return }
+      while true {
+        if !log.owned() { throw lose() }
+        if try await log.append(log.length(), row) { break }
+        try await log.readNew()
+      }
+      state.owed = nil
+      log.answered()
+    }
+
     let owner = Owner(
       fence: log.fence,
       answer: { claim, text in
-        let row = try log.answerRow(claim.seq, text)
-        while true {
-          if !log.owned() { throw lose() }
-          if try await log.append(log.length(), row) { break }
-          try await log.readNew()
-        }
-        log.answered()
+        state.owed = try log.answerRow(claim.seq, text)
+        try await settle()
       },
       bounded: bounded,
       claimed: { state.claimed },
@@ -389,6 +396,7 @@ enum InboxCore {
       lost: { state.lost },
       poll: { landed in
         if let renewal = try hold() { try await renewal.value.get() }
+        try await settle()
         let at = monotonicMs()
         let readMs = store.follow == nil ? pollMs : watchedMs
         if !landed && at - state.readAt < readMs { return nil }
@@ -412,6 +420,7 @@ enum InboxCore {
         defer { log.close() }
         if state.lost { return }
         try? await log.readNew()
+        try? await settle()
         if log.owned() && log.quiet() {
           _ = try? await log.append(log.length(), try log.leaseRow(cut ? wallMs() : 0))
         }
@@ -432,6 +441,9 @@ enum InboxCore {
     var claimed: UInt64 = 0
     var readAt: Double = 0
     var lost = false
+    /// The answer row that the store did not take, which the next `poll` writes, since the
+    /// command already ran.
+    var owed: String?
     var taken = false
     /// The renewal whose term a store call outlasted, after which every other call fails at once.
     var outlasted: Double?

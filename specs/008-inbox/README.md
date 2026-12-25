@@ -115,6 +115,10 @@ and never reads the whole log.
 A session takes the lease before it resumes its journal whenever its client has a store. It fails
 with `LeaseHeld` when another process holds it. `inbox: false` opts out.
 
+**A store call may fail, or land and lose its reply.** The owner reads the log back before it
+decides. A claim row that it wrote and then finds there is its own claim, so it runs the message. An
+answer that did not land goes again at the next poll. The owner releases the lease after neither.
+
 An SDK sender never takes the lease. It returns `unowned`, `withdrawn` or `lost`, and its caller
 opens the session.
 

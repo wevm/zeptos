@@ -119,6 +119,54 @@ describe('send', () => {
     await server.close()
   })
 
+  test.each([
+    { kind: 'claim', lands: true },
+    { kind: 'answer', lands: true },
+    { kind: 'answer', lands: false },
+  ])(
+    'an owner whose $kind row fails once still answers the message (lands: $lands)',
+    async (options) => {
+      const server = await Replay.start({ fixture: 'anthropic/hello.json' })
+      const store = Store.memory()
+      const providers = [anthropic({ apiKey: 'fixture', baseUrl: server.url })]
+      let failed = false
+      const owner = Client.create({
+        providers,
+        store: Store.from({
+          async append(scope, expected, rows) {
+            const fails = !failed && rows[0]!.startsWith(`{"${options.kind}"`)
+            if (!fails || options.lands) await store.append(scope, expected, rows)
+            if (!fails) return
+            failed = true
+            throw new Error('the connection dropped')
+          },
+          read: store.read.bind(store),
+        }),
+      })
+      const sender = Client.create({ providers, store })
+      try {
+        const session = await owner.session.create({ id: 's1', inbox: true })
+        expect(
+          await Inbox.send(sender, {
+            prompt: 'ping',
+            requestId: 'r1',
+            sessionId: 's1',
+            signal: AbortSignal.timeout(5000),
+          }),
+        ).toBe('queued')
+        expect(failed).toBe(true)
+        expect((await session.wait({ requestId: 'r1' })).result?.ok?.message).toBe(
+          'Hello from zeptos.',
+        )
+      } finally {
+        await owner.dispose()
+        await server.close()
+      }
+      // X4: the owner answered every claim, so it released the lease.
+      expect(await Inbox.send(sender, { prompt: 'ping', sessionId: 's1' })).toBe('unowned')
+    },
+  )
+
   test('an idle owner renews its lease past leaseMs, and answers a message to no agent', async () => {
     const server = await Replay.start({ fixture: 'anthropic/hello.json' })
     const store = Store.memory()

@@ -372,7 +372,11 @@ export type Claim = {
  * `leaseMs` less a skew margin of a quarter.
  */
 export type Owner = {
-  /** Writes the answer to a claimed message. Throws {@link LeaseLostError} once the lease is gone. */
+  /**
+   * Writes the answer to a claimed message. Throws {@link LeaseLostError} once the lease is gone.
+   * An answer that the store does not take goes again at the next `poll`, since the command
+   * already ran.
+   */
   answer(claim: Claim, text: string): Promise<void>
   /** The last message this process claimed, by its row's position plus one, or 0. */
   readonly claimed: number
@@ -533,6 +537,8 @@ export async function acquire(options: {
   let readAt = Number.NEGATIVE_INFINITY
   let claimed = 0
   let lost = false
+  /** The answer row that the store did not take. */
+  let owed: string | undefined
   let released = false
 
   // A conflict means another process wrote first, so the lease is read again.
@@ -622,16 +628,23 @@ export async function acquire(options: {
     if (!log.owned()) throw lose()
   }
 
+  /** Writes the answer that is owed. A second row for one message changes nothing. */
+  const settle = async () => {
+    if (owed === undefined) return
+    for (;;) {
+      // An answer after another process took the lease would claim a request no owner runs.
+      if (!log.owned()) throw lose()
+      if (await log.append(log.length(), owed)) break
+      await log.readNew()
+    }
+    owed = undefined
+    log.answered()
+  }
+
   return {
     async answer(claim, text) {
-      const row = log.answerRow(claim.seq, text)
-      for (;;) {
-        // An answer after another process took the lease would claim a request no owner runs.
-        if (!log.owned()) throw lose()
-        if (await log.append(log.length(), row)) break
-        await log.readNew()
-      }
-      log.answered()
+      owed = log.answerRow(claim.seq, text)
+      await settle()
     },
     get claimed() {
       return claimed
@@ -645,6 +658,7 @@ export async function acquire(options: {
     },
     async poll(landed = false) {
       await hold()
+      await settle()
       const at = performance.now()
       if (!landed && at - readAt < readMs) return undefined
       readAt = at
@@ -665,6 +679,7 @@ export async function acquire(options: {
     },
     async quit() {
       await confirm()
+      await settle()
       // A message that lands first makes the append conflict, so none is left behind.
       if (log.next() !== 0n) return false
       if (!(await log.append(log.length(), log.leaseRow(0)))) return false
@@ -675,8 +690,9 @@ export async function acquire(options: {
       try {
         if (lost || released) return
         await log.readNew()
-        if (log.owned() && log.quiet())
-          await log.append(log.length(), log.leaseRow(options.cut ? Date.now() : 0))
+        if (!log.owned()) return
+        await settle()
+        if (log.quiet()) await log.append(log.length(), log.leaseRow(options.cut ? Date.now() : 0))
       } finally {
         log.close()
       }
