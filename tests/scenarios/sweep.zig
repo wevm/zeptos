@@ -13,7 +13,8 @@
 //! id, since a request whose record was lost ran nothing, and goes on with the step that failed.
 //!
 //! Checks, against the run without a crash:
-//! - **At most once (J4).** No Bash command and no host tool runs more often.
+//! - **At most once (J4).** No Bash command and no host tool runs more often. Commands count by
+//!   their text, so each call of a script that starts several needs a text of its own.
 //! - **Every request ends (J8).** Each `wait` returns, with the same status and message.
 //! - **Stored replies replay (J5).** The model reads the same requests in the same order. A
 //!   request may arrive twice in a row, since a call without a stored reply goes out again.

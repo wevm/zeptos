@@ -2509,7 +2509,7 @@
       "status": "completed",
       "call_id": "call_c6",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.1\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2517,7 +2517,7 @@
       "status": "completed",
       "call_id": "call_c7",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.2\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2525,7 +2525,7 @@
       "status": "completed",
       "call_id": "call_c8",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.3\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2533,7 +2533,7 @@
       "status": "completed",
       "call_id": "call_c9",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.4\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2541,7 +2541,7 @@
       "status": "completed",
       "call_id": "call_c10",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.5\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2549,7 +2549,7 @@
       "status": "completed",
       "call_id": "call_c11",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.6\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2557,7 +2557,7 @@
       "status": "completed",
       "call_id": "call_c12",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.7\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2565,7 +2565,7 @@
       "status": "completed",
       "call_id": "call_c13",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.8\" });"
      },
      {
       "type": "custom_tool_call",
@@ -2573,7 +2573,7 @@
       "status": "completed",
       "call_id": "call_c14",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.9\" });"
      },
      {
       "type": "custom_tool_call_output",
@@ -3032,7 +3032,7 @@
       "status": "completed",
       "call_id": "call_c6",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.1\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3040,7 +3040,7 @@
       "status": "completed",
       "call_id": "call_c7",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.2\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3048,7 +3048,7 @@
       "status": "completed",
       "call_id": "call_c8",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.3\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3056,7 +3056,7 @@
       "status": "completed",
       "call_id": "call_c9",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.4\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3064,7 +3064,7 @@
       "status": "completed",
       "call_id": "call_c10",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.5\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3072,7 +3072,7 @@
       "status": "completed",
       "call_id": "call_c11",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.6\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3080,7 +3080,7 @@
       "status": "completed",
       "call_id": "call_c12",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.7\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3088,7 +3088,7 @@
       "status": "completed",
       "call_id": "call_c13",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.8\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3096,7 +3096,7 @@
       "status": "completed",
       "call_id": "call_c14",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.9\" });"
      },
      {
       "type": "custom_tool_call_output",
@@ -3579,7 +3579,7 @@
       "status": "completed",
       "call_id": "call_c6",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.1\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3587,7 +3587,7 @@
       "status": "completed",
       "call_id": "call_c7",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.2\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3595,7 +3595,7 @@
       "status": "completed",
       "call_id": "call_c8",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.3\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3603,7 +3603,7 @@
       "status": "completed",
       "call_id": "call_c9",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.4\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3611,7 +3611,7 @@
       "status": "completed",
       "call_id": "call_c10",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.5\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3619,7 +3619,7 @@
       "status": "completed",
       "call_id": "call_c11",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.6\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3627,7 +3627,7 @@
       "status": "completed",
       "call_id": "call_c12",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.7\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3635,7 +3635,7 @@
       "status": "completed",
       "call_id": "call_c13",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.8\" });"
      },
      {
       "type": "custom_tool_call",
@@ -3643,7 +3643,7 @@
       "status": "completed",
       "call_id": "call_c14",
       "name": "exec",
-      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });"
+      "input": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.9\" });"
      },
      {
       "type": "custom_tool_call_output",
@@ -4186,7 +4186,7 @@
     "record": "1300000001000000",
     "fields": [
      "completed",
-     "{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_0\",\"status\":\"completed\",\"call_id\":\"call_c6\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_1\",\"status\":\"completed\",\"call_id\":\"call_c7\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_2\",\"status\":\"completed\",\"call_id\":\"call_c8\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_3\",\"status\":\"completed\",\"call_id\":\"call_c9\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_4\",\"status\":\"completed\",\"call_id\":\"call_c10\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_5\",\"status\":\"completed\",\"call_id\":\"call_c11\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_6\",\"status\":\"completed\",\"call_id\":\"call_c12\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_7\",\"status\":\"completed\",\"call_id\":\"call_c13\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_8\",\"status\":\"completed\",\"call_id\":\"call_c14\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });"
+     "{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_0\",\"status\":\"completed\",\"call_id\":\"call_c6\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.1\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_1\",\"status\":\"completed\",\"call_id\":\"call_c7\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.2\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_2\",\"status\":\"completed\",\"call_id\":\"call_c8\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_3\",\"status\":\"completed\",\"call_id\":\"call_c9\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.4\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_4\",\"status\":\"completed\",\"call_id\":\"call_c10\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.5\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_5\",\"status\":\"completed\",\"call_id\":\"call_c11\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.6\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_6\",\"status\":\"completed\",\"call_id\":\"call_c12\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.7\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_7\",\"status\":\"completed\",\"call_id\":\"call_c13\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.8\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_8\",\"status\":\"completed\",\"call_id\":\"call_c14\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.9\\\" });"
     ]
    },
    {
@@ -4229,72 +4229,72 @@
     "record": "1400000000040000",
     "fields": [
      "6",
-     "{\"id\":\"call_c6/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c6/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.1\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c6\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c6\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.1\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
     "record": "1500000000040000",
     "fields": [
      "7",
-     "{\"id\":\"call_c7/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c7/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.2\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c7\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c7\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.2\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
     "record": "1600000000040000",
     "fields": [
      "8",
-     "{\"id\":\"call_c8/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c8/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.3\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c8\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c8\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
     "record": "1700000000040000",
     "fields": [
      "9",
-     "{\"id\":\"call_c9/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c9/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.4\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c9\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c9\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.4\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
     "record": "1800000000040000",
     "fields": [
      "10",
-     "{\"id\":\"call_c10/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c10/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.5\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c10\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c10\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.5\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
     "record": "1900000000040000",
     "fields": [
      "11",
-     "{\"id\":\"call_c11/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c11/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.6\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c11\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c11\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.6\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
     "record": "1a00000000040000",
     "fields": [
      "12",
-     "{\"id\":\"call_c12/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c12/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.7\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c12\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c12\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.7\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
     "record": "1b00000000040000",
     "fields": [
      "13",
-     "{\"id\":\"call_c13/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3\"}}",
+     "{\"id\":\"call_c13/code-1\",\"name\":\"exec_command\",\"operation_id\":\"<uuid>/1\",\"input\":{\"cmd\":\"sleep 3.8\"}}",
      "<snapshot>",
-     "{\"id\":\"call_c13\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
+     "{\"id\":\"call_c13\",\"snapshot\":true,\"source\":\"await tools.exec_command({ cmd: \\\"sleep 3.8\\\" });\",\"context\":\"{\\\"stored\\\":[],\\\"room\\\":1048576}\",\"deterministic\":{\"seed\":<n>,\"started_at\":<n>,\"run_id\":\"<uuid>\"}}"
     ]
    },
    {
@@ -4406,7 +4406,7 @@
      "{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-16-0\",\"call_id\":\"call_c5\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 5\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]}",
      "{\"type\":\"function_call\",\"id\":\"fc_zc9_0\",\"name\":\"wait\",\"arguments\":\"{\\\"cell_id\\\": \\\"5\\\", \\\"terminate\\\": true}\",\"call_id\":\"call_w5\",\"status\":\"completed\"}",
      "{\"type\":\"function_call_output\",\"id\":\"fco_s-18-0\",\"call_id\":\"call_w5\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script terminated\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"Nested calls that had not returned when the script was terminated were abandoned: 1 exec_command. Whether each took effect is unknown. Check what each one did before you call it again.\"}]}",
-     "{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_0\",\"status\":\"completed\",\"call_id\":\"call_c6\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_1\",\"status\":\"completed\",\"call_id\":\"call_c7\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_2\",\"status\":\"completed\",\"call_id\":\"call_c8\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_3\",\"status\":\"completed\",\"call_id\":\"call_c9\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_4\",\"status\":\"completed\",\"call_id\":\"call_c10\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_5\",\"status\":\"completed\",\"call_id\":\"call_c11\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_6\",\"status\":\"completed\",\"call_id\":\"call_c12\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_7\",\"status\":\"completed\",\"call_id\":\"call_c13\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_8\",\"status\":\"completed\",\"call_id\":\"call_c14\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3\\\" });\"}",
+     "{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_0\",\"status\":\"completed\",\"call_id\":\"call_c6\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.1\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_1\",\"status\":\"completed\",\"call_id\":\"call_c7\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.2\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_2\",\"status\":\"completed\",\"call_id\":\"call_c8\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.3\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_3\",\"status\":\"completed\",\"call_id\":\"call_c9\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.4\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_4\",\"status\":\"completed\",\"call_id\":\"call_c10\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.5\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_5\",\"status\":\"completed\",\"call_id\":\"call_c11\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.6\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_6\",\"status\":\"completed\",\"call_id\":\"call_c12\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.7\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_7\",\"status\":\"completed\",\"call_id\":\"call_c13\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.8\\\" });\"},{\"type\":\"custom_tool_call\",\"id\":\"ctc_zc10_8\",\"status\":\"completed\",\"call_id\":\"call_c14\",\"name\":\"exec\",\"input\":\"// @exec: {\\\"yield_time_ms\\\": 100}\\nawait tools.exec_command({ cmd: \\\"sleep 3.9\\\" });\"}",
      "{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-0\",\"call_id\":\"call_c6\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 6\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-1\",\"call_id\":\"call_c7\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 7\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-2\",\"call_id\":\"call_c8\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 8\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-3\",\"call_id\":\"call_c9\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 9\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-4\",\"call_id\":\"call_c10\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 10\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-5\",\"call_id\":\"call_c11\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 11\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-6\",\"call_id\":\"call_c12\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 12\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-7\",\"call_id\":\"call_c13\",\"output\":[{\"type\":\"input_text\",\"text\":\"Script running with cell ID 13\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"input_text\",\"text\":\"The script printed nothing since the last yield.\\nNested calls still running:\\n- exec_command, running for <n> s\"}]},{\"type\":\"custom_tool_call_output\",\"id\":\"ctco_s-20-8\",\"call_id\":\"call_c14\",\"output\":\"Script failed\\nWall time <n> seconds\\nOutput:\\nthis turn already runs 8 exec cells; end one with `wait` and `terminate: true` first\"}",
      "{\"type\":\"message\",\"id\":\"msg_zc11_0\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Done.\",\"annotations\":[]}],\"status\":\"completed\"}"
     ]
@@ -4903,7 +4903,7 @@
     "payload": {
      "call_id": "call_c6",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.1\" });",
      "model_call_index": 9
     }
    },
@@ -4915,7 +4915,7 @@
     "payload": {
      "call_id": "call_c7",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.2\" });",
      "model_call_index": 9
     }
    },
@@ -4927,7 +4927,7 @@
     "payload": {
      "call_id": "call_c8",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.3\" });",
      "model_call_index": 9
     }
    },
@@ -4939,7 +4939,7 @@
     "payload": {
      "call_id": "call_c9",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.4\" });",
      "model_call_index": 9
     }
    },
@@ -4951,7 +4951,7 @@
     "payload": {
      "call_id": "call_c10",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.5\" });",
      "model_call_index": 9
     }
    },
@@ -4963,7 +4963,7 @@
     "payload": {
      "call_id": "call_c11",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.6\" });",
      "model_call_index": 9
     }
    },
@@ -4975,7 +4975,7 @@
     "payload": {
      "call_id": "call_c12",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.7\" });",
      "model_call_index": 9
     }
    },
@@ -4987,7 +4987,7 @@
     "payload": {
      "call_id": "call_c13",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.8\" });",
      "model_call_index": 9
     }
    },
@@ -4999,7 +4999,7 @@
     "payload": {
      "call_id": "call_c14",
      "tool": "exec",
-     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3\" });",
+     "arguments": "// @exec: {\"yield_time_ms\": 100}\nawait tools.exec_command({ cmd: \"sleep 3.9\" });",
      "model_call_index": 9
     }
    },
@@ -5013,7 +5013,7 @@
      "parent_call_id": "call_c6",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.1"
      },
      "model_call_index": 9
     }
@@ -5028,7 +5028,7 @@
      "parent_call_id": "call_c7",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.2"
      },
      "model_call_index": 9
     }
@@ -5043,7 +5043,7 @@
      "parent_call_id": "call_c8",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.3"
      },
      "model_call_index": 9
     }
@@ -5058,7 +5058,7 @@
      "parent_call_id": "call_c9",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.4"
      },
      "model_call_index": 9
     }
@@ -5073,7 +5073,7 @@
      "parent_call_id": "call_c10",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.5"
      },
      "model_call_index": 9
     }
@@ -5088,7 +5088,7 @@
      "parent_call_id": "call_c11",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.6"
      },
      "model_call_index": 9
     }
@@ -5103,7 +5103,7 @@
      "parent_call_id": "call_c12",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.7"
      },
      "model_call_index": 9
     }
@@ -5118,7 +5118,7 @@
      "parent_call_id": "call_c13",
      "tool": "exec_command",
      "arguments": {
-      "cmd": "sleep 3"
+      "cmd": "sleep 3.8"
      },
      "model_call_index": 9
     }
