@@ -2660,7 +2660,18 @@ pub const Engine = struct {
     /// `writer`, which is empty when the journal did not record it.
     fn applySummary(self: *Engine, bytes: []const u8, writer: []const u8) void {
         const s = self.summarizing.?;
+        // Reserved before the core commits, so a run that fails for memory leaves history whole.
+        const summary = self.gpa.dupe(u8, bytes) catch
+            return self.fail("out of memory for history", .{});
+        const block_model = self.gpa.dupe(u8, if (s.server) writer else "") catch {
+            self.gpa.free(summary);
+            return self.fail("out of memory for history", .{});
+        };
         const plan = self.cstep(.{ .summarized = self.summaryEstimate(bytes) });
+        if (plan != .commit) {
+            self.gpa.free(summary);
+            self.gpa.free(block_model);
+        }
         switch (plan) {
             .commit => {},
             .discard => |steers| return self.discardSummary(steers),
@@ -2668,14 +2679,8 @@ pub const Engine = struct {
             else => unreachable,
         }
         std.debug.assert(plan.commit.steers == self.held_len);
-        self.replace(
-            &self.block_model,
-            if (s.server) writer else "",
-        ) catch return self.fail("out of memory for history", .{});
-        const summary = self.gpa.dupe(
-            u8,
-            bytes,
-        ) catch return self.fail("out of memory for history", .{});
+        self.gpa.free(self.block_model);
+        self.block_model = block_model;
         // C4: history changes here and nowhere before, in one swap.
         for (self.history.items[0..s.cut]) |segment| self.gpa.free(segment);
         self.digest_len = 0;
@@ -2948,7 +2953,11 @@ pub const Engine = struct {
                     },
                 },
             );
-            _ = self.cstep(if (failed.status == .cancelled) .cancelled else .failed);
+            // C4: the run is over whatever ended it. `.failed` would fall back from the provider's
+            // block to a local summary that no one asks for (C16), and leave the core compacting.
+            // A summary the core refused has already ended the turn there.
+            if (self.cstate.phase == .compacting) _ = self.cstep(.cancelled);
+            std.debug.assert(self.cstate.phase == .idle);
             return;
         }
         if (self.cstate.phase == .tools or self.cstate.phase == .call) _ = self.cstep(.end);
