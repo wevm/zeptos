@@ -19,6 +19,9 @@ Compaction	compaction-mutation-stuck-summarizing	CompactionEnds
 Compaction	compaction-mutation-no-fallback	FallbackOnFailure
 Compaction	compaction-mutation-recovery-asks-provider	RecoveryLocal
 Compaction	compaction-mutation-skip-switch	ReadableHead
+Compaction	compaction-mutation-commit-any	CommitShrinks
+Compaction	compaction-mutation-discard-rearms	OncePerTrigger
+Compaction	compaction-mutation-stop-mid-batch	ResultsFollowCalls
 Compaction	compaction-witness-kept-round	WitnessKeptRound
 Compaction	compaction-witness-failed-summary	WitnessFailedSummary
 Compaction	compaction-witness-cap-holds	WitnessCapHolds
@@ -27,4 +30,4 @@ Compaction	compaction-witness-fallback	WitnessFallback
 Compaction	compaction-witness-steer-after-summary	WitnessSteerAfterSummary
 Compaction	compaction-witness-switch	WitnessSwitch
 Compaction	compaction-witness-notice-kept	WitnessNoticeKept
-Compaction	compaction-mutation-commit-any	CommitShrinks
+Compaction	compaction-witness-discard	WitnessDiscard
