@@ -284,7 +284,7 @@ any skew or stall that frees the lease early.
 | `inbox-tight` | 3 | 1 | 1 | 1 | 16,574 |
 | `inbox-crashy` | 3 | 2 | 2 | 1 | 28,904 |
 | `inbox-big` | 4 | 3 | 1 | 0 | 85,040 |
-| `inbox-expiry` | 4 | 2 | 1 | 1 | @@inbox-expiry@@ |
+| `inbox-expiry` | 4 | 2 | 1 | 1 | 1,309,304 |
 
 All five rows check all seven laws. `inbox-expiry` runs only with `-Dfull`. Ten planted faults in
 the model each violate their law. Four witnesses show that the model reaches a loss, a withdrawal, a

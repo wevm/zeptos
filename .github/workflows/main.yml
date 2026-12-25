@@ -63,7 +63,8 @@ jobs:
           - journal-cells-lab
           - tree-kin,cells-wide,cells-deep
           - follow-pair-crash
-          - follow-faults,follow-wide
+          - follow-faults
+          - follow-wide
     timeout-minutes: 30
 
     steps:

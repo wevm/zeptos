@@ -382,9 +382,9 @@ closing model call.
 | `journal` | 2 crashes, same input | 2,461 |
 | `journal-drift` | 1 crash, any input after it | 4,593 |
 | `journal-wide` | 2 crashes, any input after each | 64,077 |
-| `journal-deep` | 3 crashes, any input after each | @@journal-deep@@ |
-| `journal-cells` | 2 nested calls, 2 crashes | @@journal-cells@@ |
-| `journal-cells-lab` | 2 nested calls, 1 crash | @@journal-cells-lab@@ |
+| `journal-deep` | 3 crashes, any input after each | 350,016 |
+| `journal-cells` | 2 nested calls, 2 crashes | 1,113,683 |
+| `journal-cells-lab` | 2 nested calls, 1 crash | 283,767 |
 | `journal-batch-final` | Last batch of 3 tools, 2 crashes | 9,000 |
 | `journal-turns` | 3 requests of 2 steps, 2 crashes | 66,032 |
 | `journal-cancel` | 1 cancel, 2 crashes | 8,115 |

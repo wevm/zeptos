@@ -221,7 +221,7 @@ a paused process is a delay between two steps and needs no action of its own.
 | `follow-single` | 1, 1 | 1 | 1 | 1 | 1 | All | 29,304 |
 | `follow-faults` | 1, 1 | 2 | 1 | 1 | 1 | Safety | 1,348,873 |
 | `follow-pair-crash` | 2, 1 | 2 | 1 | 0 | 0 | All | 283,022 |
-| `follow-wide` | 2, 1 | 3 | 1 | 0 | 0 | Safety | @@follow-wide@@ |
+| `follow-wide` | 2, 1 | 3 | 1 | 0 | 0 | Safety | 11,938,087 |
 
 Inputs count all devices together, so each device in `follow-pair` has one. Safety means F2 to F8.
 The last three rows run only with `-Dfull`.
