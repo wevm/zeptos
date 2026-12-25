@@ -14,7 +14,9 @@
 //! the answer back, and `exit` ends a stdio server after it. With `repeat` and `every_ms`, the bytes
 //! go out that often, that long apart. `{cancelled}` stands for the ids of the requests that the client
 //! gave up so far, in order, and each of them must be one that the server read. Over Streamable HTTP
-//! only a 2025-era client may send that notice, since a later one closes the response instead.
+//! only a 2025-era client may send that notice, since a later one closes the response instead. With
+//! `forget`, a 2025 server over HTTP forgets the session of the first requests that match, that often,
+//! and answers 404 to each request that names it from then on.
 //!
 //! The eras follow the 2026-07-28 specification's version negotiation. A modern client sends
 //! `server/discover` first and `_meta` with the protocol version, client info, and capabilities
@@ -36,10 +38,12 @@ const Value = std.json.Value;
 pub const modern_version = "2026-07-28";
 /// The most legacy sessions an HTTP server mints. Another `initialize` is refused.
 pub const max_sessions = 64;
-/// The most request ids the server remembers, for `notifications/cancelled`.
+/// The most request ids the server remembers of a client, for `notifications/cancelled`.
 const max_ids = 4096;
-/// The most notices of given up requests the server remembers.
+/// The most given up requests the server remembers of a client.
 const max_cancelled = 64;
+/// The most exchanges of a fixture that forgets sessions.
+const max_forgetting = 64;
 /// The most pairs of JSON values `same` compares, which bounds both depth and size.
 const max_compare_nodes = 4096;
 
@@ -68,6 +72,8 @@ pub const Recorded = struct {
     every_ms: u32,
     /// Stdio: the server ends after the answer.
     exit: bool,
+    /// HTTP: how many of the first requests end their session instead of an answer.
+    forget: u32,
 };
 
 /// A loaded fixture.
@@ -138,6 +144,7 @@ fn loadOne(item: Value) LoadError!Recorded {
         .repeat = try number(item, "repeat", 1),
         .every_ms = try number(item, "every_ms", 0),
         .exit = exit != null and exit.? == .bool and exit.?.bool,
+        .forget = try number(item, "forget", 0),
     };
 }
 
@@ -158,6 +165,9 @@ fn string(value: Value, key: []const u8) LoadError![]const u8 {
 /// A legacy HTTP session that `initialize` minted.
 const Session = struct {
     initialized: bool = false,
+    /// The server forgot it, and answers 404 to each request that names it.
+    forgotten: bool = false,
+    heard: Heard = .{},
     /// The protocol version the server answered `initialize` with.
     version: []const u8,
 };
@@ -172,7 +182,21 @@ pub const State = struct {
     /// HTTP: the legacy sessions, where session `zeptos-mock-session-N` is `sessions[N - 1]`.
     sessions: [max_sessions]Session = undefined,
     session_count: u32 = 0,
-    /// The ids of the requests the server read, and of those the client gave up, in order.
+    /// HTTP: how many sessions each exchange ended, by its index.
+    forgot: [max_forgetting]u32 = @splat(0),
+    /// What the server heard outside a session: over stdio, all of it.
+    heard: Heard = .{},
+
+    /// What the server heard in `session`. Each client numbers its own requests.
+    fn heardIn(self: *State, session: ?u32) *Heard {
+        const index = session orelse return &self.heard;
+        std.debug.assert(index < self.session_count);
+        return &self.sessions[index].heard;
+    }
+};
+
+/// The ids of the requests one client sent, and of those it gave up, in order.
+const Heard = struct {
     ids: std.StaticBitSet(max_ids) = .empty,
     cancelled: [max_cancelled]u32 = undefined,
     cancelled_count: u32 = 0,
@@ -234,6 +258,9 @@ pub fn answer(
     std.debug.assert(state.session_count <= max_sessions);
     std.debug.assert(fixture.http == (request.headers != null));
     var violations: std.ArrayList([]const u8) = .empty;
+    if (fixture.http) if (try sessionOf(arena, state, request, &violations)) |index|
+        if (state.sessions[index].forgotten) return forgotten_reply;
+    violations.clearRetainingCapacity();
     const message = try parse(arena, fixture, state, request, &violations) orelse
         return failure(arena, 400, null, -32600, violations.items);
     try check(arena, fixture, state, request, message, &violations);
@@ -259,6 +286,14 @@ pub fn answer(
         reply.mismatch = why;
         return reply;
     };
+    if (recorded.forget > 0) if (message.session) |index| {
+        const at = recorded - fixture.exchanges.ptr;
+        if (at < max_forgetting and state.forgot[at] < recorded.forget) {
+            state.forgot[at] += 1;
+            state.sessions[index].forgotten = true;
+            return forgotten_reply;
+        }
+    };
     const session = try advance(arena, fixture, state, message, recorded);
     var messages: std.ArrayList([]const u8) = .empty;
     for (recorded.notifications) |n| try messages.append(arena, try json(arena, n));
@@ -267,7 +302,8 @@ pub fn answer(
     };
     const content_type = if (messages.items.len == 0) null else recorded.content_type orelse
         "application/json";
-    const raw = if (recorded.raw) |text| try fill(arena, state, text, message.id) else null;
+    const heard = state.heardIn(message.session);
+    const raw = if (recorded.raw) |text| try fill(arena, heard, text, message.id) else null;
     return .{
         .status = recorded.status orelse if (message.id == null) 202 else 200,
         .content_type = if (raw == null) content_type else recorded.content_type,
@@ -284,6 +320,15 @@ pub fn answer(
 
 const cancelled_method = "notifications/cancelled";
 
+/// The answer to a request of a session the server forgot (2025-11-25, "Session Management"), with
+/// the body of the MCP TypeScript SDK's.
+const forgotten_reply: Reply = .{
+    .status = 404,
+    .content_type = "application/json",
+    .messages = &.{"{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32001,\"message\":\"Session not found\"}," ++
+        "\"id\":null}"},
+};
+
 /// Remembers the id of a request, or of the request a notice names as given up, which the server
 /// must have read and not heard of before.
 fn note(
@@ -293,9 +338,10 @@ fn note(
     message: Message,
     violations: *Violations,
 ) Allocator.Error!void {
+    const heard = state.heardIn(message.session);
     if (message.id) |id| {
         if (id == .integer and id.integer >= 0 and id.integer < max_ids)
-            state.ids.set(@intCast(id.integer));
+            heard.ids.set(@intCast(id.integer));
         return;
     }
     if (!std.mem.eql(u8, message.method, cancelled_method)) return;
@@ -304,21 +350,21 @@ fn note(
     const params = message.params orelse Value{ .null = {} };
     const named = if (params == .object) params.object.get("requestId") else null;
     const known = named != null and named.? == .integer and named.?.integer >= 0 and
-        named.?.integer < max_ids and state.ids.isSet(@intCast(named.?.integer));
+        named.?.integer < max_ids and heard.ids.isSet(@intCast(named.?.integer));
     if (!known) return violations.append(arena, "requestId names no request the server read");
     const id: u32 = @intCast(named.?.integer);
-    if (std.mem.indexOfScalar(u32, state.cancelled[0..state.cancelled_count], id) != null)
+    if (std.mem.indexOfScalar(u32, heard.cancelled[0..heard.cancelled_count], id) != null)
         return violations.append(arena, "the request was cancelled before");
-    if (state.cancelled_count == max_cancelled) return;
-    state.cancelled[state.cancelled_count] = id;
-    state.cancelled_count += 1;
+    if (heard.cancelled_count == max_cancelled) return;
+    heard.cancelled[heard.cancelled_count] = id;
+    heard.cancelled_count += 1;
 }
 
 /// The bytes of `raw` with their placeholders filled: the ids of the request, of the one before it
 /// and of the requests given up.
 fn fill(
     arena: Allocator,
-    state: *const State,
+    heard: *const Heard,
     raw: []const u8,
     id: ?Value,
 ) Allocator.Error![]const u8 {
@@ -327,7 +373,7 @@ fn fill(
     const text = try arena.print("{d}", .{n -| 1});
     const both = try std.mem.replaceOwned(u8, arena, own, "{previous}", text);
     var ids: std.ArrayList(u8) = .empty;
-    for (state.cancelled[0..state.cancelled_count], 0..) |given_up, i|
+    for (heard.cancelled[0..heard.cancelled_count], 0..) |given_up, i|
         try ids.print(arena, "{s}{d}", .{ if (i == 0) "" else ",", given_up });
     return std.mem.replaceOwned(u8, arena, both, "{cancelled}", ids.items);
 }

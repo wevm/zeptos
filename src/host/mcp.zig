@@ -30,6 +30,10 @@
 //! that opens a server. No line the server sends moves it. A later answer to a call past its
 //! deadline is skipped by its id, so the server serves the next call.
 //!
+//! A 2025 server over HTTP may forget a session, and answers each request that names it with 404. The
+//! first call that meets the answer opens a new session, and each such call is sent once more, since
+//! the server refused it unread (2025-11-25, "Session Management").
+//!
 //! A server hears of a call that its caller gave up, so that it can stop the work. Over stdio and in
 //! the 2025 era over HTTP the host sends `notifications/cancelled`. A server of the 2026-07-28 era
 //! over HTTP takes the closed response as the cancel (Streamable HTTP, "Cancellation").
@@ -388,6 +392,8 @@ const Connection = struct {
         url: []const u8,
         headers: []const protocol.Header,
         session: ?[]const u8 = null,
+        /// Held while a call replaces a session the server forgot.
+        renewal: std.Io.Mutex = .init,
     };
 
     fn open(mcp: *Mcp, server: Server, environ: ?*const std.process.Environ.Map) Error!Connection {
@@ -511,6 +517,14 @@ const Connection = struct {
         return error.TooManyTools;
     }
 
+    fn takeId(c: *Connection, io: std.Io) u32 {
+        c.mutex.lockUncancelable(io);
+        defer c.mutex.unlock(io);
+        defer c.next_id += 1;
+        std.debug.assert(c.next_id > 0);
+        return c.next_id;
+    }
+
     /// Sends a request and reads its response. A refusal of discovery is `ServerRefused`.
     fn request(
         c: *Connection,
@@ -520,12 +534,7 @@ const Connection = struct {
         params: protocol.Params,
         header_params: []const protocol.Tool.HeaderParam,
     ) Error!protocol.Message {
-        const id = id: {
-            c.mutex.lockUncancelable(mcp.io);
-            defer c.mutex.unlock(mcp.io);
-            defer c.next_id += 1;
-            break :id c.next_id;
-        };
+        const id = c.takeId(mcp.io);
         var body: std.Io.Writer.Allocating = .init(arena);
         protocol.writeMessage(
             &body.writer,
@@ -600,7 +609,7 @@ const Connection = struct {
                 mcp.io,
                 mcp.open_ms,
                 postNotice,
-                .{ c, mcp, arena, body.written(), method },
+                .{ c, mcp, arena, body.written(), method, c.currentSession(mcp.io) },
             ),
         };
         try (sent orelse return error.TimedOut);
@@ -621,14 +630,14 @@ const Connection = struct {
     }
 
     /// Posts the notice of a given up request, beside the calls that go on.
-    fn postWithdrawal(c: *Connection, mcp: *Mcp, id: u32) void {
+    fn postWithdrawal(c: *Connection, mcp: *Mcp, session: ?[]const u8, id: u32) void {
         std.debug.assert(c.era == .legacy);
         var arena: std.heap.ArenaAllocator = .init(mcp.gpa);
         defer arena.deinit();
         var body: std.Io.Writer.Allocating = .init(arena.allocator());
         c.writeWithdrawal(&body.writer, id) catch return;
         const text = body.written();
-        const args = .{ c, mcp, arena.allocator(), text, withdrawn };
+        const args = .{ c, mcp, arena.allocator(), text, withdrawn, session };
         _ = within(mcp.io, post_notice_ms, postNotice, args);
     }
 
@@ -640,8 +649,14 @@ const Connection = struct {
         arena: std.mem.Allocator,
         body: []const u8,
         method: []const u8,
+        session: ?[]const u8,
     ) Error!void {
-        _ = try c.post(mcp, arena, body, method, null, null);
+        const answer = try c.post(mcp, arena, .{
+            .body = body,
+            .method = method,
+            .session = session,
+        });
+        std.debug.assert(answer.status > 0);
     }
 
     /// Ends `body` with a line break and writes it.
@@ -716,60 +731,135 @@ const Connection = struct {
             .call => |p| .{ .name = p.name, .arguments = p.arguments, .params = header_params },
             else => null,
         };
-        const answer = try c.post(mcp, arena, body, method, call, if (call == null) null else id);
-        for (try protocol.bodyMessages(arena, answer.content_type, answer.body)) |bytes| {
-            const message = protocol.readMessage(arena, bytes) catch continue;
-            if (message.id != null and message.id.? == id) return message;
-        }
+        const post_options: PostOptions = .{
+            .body = body,
+            .method = method,
+            .session = c.currentSession(mcp.io),
+            .call = call,
+            .call_id = if (call == null) null else id,
+        };
+        var answer = try c.post(mcp, arena, post_options);
+        if (answer.status == 404 and c.era == .legacy) if (post_options.session) |forgotten| {
+            var again = post_options;
+            again.session = try c.renew(mcp, arena, forgotten);
+            answer = try c.post(mcp, arena, again);
+        };
+        // `initialize` names the session. A late answer of a forgotten one would bring its name back.
+        if (post_options.session == null) if (answer.session) |named| try c.keepSession(mcp, named);
+        if (try messageOf(arena, answer, id)) |message| return message;
         // A refusal without a JSON-RPC body, such as the legacy server's HTTP 400 to discovery.
         if (answer.status >= 400) return error.ServerRefused;
         return error.InvalidMessage;
     }
 
-    const Posted = struct { status: u16, content_type: ?[]const u8, body: []const u8 };
+    /// The message in the body of `answer` that answers request `id`.
+    fn messageOf(arena: std.mem.Allocator, answer: Posted, id: u32) Error!?protocol.Message {
+        for (try protocol.bodyMessages(arena, answer.content_type, answer.body)) |bytes| {
+            const message = protocol.readMessage(arena, bytes) catch continue;
+            if (message.id != null and message.id.? == id) return message;
+        }
+        return null;
+    }
+
+    /// The session of the 2025 era that a request names.
+    fn currentSession(c: *Connection, io: std.Io) ?[]const u8 {
+        std.debug.assert(c.transport == .http);
+        c.mutex.lockUncancelable(io);
+        defer c.mutex.unlock(io);
+        return c.transport.http.session;
+    }
+
+    fn keepSession(c: *Connection, mcp: *Mcp, named: []const u8) error{OutOfMemory}!void {
+        const h = &c.transport.http;
+        c.mutex.lockUncancelable(mcp.io);
+        defer c.mutex.unlock(mcp.io);
+        h.session = try mcp.arena.allocator().dupe(u8, named);
+    }
+
+    /// Opens a session in place of `forgotten`, and returns its name. A call that waited for another
+    /// one's renewal takes that session. The old name stays until the new session is open.
+    fn renew(
+        c: *Connection,
+        mcp: *Mcp,
+        arena: std.mem.Allocator,
+        forgotten: []const u8,
+    ) Error![]const u8 {
+        const h = &c.transport.http;
+        h.renewal.lock(mcp.io) catch return error.TimedOut;
+        defer h.renewal.unlock(mcp.io);
+        const current = c.currentSession(mcp.io).?;
+        if (!std.mem.eql(u8, current, forgotten)) return current;
+        const id = c.takeId(mcp.io);
+        const info: protocol.Info = .{ .version = "0.0.0" };
+        var body: std.Io.Writer.Allocating = .init(arena);
+        protocol.writeMessage(&body.writer, .legacy, info, id, "initialize", .initialize) catch
+            return error.OutOfMemory;
+        const opened = try c.post(mcp, arena, .{ .body = body.written(), .method = "initialize" });
+        const answer = try messageOf(arena, opened, id) orelse return error.ServerRefused;
+        if (answer.result == null) return error.ServerRefused;
+        const session = opened.session orelse return error.ServerRefused;
+        body.clearRetainingCapacity();
+        const method = "notifications/initialized";
+        protocol.writeMessage(&body.writer, .legacy, info, null, method, .none) catch
+            return error.OutOfMemory;
+        try c.postNotice(mcp, arena, body.written(), method, session);
+        try c.keepSession(mcp, session);
+        return session;
+    }
+
+    const PostOptions = struct {
+        body: []const u8,
+        method: []const u8,
+        /// The session of the 2025 era, or null for none.
+        session: ?[]const u8 = null,
+        call: ?protocol.HeaderOptions.Call = null,
+        /// The id of a call, which a 2025 server hears of when the call is given up.
+        call_id: ?u32 = null,
+    };
+
+    const Posted = struct {
+        status: u16,
+        content_type: ?[]const u8,
+        body: []const u8,
+        /// The session the answer names.
+        session: ?[]const u8,
+    };
 
     /// Sends one POST and reads its response to the end. A failure after the request went out leaves
-    /// a server of the 2025 era at work on `call_id`, so it hears that the call is over.
+    /// a server of the 2025 era at work on a call, so it hears that the call is over.
     fn post(
         c: *Connection,
         mcp: *Mcp,
         arena: std.mem.Allocator,
-        body: []const u8,
-        method: []const u8,
-        call: ?protocol.HeaderOptions.Call,
-        call_id: ?u32,
+        options: PostOptions,
     ) Error!Posted {
         const h = &c.transport.http;
-        const session = session: {
-            c.mutex.lockUncancelable(mcp.io);
-            defer c.mutex.unlock(mcp.io);
-            break :session h.session;
-        };
         var extra: std.ArrayList(std.http.Header) = .empty;
-        for (try protocol.headers(
-            arena,
-            .{ .era = c.era, .method = method, .session = session, .call = call },
-        )) |header| try extra.append(arena, .{ .name = header.name, .value = header.value });
+        for (try protocol.headers(arena, .{
+            .era = c.era,
+            .method = options.method,
+            .session = options.session,
+            .call = options.call,
+        })) |header| try extra.append(arena, .{ .name = header.name, .value = header.value });
         for (h.headers) |header| try extra.append(
             arena,
             .{ .name = header.name, .value = header.value },
         );
         const client = try mcp.httpClient();
         const uri = std.Uri.parse(h.url) catch return error.InvalidServer;
-        var req = sendRequest(client, uri, extra.items, body) catch return error.ConnectFailed;
+        var req = sendRequest(client, uri, extra.items, options.body) catch return error.ConnectFailed;
         defer req.deinit();
-        errdefer if (call_id) |id| if (c.era == .legacy)
-            mcp.notices.concurrent(mcp.io, postWithdrawal, .{ c, mcp, id }) catch {};
+        errdefer if (options.call_id) |id| if (c.era == .legacy) {
+            const args = .{ c, mcp, options.session, id };
+            mcp.notices.concurrent(mcp.io, postWithdrawal, args) catch {};
+        };
         var response = req.receiveHead(&.{}) catch return error.ConnectFailed;
         const status: u16 = @intCast(@backingInt(response.head.status));
         const content_type = if (response.head.content_type) |t| try arena.dupe(u8, t) else null;
+        var session: ?[]const u8 = null;
         var it = response.head.iterateHeaders();
         while (it.next()) |header| if (std.ascii.eqlIgnoreCase(header.name, "mcp-session-id")) {
-            c.mutex.lockUncancelable(mcp.io);
-            defer c.mutex.unlock(mcp.io);
-            // A server repeats the name on each answer, and `mcp` keeps each copy.
-            if (h.session) |named| if (std.mem.eql(u8, named, header.value)) continue;
-            h.session = try mcp.arena.allocator().dupe(u8, header.value);
+            session = try arena.dupe(u8, header.value);
         };
         var transfer: [4096]u8 = undefined;
         const reader = response.reader(&transfer);
@@ -778,7 +868,12 @@ const Connection = struct {
             error.StreamTooLong => error.InvalidMessage,
             error.ReadFailed => error.ConnectFailed,
         };
-        return .{ .status = status, .content_type = content_type, .body = text };
+        return .{
+            .status = status,
+            .content_type = content_type,
+            .body = text,
+            .session = session,
+        };
     }
 };
 
@@ -801,7 +896,13 @@ fn sendRequest(
     });
     errdefer dialer.abandon(&req);
     req.transfer_encoding = .{ .content_length = body.len };
-    try req.sendBodyComplete(@constCast(body));
+    // `sendBodyComplete` would use `body` as its buffer and overwrite it, and a call whose session the
+    // server forgot sends it once more.
+    var buffer: [64]u8 = undefined;
+    var writer = try req.sendBodyUnflushed(&buffer);
+    try writer.writer.writeAll(body);
+    try writer.end();
+    try req.connection.?.flush();
     return req;
 }
 

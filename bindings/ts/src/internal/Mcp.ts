@@ -11,7 +11,8 @@
  * message is skipped. A stdio server that ends on `server/discover` is started again, and one
  * silent for `probeMs` keeps its process. Both then open in the 2025 era. A server hears of a call
  * that its caller gave up from `notifications/cancelled`, or, in the 2026-07-28 era over HTTP, from
- * the closed response.
+ * the closed response. A 2025 server over HTTP that forgot its session gets a new one, and each call
+ * it refused with 404 is sent once more.
  *
  * Two differences from the native host: a call sends the input as `JSON.stringify` writes it,
  * since a plugin receives the parsed input. A deadline here bounds only the messages that open a
@@ -291,13 +292,14 @@ function closed(connections: readonly Connection[], reason: ConnectError.Reason)
 async function open(client: Client, server: Server): Promise<Connection> {
   const start = () => {
     if (server.command !== undefined && server.url === undefined) return stdio(client, server)
-    if (server.url !== undefined && server.command === undefined) return http(client, server)
+    if (server.url !== undefined && server.command === undefined)
+      return http(client, server, () => nextId++)
     throw new ConnectError({ reason: 'invalid-server' })
   }
 
+  let nextId = 1
   let transport = start()
   let era: Era = 0
-  let nextId = 1
   const request = async (method: string, options: RequestOptions = {}) => {
     const { call, cursor } = options
     const probe = method === 'server/discover' && server.command !== undefined
@@ -500,9 +502,11 @@ function stdio(client: Client, server: Server): Transport {
 }
 
 /** A Streamable HTTP server: one POST a message, answered with JSON or an event stream. */
-function http(client: Client, server: Server): Transport {
+function http(client: Client, server: Server, takeId: () => number): Transport {
   // The legacy session the server named, which each later request names.
   let session = ''
+  // Settles once the call that replaces a forgotten session ends.
+  let renewing: Promise<unknown> | undefined
   let era: Era = 0
   const configured = (() => {
     try {
@@ -516,6 +520,7 @@ function http(client: Client, server: Server): Transport {
     body: string
     call?: { arguments: string; name: string; schema: string } | undefined
     method: string
+    session: string
     signal?: AbortSignal | undefined
   }) => {
     // The era follows the messages: an `initialize` and everything after it are the 2025 era's.
@@ -525,7 +530,7 @@ function http(client: Client, server: Server): Transport {
       call: options.call,
       era,
       method: options.method,
-      session,
+      session: options.session,
     }))
       headers.append(name, value)
     configured.forEach((value, name) => headers.append(name, value))
@@ -540,42 +545,99 @@ function http(client: Client, server: Server): Transport {
       redirect: 'manual',
       ...(options.signal ? { signal: options.signal } : {}),
     }).catch(failed)
-    const named = response.headers.get('mcp-session-id')
-    if (named !== null) session = named
     const text = await read(response).catch(failed)
     if (text === undefined) throw new ConnectError({ reason: 'invalid-message' })
     return {
       contentType: response.headers.get('content-type') ?? '',
+      session: response.headers.get('mcp-session-id') ?? '',
       status: response.status,
       text,
     }
   }
 
+  const answerTo = (id: number, answer: { contentType: string; text: string }) => {
+    for (const bytes of client.body(answer.contentType, answer.text)) {
+      const message = client.read(bytes)
+      if (message?.id === id) return message
+    }
+    return undefined
+  }
+
+  /**
+   * Opens a session in place of `forgotten` and returns its name. A call that waited for another
+   * one's renewal takes that session. The old name stays until the new session is open.
+   */
+  const renew = async (forgotten: string, signal: AbortSignal | undefined) => {
+    while (renewing) await until(renewing, signal)
+    if (session !== forgotten) return session
+    const opening = (async () => {
+      const id = takeId()
+      const message = { a: '', b: '', era: 1 } as const
+      const body = client.message({ ...message, id, method: 'initialize', params: 1 })
+      const opened = await post({ body, method: 'initialize', session: '', signal })
+      if (answerTo(id, opened)?.result === undefined || opened.session === '')
+        throw new ConnectError({ reason: 'server-refused' })
+      const method = 'notifications/initialized'
+      const notice = client.message({ ...message, id: -1, method, params: 0 })
+      await post({ body: notice, method, session: opened.session, signal })
+      session = opened.session
+      return session
+    })()
+    renewing = opening
+      .catch(() => {})
+      .then(() => {
+        renewing = undefined
+      })
+    return opening
+  }
+
   return {
     close() {},
     async notify(options) {
-      await post(options)
+      await post({ ...options, session })
     },
     async request(options) {
-      const answer = await post(options).catch((error: unknown) => {
-        // A 2026-07-28 server takes the closed response as the cancel. An older one works on.
-        if (options.withdrawal && era === 1)
-          void post({
-            body: options.withdrawal(),
-            method: withdrawn,
-            signal: AbortSignal.timeout(postNoticeMs),
-          }).catch(() => {})
-        throw error
-      })
-      for (const bytes of client.body(answer.contentType, answer.text)) {
-        const message = client.read(bytes)
-        if (message?.id === options.id) return message
-      }
+      const send = (named: string) =>
+        post({ ...options, session: named }).catch((error: unknown) => {
+          // A 2026-07-28 server takes the closed response as the cancel. An older one works on.
+          if (options.withdrawal && era === 1)
+            void post({
+              body: options.withdrawal(),
+              method: withdrawn,
+              session: named,
+              signal: AbortSignal.timeout(postNoticeMs),
+            }).catch(() => {})
+          throw error
+        })
+      const named = session
+      const answer = await (async () => {
+        const first = await send(named)
+        if (first.status !== 404 || era !== 1 || named === '') return first
+        return send(await renew(named, options.signal))
+      })()
+      // `initialize` names the session. A late answer of a forgotten one would bring its name back.
+      if (named === '') session = answer.session
+      const message = answerTo(options.id, answer)
+      if (message) return message
       // A refusal without a JSON-RPC body, such as the legacy server's HTTP 400 to discovery.
       if (answer.status >= 400) return null
       throw new ConnectError({ reason: 'invalid-message' })
     },
   }
+}
+
+/** Waits for `promise`, or throws once `signal` aborts. */
+async function until(promise: Promise<unknown>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return void (await promise)
+  await new Promise<void>((resolve, reject) => {
+    const abort = () => reject(aborted(signal))
+    if (signal.aborted) return abort()
+    signal.addEventListener('abort', abort, { once: true })
+    void promise.then(() => {
+      signal.removeEventListener('abort', abort)
+      resolve()
+    })
+  })
 }
 
 /**

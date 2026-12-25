@@ -1,0 +1,171 @@
+{
+  "transport": "http",
+  "exchanges": [
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover"
+      },
+      "status": 404,
+      "raw": "",
+      "content_type": "text/plain"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "old",
+            "version": "1"
+          },
+          "instructions": "A server that restarts."
+        }
+      },
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tools": [
+            {
+              "name": "once",
+              "description": "Forgets the session once, then answers.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "twice",
+              "description": "Forgets the session twice, then answers.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "echo",
+              "description": "Echoes.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "once",
+          "arguments": {}
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "once"
+            }
+          ]
+        }
+      },
+      "forget": 1,
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "twice",
+          "arguments": {}
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "twice"
+            }
+          ]
+        }
+      },
+      "forget": 2,
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "echo",
+          "arguments": {}
+        }
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "echo"
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "content_type": "application/json"
+    }
+  ]
+}
