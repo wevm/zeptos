@@ -243,9 +243,10 @@ fn storm(whole: *const Run) !void {
             const log = try contents(run, id);
             if (life == 0) ended = std.mem.indexOf(u8, log, "run.completed") != null;
             try server.crash(run.io);
-            // The crash may have cut either call, and the next start repeats both.
+            // The crash may have cut the prompt, and the next start repeats it. The stream always
+            // ends with the crash, so any error is a row that it skipped or garbled.
             prompt.await(run.io) catch {};
-            reader.await(run.io) catch {};
+            try reader.await(run.io);
         }
         var server = try Server.start(run);
         defer server.crash(run.io) catch {};
