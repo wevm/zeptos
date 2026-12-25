@@ -1303,7 +1303,11 @@ pub fn build(b: *std.Build) void {
     // The structured output checker reads the model's tool input, so it is fuzzed too.
     const schema_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"schema.test.fuzz:"} });
     if (selected(fuzz_only, "schema")) fuzz_step.dependOn(&b.addRunArtifact(schema_fuzz).step);
+    // A repository's rules and skills reach the loader with no person in between.
+    const rules_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"rules.test.fuzz:"} });
+    if (selected(fuzz_only, "rules")) fuzz_step.dependOn(&b.addRunArtifact(rules_fuzz).step);
     // `test` runs the same corpus in the command line's mode, which builds in seconds.
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = optimize }), .filters = &.{"rules.test.fuzz:"} })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = optimize }), .filters = &.{"schema.test.fuzz:"} })).step);
 
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
