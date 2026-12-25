@@ -116,6 +116,8 @@ const Device = struct {
     /// How far ahead a process's clock stepped to take the device's lease from the other one.
     ahead_ms: u32 = 0,
     overtake_at: i64 = 0,
+    /// The process that wrote the last row of the device's lease.
+    leased_by: u32 = 0,
     open_at: [2]i64 = @splat(0),
     /// The app and its extension, or two tabs: processes that share the disk.
     processes: [2]?*Process = @splat(null),
@@ -1008,6 +1010,7 @@ fn diskAppend(
     // lease, which still stands.
     const d = p.device.?;
     const leases = std.mem.eql(u8, scope, "inbox/" ++ pending_scope);
+    if (leases) d.leased_by = p.number;
     if (leases and d.ahead_ms > 0 and p.clock_ms == d.skew_ms + d.ahead_ms)
         setClock(p.w, p, d.skew_ms) catch return error.OutOfMemory;
 }
@@ -1268,6 +1271,8 @@ fn overtake(w: *World, d: *Device) !void {
         if (p.done or p.killed) return;
         if (host.follower.owner == null) break p;
     } else return;
+    // Its lease row landed, and it takes the lease next. Its clock is right again for the session's.
+    if (d.leased_by == idle.number) return;
     // It has not taken the lease since the last step.
     if (idle.clock_ms == d.skew_ms + d.ahead_ms and d.ahead_ms > 0) return;
     // Each lease row's deadline follows the clock of the process that wrote it.
