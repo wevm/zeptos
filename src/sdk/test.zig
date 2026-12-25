@@ -6456,6 +6456,42 @@ test "a shared session's turn ends on the server once the device that ran it dis
     try testing.expectEqualStrings(finished.result.?.ok.message, read.result.?.ok.message);
 }
 
+test "a server stops while its brain waits to retry a model call" {
+    keepCancels();
+    // The first answer is a 429 that asks for 61 s.
+    var mock: Mock = try .start("zeptos/retry-long-wait.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() }),
+    };
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    const started = std.Io.Timestamp.now(io, .awake);
+    {
+        var brain: Brain = undefined;
+        try brain.start(memory.store(), &providers, .{});
+        defer brain.stop();
+        var phone: Device = undefined;
+        try phone.start(brain.url, local.store(), .{});
+        defer phone.stop();
+        const session = try phone.client.share(.{ .id = "s1" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        while ((try session.listen()).payload != .model_attempt_retrying) {}
+    }
+    try testing.expect(started.durationTo(.now(io, .awake)).toMilliseconds() < 30_000);
+    // The turn stays open for the next process, with neither an end nor a second attempt.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const page = try memory.store().history(arena.allocator(), .{
+        .session_id = "viem/s1",
+    });
+    const last = page.events[page.events.len - 1];
+    try testing.expect(last.payload == .model_attempt_retrying);
+}
+
 test "a shared session cancels a turn that another process runs" {
     keepCancels();
     var tmp = testing.tmpDir(.{});

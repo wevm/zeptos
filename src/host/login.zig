@@ -791,18 +791,15 @@ pub fn within(
         select.cancelDiscard();
         return @call(.auto, function, args);
     };
-    const first = select.await() catch {
-        select.cancelDiscard();
-        // The caller sees a timeout, and its next wait reports the cancelation.
-        io.recancel();
-        return null;
-    };
+    // The caller of a canceled wait sees a timeout, and its next wait reports the cancelation.
+    const first: U = select.await() catch .{ .timer = error.Canceled };
     switch (first) {
         .done => |result| {
             select.cancelDiscard();
             return result;
         },
-        .timer => {
+        .timer => |ended| {
+            defer if (ended) |_| {} else |_| io.recancel();
             // A call that ended while it was canceled may hold a connection, so a success is kept
             // rather than leaked. A failure is what the cancelation made of it, and is dropped.
             while (select.cancel()) |late| switch (late) {
