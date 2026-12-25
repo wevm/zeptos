@@ -67,6 +67,9 @@ pub const Rules = struct { instructions: []const u8 = "", skills: []const u8 = "
 const max_file = 256 << 10;
 /// The bytes the rules of one session may hold together, on any harness.
 const max_total = 256 << 10;
+/// The bytes one load reads of all files together, most of which a rule for some paths or a
+/// skill's own text never sends. The files past it are skipped.
+const max_read = 8 << 20;
 /// Codex's `project_doc_max_bytes`.
 const codex_total = 32 << 10;
 /// fx's `project_instruction_file_bytes`.
@@ -87,6 +90,7 @@ const max_description = 1536;
 comptime {
     assert(codex_total <= max_total);
     assert(generic_file <= max_file);
+    assert(max_total <= max_read);
 }
 
 const claude_heading = "Codebase and user instructions are shown below. Be sure to adhere to " ++
@@ -174,6 +178,8 @@ const Reader = struct {
     repository: ?u32 = null,
     /// The canonical paths read so far, so no file is sent twice.
     seen: std.ArrayList([]const u8) = .empty,
+    /// The bytes still to read of `max_read`.
+    left: u32 = max_read,
 
     fn join(r: *Reader, parts: []const []const u8) Allocator.Error![]const u8 {
         assert(parts.len > 0);
@@ -206,9 +212,9 @@ const Reader = struct {
             .ok => |stat| stat,
             .not_found, .failed => return null,
         };
-        if (stat.kind != .file) return null;
+        if (stat.kind != .file or r.left == 0) return null;
         // One byte more than the file, so the read that finds its end needs no second buffer.
-        const buffer = try r.arena.alloc(u8, @intCast(@min(stat.size + 1, limit)));
+        const buffer = try r.arena.alloc(u8, @intCast(@min(stat.size + 1, limit, r.left)));
         var length: u32 = 0;
         while (length < buffer.len) {
             const got = switch (try r.files.read(r.arena, path, length, buffer[length..])) {
@@ -218,6 +224,7 @@ const Reader = struct {
             if (got == 0) break;
             length += @intCast(got);
         }
+        r.left -= length;
         const bytes = buffer[0..length];
         if (std.mem.indexOfScalar(u8, bytes, 0) != null) return null;
         return try lossy(r.arena, whole(bytes));
@@ -339,6 +346,7 @@ const Claude = struct {
         for (0..max_files) |_| {
             const at = pending.pop() orelse break;
             assert(at.level <= max_imports);
+            if (c.out.items.len >= max_total) break;
             if (try r.kind(at.path) != .file) continue;
             if (!try r.fresh(at.path)) continue;
             const file = try r.text(at.path, max_file) orelse continue;

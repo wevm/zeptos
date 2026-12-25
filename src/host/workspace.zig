@@ -123,12 +123,19 @@ pub const Workspace = struct {
         std.debug.assert(std.fs.path.isAbsolute(self.root));
         const home = self.homeOf("HOME");
         std.debug.assert(home.len == 0 or std.fs.path.isAbsolute(home));
-        return rules.load(arena, self.files(), .{
+        // The files read take more than the texts, so they go before the session starts.
+        var scratch: std.heap.ArenaAllocator = .init(self.gpa);
+        defer scratch.deinit();
+        const found = try rules.load(scratch.allocator(), self.files(), .{
             .root = self.root,
             .home = home,
             .codex_home = self.homeOf("CODEX_HOME"),
             .harness = harness,
         });
+        return .{
+            .instructions = try arena.dupe(u8, found.instructions),
+            .skills = try arena.dupe(u8, found.skills),
+        };
     }
 
     /// The absolute path in the environment's `name`, or empty.

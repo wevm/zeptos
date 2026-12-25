@@ -572,6 +572,21 @@ fn checkIntentFields(r: *reply_mod.Reader) error{Corrupt}!void {
     }
 }
 
+/// The highest id of a cell that `text`, a tool result or a history segment, says runs on, or 0.
+/// A tool can print the marker with any number, so one past `u31` counts as none and ids after it
+/// never overflow.
+fn topCell(text: []const u8) u32 {
+    const marker = "Script running with cell ID ";
+    var top: u32 = 0;
+    var rest = text;
+    while (std.mem.indexOf(u8, rest, marker)) |at| {
+        rest = rest[at + marker.len ..];
+        const end = std.mem.indexOfNone(u8, rest, "0123456789") orelse rest.len;
+        top = @max(top, std.fmt.parseInt(u31, rest[0..end], 10) catch 0);
+    }
+    return top;
+}
+
 /// The cell id a nested call's intent payload names in its first field.
 fn nestCell(payload: []const u8) ?u32 {
     var r: reply_mod.Reader = .{ .bytes = payload };
@@ -6380,13 +6395,7 @@ pub const Engine = struct {
                 nestCell(payload) orelse 0,
             );
             if (r.kind != .external and r.kind != .safe or r.type != .result) continue;
-            var rest = payload;
-            const marker = "Script running with cell ID ";
-            while (std.mem.indexOf(u8, rest, marker)) |at| {
-                rest = rest[at + marker.len ..];
-                const end = std.mem.indexOfNone(u8, rest, "0123456789") orelse rest.len;
-                top = @max(top, std.fmt.parseInt(u32, rest[0..end], 10) catch 0);
-            }
+            top = @max(top, topCell(payload));
         }
         self.cell_loop.lost_below = @max(self.cell_loop.lost_below, top + 1);
         self.cell_loop.state.next_id = @max(self.cell_loop.state.next_id, top + 1);
@@ -8266,6 +8275,12 @@ pub const Engine = struct {
         // counts only its history, without the request's other bytes.
         self.cstate.len = @intCast(self.history.items.len);
         self.cstate.anchor = self.cstate.len;
+        // An id never names two cells the model reads of, so ids go on from history's highest.
+        if (comptime serves(.codex) or serves(.claude)) if (self.code_mode) {
+            var top: u32 = 0;
+            for (self.history.items) |segment| top = @max(top, topCell(segment));
+            self.cell_loop.state.next_id = @max(self.cell_loop.state.next_id, top + 1);
+        };
         if (tracing) self.trace_log.print(
             self.gpa,
             "{{\"core\":\"compaction\",\"e\":\"resume\",\"len\":{d},\"summary\":{},\"block\":{}}}\n",

@@ -41,22 +41,48 @@ pack() {
   printf '%s\n^%s\n' "$1" "$2" |
     g pack-objects --revs --thin --stdout -q >"$call.out" 2>"$call.err"
 }
-started() { ps -o lstart= -p "$1" 2>/dev/null; }
-# Waits for the calls before this one. A lock whose process ended is taken away.
+# When process $1 started, as its system states it, and nothing for one that ended. Linux counts
+# from the boot, where `ps` rounds to a wall clock that can step.
+started() {
+  if [ -r /proc/self/stat ]; then
+    sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '$1 != "Z" { print $20 }'
+  else
+    LC_ALL=C TZ=UTC ps -o stat= -o lstart= -p "$1" 2>/dev/null |
+      awk '$1 !~ /^Z/ { print $2, $3, $4, $5, $6 }'
+  fi
+}
+# Whether the lock $1, `PID KEY START`, names a process that ended.
+dead() {
+  now=$(started "${1%% *}")
+  [ -z "$now" ] || [ "$now" != "$(printf '%s\n' "$1" | cut -d ' ' -f 3-)" ]
+}
+# Waits for the calls before this one. A lock whose process ended passes to its heir: of the calls
+# that find it, the one that first links `KEY.heir`. An heir that ended has an heir too. Only the
+# last heir replaces the lock, and only one that still names the first dead call, so a slow call
+# never takes a live lock away.
 lock() {
-  printf '%s %s\n' $$ "$(started $$)" >"$call.lock"
+  printf '%s %s %s\n' $$ "$key" "$(started $$)" >"$call.lock"
   missing=0
-  while ! ln "$call.lock" "$dir/lock" 2>/dev/null; do
-    held=$(cat "$dir/lock" 2>/dev/null)
-    if [ -z "$held" ]; then
-      missing=$((missing + 1))
-      [ $missing -lt 100 ] || fail 'The workspace could not be locked.'
-    elif ! kill -0 "${held%% *}" 2>/dev/null || [ "$(started "${held%% *}")" != "${held#* }" ]; then
-      # Two calls can find the same dead lock. The slower one puts back what it took.
-      mv "$dir/lock" "$call.dead" 2>/dev/null &&
-        [ "$(cat "$call.dead")" != "$held" ] && ln "$call.dead" "$dir/lock" 2>/dev/null
-      continue
-    fi
+  until ln "$call.lock" "$dir/lock" 2>/dev/null; do
+    first=$(cat "$dir/lock" 2>/dev/null) held=$first passed=
+    missing=$((missing + 1))
+    [ -z "$held" ] || missing=0
+    [ $missing -lt 100 ] || fail 'The workspace could not be locked.'
+    while [ -n "$held" ] && dead "$held"; do
+      heir=${held#* } heir=${heir%% *}
+      passed="$passed $heir"
+      if ln "$call.lock" "$dir/$heir.heir" 2>/dev/null; then
+        if [ "$(cat "$dir/lock" 2>/dev/null)" = "$first" ]; then
+          ln "$call.lock" "$call.next" && mv -f "$call.next" "$dir/lock" ||
+            fail 'The workspace could not be locked.'
+          for heir in $passed; do rm -f "$dir/$heir.heir"; done
+          break 2
+        fi
+        rm -f "$dir/$heir.heir"
+        break
+      fi
+      held=$(cat "$dir/$heir.heir" 2>/dev/null)
+    done
     sleep 0.1
   done
   trap 'rm -f "$dir/lock"' EXIT

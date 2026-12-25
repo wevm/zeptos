@@ -2267,6 +2267,45 @@ test "a harness switch reads the rules again in the new harness's form" {
     try testing.expectEqual(1, found);
 }
 
+test "a session opens on more rules than one load reads, and skips the files past the bound" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const rules = "work/.claude/rules";
+    for ([_][]const u8{ "record", "work/.git", rules }) |dir| try tmp.dir.createDirPath(io, dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "work/CLAUDE.md", .data = "Use tabs.\n" });
+    // 32 files of 256 KiB fill the 8 MiB of one load. Each is for some paths, so none is sent.
+    const large = try arena.alloc(u8, 256 << 10);
+    @memset(large, 'x');
+    const front = "---\npaths: web/**\n---\n";
+    @memcpy(large[0..front.len], front);
+    for (0..32) |i| {
+        const path = try arena.print("{s}/a{d:0>2}.md", .{ rules, i });
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = large });
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = rules ++ "/last.md", .data = "Not read.\n" });
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    {
+        var mock: Mock = try .start("anthropic/hello.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work, .rules = true })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    }
+
+    const system = (try recorded(arena, record, 0)).object.get("system").?.array.items;
+    const text = system[system.len - 1].object.get("text").?.string;
+    try testing.expect(std.mem.endsWith(u8, text, "\n\nUse tabs.\n</system-reminder>"));
+}
+
 test "a request steered during a tool round goes into the next model call and ends steered" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
