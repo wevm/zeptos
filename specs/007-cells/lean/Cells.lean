@@ -1,7 +1,8 @@
 /-
 A call never waits forever on a cell, no result reaches two calls and no ended cell is lost, for
-every number of cells and calls. `Cells.tla` model-checks the laws with 3 cells and 6 calls. This
-file proves them with no bound, in core Lean with no library.
+every number of cells and calls. The exec calls past the limit start in the order they came.
+`Cells.tla` model-checks the laws with 3 cells and 6 calls. This file proves them with no bound, in
+core Lean with no library.
 
 `step` is `step` of `src/core/cells.zig`, rule for rule, with a function from slot numbers in
 place of the array of 8 slots. `tests/labs/cells_model_lab.zig` compares it with the Zig code.
@@ -1298,3 +1299,460 @@ theorem one_operation {s : State} (good : Good s) (e : Event) (valid : Valid s e
       · cases w : (s.slots k).observer <;> cases ended : (s.slots k).ended <;> cases stop <;>
           simp [flight, step, h, w, ended, put, same, Ne.symm same, here]
   | «end» => simp [flight, step]
+
+/-! ## The line of exec calls
+
+`offer` is `pump` of `src/cells/cells.zig`, which the engine runs after every event. -/
+
+/-- A turn's cells and the exec calls that wait for a slot, oldest first. -/
+structure World where
+  s : State
+  line : List Nat
+
+/-- Offers the oldest waiting call a slot until one waits on. -/
+def offer (s : State) : List Nat → World
+  | [] => ⟨s, []⟩
+  | c :: rest =>
+    if (step s (.next c)).2.result = .none ∧ (step s (.next c)).2.start = false then ⟨s, c :: rest⟩
+    else offer (step s (.next c)).1 rest
+
+/-- One event: an exec past the limit joins the end of the line, and the turn's end clears it. -/
+def advance (w : World) (e : Event) : World :=
+  let line := match e with
+    | .exec c => if (step w.s e).2.result = .queued then w.line ++ [c] else w.line
+    | .end => []
+    | _ => w.line
+  offer (step w.s e).1 line
+
+/-- What holds between two events. -/
+structure Lined (w : World) : Prop where
+  good : Good w.s
+  /-- C11: a call waits only while each slot is taken and an observed cell can free one. -/
+  pumped : w.line ≠ [] → freeSlot w.s = none ∧ observed w.s = true
+  apart : ∀ c ∈ w.line, ∀ i, (w.s.slots i).observer ≠ some c
+  nodup : w.line.Nodup
+
+theorem next_waits {s : State} {c : Nat}
+    (waits : (step s (.next c)).2.result = .none ∧ (step s (.next c)).2.start = false) :
+    freeSlot s = none ∧ observed s = true := by
+  revert waits
+  simp only [step, startIn]
+  repeat' split
+  all_goals simp_all
+
+theorem next_observers {s : State} {c d i : Nat} (other : d ≠ c)
+    (free : ∀ j, (s.slots j).observer ≠ some d) :
+    ((step s (.next c)).1.slots i).observer ≠ some d := by
+  simp only [step, startIn]
+  repeat' split
+  all_goals simp only [put]
+  all_goals first
+    | exact free i
+    | (split
+       · simp [Ne.symm other]
+       · exact free i)
+
+theorem offer_lined {line : List Nat} : ∀ {s : State}, Good s →
+    (∀ c ∈ line, ∀ i, (s.slots i).observer ≠ some c) → line.Nodup → Lined (offer s line) := by
+  induction line with
+  | nil => intro s good _ _; exact ⟨good, by simp [offer], by simp [offer], by simp [offer]⟩
+  | cons c rest ih =>
+    intro s good apart nodup
+    rw [offer]
+    split
+    · next waits => exact ⟨good, fun _ => next_waits waits, apart, nodup⟩
+    · have := List.nodup_cons.1 nodup
+      apply ih (step_good good (.next c) (apart c List.mem_cons_self)) _ this.2
+      intro d m i
+      exact next_observers (by intro h; subst h; exact this.1 m)
+        (apart d (List.mem_cons_of_mem _ m))
+
+/-- What the engine promises of an event while calls wait: a new call is not one of them. -/
+def Asked (w : World) (e : Event) : Prop :=
+  Valid w.s e ∧ (∀ c, e = .exec c → c ∉ w.line) ∧ (∀ c, e ≠ .next c) ∧
+    (∀ c id stop, e = .wait c id stop → c ∉ w.line)
+
+/-- Every event keeps the line in order and the slots offered. -/
+theorem advance_lined {w : World} (h : Lined w) (e : Event) (asked : Asked w e) :
+    Lined (advance w e) := by
+  obtain ⟨valid, fresh, no_next, unwaited⟩ := asked
+  have good := step_good h.good e valid
+  have old : ∀ c ∈ w.line, ∀ i, ((step w.s e).1.slots i).observer ≠ some c := by
+    intro c m i watches
+    by_cases live : (w.s.slots i).id = 0
+    · -- A cell that starts now is observed by its own call.
+      have none : (w.s.slots i) = {} := (h.good.sound i).empty live
+      revert watches
+      cases e with
+      | exec d =>
+        have other : d ≠ c := by intro x; subst x; exact fresh d rfl m
+        simp only [step, startIn]
+        repeat' split
+        all_goals simp only [put]
+        all_goals first
+          | exact h.apart c m i
+          | (split
+             · simp [other]
+             · exact h.apart c m i)
+      | next d => exact absurd rfl (no_next d)
+      | thaw id =>
+        simp only [step]
+        repeat' split
+        all_goals simp only [put]
+        all_goals first
+          | exact h.apart c m i
+          | (split
+             · simp
+             · exact h.apart c m i)
+      | wait d id stop =>
+        have other : d ≠ c := by intro x; subst x; exact unwaited d id stop rfl m
+        simp only [step]
+        repeat' split
+        all_goals try simp only [put]
+        all_goals first
+          | exact h.apart c m i
+          | (split
+             · simp [other]
+             · exact h.apart c m i)
+      | report k ended calls output =>
+        by_cases same : i = k
+        · subst same; have := valid; simp [Valid, none] at this
+        · rw [elsewhere w.s _ (by simp) (by rw [report_slot]; exact same)]; exact h.apart c m i
+      | settled k =>
+        by_cases same : i = k
+        · subst same; have := valid; simp [Valid, none] at this
+        · rw [elsewhere w.s _ (by simp) (by rw [settled_slot]; exact same)]; exact h.apart c m i
+      | fired k quiet =>
+        by_cases same : i = k
+        · subst same; have := valid; simp [Valid, none] at this
+        · rw [elsewhere w.s _ (by simp) (by rw [fired_slot]; exact same)]; exact h.apart c m i
+      | «end» => simp [step]
+    · have before := h.apart c m i
+      rcases slot_after h.good e valid i live with x | x | x | x | x | x
+      · obtain ⟨_, _, _, x | ⟨_, _, d, id, x, y, _⟩⟩ := x
+        · exact before (x.symm.trans watches)
+        · rw [y] at watches
+          simp only [Option.some.injEq] at watches
+          subst watches; exact unwaited d id false x m
+      · rw [x.2.2.2.1] at watches; simp at watches
+      · rw [x.1] at watches; simp at watches
+      · rw [x.1] at watches; simp at watches
+      · rw [x.1] at watches; simp at watches
+      · rw [x.1] at watches; simp at watches
+  unfold advance
+  apply offer_lined good
+  · intro c m i
+    cases e with
+    | exec d =>
+      simp only at m
+      split at m
+      · next queued =>
+        rcases List.mem_append.1 m with m | m
+        · exact old c m i
+        · have : c = d := by simpa using m
+          subst this
+          have full : (step w.s (.exec c)).1 = w.s := by
+            revert queued; simp only [step, startIn]; repeat' split
+            all_goals simp_all
+          rw [full]; exact valid i
+      · exact old c m i
+    | «end» => simp at m
+    | _ => exact old c m i
+  · cases e with
+    | exec d =>
+      simp only
+      split
+      · rw [List.nodup_append]
+        refine ⟨h.nodup, by simp, ?_⟩
+        intro a m b n
+        have : b = d := by simpa using n
+        subst this; intro x; subst x; exact fresh a rfl m
+      · exact h.nodup
+    | «end» => simp
+    | _ => exact h.nodup
+
+/-- C11: the calls that leave the line are the oldest, in call order. -/
+theorem line_in_order (s : State) (line : List Nat) :
+    ∃ gone, line = gone ++ (offer s line).line := by
+  induction line generalizing s with
+  | nil => exact ⟨[], by simp [offer]⟩
+  | cons c rest ih =>
+    rw [offer]
+    split
+    · exact ⟨[], rfl⟩
+    · obtain ⟨gone, h⟩ := ih (step s (.next c)).1
+      exact ⟨c :: gone, by rw [List.cons_append, ← h]⟩
+
+/-- C11: an exec that comes while others wait starts nothing and joins the end of the line. -/
+theorem no_overtaking {w : World} (h : Lined w) (waits : w.line ≠ []) (c : Nat) :
+    (step w.s (.exec c)).2.start = false ∧ (advance w (.exec c)).line = w.line ++ [c] := by
+  obtain ⟨full, seen⟩ := h.pumped waits
+  have plan : step w.s (.exec c) = (w.s, { result := .queued, call := some c }) := by
+    simp [step, full, seen]
+  refine ⟨by rw [plan], ?_⟩
+  simp only [advance, plan, ite_true]
+  cases line : w.line with
+  | nil => exact absurd line waits
+  | cons d rest => simp [offer, step, full, seen]
+
+/-! ### Every call gets its result
+
+The answers of the host take a rank down to 0: 3 for each waiting call, 2 for each observer and 1
+for one that holds. -/
+
+def weight (x : Slot) : Nat := if x.observer.isSome then (if x.holding then 1 else 2) else 0
+
+def total (f : Nat → Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => total f n + f n
+
+def rank (w : World) : Nat := 3 * w.line.length + total (fun i => weight (w.s.slots i)) w.s.limit
+
+theorem total_put (s : State) (i : Nat) (y : Slot) (n : Nat) :
+    total (fun j => weight ((put s i y).slots j)) n + (if i < n then weight (s.slots i) else 0) =
+      total (fun j => weight (s.slots j)) n + (if i < n then weight y else 0) := by
+  induction n with
+  | zero => simp [total]
+  | succ n ih =>
+    simp only [total]
+    by_cases h : i = n
+    · subst h; simp [put] at ih ⊢; omega
+    · have : (put s i y).slots n = s.slots n := by simp [put, Ne.symm h]
+      rw [this]
+      by_cases less : i < n
+      · simp [less, Nat.lt_succ_of_lt less] at ih ⊢; omega
+      · have : ¬ i < n + 1 := by omega
+        simp [less, this] at ih ⊢; omega
+
+theorem total_zero {f : Nat → Nat} {n : Nat} (h : total f n = 0) {i : Nat} (inside : i < n) :
+    f i = 0 := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    simp only [total] at h
+    by_cases same : i = n
+    · subst same; omega
+    · exact ih (by omega) (by omega)
+
+/-- An answer of the host: a report, a nested call that returned, or a timer that fired. -/
+def Hosted : Event → Prop
+  | .report .. | .settled _ | .fired .. => True
+  | _ => False
+
+/-- An answer of the host changes one slot. It lowers the slot's weight, or keeps the observer. A
+timer that fires lowers it. -/
+theorem hosted_step {s : State} (good : Good s) (e : Event) (hosted : Hosted e)
+    (valid : Valid s e) : ∃ i y, i < s.limit ∧ (step s e).1 = put s i y ∧
+      (y.observer = none ∨ y.observer = (s.slots i).observer) ∧
+      (weight y < weight (s.slots i) ∨ (∀ k quiet, e ≠ .fired k quiet) ∧
+        weight y = weight (s.slots i) ∧ y.observer = (s.slots i).observer) := by
+  have inside : ∀ i, (s.slots i).id ≠ 0 → i < s.limit := by
+    intro i live
+    rcases Nat.lt_or_ge i s.limit with h | h
+    · exact h
+    · exact absurd (by rw [good.bounded i h]) live
+  cases e with
+  | report k ended calls output =>
+    refine ⟨k, (step s (.report k ended calls output)).1.slots k,
+      inside k (runs_of_busy (good.sound k) valid).1, ?_, ?_, ?_⟩
+    · simp only [step]
+      repeat' split
+      all_goals simp [put]
+    · simp only [step, yieldHeld, yieldTo]
+      repeat' split
+      all_goals simp_all [put]
+    · have := (good.sound k).held
+      have := (good.sound k).timed
+      simp only [step, yieldHeld, yieldTo]
+      repeat' split
+      all_goals simp_all [put, weight]
+      all_goals (try (split <;> simp))
+  | settled k =>
+    refine ⟨k, (step s (.settled k)).1.slots k,
+      inside k (runs_of_nested (good.sound k) valid).1, ?_, ?_, ?_⟩
+    · simp only [step]
+      repeat' split
+      all_goals simp [put]
+    · simp only [step, yieldHeld, yieldTo]
+      repeat' split
+      all_goals simp_all [put]
+    · have := (good.sound k).held
+      have := (good.sound k).timed
+      simp only [step, yieldHeld, yieldTo]
+      repeat' split
+      all_goals simp_all [put, weight]
+  | fired k quiet =>
+    refine ⟨k, (step s (.fired k quiet)).1.slots k,
+      inside k (runs_of_timer (good.sound k) valid).1, ?_, ?_, ?_⟩
+    · simp only [step]
+      repeat' split
+      all_goals simp [put]
+    · simp only [step, yieldTo]
+      repeat' split
+      all_goals simp_all [put]
+    · have timed := (good.sound k).timed
+      have on : (s.slots k).timer = true := valid
+      rw [on] at timed
+      simp only [step, yieldTo]
+      repeat' split
+      all_goals simp_all [put, weight]
+      all_goals (try (split <;> simp))
+  | _ => exact absurd hosted (by simp [Hosted])
+
+/-- The offer never raises the rank, and lowers it when a call leaves the line. -/
+theorem offer_rank (line : List Nat) : ∀ {s : State}, Good s →
+    (∀ c ∈ line, ∀ i, (s.slots i).observer ≠ some c) → line.Nodup →
+    offer s line = ⟨s, line⟩ ∨ rank (offer s line) < rank ⟨s, line⟩ := by
+  induction line with
+  | nil => intro s _ _ _; exact .inl rfl
+  | cons c rest ih =>
+    intro s good apart nodup
+    rw [offer]
+    split
+    · exact .inl rfl
+    · have parts := List.nodup_cons.1 nodup
+      have less : rank ⟨(step s (.next c)).1, rest⟩ < rank ⟨s, c :: rest⟩ := by
+        cases free : freeSlot s with
+        | some i =>
+          have inside := (first_some free).1
+          let x : Slot := { id := s.next, observer := some c, busy := true, timer := true }
+          have sum := total_put s i x s.limit
+          simp only [inside, ite_true] at sum
+          have two : weight x = 2 := rfl
+          have slots : (step s (.next c)).1.slots = (put s i x).slots := by
+            simp [step, free, startIn, x]
+          have limit : (step s (.next c)).1.limit = s.limit := by simp [step, free, startIn, put]
+          simp only [rank, slots, limit, List.length_cons]
+          omega
+        | none =>
+          have same : (step s (.next c)).1 = s := by
+            simp only [step, free]; split <;> rfl
+          rw [same]; simp [rank]
+      right
+      have := ih (step_good good (.next c) (apart c List.mem_cons_self))
+        (fun d m i => next_observers (by intro h; subst h; exact parts.1 m)
+          (apart d (List.mem_cons_of_mem _ m))) parts.2
+      rcases this with same | lower
+      · rw [same]; exact less
+      · omega
+
+/-- An answer of the host lowers the rank, or changes no observer and no timer. A timer that fires
+lowers it. -/
+theorem advance_rank {w : World} (h : Lined w) (e : Event) (hosted : Hosted e)
+    (valid : Valid w.s e) : rank (advance w e) < rank w ∨
+      (∀ k quiet, e ≠ .fired k quiet) ∧ rank (advance w e) = rank w ∧
+        ∀ i, ((advance w e).s.slots i).observer = (w.s.slots i).observer := by
+  have after : advance w e = offer (step w.s e).1 w.line := by
+    cases e <;> simp_all [Hosted, advance]
+  obtain ⟨i, y, inside, put_, keep, change⟩ := hosted_step h.good e hosted valid
+  have sum := total_put w.s i y w.s.limit
+  simp only [inside, ite_true] at sum
+  have limit : (put w.s i y).limit = w.s.limit := rfl
+  have old : ∀ c ∈ w.line, ∀ j, ((step w.s e).1.slots j).observer ≠ some c := by
+    intro c m j
+    rw [put_]
+    by_cases same : j = i
+    · subst same
+      simp only [put, ite_true]
+      rcases keep with n | n
+      · simp [n]
+      · rw [n]; exact h.apart c m j
+    · simp only [put, same, ite_false]; exact h.apart c m j
+  have offered := offer_rank w.line (step_good h.good e valid) old h.nodup
+  rw [after]
+  rw [put_] at offered ⊢
+  have r : rank ⟨put w.s i y, w.line⟩ + weight (w.s.slots i) = rank w + weight y := by
+    simp only [rank, limit]; omega
+  rcases offered with same | less
+  · rw [same]
+    rcases change with less | ⟨quiet, equal, keeps⟩
+    · left; omega
+    · refine .inr ⟨quiet, by omega, ?_⟩
+      intro j
+      by_cases here : j = i
+      · subst here; simpa [put] using keeps
+      · simp [put, here]
+  · left
+    rcases change with x | ⟨_, x, _⟩ <;> omega
+
+/-- C10 and C11: once the reply's calls are out, every one gets its result, for any number of cells,
+calls and slots. `run` is a turn whose events are answers of the host. The one promise of the host is
+`fair`: a timer that runs fires, unless it stops first. An exec in the line needs no promise of its
+own, since some observed cell keeps its slot. -/
+theorem every_call_answered (run : Nat → World) (event : Nat → Event) (first : Lined (run 0))
+    (goes : ∀ n, run (n + 1) = advance (run n) (event n))
+    (hosted : ∀ n, Hosted (event n)) (valid : ∀ n, Valid (run n).s (event n))
+    (fair : ∀ n i, ((run n).s.slots i).timer = true →
+      ∃ m, n ≤ m ∧ ((∃ quiet, event m = .fired i quiet) ∨ ((run m).s.slots i).timer = false)) :
+    ∃ n, (run n).line = [] ∧ ∀ i, ((run n).s.slots i).observer = none := by
+  have lined : ∀ n, Lined (run n) := by
+    intro n
+    induction n with
+    | zero => exact first
+    | succ n ih =>
+      rw [goes]
+      refine advance_lined ih _ ⟨valid n, fun c x => ?_, fun c x => ?_, fun c id stop x => ?_⟩
+      all_goals have := hosted n; rw [x] at this; simp [Hosted] at this
+  -- From `n` to `m` the rank falls, or each observer stays.
+  have falls : ∀ n k, rank (run (n + k)) < rank (run n) ∨ rank (run (n + k)) = rank (run n) ∧
+      ∀ i, ((run (n + k)).s.slots i).observer = ((run n).s.slots i).observer := by
+    intro n k
+    induction k with
+    | zero => exact .inr ⟨rfl, fun _ => rfl⟩
+    | succ k ih =>
+      have := advance_rank (lined (n + k)) (event (n + k)) (hosted _) (valid _)
+      rw [← goes] at this
+      rw [← Nat.add_assoc]
+      rcases this with a | ⟨_, a, same⟩ <;> rcases ih with b | ⟨b, same'⟩
+      · left; omega
+      · left; omega
+      · left; omega
+      · exact .inr ⟨by omega, fun i => (same i).trans (same' i)⟩
+  have search : ∀ r n, rank (run n) ≤ r →
+      ∃ n, (run n).line = [] ∧ ∀ i, ((run n).s.slots i).observer = none := by
+    intro r
+    induction r with
+    | zero =>
+      intro n low
+      refine ⟨n, ?_, ?_⟩
+      · have : (run n).line.length = 0 := by simp only [rank] at low; omega
+        exact List.length_eq_zero_iff.1 this
+      · intro i
+        rcases Nat.lt_or_ge i (run n).s.limit with h | h
+        · have := total_zero (f := fun j => weight ((run n).s.slots j))
+            (by simp only [rank] at low; omega) h
+          simp only [weight] at this
+          cases seen : ((run n).s.slots i).observer with
+          | none => rfl
+          | some c => simp [seen] at this; split at this <;> omega
+        · rw [(lined n).good.bounded i h]
+    | succ r ih =>
+      intro n low
+      by_cases done : (run n).line = [] ∧ ∀ i, ((run n).s.slots i).observer = none
+      · exact ⟨n, done⟩
+      · have seen : ∃ i, ((run n).s.slots i).observer.isSome = true := by
+          by_cases empty : (run n).line = []
+          · refine Classical.byContradiction fun none => done ⟨empty, fun i => ?_⟩
+            cases h : ((run n).s.slots i).observer with
+            | none => rfl
+            | some c => exact absurd ⟨i, by simp [h]⟩ none
+          · have := ((lined n).pumped empty).2
+            simp only [observed, Option.isSome_iff_exists] at this
+            obtain ⟨i, h⟩ := this
+            have := (first_some h).2
+            simp only [Bool.and_eq_true] at this
+            exact ⟨i, this.2⟩
+        obtain ⟨i, seen⟩ := seen
+        obtain ⟨m, after, ends⟩ := fair n i (by rw [((lined n).good.sound i).timed]; exact seen)
+        obtain ⟨k, rfl⟩ := Nat.le.dest after
+        rcases falls n k with less | ⟨equal, same⟩
+        · exact ih (n + k) (by omega)
+        · rcases ends with ⟨quiet, fires⟩ | off
+          · have := advance_rank (lined (n + k)) (event (n + k)) (hosted _) (valid _)
+            rw [← goes] at this
+            rcases this with less | ⟨never, _⟩
+            · exact ih (n + k + 1) (by omega)
+            · exact absurd fires (never i quiet)
+          · rw [((lined (n + k)).good.sound i).timed, same i, seen] at off
+            simp at off
+  exact search _ 0 (Nat.le_refl _)

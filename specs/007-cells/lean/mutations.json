@@ -97,6 +97,24 @@
       "breaks": "C3",
       "find": "      ({ put s i { id, busy := true } with next := max s.next (id + 1) },",
       "replace": "      ({ put s i { id, busy := true } with next := s.next },"
+    },
+    {
+      "id": "newest_first",
+      "breaks": "C11",
+      "find": "then w.line ++ [c] else w.line",
+      "replace": "then [c] ++ w.line else w.line"
+    },
+    {
+      "id": "wait_forever",
+      "breaks": "C11",
+      "find": "    | none => if observed s then (s, {}) else (s, { result := .full, call := some call })",
+      "replace": "    | none => (s, {})"
+    },
+    {
+      "id": "offer_once",
+      "breaks": "C11",
+      "find": "    else offer (step s (.next c)).1 rest",
+      "replace": "    else ⟨(step s (.next c)).1, rest⟩"
     }
   ]
 }
