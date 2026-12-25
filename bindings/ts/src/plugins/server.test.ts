@@ -133,6 +133,33 @@ describe('server', () => {
     expect(await as('ana/viem').read('app/large', 0, 10)).toStrictEqual(large)
   })
 
+  test('cuts an answer and an event at 1 MiB of UTF-8', async () => {
+    const store = Store.memory()
+    const brain = serve({ store })
+    // Four of 256 KiB in UTF-8 fill 1 MiB, and one byte more leaves room for three.
+    const rows = Array.from({ length: 6 }, (_, i) => `${i}-${'é'.repeat((128 << 10) - 1)}`)
+    await store.append('app/viem/full', 0, rows)
+    await store.append('app/viem/over', 0, [`${rows[0]}!`, ...rows.slice(1)])
+    const open = (path: string) =>
+      brain.server.fetch(
+        new Request(`http://brain.local/v1/${path}`, { headers: { authorization: 'ana/viem' } }),
+      )
+    const counts = async (scope: string) => {
+      const answer = await open(`read?scope=${scope}&from=0&limit=10`)
+      const page = (await answer.json()) as { more: boolean; rows: readonly string[] }
+      const reader = (await open(`follow?scope=${scope}&from=0`)).body!.getReader()
+      // The first chunk is the ping that opens the stream.
+      await reader.read()
+      const event = new TextDecoder().decode((await reader.read()).value)
+      await reader.cancel()
+      const batch = JSON.parse(event.slice('data: '.length)) as { rows: readonly string[] }
+      return { event: batch.rows.length, more: page.more, page: page.rows.length }
+    }
+    expect(await counts('app/full')).toStrictEqual({ event: 4, more: true, page: 4 })
+    expect(await counts('app/over')).toStrictEqual({ event: 3, more: true, page: 3 })
+    await brain.dispose()
+  })
+
   test('follows a scope until the app revokes the caller', async () => {
     let revoked = false
     const brain = serve({

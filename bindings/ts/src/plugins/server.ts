@@ -515,10 +515,11 @@ async function page(store: Store.Store, route: Remote.Route) {
   return { more: rows.length < all.length || all.length === route.limit, rows }
 }
 
-/** The first rows that fit one answer, at least one. */
+/** The first rows whose UTF-8 fits {@link batchBytes}, at least one. */
 function cut(rows: readonly string[]): readonly string[] {
+  const encoder = new TextEncoder()
   let bytes = 0
-  const end = rows.findIndex((row) => (bytes += row.length) > batchBytes)
+  const end = rows.findIndex((row) => (bytes += encoder.encode(row).length) > batchBytes)
   return end < 0 ? rows : rows.slice(0, Math.max(1, end))
 }
 
