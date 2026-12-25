@@ -1,0 +1,78 @@
+{
+  "about": "Planted bugs in src/core/offload.sh, the steps of a run_on_hand call, that src/sim/offload.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/offload_check.sh to fail.",
+  "file": "src/core/offload.sh",
+  "code": [
+    {
+      "id": "no_lock",
+      "breaks": "O1, two calls hold the workspace at once",
+      "find": "run)\n  lock\n",
+      "replace": "run)\n"
+    },
+    {
+      "id": "break_live_lock",
+      "breaks": "O1, a waiting call takes the lock of a live one",
+      "find": "dead() {\n  now=",
+      "replace": "dead() {\n  return 0\n  now="
+    },
+    {
+      "id": "skip_recheck",
+      "breaks": "O1, a slow heir replaces a live lock",
+      "find": "        if [ \"$(cat \"$dir/lock\" 2>/dev/null)\" = \"$first\" ]; then",
+      "replace": "        if true; then"
+    },
+    {
+      "id": "wait_for_dead",
+      "breaks": "O2, a dead lock blocks every later call",
+      "find": "dead() {\n  now=",
+      "replace": "dead() {\n  return 1\n  now="
+    },
+    {
+      "id": "skip_mark",
+      "breaks": "O3, the files a cut call left read as changes of the workspace's own",
+      "find": "  : >\"$dir/running\"\n",
+      "replace": ""
+    },
+    {
+      "id": "skip_write",
+      "breaks": "O4, the command runs on the files of the call before",
+      "find": "  i read-tree --reset -u \"$1\" 2>\"$call.err\" || fail \"git could not write the files: $(why)\"\n",
+      "replace": ""
+    },
+    {
+      "id": "skip_check",
+      "breaks": "O5, a call overwrites the workspace's own changes",
+      "find": "[ ! -e \"$dir/running\" ] && [ \"$tree\" != \"$was\" ]",
+      "replace": "false"
+    },
+    {
+      "id": "land_over",
+      "breaks": "O6, a landing overwrites a path that changed here too",
+      "find": "        if ($2 in held) {",
+      "replace": "        if (0) {"
+    },
+    {
+      "id": "use_users_index",
+      "breaks": "a call writes the user's index",
+      "find": "  index=$dir/index\n",
+      "replace": "  index=$(g rev-parse --git-path index)\n"
+    },
+    {
+      "id": "keep_ref_lock",
+      "breaks": "O3, a git killed while it wrote synced blocks every later call",
+      "find": "  rm -f \"$index.lock\" \"$(reflock synced)\"\n",
+      "replace": "  rm -f \"$index.lock\"\n"
+    },
+    {
+      "id": "keep_hand_ref_lock",
+      "breaks": "O6, a git killed while it wrote a hand's ref leaves that ref behind for good",
+      "find": "  find \"$(reflock \"$1\")\" -mmin +1 -exec rm -f {} + 2>/dev/null\n",
+      "replace": ""
+    },
+    {
+      "id": "fail_on_busy_ref",
+      "breaks": "O6, a call whose changes landed fails on a ref that another call writes",
+      "find": "  g update-ref \"$refs/$1\" \"$3\" 2>/dev/null\n",
+      "replace": "  g update-ref \"$refs/$1\" \"$3\"\n"
+    }
+  ]
+}

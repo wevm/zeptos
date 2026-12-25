@@ -148,10 +148,13 @@ const lean_proofs = [_]Proof{
     .{ .name = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
 };
 
-/// Packets whose model comes before their core. `spec` runs their verdict tables and `trace`
-/// checks their laws against the model. The lab, the code mutations, and the tests land with
-/// the core, which then moves the packet to `packets`.
-const models = [_]struct { name: []const u8, dir: []const u8 }{};
+/// Packets without a lab, since their model came before their core or a script carries it out. `spec`
+/// runs their verdict tables and `trace` checks their laws against the model. A core that lands with
+/// its lab, its code mutations and its tests moves the packet to `packets`.
+const models = [_]struct { name: []const u8, dir: []const u8 }{
+    // Its steps are a shell script that no lab can walk. The offload sim runs it.
+    .{ .name = "offload", .dir = "specs/017-offload" },
+};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -615,7 +618,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
         }, .tables = &.{} },
         // Each seed runs real git and bash processes over real clones, about 0.8 s.
-        .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "core", .module = sim_core }}, .tables = &.{} },
+        .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "core", .module = sim_core }}, .tables = &.{"specs/017-offload/dst/offload"} },
         .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
     };
     var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;

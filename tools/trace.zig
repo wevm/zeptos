@@ -1,5 +1,5 @@
 //! Traceability for one packet: every law in `README.md` names an invariant or property that
-//! the TLA+ spec defines, a spec mutation config, a code mutation in `mutations.json`, and a test
+//! its TLA+ specs define, a spec mutation config, a code mutation in `mutations.json`, and a test
 //! that exists in the named Zig file. Every invariant and property in the design config is
 //! cited by some law.
 //!
@@ -45,17 +45,19 @@ pub fn main(init: std.process.Init) !void {
     const model = try std.fs.path.join(arena, &.{ dir, "tla" });
     const mutations = if (model_only) "" else try read(arena, io, model, "mutations.json");
     const check = try read(arena, io, model, "check.tsv");
-    // The model: the spec named in check.tsv's first row.
-    const spec_name = blk: {
-        var lines = std.mem.splitScalar(u8, check, '\n');
-        while (lines.next()) |line| {
-            if (line.len == 0 or line[0] == '#') continue;
-            var f = std.mem.tokenizeAny(u8, line, " \t");
-            break :blk f.next().?;
-        }
-        return error.EmptyCheckTable;
-    };
-    const tla = try read(arena, io, model, try arena.print("{s}.tla", .{spec_name}));
+    // The models: each spec that check.tsv names, and all of their text.
+    var specs: std.StringArrayHashMapUnmanaged(void) = .empty;
+    var rows = std.mem.splitScalar(u8, check, '\n');
+    while (rows.next()) |row| {
+        if (row.len == 0 or row[0] == '#') continue;
+        var f = std.mem.tokenizeAny(u8, row, " \t");
+        try specs.put(arena, f.next().?, {});
+    }
+    if (specs.count() == 0) return error.EmptyCheckTable;
+    var texts: std.ArrayList([]const u8) = .empty;
+    for (specs.keys()) |name|
+        try texts.append(arena, try read(arena, io, model, try arena.print("{s}.tla", .{name})));
+    const tla = try std.mem.concat(arena, u8, texts.items);
 
     var problems: usize = 0;
     var laws: usize = 0;
@@ -197,19 +199,22 @@ pub fn main(init: std.process.Init) !void {
     }
     if (laws == 0) problems += say("README.md", "has no laws", "");
 
-    // Every invariant and property the design config checks is cited by a law, or is TypeOK.
-    const design_cfg = try read(
-        arena,
-        io,
-        model,
-        try arena.print(
-            "{s}.cfg",
-            .{std.ascii.lowerString(try arena.alloc(u8, spec_name.len), spec_name)},
-        ),
-    );
-    var cfg_lines = std.mem.splitScalar(u8, design_cfg, '\n');
+    // Every invariant and property the design configs check is cited by a law, or is TypeOK.
+    for (specs.keys()) |name| {
+        const lower = try std.ascii.allocLowerString(arena, name);
+        const config = try read(arena, io, model, try arena.print("{s}.cfg", .{lower}));
+        problems += checkConfig(config, cited.items);
+    }
+    std.debug.print("trace {s}: {d} laws, {d} problems\n", .{ dir, laws, problems });
+    if (problems != 0) std.process.exit(1);
+}
+
+/// Reports each invariant and property that `config` checks and no law cites.
+fn checkConfig(config: []const u8, cited: []const []const u8) usize {
+    var problems: usize = 0;
+    var lines = std.mem.splitScalar(u8, config, '\n');
     var section = false;
-    while (cfg_lines.next()) |raw| {
+    while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (std.mem.eql(u8, line, "INVARIANTS") or std.mem.eql(u8, line, "PROPERTIES")) {
             section = true;
@@ -222,12 +227,11 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (!section or std.mem.eql(u8, line, "TypeOK")) continue;
-        for (cited.items) |name| {
+        for (cited) |name| {
             if (std.mem.eql(u8, name, line)) break;
         } else problems += say("config", "checks {s}, which no law cites", line);
     }
-    std.debug.print("trace {s}: {d} laws, {d} problems\n", .{ dir, laws, problems });
-    if (problems != 0) std.process.exit(1);
+    return problems;
 }
 
 /// Whether mutation `id` in `mutations` is marked unreachable through the hosts.
