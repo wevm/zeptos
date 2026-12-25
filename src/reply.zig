@@ -13,6 +13,7 @@ const core = @import("core");
 const json = core.json;
 const messages = core.protocol.anthropic_messages;
 const responses = core.protocol.openai_responses;
+const chat = core.protocol.openai_chat;
 
 pub const Range = struct {
     start: u32,
@@ -114,7 +115,8 @@ pub const Reply = struct {
     gpa: std.mem.Allocator,
     max_bytes: u32,
     max_calls: u16,
-    /// The content blocks, comma separated, without the enclosing array.
+    /// The content blocks, comma separated, without the enclosing array. A Chat Completions
+    /// reply's echo follows them, from its `chat.echo_mark`.
     content: std.ArrayList(u8) = .empty,
     texts: std.ArrayList(Range) = .empty,
     calls: std.ArrayList(Call) = .empty,
@@ -542,41 +544,125 @@ pub const Reply = struct {
         return self.texts.items.len > 0 or self.calls.items.len > 0;
     }
 
+    /// Keeps what a Chat Completions reply's provider wants back beside its text and calls,
+    /// after the content of a closed reply. `tag` names the provider and the model that wrote it.
+    pub fn setEcho(self: *Reply, reducer: *const chat.Reducer, tag: chat.Tag) Error!void {
+        std.debug.assert(self.block == .none);
+        std.debug.assert(chat.Echo.read(self.content.items) == null);
+        // The echo is about the log's size. A member that arrived late is escaped only now and may
+        // take six times its bytes, so a full buffer doubles up to the reply's cap.
+        var size: usize = reducer.log_len + tag.len + 256;
+        while (true) : (size *= 2) {
+            try self.content.ensureUnusedCapacity(self.gpa, size);
+            var out: json.Out = .{ .buffer = self.content.allocatedSlice(), .len = self.len() };
+            reducer.writeEcho(&out, tag) catch |err| switch (err) {
+                error.Full => if (size > self.max_bytes) return error.TooLarge else continue,
+            };
+            if (out.len > self.max_bytes) return error.TooLarge;
+            self.content.items.len = out.len;
+            return;
+        }
+    }
+
     /// The reply as a Chat Completions assistant message: `content` is the text blocks joined, or
-    /// null without text, and each call's `arguments` is its input as a string. Reasoning is not
-    /// sent back.
+    /// null without text, and each call's `arguments` is its input as a string. Reasoning and
+    /// signatures go back to the provider and model that wrote them in the fields they came in,
+    /// and `chat.writeSegment` leaves them out for any other.
     pub fn writeChatMessage(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
         std.debug.assert(self.hasChatMessage());
-        try out.appendSlice(self.gpa, "{\"role\":\"assistant\",\"content\":");
-        if (self.texts.items.len == 0) try out.appendSlice(self.gpa, "null") else {
-            try out.append(self.gpa, '"');
-            for (self.texts.items) |range| try out.appendSlice(
-                self.gpa,
-                range.of(self.content.items),
-            );
-            try out.append(self.gpa, '"');
+        const gpa = self.gpa;
+        var echo = chat.Echo.read(self.content.items);
+        if (echo != null) try out.append(gpa, chat.echo_mark);
+        try out.appendSlice(gpa, "{\"role\":\"assistant\",\"content\":");
+        const parts = if (echo) |e| e.field == .content else false;
+        if (parts) {
+            const head = "[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"";
+            try self.writeThinking(out, &echo.?, head, "\"}]},{\"type\":\"text\",\"text\":");
+        }
+        if (self.texts.items.len == 0) {
+            try out.appendSlice(gpa, if (parts) "\"\"" else "null");
+        } else {
+            try out.append(gpa, '"');
+            for (self.texts.items) |range| try out.appendSlice(gpa, range.of(self.content.items));
+            try out.append(gpa, '"');
+        }
+        if (echo) |*e| {
+            switch (e.field) {
+                .none => {},
+                .content => try e.only(gpa, out, "}]"),
+                .reasoning => try self.writeThinking(out, e, ",\"reasoning\":\"", "\""),
+                .reasoning_content => try self.writeThinking(
+                    out,
+                    e,
+                    ",\"reasoning_content\":\"",
+                    "\"",
+                ),
+            }
+            if (e.message.len > 0) try e.only(gpa, out, e.message);
         }
         if (self.calls.items.len > 0) {
-            try out.appendSlice(self.gpa, ",\"tool_calls\":[");
+            try out.appendSlice(gpa, ",\"tool_calls\":[");
             for (self.calls.items, 0..) |call, i| {
-                try out.appendSlice(self.gpa, if (i > 0) ",{\"id\":\"" else "{\"id\":\"");
-                try out.appendSlice(self.gpa, call.id.of(self.content.items));
-                try out.appendSlice(self.gpa, "\",\"type\":\"function\",\"function\":{\"name\":\"");
-                try out.appendSlice(self.gpa, call.name.of(self.content.items));
-                try out.appendSlice(self.gpa, "\",\"arguments\":");
+                try out.appendSlice(gpa, if (i > 0) ",{\"id\":\"" else "{\"id\":\"");
+                try out.appendSlice(gpa, call.id.of(self.content.items));
+                try out.appendSlice(gpa, "\",\"type\":\"function\",\"function\":{\"name\":\"");
+                try out.appendSlice(gpa, call.name.of(self.content.items));
+                try out.appendSlice(gpa, "\",\"arguments\":");
                 const input = call.input.of(self.content.items);
-                try out.ensureUnusedCapacity(self.gpa, input.len * 6 + 2);
+                try out.ensureUnusedCapacity(gpa, input.len * 6 + 2);
                 var arguments: json.Out = .{
                     .buffer = out.allocatedSlice(),
                     .len = @intCast(out.items.len),
                 };
                 arguments.string(input) catch unreachable;
                 out.items.len = arguments.len;
-                try out.appendSlice(self.gpa, "}}");
+                try out.append(gpa, '}');
+                if (echo) |*e| {
+                    const members = e.next();
+                    if (members.len > 0) try e.only(gpa, out, members);
+                }
+                try out.append(gpa, '}');
             }
-            try out.append(self.gpa, ']');
+            try out.append(gpa, ']');
         }
-        try out.append(self.gpa, '}');
+        try out.append(gpa, '}');
+    }
+
+    /// Writes `head`, the text of the reply's thinking blocks, and `tail` for the provider and
+    /// model of `echo` alone.
+    fn writeThinking(
+        self: *const Reply,
+        out: *std.ArrayList(u8),
+        echo: *const chat.Echo,
+        head: []const u8,
+        tail: []const u8,
+    ) error{OutOfMemory}!void {
+        std.debug.assert(echo.field != .none);
+        // The Chat Completions reducer emits every call after the text, and a call's input is raw
+        // JSON that could spell a block, as a member of the echo is, so the search ends at the
+        // first call, or at the echo.
+        const calls = self.calls.items;
+        const end = if (calls.len > 0)
+            calls[0].id.start
+        else
+            std.mem.lastIndexOfScalar(u8, self.content.items, chat.echo_mark).?;
+        const blocks = self.content.items[0..end];
+        const block_head = "{\"type\":\"thinking\",\"thinking\":\"";
+        const block_tail = "\",\"signature\":\"";
+        try out.append(self.gpa, chat.only_begin);
+        try out.appendSlice(self.gpa, &echo.tag);
+        try out.appendSlice(self.gpa, head);
+        var rest = blocks;
+        // A string inside a block has its quotes escaped, so neither marker occurs in one.
+        while (std.mem.indexOf(u8, rest, block_head)) |at| {
+            const block = rest[at + block_head.len ..];
+            const size = std.mem.indexOf(u8, block, block_tail) orelse break;
+            try out.appendSlice(self.gpa, block[0..size]);
+            rest = block[size..];
+        }
+        std.debug.assert(rest.len <= blocks.len);
+        try out.appendSlice(self.gpa, tail);
+        try out.append(self.gpa, chat.only_end);
     }
 
     /// One Chat Completions `tool` message per call, in call order, comma-joined:

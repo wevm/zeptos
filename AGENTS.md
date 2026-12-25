@@ -26,6 +26,7 @@ zig build sim                     # each deterministic simulation in src/sim ove
 zig build sim spec lab -Dfull -Dtla2tools=$JAR   # full seeds, ReleaseSafe, and the deep rows and walks, as main runs
 zig build sim -Dsim=inbox -Dseed=N   # replay one seed of one simulation with its trace
 zig build wasm                    # zig-out/bin/zeptos.wasm, wasm32-freestanding ReleaseSmall, then wasm-opt -Oz
+zig build recordings              # replies recorded from real providers, tests/fixtures/providers, through the Zig SDK
 zig build replay                  # recorded exchanges through the native engine and zeptos exec, against tests/golden
 zig build scenarios               # tests/scenarios through the Zig SDK, against the goldens the TypeScript suite also checks
 ZEPTOS_SCENARIO_UPDATE=1 zig build scenarios   # record tests/scenarios/golden from the Zig SDK, then review the diff

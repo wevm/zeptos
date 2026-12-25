@@ -1759,6 +1759,94 @@
     ]
   },
   {
+    "name": "generic-reasoning",
+    "note": "A Chat Completions reply's reasoning, details, and signatures go back with it in the tool round, and after the session resumes from its journal. Another model reads none of them. The second reply ends without [DONE].",
+    "fixture": "zeptos/generic-reasoning.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Current weather for a city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "result": "18C"
+      }
+    ],
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "And Oslo?",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "settings": {
+          "model": "other-chat"
+        }
+      },
+      {
+        "send": {
+          "prompt": "And Bergen?",
+          "requestId": "r3"
+        }
+      },
+      {
+        "wait": "r3"
+      }
+    ]
+  },
+  {
+    "name": "generic-retry-ms",
+    "note": "A Chat Completions 429 waits for its retry-after-ms, the form in which each host passes on a Retry-After date.",
+    "fixture": "zeptos/generic-retry-ms.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-tool-edges",
     "fixture": "zeptos/generic-tool-edges.json",
     "provider": "openaiCompatible",

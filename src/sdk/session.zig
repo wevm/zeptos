@@ -37,6 +37,7 @@ const engine = @import("engine");
 const host = @import("host");
 const sandbox = @import("sandbox");
 const Client = @import("client.zig").Client;
+const Provider = @import("providers.zig").Provider;
 const event_mod = @import("event.zig");
 const pages = @import("history.zig");
 const plugin = @import("plugin.zig");
@@ -64,6 +65,8 @@ pub const Session = struct {
     net: host.net.Net,
     /// A subscription login authorizes the requests, so the engine shapes them for it.
     plan: bool = false,
+    /// The id of the client's provider the session opened on.
+    provider: []const u8 = "",
     workspace: ?host.workspace.Workspace,
     /// Request ids, results, and the environment facts. Grows by one entry per request.
     data: std.heap.ArenaAllocator,
@@ -656,6 +659,7 @@ pub const Session = struct {
         const data = self.data.allocator();
         self.id = if (options.id) |id| try data.dupe(u8, id) else try randomId(data, io);
         self.net.session = self.id;
+        self.provider = try identityOf(data, provider);
         // A plan's login authorizes every request, read and refreshed as `zeptos` reads it.
         const login: ?host.login.Source = if (provider.plan) |plan| .{
             .home = plan.home,
@@ -2133,7 +2137,8 @@ pub const Session = struct {
     /// and the queue stay. On the `claude` harness, the next prompt carries the environment
     /// message again, naming the new model.
     ///
-    /// Another `harness` needs an idle session and returns `error.Busy` otherwise. History,
+    /// Another `harness` or `provider` needs an idle session and returns `error.Busy` otherwise,
+    /// since a running turn's requests carry what only its provider may read. History,
     /// written in the old harness's wire shape, becomes one message that holds its transcript,
     /// without reasoning or images, and a journaled session stores it in one checkpoint. A
     /// session reopened on that store names the new harness, since the old one's resume returns
@@ -2158,13 +2163,16 @@ pub const Session = struct {
         const hands = self.hand != null or self.default_hand != null;
         if (hands and harness != .claude and harness != .codex) return error.HandUnavailable;
         var net: ?host.net.Net = null;
+        var identity: ?[]const u8 = null;
         var plan = self.plan;
         if (options.provider) |id| {
+            if (self.engine.phase != .idle) return error.Busy;
             const providers = self.client.options.providers;
             const at = for (providers, 0..) |p, i| {
                 if (std.mem.eql(u8, p.id, id)) break i;
             } else return error.UnknownProvider;
             const provider = providers[at];
+            identity = try identityOf(self.data.allocator(), provider);
             net = .init(self.gpa, self.io, .{
                 .base_url = provider.base_url,
                 .api_key = provider.api_key,
@@ -2183,7 +2191,12 @@ pub const Session = struct {
             };
         }
         errdefer if (net) |*n| n.deinit();
-        try self.command(.{ .type = "switch", .model = model, .harness = @tagName(harness) });
+        try self.command(.{
+            .type = "switch",
+            .model = model,
+            .harness = @tagName(harness),
+            .provider = identity,
+        });
         // A login shapes each request, so the engine learns whether the new provider has one.
         if (plan != self.plan) try self.command(.{ .type = "settings", .plan = plan });
         if (net) |n| {
@@ -2197,6 +2210,13 @@ pub const Session = struct {
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
         if (hands) self.hand_context.harness = @tagName(harness);
+    }
+
+    /// The name the engine knows `provider` by, which decides whose reasoning a request may hold:
+    /// its id and its base URL, since every server of `openaiCompatible` has the same id.
+    fn identityOf(arena: std.mem.Allocator, provider: Provider) error{OutOfMemory}![]const u8 {
+        std.debug.assert(provider.id.len > 0);
+        return arena.print("{s} {s}", .{ provider.id, provider.base_url });
     }
 
     /// Sends the session's settings, and returns those an agent's session shares: without the
@@ -2310,6 +2330,7 @@ pub const Session = struct {
         try put(&json, "type", "settings");
         try put(&json, "harness", @tagName(options.harness));
         try put(&json, "model", options.model);
+        try put(&json, "provider", self.provider);
         if (self.plan) try put(&json, "plan", true);
         try put(&json, "system", options.system);
         try put(&json, "max_tokens", options.max_tokens);

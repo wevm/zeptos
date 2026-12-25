@@ -872,6 +872,11 @@ pub const Engine = struct {
     model: []u8 = &.{},
     /// The model a `switch` named, owned, which the next run starts on.
     next_model: ?[]u8 = null,
+    /// The host's id of the provider `model` runs on. With the model it names who wrote a Chat
+    /// Completions reply, whose reasoning and signatures go back to no one else.
+    provider: []u8 = &.{},
+    /// The provider a `switch` named, owned, which starts with `next_model`.
+    next_provider: ?[]u8 = null,
     /// A switch changed the model since the last prompt, so the next one names the new model.
     model_switched: bool = false,
     system: []u8 = &.{},
@@ -1311,9 +1316,11 @@ pub const Engine = struct {
         }
         self.requests.deinit(gpa);
         if (self.next_model) |model| gpa.free(model);
+        if (self.next_provider) |provider| gpa.free(provider);
         gpa.free(self.block_model);
         inline for (.{
             "model",
+            "provider",
             "system",
             "effort",
             "session_id",
@@ -1387,7 +1394,8 @@ pub const Engine = struct {
     /// again changes nothing, the edit id with other text is a `Conflict`, and a request that is
     /// not queued is `NotQueued`. It emits no event. `switch` sets `model` for the runs
     /// that start after it: at once between requests, and while one runs or waits, when the next
-    /// one begins.
+    /// one begins. `provider`, in `settings` or `switch`, is the host's id of the provider that
+    /// serves the model. A `switch` without one stays on the provider.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
         // `json.String` and `json.Uint` read only a string and plain digits. std.json's own
@@ -1406,6 +1414,7 @@ pub const Engine = struct {
             before: ?S = null,
             harness: ?S = null,
             model: ?S = null,
+            provider: ?S = null,
             system: ?S = null,
             max_tokens: ?json.Uint(u32) = null,
             effort: ?S = null,
@@ -1490,6 +1499,7 @@ pub const Engine = struct {
                 if (self.on(.generic)) try self.sizeChat();
                 inline for (.{
                     "model",
+                    "provider",
                     "system",
                     "effort",
                     "session_id",
@@ -1752,9 +1762,19 @@ pub const Engine = struct {
                             named,
                         )) named else return error.InvalidCommand,
                     };
-                    if (harness != self.harness) return self.convert(harness, model);
+                    if (harness != self.harness) return self.convert(
+                        harness,
+                        model,
+                        if (cmd.provider) |p| p.value else null,
+                    );
                 }
                 const copy = try self.gpa.dupe(u8, model);
+                errdefer self.gpa.free(copy);
+                if (cmd.provider) |provider| {
+                    const provider_copy = try self.gpa.dupe(u8, provider.value);
+                    if (self.next_provider) |old| self.gpa.free(old);
+                    self.next_provider = provider_copy;
+                }
                 if (self.next_model) |old| self.gpa.free(old);
                 self.next_model = copy;
                 if (self.phase == .idle) self.takeModel();
@@ -2963,6 +2983,10 @@ pub const Engine = struct {
                     .{ .retryable = true, .timeout = status == 2, .unsent = false, .opened = true },
                     bytes,
                 );
+                // Some servers of Chat Completions close the stream after the finish reason and
+                // send no `[DONE]`. The reply is whole by then.
+                if (bytes.len == 0 and self.on(.generic) and
+                    self.chat_reducer.phase == .finished) return self.onChatEvent("[DONE]");
                 // Codex CLI names an early end `UnexpectedEnd` for both transports.
                 if (bytes.len == 0) return if (self.on(.codex))
                     self.attemptFailed(
@@ -2971,7 +2995,7 @@ pub const Engine = struct {
                         .{},
                     )
                 else if (self.on(.generic))
-                    // A stream that ends before `[DONE]` ends the turn without a retry.
+                    // A stream that ends before its finish reason ends the turn without a retry.
                     self.attemptFailed(.invalid, "Chat Completions stream ended before [DONE]", .{})
                 else
                     self.attemptFailed(
@@ -3702,6 +3726,11 @@ pub const Engine = struct {
         self.gpa.free(self.model);
         self.model = model;
         self.next_model = null;
+        if (self.next_provider) |provider| {
+            self.gpa.free(self.provider);
+            self.provider = provider;
+            self.next_provider = null;
+        }
     }
 
     /// Switches an idle session to `harness` and `model`. History holds the old harness's wire
@@ -3709,7 +3738,12 @@ pub const Engine = struct {
     /// shape that holds its transcript (`transcript.zig`) after the new harness's context, as a
     /// session's first prompt carries it. With `journal` set a checkpoint that names the harness
     /// stores the new history in one record, so a crash leaves history in one shape or the other.
-    fn convert(self: *Engine, harness: Harness, model: []const u8) Error!void {
+    fn convert(
+        self: *Engine,
+        harness: Harness,
+        model: []const u8,
+        provider: ?[]const u8,
+    ) Error!void {
         if (self.phase != .idle) return error.Busy;
         // Agents run the root's settings, and a refused journal takes no more records.
         if (self.agents or (self.journal_on and self.broken != null)) return error.InvalidCommand;
@@ -3720,6 +3754,8 @@ pub const Engine = struct {
             harness != .codex) return error.InvalidCommand;
         const model_copy = try self.gpa.dupe(u8, model);
         errdefer self.gpa.free(model_copy);
+        const provider_copy = try self.gpa.dupe(u8, provider orelse self.provider);
+        errdefer self.gpa.free(provider_copy);
         const old_harness = self.harness;
         const old_model = self.model;
         self.harness = harness;
@@ -3740,8 +3776,12 @@ pub const Engine = struct {
             try self.transcriptSegment(old_harness);
         errdefer comptime unreachable;
         self.gpa.free(old_model);
+        self.gpa.free(self.provider);
+        self.provider = provider_copy;
         if (self.next_model) |next| self.gpa.free(next);
         self.next_model = null;
+        if (self.next_provider) |next| self.gpa.free(next);
+        self.next_provider = null;
         // History kept in place names no new model, so the next claude prompt does.
         self.model_switched = segment == null and self.prompts > 0;
         if (segment) |s| {
@@ -3916,9 +3956,16 @@ pub const Engine = struct {
         self.chat_log = chat_log;
     }
 
+    /// The tag of the provider and model the session runs on.
+    fn chatTag(self: *const Engine) chat.Tag {
+        std.debug.assert(self.on(.generic));
+        return chat.tagOf(self.provider, self.model);
+    }
+
     fn genericOptions(self: *const Engine) generic.Options {
         return .{
             .model = self.model,
+            .reader = self.chatTag(),
             .env = .{
                 .workdir = self.workdir,
                 .os_version = self.os_version,
@@ -4672,6 +4719,13 @@ pub const Engine = struct {
             if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)))
                 return self.fail("invalid model stream: two tool calls share an id", .{});
         };
+        if (self.on(.generic) and self.chat_reducer.hasEcho()) {
+            self.reply.setEcho(&self.chat_reducer, self.chatTag()) catch |err|
+                return if (err == error.OutOfMemory)
+                    self.fail("out of memory for the reply", .{})
+                else
+                    self.fail("the reply exceeded {d} bytes", .{self.limits.reply_bytes});
+        }
         if (self.journal_on) {
             // The reply is the model step's result, which rides with the next record.
             self.beginStore() catch return self.fail("out of memory for a journal record", .{});
@@ -6750,6 +6804,7 @@ pub const Engine = struct {
         if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{
             .status = self.http_status,
             .body = body,
+            .retry_after_ms = headerValue(head, "retry-after-ms"),
             .retry_after = headerValue(head, "retry-after"),
         } }, "Chat Completions HTTP {d}: {s}", .{ self.http_status, body });
         // The API refuses a server summary

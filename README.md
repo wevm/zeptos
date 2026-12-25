@@ -563,7 +563,7 @@ const finished = await session.wait(request)
 
 ### Providers
 
-A provider holds a vendor's base URL and credentials, so the engine never holds a token. Each protocol has its harness: `anthropic()` runs `claude`, Claude Code's prompt and tools, `openai()` runs `codex`, Codex CLI's, and `openaiCompatible()` and `ollama()` run `generic`, a prompt and tools over Chat Completions. The `plain` harness sends only a `system` prompt. `Provider.from` adds any other endpoint, and `http({ fetch })` sends requests through another `fetch`:
+A provider holds a vendor's base URL and credentials, so the engine never holds a token. Each protocol has its harness: `anthropic()` runs `claude`, Claude Code's prompt and tools, `openai()` runs `codex`, Codex CLI's, and `openaiCompatible()` and `ollama()` run `generic`, a prompt and tools over Chat Completions. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider. The `plain` harness sends only a `system` prompt. `Provider.from` adds any other endpoint, and `http({ fetch })` sends requests through another `fetch`:
 
 ```ts
 // Five providers on one client, and a session on any of them.

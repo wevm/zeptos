@@ -68,7 +68,7 @@ const Turns = struct {
         // A user message after a final reply, or before any message, starts a turn.
         var final = true;
         for (segments) |segment| {
-            const list = try std.mem.concat(arena, u8, &.{ "[", segment, "]" });
+            const list = try core.protocol.openai_chat.segmentList(arena, segment);
             // `json.String`, since a `[]const u8` field also reads an array of numbers, whose
             // parse links f128 float code into the wasm module.
             const Function = struct { name: json.String, arguments: json.String };

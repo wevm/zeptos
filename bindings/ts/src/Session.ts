@@ -754,6 +754,8 @@ export async function create<
     type: 'settings' as const,
     harness: options.harness,
     model: options.model,
+    // Decides whose reasoning a request may hold. Every server of `openaiCompatible` has one id.
+    provider: `${provider.id} ${provider.baseUrl}`,
     ...(provider.plan ? { plan: true } : {}),
     system: options.system,
     max_tokens: options.maxTokens,

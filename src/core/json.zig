@@ -152,6 +152,17 @@ pub const String = struct {
     }
 };
 
+/// A field that holds a string or a `T`, as a message's `content` is text or a list of parts.
+pub fn StringOr(comptime T: type) type {
+    return union(enum) {
+        string: []const u8,
+        other: T,
+
+        /// Marks the type for `parse`, which `@hasDecl` sees only when public.
+        pub const other_type = T;
+    };
+}
+
 /// An unsigned integer field that accepts only plain decimal digits. A sign, fraction, or
 /// exponent is `error.InvalidNumber` and a value past `T` is `error.Overflow`, both in
 /// `std.json`'s error set.
@@ -193,8 +204,8 @@ pub const ParseError = std.json.ParseError(std.json.Scanner);
 /// Parses `bytes` as one JSON value into `T`, as `std.json.parseFromSliceLeaky` does with
 /// `.ignore_unknown_fields = true` and its other defaults: an unknown key is skipped, a repeated
 /// key is `error.DuplicateField`, null reads as null for an optional, a field without a default
-/// is required, and no value is longer than `bytes`. `T` is built from `String`, `Uint`, `bool`,
-/// optionals, slices, and structs of them. One loop over the keys at runtime replaces std.json's
+/// is required, and no value is longer than `bytes`. `T` is built from `String`, `Uint`,
+/// `StringOr`, `bool`, optionals, slices, and structs of them. One loop over the keys at runtime replaces std.json's
 /// inlined comparison and parse per field, so each struct costs one switch. Allocations go to
 /// `gpa` untracked, so it is an arena or a fixed buffer.
 pub fn parse(comptime T: type, gpa: std.mem.Allocator, bytes: []const u8) ParseError!T {
@@ -235,6 +246,12 @@ fn parseValue(comptime T: type, source: *Source) ParseError!T {
         .string, .allocated_string => |slice| .{ .value = slice },
         else => error.UnexpectedToken,
     };
+    if (@typeInfo(T) == .@"union") {
+        if (try source.scanner.peekNextTokenType() != .string) return .{
+            .other = try parseValue(T.other_type, source),
+        };
+        return .{ .string = (try parseValue(String, source)).value };
+    }
     if (T == bool) return switch (try source.scanner.next()) {
         .true => true,
         .false => false,
