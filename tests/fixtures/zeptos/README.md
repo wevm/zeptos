@@ -221,3 +221,11 @@ The `generic-` scripts derive from the chunk shapes fx's `Reducer` reads (`src/g
 - `agents-child-window.json`: `agents-spawn.json` with an agent on `acme-claude-small` whose first reply reports 90,000 input tokens, then a summary for the request that asks for one. Built with `.amp/in/orb-backup/child_window_fixture.py`.
 - `hook-restart.json`: one Messages reply with the Bash calls `echo one` and `echo two`, then `Done.` four times.
 - `codex-unknown-items.json`: a Responses event and two items of types no client knows, whose fields have other shapes than the known ones, then a `weather` call, then `Done.`.
+- `retry-unavailable.json`: Messages HTTP 502, 503 with `retry-after-ms: 900`, and 504, then `Done.`. This entry and the eleven after it have hand-written bodies in the shapes the providers document.
+- `codex-retry-unavailable.json`: Responses HTTP 503, 408, and 400 with `x-should-retry: true`, then `Done.`.
+- `generic-retry-unavailable.json`: Chat Completions HTTP 502 and 504, then `Done.`.
+- `generic-quota.json` and `codex-quota.json`: HTTP 429 with the code `insufficient_quota`, for Chat Completions with `x-should-retry: true`, then a `Done.` that no session asks for.
+- `generic-conflict.json`: a Chat Completions HTTP 409, then a `Done.` that no session asks for.
+- `retry-server-decides.json`: Messages HTTP 400 with `x-should-retry: true`, then HTTP 500 with `x-should-retry: false`, then a `Done.` that no session asks for.
+- `retry-error-body-stall.json`: two Messages HTTP 500 replies whose bodies stop after 40 bytes, then `Done.`.
+- `compact-discard.json`: a Bash call whose reply reports 170,000 input tokens, a summary longer than what it replaces, a second Bash call at 170,000 tokens, a short summary, then `Done.` twice.
