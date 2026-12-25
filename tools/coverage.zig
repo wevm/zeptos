@@ -13,13 +13,14 @@
 //!                                                and fail below `<floor>` percent of lines
 //!
 //! A run under kcov is slower and traced, and a process kcov traces cannot be traced again, so
-//! checks that time processes or kill them fail more often there. Coverage is measured, not
+//! checks that time processes fail more often there. Coverage is measured, not
 //! checked, so `run` records a failed program in `failed/<name>` and goes on, and `report` lists
 //! each one. `zig build test` and `replay` are the checks.
 //!
 //! Built with the `wrap` option set, the binary is a stand-in for one program that tests spawn by
 //! path, such as `zeptos`: it runs that program under kcov into a run directory of its own, so the
-//! lines a child process runs count too.
+//! lines a child process runs count too. A process has one tracer, and kcov follows the forks of the
+//! program it traces, so a stand-in that such a program starts runs its own program as it is.
 const std = @import("std");
 const options = @import("options");
 
@@ -27,7 +28,13 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    if (options.wrap.len != 0) return wrap(arena, io, init.environ_map, args);
+    if (options.wrap.len != 0) {
+        if (args.len == 4 and std.mem.eql(u8, args[1], start_watch))
+            return startWatch(io, args);
+        if (args.len == 4 and std.mem.eql(u8, args[1], watch_arg))
+            return watch(arena, io, args[2], args[3]);
+        return wrap(arena, io, init.environ_map, args);
+    }
     if (args.len == 3 and std.mem.eql(u8, args[1], "clean")) {
         for ([_][]const u8{ "runs", "failed" }) |sub| {
             const path = try std.fs.path.join(arena, &.{ args[2], sub });
@@ -72,6 +79,12 @@ fn wrap(
     );
     const program = try std.fs.path.resolve(arena, &.{ root, options.wrap });
     const src = try std.fs.path.resolve(arena, &.{ root, options.src });
+    if (try traced(arena, io)) {
+        const argv = try arena.alloc([]const u8, args.len);
+        argv[0] = program;
+        for (argv[1..], args[1..]) |*to, from| to.* = from;
+        return std.process.replace(io, .{ .argv = argv, .environ_map = environ });
+    }
     // Each process writes its own run directory, since kcov runs at once in parallel tests.
     var random: [8]u8 = undefined;
     io.random(&random);
@@ -99,16 +112,89 @@ fn wrap(
     // `kcov` takes this process's place, so a test that stops the program by its pid, such as a
     // `zeptos hand --listen` it started, signals kcov, which stops the program and writes its run.
     // kcov exits with the program's status.
+    const pid = try arena.print("{d}", .{std.os.linux.getpid()});
+    const self = try std.process.executablePathAlloc(io, arena);
+    var starter = try std.process.spawn(io, .{
+        .argv = &.{ self, start_watch, pid, program },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    _ = try starter.wait(io);
     return std.process.replace(io, .{ .argv = argv.items, .environ_map = environ });
 }
 
-/// Runs `program` from the repository root, under kcov with `traced`, and records a failure.
+const start_watch = "--coverage-start-watch";
+const watch_arg = "--coverage-watch";
+
+/// Whether another process traces this one.
+fn traced(arena: std.mem.Allocator, io: std.Io) !bool {
+    const status = try readProc(arena, io, "/proc/self/status");
+    const key = "\nTracerPid:\t";
+    const at = std.mem.indexOf(u8, status, key) orelse return false;
+    return !std.mem.startsWith(u8, status[at + key.len ..], "0\n");
+}
+
+/// Starts `watch` and exits, so the watcher is no child of kcov, which waits for its children.
+fn startWatch(io: std.Io, args: []const [:0]const u8) !void {
+    _ = try std.process.spawn(io, .{
+        .argv = &.{ args[0], watch_arg, args[2], args[3] },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+}
+
+/// Kills the program that kcov `pid` traces once kcov is gone. A test that crashes the program by
+/// its pid kills kcov, and Linux lets a traced program run on without its tracer.
+fn watch(arena: std.mem.Allocator, io: std.Io, pid: []const u8, program: []const u8) !void {
+    const tracer = try processFd(try std.fmt.parseInt(i32, pid, 10));
+    const children = try arena.print("/proc/{s}/task/{s}/children", .{ pid, pid });
+    const child = found: while (!try ended(tracer, 5)) {
+        const text = readProc(arena, io, children) catch continue;
+        var it = std.mem.tokenizeAny(u8, text, " \n");
+        while (it.next()) |id| {
+            // The descriptor names one process, whatever later takes its id.
+            const fd = processFd(try std.fmt.parseInt(i32, id, 10)) catch continue;
+            var buffer: [4096]u8 = undefined;
+            const exe = try arena.print("/proc/{s}/exe", .{id});
+            const len = std.Io.Dir.readLinkAbsolute(io, exe, &buffer) catch 0;
+            if (std.mem.eql(u8, buffer[0..len], program)) break :found fd;
+            _ = std.os.linux.close(fd);
+        }
+    } else return;
+    while (!try ended(tracer, -1)) {}
+    _ = std.os.linux.pidfd_send_signal(child, .KILL, null, 0);
+}
+
+/// The text of a file under `/proc`, whose size reads as 0, so `readFileAlloc` finds nothing.
+fn readProc(arena: std.mem.Allocator, io: std.Io, path: []const u8) ![]const u8 {
+    const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader = file.readerStreaming(io, &buffer);
+    return reader.interface.allocRemaining(arena, .limited(64 << 10));
+}
+
+fn processFd(pid: i32) !i32 {
+    const rc = std.os.linux.pidfd_open(pid, 0);
+    if (std.os.linux.errno(rc) != .SUCCESS) return error.NoProcess;
+    return @intCast(rc);
+}
+
+/// Whether the process of `fd` ended, after waiting for up to `timeout_ms`, or without end for -1.
+fn ended(fd: i32, timeout_ms: i32) !bool {
+    var fds = [1]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
+    return try std.posix.poll(&fds, timeout_ms) > 0;
+}
+
+/// Runs `program` from the repository root, under kcov with `under_kcov`, and records a failure.
 fn runProgram(
     arena: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     name: []const u8,
-    traced: bool,
+    under_kcov: bool,
     program: []const [:0]const u8,
 ) !void {
     const cwd = std.Io.Dir.cwd();
@@ -116,7 +202,7 @@ fn runProgram(
     // failure. kcov writes what it measured when a signal stops it.
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{ "timeout", "--kill-after=60", "1200" });
-    if (traced) try argv.appendSlice(arena, &.{
+    if (under_kcov) try argv.appendSlice(arena, &.{
         options.kcov,
         "--skip-solibs",
         try arena.print("--include-path={s}", .{try cwd.realPathFileAlloc(io, options.src, arena)}),

@@ -205,7 +205,7 @@ fn turn(run: *const Run) !void {
     const both = try server.ask(run, .{ .path = app_path });
     if (std.mem.indexOf(u8, both.body, "/x") == null) return error.RowLost;
     if (std.mem.indexOf(u8, both.body, "\"abc\"]") == null) return error.RowLost;
-    server = try race(run, server);
+    try race(run, &server);
     try server.crash(run.io);
 }
 
@@ -351,17 +351,15 @@ const rounds = 16;
 const padding: [32 << 10]u8 = @splat('.');
 
 /// Lets every writer append to a scope of its own and to one that all share, then crashes the
-/// server and reads what each writer was told had landed.
-fn race(run: *const Run, first: Server) !Server {
-    var server = first;
+/// server and reads what each writer was told had landed. `server` is the one that runs at the end.
+fn race(run: *const Run, server: *Server) !void {
     var won: [writers][rounds]bool = @splat(@splat(false));
     var tasks: [writers]std.Io.Future(@typeInfo(@TypeOf(write)).@"fn".return_type.?) = undefined;
     for (&tasks, &won, 0..) |*task, *wins, i|
-        task.* = try run.io.concurrent(write, .{ &server, run, @as(u32, @intCast(i)), wins });
+        task.* = try run.io.concurrent(write, .{ server, run, @as(u32, @intCast(i)), wins });
     for (&tasks) |*task| try task.await(run.io);
     try server.crash(run.io);
-    server = try Server.start(run);
-    errdefer server.child.kill(run.io);
+    server.* = try Server.start(run);
     const got = try server.ask(run, .{ .path = "/v1/read?scope=app/shared" });
     const shared = try std.json.parseFromSliceLeaky(Page, run.arena, got.body, .{});
     if (shared.rows.len != rounds) return error.RowsChanged;
@@ -385,7 +383,6 @@ fn race(run: *const Run, first: Server) !Server {
         const page = try std.json.parseFromSliceLeaky(Page, run.arena, own.body, .{});
         if (page.rows.len != rounds) return error.RowsChanged;
     }
-    return server;
 }
 
 fn write(server: *const Server, whole: *const Run, i: u32, won: *[rounds]bool) !void {
