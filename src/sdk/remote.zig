@@ -607,8 +607,13 @@ pub const Remote = struct {
         errdefer host.dialer.abandon(&open.request);
         if (method == .POST) {
             open.request.transfer_encoding = .{ .content_length = body.len };
-            // The writer takes a mutable slice, and reads it only.
-            try open.request.sendBodyComplete(@constCast(body));
+            // `sendBodyComplete` would use `body` as its buffer and overwrite it once a socket takes
+            // a part, and a call that fails on the way sends it once more.
+            var buffer: [64]u8 = undefined;
+            var writer = try open.request.sendBodyUnflushed(&buffer);
+            try writer.writer.writeAll(body);
+            try writer.end();
+            try open.request.connection.?.flush();
         } else try open.request.sendBodiless();
         open.response = try open.request.receiveHead(&.{});
         open.status = @backingInt(open.response.head.status);
