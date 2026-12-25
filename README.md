@@ -46,7 +46,7 @@
 - [**MCP servers**](#mcp-servers): the tools of MCP servers over stdio or HTTP, framed as Claude Code and Codex CLI frame them
 - [**Workspaces**](#workspaces): Read, Write, Edit, and Bash in a directory, with background commands
 - [**Rules and skills**](#rules-and-skills): `AGENTS.md`, `CLAUDE.md`, and skills, found as Claude Code and Codex CLI find them
-- [**Parallel tools**](#parallel-tools): a reply's tool calls run beside each other
+- [**Parallel tools**](#parallel-tools): a reply's reads run beside each other, and with one option every call does
 - [**Compaction**](#compaction): history summarized before it outgrows the context window
 - [**Agent tree**](#agent-tree): the model starts agents, each a session of its own
 - [**Voice**](#voice): talk to a session through GPT-Live or Gemini Live
@@ -1299,7 +1299,7 @@ The model reads a skill's file when a task needs it. Examples: [`rules.ts`](./bi
 
 ### Parallel tools
 
-With `parallelTools`, the tool calls of one reply run beside each other, and their results reach the model in call order:
+Tool calls that only read, such as `Read` and a plugin's tools with `effect: 'none'`, run beside each other when a reply asks for several in a row. With `parallelTools`, every call of a reply does, commands and edits included. Their results reach the model in call order:
 
 ```ts
 // Run the tool calls of one reply beside each other.

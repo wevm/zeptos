@@ -1,6 +1,6 @@
 # Parallel tools
 
-With `parallelTools`, the tool calls of one reply run beside each other, and their results reach the model in call order:
+Tool calls that only read, such as `Read` and a plugin's tools with `effect: 'none'`, run beside each other when a reply asks for several in a row. With `parallelTools`, every call of a reply does, commands and edits included. Their results reach the model in call order:
 
 ```ts
 // Run the tool calls of one reply beside each other.

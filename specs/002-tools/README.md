@@ -9,7 +9,8 @@ One reply can ask for many tool calls. The provider accepts the next request onl
 result for each of them. A failed, denied or interrupted call therefore still needs a result.
 
 The calls also act on one workspace. Two commands can touch the same file, and the engine cannot
-read that from their text. The user may have to approve a call before it acts.
+read that from their text. Two reads never conflict, and a model often asks for several at once.
+The user may have to approve a call before it acts.
 
 A cancel must take effect at once, although it cannot undo a command or establish where one stopped.
 
@@ -18,15 +19,20 @@ A cancel must take effect at once, although it cannot undo a command or establis
 ### Calls, batches and permits
 
 A reply holds $n$ calls in the order the model wrote them, with $1 \le n \le 64$ by default. The
-[core](../../src/core/tools.zig) keeps two things for each call besides a fixed flag: its **phase**
-and, at the end, its **outcome**.
+[core](../../src/core/tools.zig) keeps two things for each call besides two fixed flags: its
+**phase** and, at the end, its **outcome**.
 
 - A **batch** is a run of consecutive calls that may overlap.
 - A **permit** is the host's answer to whether a call may run.
 - A **gated** call asks for a permit first. The flag never changes during the reply.
+- A **safe** call only reads: its tool's effect class is `none`. Its flag never changes either.
 
-The session's `parallel` flag fixes the batches. With the flag on, the whole reply is one batch.
-With it off, which is the default, each call is a batch alone. No tool changes that rule.
+The flags fix the batches. By default, consecutive safe calls are one batch, and every other call is
+a batch alone. With the session's `parallel` flag on, the whole reply is one batch, commands and
+edits included.
+
+`Read`, the generic harness's `read_file`, `glob_files` and `grep_files`, and a host's tool that
+declares `none` are safe. Bash is not, whatever its command.
 
 ```mermaid
 stateDiagram-v2
@@ -56,6 +62,10 @@ parallel off   1  |== run ==|
                2            |- permit -|== run ==|
                3                                 |== run ==|
 
+parallel off,  1  |== run ==|
+1 and 2 safe   2  |== run ==|
+               3            |== run ==|
+
 parallel on    1  |== run ==|
                2  |- permit -|== run ==|
                3  |== run ==|
@@ -71,7 +81,7 @@ The next batch starts when every call of the current one is done. The reply fini
 is left. The [engine](../../src/engine.zig) keeps each result at its call's position, so the message
 holds them in call order. It emits `tool.call` when a call starts and `tool.result` when it ends.
 
-The third row shows what the [journal](../006-journal/README.md) adds. Its records of one batch must
+The last row shows what the [journal](../006-journal/README.md) adds. Its records of one batch must
 begin in call order. A call that waits for a permit thus holds back every later call of its batch,
 gated or not. The core has already admitted those calls, and only their dispatch waits in `pump`.
 
@@ -79,7 +89,7 @@ gated or not. The core has already admitted those calls, and only their dispatch
 
 The session's permission mode decides which calls are gated. `bypass`, the default, gates none.
 `ask` gates every tool whose effect class is `external` or `idempotent`, and leaves `none` alone. A
-tool that the harness does not define counts as `external`. The effect class changes no batch.
+tool that the harness does not define counts as `external`.
 
 On the Claude harness, PreToolUse hooks gate every call that the host runs. The hook then answers in
 the permit's place. It may deny the call, allow it, or pass it to the host as an ordinary permit. A
@@ -160,7 +170,7 @@ $1{,}800 + 4 \cdot 900 = 5{,}400$ s. Both leave out hooks and
 variables that count permits, runs and starts after a cancel. T7 promises progress.
 
 - **T1. Batches run in order: a call starts only when every call of every earlier batch is `done`.** Inv `BatchesInOrder`. Mutation `spec:start_next_batch_early`, `code:start_next_batch_early`. Test `scenario:bash-parallel-order`.
-- **T2. With `parallel` off a call runs alone: while it runs, no other call holds the `permitting` or `running` phase.** Inv `UnsafeRunsAlone`. Mutation `spec:unsafe_in_batch`, `code:unsafe_joins_batch`. Test `scenario:generic-tools`.
+- **T2. With `parallel` off a call that is not safe runs alone: while it runs, no other call holds the `permitting` or `running` phase.** Inv `UnsafeRunsAlone`. Mutation `spec:unsafe_in_batch`, `code:unsafe_joins_batch`, `code:safe_batch_starts_unsafe`. Test `scenario:read-batches`.
 - **T3. A gated call runs only after an allowed permit, and a denied call never runs.** Inv `PermitBeforeRun`. Mutation `spec:run_without_permit`, `code:skip_permit`. Test `scenario:tool-ask-denied`.
 - **T4. The engine permits each call at most once and runs each call at most once.** Inv `AtMostOnce`. Mutation `spec:run_twice`, `code:rerun_on_duplicate_report`. Test `lab:tools`.
 - **T5. After cancel nothing new starts, and every call that had not finished ends as interrupted.** Inv `NothingStartsAfterCancel`. Mutation `spec:start_after_cancel`, `code:start_after_cancel`. Test `scenario:cancel-sequential`.
@@ -173,9 +183,14 @@ on the Zig SDK. A cancel finishes the reply without them.
 
 ## Alternatives
 
-**Let each tool declare that it may overlap.** Codex CLI does this with a lock that parallel tools
-share. The engine once marked its read, fetch and search tools this way. Most work goes through
-Bash, whose name reveals nothing about its effect. One flag per session is one rule.
+**One flag per session, and no difference between tools.** That is one rule, and the engine had it
+until December 2026. Several reads in one reply then waited for each other, although no order of them
+changes a result. The effect class already names the tools that only read, so the safe flag asks a
+host for nothing new.
+
+**Run a safe call beside commands too.** Codex CLI does so for tools marked parallel until one that
+is not takes the lock. A read next to a command that writes the same file would return either
+version. Batches keep the order the model wrote.
 
 **Infer conflicts from the inputs.** Two reads could then overlap and two writes to one file could
 not. A shell command names its files through variables, globs and other programs. A wrong guess
@@ -191,24 +206,25 @@ model judge.
 ## Verification
 
 [Tools.tla](tla/Tools.tla) models one reply, every choice of `parallel` and every choice of gated
-calls. Its initial states cover all $2^{N+1}$ shapes of a reply with $N$ calls.
+and safe calls. With `parallel` on, the safe flags change nothing, so the initial states cover the
+$2^N (2^N + 1)$ shapes of a reply with $N$ calls that differ.
 
 The history counters saturate at 2, one past the bound of T4. The graph is therefore finite without
 a constraint that could hide a violation of T7.
 
 | Config | Bounds | Result |
 | --- | --- | --- |
-| `tools` | 3 calls | 1,290 states, no violation |
-| `tools-big` | 5 calls | 71,850 states, no violation |
-| `tools-deep` | 6 calls | 555,666 states, no violation |
+| `tools` | 3 calls | 4,707 states, no violation |
+| `tools-big` | 4 calls | 49,551 states, no violation |
+| `tools-deep` | 5 calls | 516,555 states, no violation |
 
 Seven planted faults in the model each violate their law. The [lab](../../tests/labs/tools_lab.zig)
 walks the core along every edge of the `tools` graph, then along 1,000 random walks. It rebuilds the
 counts of permits and runs from the plans, so a plan that starts a call twice fails even when the
 phases agree.
 
-Seven planted faults in the core fail the lab, and six also fail the scenario that the law names. No
-host reaches the seventh, a call that runs again after a second report. The engine drops that report
+Eight planted faults in the core fail the lab, and seven also fail the scenario that the law names. No
+host reaches the eighth, a call that runs again after a second report. The engine drops that report
 before it reaches the core.
 
 The [engine simulation](../../src/sim/engine.zig) reports one tool call in 20 twice and leaves one
@@ -221,7 +237,7 @@ The model leaves out:
 - The slots, the deadlines and the journal's order. The host and [chapter 006](../006-journal/README.md) own them.
 - A second answer to a permit. The core ignores it, and neither the model nor the lab sends one.
 - The result's text and the 8 MiB limit. The [scenarios](../../tests/scenarios/scenarios.json) compare the text on every binding.
-- More than six calls in one reply.
+- More than five calls in one reply.
 
 No fixture leaves an MCP call open on the native host, so no test covers its deadline there.
 
@@ -229,7 +245,7 @@ No fixture leaves an MCP call open on the native host, so no test covers its dea
 # Model-check the chapter, walk its lab, check its laws and plant its bugs.
 zig build spec lab trace mutate -Dpackets=tools -Dtla2tools="$TLA2TOOLS_JAR"
 
-# Add the row with six calls.
+# Add the row with five calls.
 zig build spec -Dfull -Dpackets=tools -Dtla2tools="$TLA2TOOLS_JAR"
 
 # Run each planted bug against the scenario its law names.
@@ -246,13 +262,14 @@ zig build sim -Dsim=engine
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md), [Code Mode cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)
 - [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
 
-jxom approved T1 to T7 on 2026-11-18 and dropped a per-call flag from T2 on 2026-11-25. A change to
-a law reopens its model, its code and its planted bugs.
+jxom approved T1 to T7 on 2026-11-18, dropped a per-call flag from T2 on 2026-11-25, and asked for
+one again on 2026-12-25, for tools that only read. A change to a law reopens its model, its code
+and its planted bugs.
 
 ### Prior art
 
 - [Claude, Parallel tool use](https://platform.claude.com/docs/en/agents-and-tools/tool-use/parallel-tool-use) prescribes no execution order, and requires one result per call, all in the next user message.
-- [Codex CLI, `parallel.rs`](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/core/src/tools/parallel.rs) lets tools marked parallel share a lock that every other tool takes alone. It is the first alternative above.
+- [Codex CLI, `parallel.rs`](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/core/src/tools/parallel.rs) lets tools marked parallel share a lock that every other tool takes alone. It is the second alternative above.
 - [Claude Code, Permissions](https://code.claude.com/docs/en/permissions) asks before commands and file changes and not before reads. The `ask` mode draws the same line with effect classes.
 - [Model Context Protocol, Tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools) asks clients to confirm sensitive operations and to set timeouts for tool calls, which are the permit and the deadline here.
 

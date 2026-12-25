@@ -176,8 +176,7 @@ fn effortUpdates(options: Options) bool {
 }
 
 /// Admission facts for a tool name in this catalog, or null for an unknown name. Read-only tools
-/// are effect none, and every other tool is external. No tool is parallel safe, so calls share a
-/// batch only with parallel tools on.
+/// are effect none, so consecutive ones share a batch, and every other tool is external.
 /// gated is false for every tool in headless exec, which bypasses permission prompts.
 pub fn toolInfo(name: []const u8, code_mode: bool) ?ToolInfo {
     // A cell may call any nested tool, and `wait` may stop one, so both are external.

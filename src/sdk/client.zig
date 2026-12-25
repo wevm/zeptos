@@ -67,7 +67,8 @@ pub const Client = struct {
         /// and at a session's start, which may block, rewrite, or add context. The claude
         /// harness serves them.
         hooks: hooks_mod.Hooks = .{},
-        /// Whether the engine runs a reply's tool calls beside each other.
+        /// Whether the engine runs every tool call of a reply beside the others. Without it, only
+        /// consecutive calls of tools whose effect is `none` do.
         parallel_tools: bool = false,
         /// Whether a model call goes out while its journal record is still being saved. It saves one
         /// append of latency on a distant store. A crash in between sends that call again, and
