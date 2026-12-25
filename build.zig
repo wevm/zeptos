@@ -1424,7 +1424,7 @@ pub fn build(b: *std.Build) void {
     const fuzz_only = b.option([]const u8, "fuzz-only", "Fuzz only these parsers, comma separated, such as sse,schema");
     // One binary per fuzz test, since the fuzzer searches only the first fuzz test it meets in a
     // binary. Each builds from the cores' root, so a reducer reaches the framer.
-    for ([_][]const u8{ "sse", "websocket", "anthropic_messages", "openai_responses", "openai_chat", "remote", "digest", "retry" }) |name| {
+    for ([_][]const u8{ "sse", "websocket", "anthropic_messages", "openai_responses", "openai_chat", "remote", "digest", "retry", "json", "attachments", "codemode", "declaration" }) |name| {
         if (!selected(fuzz_only, name)) continue;
         const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{b.fmt("{s}.test.fuzz:", .{name})} });
         fuzz_step.dependOn(&b.addRunArtifact(t).step);
@@ -1437,6 +1437,29 @@ pub fn build(b: *std.Build) void {
     // A repository's rules and skills reach the loader with no person in between.
     const rules_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"rules.test.fuzz:"} });
     if (selected(fuzz_only, "rules")) fuzz_step.dependOn(&b.addRunArtifact(rules_fuzz).step);
+    // The retry headers of a provider's response, in the host's test build.
+    // LLVM writes the coverage that the fuzzer follows, which the Debug backend does not.
+    if (selected(fuzz_only, "net")) fuzz_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = host_test_module, .filters = &.{"net.test.fuzz:"}, .use_llvm = true })).step);
+    // The MCP client reads what a server sends, `mcp_result` frames a tool's result for a provider,
+    // `apply_patch` and `tools` read what a model writes, and `voice` reads a voice model's events.
+    // `test` runs the first two corpora here in the command line's mode, and the others with the
+    // tests of their module.
+    for ([_]struct { []const u8, []const u8, *std.Build.Step, std.builtin.OptimizeMode }{
+        .{ "mcp", "src/mcp/client.zig", fuzz_step, .ReleaseSafe },
+        .{ "mcp_result", "src/cells/mcp_result.zig", fuzz_step, .ReleaseSafe },
+        .{ "apply_patch", "src/workspace/workspace.zig", fuzz_step, .ReleaseSafe },
+        .{ "tools", "src/workspace/workspace.zig", fuzz_step, .ReleaseSafe },
+        .{ "voice", "src/voice/conversation.zig", fuzz_step, .ReleaseSafe },
+        .{ "mcp", "src/mcp/client.zig", test_step, optimize },
+        .{ "mcp_result", "src/cells/mcp_result.zig", test_step, optimize },
+    }) |entry| {
+        const name, const root, const step, const mode = entry;
+        if (step == fuzz_step and !selected(fuzz_only, name)) continue;
+        const filter = if (std.mem.eql(u8, name, "apply_patch")) "apply_patch.test.fuzz:" else if (std.mem.eql(u8, name, "tools")) "memory_test.test.fuzz:" else "test.fuzz:";
+        const pure = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = mode });
+        const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path(root), .target = target, .optimize = mode, .imports = &.{.{ .name = "core", .module = pure }} }), .filters = &.{filter} });
+        step.dependOn(&b.addRunArtifact(t).step);
+    }
     // `test` runs the same corpus in the command line's mode, which builds in seconds.
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/workspace/rules.zig"), .target = target, .optimize = optimize }), .filters = &.{"rules.test.fuzz:"} })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = optimize }), .filters = &.{"schema.test.fuzz:"} })).step);

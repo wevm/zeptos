@@ -1137,3 +1137,140 @@ test "the session config names client delegation and the voice only when set" {
         std.mem.indexOf(u8, voiced, "\"audio\":{\"output\":{\"voice\":\"marin\"}}") != null,
     );
 }
+
+/// Server events and pieces of them for `fuzzVoice`.
+const fuzz_live = [_][]const u8{
+    "{\"type\":\"session.started\"}",
+    "{\"type\":\"session.input_transcript.delta\",\"delta\":\"fix \\u00e9\",\"start_ms\":10}",
+    "{\"type\":\"session.output_transcript.delta\",\"delta\":\" \",\"start_ms\":-5}",
+    "{\"type\":\"session.delegation.created\",\"offset_ms\":20,\"delegation\":{\"id\":\"d1\"}}",
+    "{\"type\":\"session.delegation.created\",\"offset_ms\":5,\"delegation\":{\"id\":\"d2\"}}",
+    "{\"type\":\"session.delegation.created\"}",
+    "{\"type\":\"session.closed\"}",
+    "{\"type\":\"error\",\"message\":\"m\",\"code\":7}",
+    "{\"type\":\"error\",\"error\":{\"message\":\"\\ud800\"}}",
+    "{\"type\":\"error\",\"error\":{\"message\":\"m\"}}",
+    "{\"setupComplete\":{}}",
+    "{\"serverContent\":{\"inputTranscription\":{\"text\":\"go\"}," ++
+        "\"outputTranscription\":{\"text\":\"ok\"}}}",
+    "{\"toolCall\":{\"functionCalls\":[{\"id\":\"d1\",\"name\":\"delegate\"}," ++
+        "{\"id\":\"d2\",\"name\":\"delegate\",\"args\":{\"request\":\"do\"}}]}}",
+    "{\"toolCall\":{\"functionCalls\":[{\"name\":\"delegate\"},{\"id\":\"d3\",\"name\":\"x\"}]}}",
+    "{\"toolCall\":{\"functionCalls\":7}}",
+    "{\"toolCallCancellation\":{\"ids\":[\"d1\",\"d9\"]}}",
+    "{\"serverContent\":null,\"other\":[1,{\"a\":2}]}",
+    "[1]",
+    "{\"type\":",
+    "",
+};
+
+test "fuzz: any server event leaves valid sends, and each delegation is answered at most once" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: under each dialect
+    // two delegations that a request answers, a cancel, a failed route, each event of a wrong
+    // shape, inputs after the end, a history over its bound, and a route after a cancel.
+    try testing.fuzz({}, fuzzVoice, .{
+        .corpus = &.{
+            fuzzEntry(&.{ 0, 9, 0, 1, 0, 0, 0, 3, 1, 4, 5, 6, 7, 0, 6, 0, 0 }),
+            fuzzEntry(&.{ 1, 9, 0, 11, 0, 10, 0, 12, 1, 0, 15, 4, 5, 6, 7, 0, 0, 13 }),
+            fuzzEntry(&.{ 0, 8, 0, 1, 0, 3, 2, 0, 0, 5, 0, 7, 0, 8, 0, 9, 8 }),
+            fuzzEntry(&.{ 1, 7, 0, 14, 0, 16, 0, 17, 0, 18, 0, 19, 8, 3 }),
+            // A history over its bound, then a session that starts with it.
+            fuzzEntry(&.{ 0, 3, 3, 0, 0, 8 }),
+            // Routes that end after their delegation was canceled.
+            fuzzEntry(&.{ 1, 6, 0, 10, 0, 11, 0, 12, 0, 15, 1, 2 }),
+        },
+    });
+}
+
+/// A corpus entry as `fuzzVoice` reads it: the dialect, the count of inputs, then each input's
+/// kind, with its event for a live one.
+fn fuzzEntry(comptime numbers: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = "";
+        for (numbers) |n| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, n));
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+/// What the host saw of the ids `d1` to `d3`.
+const Seen = struct {
+    routes: std.ArrayList(u8) = .empty,
+    delegated: [4]u32 = @splat(0),
+    settled: [4]u32 = @splat(0),
+    ended: bool = false,
+
+    fn slot(id: []const u8) u8 {
+        return if (id.len == 2 and id[1] >= '1' and id[1] <= '3') id[1] - '0' else 0;
+    }
+};
+
+fn fuzzVoice(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const dialect: Dialect = if (smith.valueRangeAtMost(u8, 0, 1) == 0) .gpt_live else .gemini;
+    var c: Conversation = .init(testing.allocator, dialect);
+    defer c.deinit();
+    var seen: Seen = .{};
+    // Longer than the history may be, so a cut can fall inside a character.
+    var text: [max_history_bytes + 200]u8 = @splat(0xc3);
+    for (0..text.len / 2) |i| text[2 * i + 1] = 0xa9;
+
+    const count = smith.valueRangeAtMost(u8, 0, 24);
+    for (0..count) |_| {
+        const input: Input = switch (smith.valueRangeAtMost(u8, 0, 9)) {
+            0 => .{ .live = fuzz_live[smith.valueRangeLessThan(u8, 0, fuzz_live.len)] },
+            1, 2 => |how| routed: {
+                const id = seen.routes.pop() orelse '1';
+                break :routed .{ .routed = .{
+                    .id = try arena.print("d{c}", .{id}),
+                    .result = if (how == 1) .{ .request_id = "r" } else .{ .failed = "why" },
+                } };
+            },
+            3 => .{ .history = .{ .prompt = .{ .request_id = "h", .text = &text } } },
+            4 => .{ .event = .{ .started = .{ .request_id = "r" } } },
+            5 => .{ .event = .{ .message = .{ .request_id = "r", .text = &text } } },
+            6 => .{ .event = .{ .completed = .{ .request_id = "r" } } },
+            7 => .{ .event = .{ .failed = .{ .request_id = "q", .reason = "\"no\"" } } },
+            8 => .close,
+            else => .{ .disconnected = "gone" },
+        };
+        const over = seen.ended;
+        const actions = try c.step(input);
+        if (over) {
+            try testing.expectEqual(1, actions.len);
+            try testing.expect(actions[0] == .unexpected);
+        }
+        for (actions) |action| try expectAction(arena, &seen, action);
+    }
+}
+
+fn expectAction(arena: std.mem.Allocator, seen: *Seen, action: Action) !void {
+    switch (action) {
+        .send => |bytes| {
+            try testing.expect(!seen.ended);
+            const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{});
+            // GPT-Live refuses an append over its bound.
+            if (value.object.get("content")) |content| {
+                try testing.expect(content.string.len <= max_append_bytes);
+                try testing.expect(content.string.len > 0);
+            }
+        },
+        .delegated => |d| seen.delegated[Seen.slot(d.id)] += 1,
+        .route => |r| {
+            try testing.expect(r.prompt.len > 0);
+            try seen.routes.append(arena, r.id[1]);
+        },
+        .settled => |s| for (s.ids) |id| {
+            const slot = Seen.slot(id);
+            seen.settled[slot] += 1;
+            try testing.expect(seen.settled[slot] <= seen.delegated[slot]);
+        },
+        .ended => {
+            try testing.expect(!seen.ended);
+            seen.ended = true;
+        },
+        .routed, .live_error, .unexpected => {},
+    }
+}

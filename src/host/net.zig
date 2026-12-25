@@ -993,3 +993,71 @@ fn readSome(reader: *std.Io.Reader, buffer: []u8) std.Io.Reader.Error!u32 {
         if (n > 0) return @intCast(n);
     }
 }
+
+/// The value of a retry header for `fuzzHeaders`.
+const fuzz_values = [_][]const u8{
+    "0",                             "120",                           "-1",                            "+5",
+    "1.5",                           "99999999",                      "true",                          "18446744073709551615",
+    "184467440737095516160",         " 7 ",                           "",                              "Sun, 31 Feb 2027 24:00:00 GMT",
+    "Sun, 06 Nov 0001 08:49:37 GMT", "Sun, 06 Xyz 1994 08:49:37 GMT", "Sun, 00 Nov 1994 08:49:37 GMT", "Fri, 31 Dec 9999 23:59:59 GMT",
+};
+
+test "fuzz: a retry date reads as std.time.epoch writes it, and headers stay whole lines" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: the RFC's example
+    // date, a leap day, the last second of a year, and values of a wrong shape.
+    try std.testing.fuzz({}, fuzzHeaders, .{ .corpus = &.{
+        fuzzEntry(&.{ 784_111_777, 0, 1, 2, 3 }),
+        fuzzEntry(&.{ 951_782_400, 784_111_777, 3, 7, 16 }),
+        fuzzEntry(&.{ 1_798_761_599, 5, 8, 10, 11 }),
+        fuzzEntry(&.{ 0, 0, 15, 16, 14 }),
+        fuzzEntry(&.{ 253_402_300_799, 1, 12, 13, 9 }),
+    } });
+}
+
+/// A corpus entry as `fuzzHeaders` reads it: a date, the time now, and the three values.
+fn fuzzEntry(comptime numbers: []const u64) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = "";
+        for (numbers) |n| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, n));
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzHeaders(_: void, smith: *std.testing.Smith) anyerror!void {
+    const testing = std.testing;
+    // The last second of the year 9999, after which the form has no digits.
+    const last = 253_402_300_799;
+    const at = smith.valueRangeAtMost(u64, 0, last);
+    const now = smith.valueRangeAtMost(u64, 0, last);
+    const epoch: std.time.epoch.EpochSeconds = .{ .secs = at };
+    const year = epoch.getEpochDay().calculateYearDay();
+    const day = year.calculateMonthDay();
+    const time = epoch.getDaySeconds();
+    const names = [_][]const u8{
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    };
+    var buffer: [64]u8 = undefined;
+    const date = try std.fmt.bufPrint(&buffer, "Mon, {d:0>2} {s} {d} {d:0>2}:{d:0>2}:{d:0>2} GMT", .{
+        day.day_index + 1,         names[day.month.numeric() - 1],
+        year.year,                 time.getHoursIntoDay(),
+        time.getMinutesIntoHour(), time.getSecondsIntoMinute(),
+    });
+    try testing.expectEqual(@as(i64, @intCast(at)), httpDate(date).?);
+
+    var list: [3]std.http.Header = undefined;
+    for (&list, [_][]const u8{ "X-Should-Retry", "Retry-After-Ms", "Retry-After" }) |*h, name| {
+        const i = smith.valueRangeAtMost(u8, 0, fuzz_values.len);
+        h.* = .{ .name = name, .value = if (i == fuzz_values.len) date else fuzz_values[i] };
+    }
+    var out: [retry_head_bytes]u8 = undefined;
+    const lines = out[0..retryHeaders(.{ .list = &list }, &out, @intCast(now))];
+    try testing.expect(std.mem.endsWith(u8, lines, "\n"));
+    try testing.expectEqual(3, std.mem.count(u8, lines, "\n"));
+    const ms = retryAfterMs(lines);
+    // A date sets the wait only when no milliseconds came, and a past one sets none.
+    if (list[2].value.ptr != date.ptr) return;
+    const own = std.fmt.parseFloat(f64, list[1].value) catch return;
+    if (own != @floor(own) or own < 0 or own > 1e9 or list[1].value[0] == '+') return;
+    try testing.expectEqual(@as(?u64, @intFromFloat(own)), ms);
+}

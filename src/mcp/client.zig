@@ -499,3 +499,210 @@ pub fn validServer(name: []const u8) bool {
     for (name) |c| if (normalized(c) != c) return false;
     return true;
 }
+
+const testing = std.testing;
+
+/// Pieces of what a server sends, for `fuzzOne`. A text of them reaches each reader's rules far more
+/// often than random bytes do.
+const fuzz_pieces = [_][]const u8{
+    "{",                                    "}",                                             "[",
+    "]",                                    ":",                                             ",",
+    " ",                                    "\n",                                            "\r\n",
+    "\r",                                   "data:",                                         "data: ",
+    "event: message\n",                     ": ping\n",                                      "\n\n",
+    "\"jsonrpc\":\"2.0\"",                  "\"id\":",                                       "\"result\":",
+    "\"error\":",                           "\"method\":",                                   "\"m\"",
+    "null",                                 "true",                                          "1",
+    "-9223372036854775808",                 "9223372036854775808",                           "1.5",
+    "{\"code\":-32601,\"message\":\"no\"}", "{\"code\":\"x\"}",                              "\"tools\":[",
+    "{\"name\":\"t\"",                      "\"name\":",                                     "\"description\":\"d\"",
+    "\"inputSchema\":",                     "\"nextCursor\":\"c\"",                          "{\"type\":\"object\"}",
+    "\"properties\":{\"a\":",               "{\"type\":\"string\",\"x-mcp-header\":\"A\"}",  "{\"type\":\"number\",\"x-mcp-header\":\"B\"}",
+    "\"\\u0069d\":",                        "\"\\ud83d\\ude00\"",                            "\"\\ud800\"",
+    "\"\xff\"",                             "{\"id\":1,\"result\":{}}",                      "{\"instructions\":\"i\"}",
+    "\"b\":",                               "{\"type\":\"boolean\",\"x-mcp-header\":\"a\"}", "{\"type\":\"boolean\",\"x-mcp-header\":\"C\"}",
+};
+
+test "fuzz: what a server sends reads as std.json reads it, and a request reads back" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: a response, two
+    // messages on one line, an error that is null, a page with a marked header, an event stream,
+    // and a call whose arguments hold line breaks and whose text needs the base64 form.
+    try testing.fuzz({}, fuzzOne, .{
+        .corpus = &.{
+            fuzzEntry(&.{43}, "a"),
+            fuzzEntry(&.{ 43, 43 }, "a"),
+            fuzzEntry(&.{ 0, 16, 23, 5, 18, 21, 5, 17, 35, 1 }, "a"),
+            fuzzEntry(&.{ 0, 29, 30, 5, 33, 0, 36, 37, 1, 1, 1, 3, 5, 34, 1 }, "a"),
+            fuzzEntry(&.{ 12, 11, 43, 8, 8, 13, 10, 43 }, "a"),
+            fuzzEntry(&.{ 0, 40, 4, 7, 23, 8, 1 }, " \u{e9}\r\n"),
+            fuzzEntry(&.{ 0, 32, 1 }, "=?base64?eA==?="),
+            // Two marked arguments, of which one is a boolean, then two whose headers differ in case only.
+            fuzzEntry(&.{ 0, 29, 30, 5, 33, 0, 36, 37, 5, 45, 47, 1, 1, 1, 3, 1 }, "a"),
+            fuzzEntry(&.{ 0, 29, 30, 5, 33, 0, 36, 37, 5, 45, 46, 1, 1, 1, 3, 1 }, "a"),
+        },
+    });
+}
+
+/// A corpus entry as `fuzzOne` reads it: the count of pieces, each piece, and a text.
+fn fuzzEntry(comptime pieces: []const u8, comptime text: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = &std.mem.toBytes(std.mem.nativeToLittle(u64, pieces.len));
+        for (pieces) |p| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, p));
+        bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u32, text.len)) ++ text;
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bytes: std.ArrayList(u8) = .empty;
+    const count = smith.valueRangeAtMost(u8, 0, 40);
+    for (0..count) |_| {
+        const piece = smith.valueRangeLessThan(u8, 0, fuzz_pieces.len);
+        try bytes.appendSlice(arena, fuzz_pieces[piece]);
+    }
+    var text_buffer: [128]u8 = undefined;
+    const text = text_buffer[0..smith.slice(&text_buffer)];
+
+    const parsed: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, arena, bytes.items, .{
+        .duplicate_field_behavior = .use_last,
+        .max_value_len = @max(bytes.items.len, 1),
+        .parse_numbers = false,
+    }) catch null;
+    try expectMessage(arena, bytes.items, parsed);
+    try expectPage(arena, bytes.items, parsed);
+    try expectBody(arena, bytes.items);
+    if (parsed) |value| if (value == .object) try expectCall(arena, text, bytes.items);
+    if (readInstructions(arena, bytes.items)) |instructions| {
+        const member = parsed.?.object.get("instructions") orelse std.json.Value{ .string = "" };
+        try testing.expectEqualStrings(if (member == .string) member.string else "", instructions);
+    } else |_| {}
+}
+
+/// `value` as text, to compare values by.
+fn textOf(arena: Allocator, value: std.json.Value) ![]const u8 {
+    return std.json.Stringify.valueAlloc(arena, value, .{});
+}
+
+/// Two JSON texts hold one value.
+fn expectSame(arena: Allocator, want: std.json.Value, got: []const u8) !void {
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, got, .{
+        .duplicate_field_behavior = .use_last,
+        .parse_numbers = false,
+    });
+    try testing.expectEqualStrings(try textOf(arena, want), try textOf(arena, value));
+}
+
+fn expectMessage(arena: Allocator, bytes: []const u8, parsed: ?std.json.Value) !void {
+    const message = readMessage(arena, bytes) catch return;
+    try testing.expect(parsed != null and parsed.? == .object);
+    const object = parsed.?.object;
+    const id: ?i64 = if (object.get("id")) |id| switch (id) {
+        .number_string => |n| std.fmt.parseInt(i64, n, 10) catch null,
+        else => null,
+    } else null;
+    try testing.expectEqual(id, message.id);
+    if (object.get("method")) |method| {
+        if (method == .string) try testing.expectEqualStrings(method.string, message.method.?);
+    } else try testing.expectEqual(null, message.method);
+    try testing.expectEqual(object.get("result") != null, message.result != null);
+    if (message.result) |result| try expectSame(arena, object.get("result").?, result);
+    const failure = object.get("error") orelse std.json.Value.null;
+    if (failure == .null and message.@"error" != null) {
+        // An `error` that was no null came before the null.
+        try testing.expect(std.mem.count(u8, bytes, "\"error\"") > 1);
+    } else try testing.expectEqual(failure != .null, message.@"error" != null);
+}
+
+fn expectPage(arena: Allocator, bytes: []const u8, parsed: ?std.json.Value) !void {
+    const page = readTools(arena, bytes) catch return;
+    if (parsed == null) return;
+    // A repeated `tools` adds up where a value keeps the last, so compare a page with one.
+    if (std.mem.count(u8, bytes, "\"tools\"") > 1) return;
+    const listed = parsed.?.object.get("tools") orelse {
+        return testing.expectEqual(0, page.tools.len);
+    };
+    try testing.expectEqual(listed.array.items.len, page.tools.len);
+    for (listed.array.items, page.tools) |want, tool| {
+        try testing.expect(tool.name.len > 0);
+        // A repeated `name` keeps the last string, where a value keeps the last of any kind.
+        const name_field = want.object.get("name").?;
+        if (name_field == .string) try testing.expectEqualStrings(name_field.string, tool.name);
+        if (want.object.get("inputSchema")) |schema| try expectSame(arena, schema, tool.input_schema);
+        var name: std.ArrayList(u8) = .empty;
+        try appendToolName(arena, &name, "s", tool.name);
+        for (name.items) |c| try testing.expectEqual(c, normalized(c));
+        const params = tool.params orelse &.{};
+        for (params, 0..) |param, i| {
+            try testing.expect(isToken(param.header));
+            for (params[0..i]) |earlier| {
+                try testing.expect(!std.ascii.eqlIgnoreCase(earlier.header, param.header));
+            }
+        }
+    }
+}
+
+/// The messages of an event stream, against a reader that splits the body into lines first.
+fn expectBody(arena: Allocator, bytes: []const u8) !void {
+    var want: std.ArrayList([]const u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
+    const lines = try std.mem.replaceOwned(u8, arena, bytes, "\r\n", "\n");
+    std.mem.replaceScalar(u8, lines, '\r', '\n');
+    var it = std.mem.splitScalar(u8, lines, '\n');
+    while (it.next()) |line| {
+        if (std.mem.startsWith(u8, line, "data:")) {
+            const value = line["data:".len..];
+            const start: usize = if (std.mem.startsWith(u8, value, " ")) 1 else 0;
+            try data.appendSlice(arena, value[start..]);
+            try data.append(arena, '\n');
+        }
+        if (line.len > 0 and it.peek() != null) continue;
+        if (data.items.len > 1) try want.append(arena, data.items[0 .. data.items.len - 1]);
+        data = .empty;
+    }
+    const got = try bodyMessages(arena, "Text/Event-Stream; charset=utf-8", bytes);
+    try testing.expectEqual(want.items.len, got.len);
+    for (want.items, got) |w, g| try testing.expectEqualStrings(w, g);
+}
+
+/// A call of tool `name` with `arguments`: one line that reads back, and headers HTTP can carry.
+fn expectCall(arena: Allocator, name: []const u8, arguments: []const u8) !void {
+    if (!std.unicode.utf8ValidateSlice(name)) return;
+    var out: Writer.Allocating = .init(arena);
+    const params: Params = .{ .call = .{ .name = name, .arguments = arguments } };
+    try writeMessage(&out.writer, .modern, .{ .version = "1" }, 7, "tools/call", params);
+    try testing.expectEqual(null, std.mem.indexOfAny(u8, out.written(), "\r\n"));
+    const options: std.json.ParseOptions = .{
+        .duplicate_field_behavior = .use_last,
+        .max_value_len = out.written().len,
+        .parse_numbers = false,
+    };
+    const sent = try std.json.parseFromSliceLeaky(std.json.Value, arena, out.written(), options);
+    const call = sent.object.get("params").?.object;
+    try testing.expectEqualStrings(name, call.get("name").?.string);
+    try expectSame(arena, call.get("arguments").?, arguments);
+
+    const list = try headers(arena, .{ .era = .modern, .method = "tools/call", .call = .{
+        .name = name,
+        .arguments = arguments,
+        .params = &.{.{ .path = &.{"id"}, .header = "Id" }},
+    } });
+    for (list) |header| {
+        try testing.expect(isToken(header.name));
+        for (header.value) |c| try testing.expect(c >= 0x20 and c <= 0x7e);
+    }
+    // A server reads the value in its base64 form, or as it is without white space at its ends.
+    const value = list[3].value;
+    const prefix = "=?base64?";
+    if (!std.mem.startsWith(u8, value, prefix) or !std.mem.endsWith(u8, value, "?=")) {
+        return testing.expectEqualStrings(name, std.mem.trim(u8, value, " "));
+    }
+    const encoded = value[prefix.len .. value.len - "?=".len];
+    const decoder = std.base64.standard.Decoder;
+    const decoded = try arena.alloc(u8, try decoder.calcSizeForSlice(encoded));
+    try decoder.decode(decoded, encoded);
+    try testing.expectEqualStrings(name, decoded);
+}

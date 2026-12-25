@@ -366,3 +366,121 @@ fn escaped(w: *W, text: []const u8) W.Error!void {
         rest = rest[take..];
     }
 }
+
+const testing = std.testing;
+
+/// Pieces of an envelope for `fuzzOne`.
+const fuzz_pieces = [_][]const u8{
+    "{\"wall_us\":12345,\"result\":{",
+    "}}",
+    "{",
+    "}",
+    "[",
+    "]",
+    ",",
+    "\"content\":[",
+    "\"structuredContent\":",
+    "\"isError\":true",
+    "null",
+    "-1.50e2",
+    "{\"type\":\"text\",\"text\":\"a \\\"b\\\" \\u0001 \\ud83d\\ude00\"}",
+    "{\"type\":\"text\",\"text\":\" \\n\"}",
+    "{\"type\":\"text\",\"text\":7}",
+    "{\"type\":\"image\",\"data\":\"iVBO\",\"mimeType\":\"image/png\"}",
+    "{\"type\":\"image\",\"data\":\"PHN2\",\"mimeType\":\"image/svg+xml\"}",
+    "{\"type\":\"image\",\"data\":\"\\\"}\",\"mimeType\":\"image/png\"}",
+    "{\"type\":\"image\"}",
+    "{\"type\":\"resource_link\",\"uri\":\"u\",\"name\":\"n\",\"icons\":[1]}",
+    "{\"type\":\"resource\",\"resource\":{\"uri\":\"u\",\"text\":\"t\"}}",
+    "{\"type\":\"resource\"}",
+    "{\"type\":\"video\",\"x\":{\"y\":[null]}}",
+    "{\"type\":3}",
+    "7",
+    "{\"a\":{\"b\":\"\\\\\"}}",
+};
+
+test "fuzz: a framed result is JSON that its provider accepts and keeps the server's text" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: every kind of block,
+    // an error, a structured result, a result without content, and one that is no object.
+    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
+        fuzzEntry(&.{ 0, 7, 12, 6, 13, 6, 15, 6, 16, 6, 17, 6, 19, 6, 20, 6, 22, 6, 24, 5, 1 }),
+        fuzzEntry(&.{ 0, 7, 14, 6, 18, 6, 21, 6, 23, 5, 1 }),
+        fuzzEntry(&.{ 0, 9, 6, 7, 12, 6, 12, 5, 1 }),
+        fuzzEntry(&.{ 0, 8, 25, 1 }),
+        fuzzEntry(&.{ 0, 8, 10, 1 }),
+        fuzzEntry(&.{ 0, 1 }),
+        fuzzEntry(&.{24}),
+    } });
+}
+
+/// A corpus entry as `fuzzOne` reads it: the count of pieces, then each piece.
+fn fuzzEntry(comptime pieces: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = &std.mem.toBytes(std.mem.nativeToLittle(u64, pieces.len));
+        for (pieces) |p| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, p));
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var envelope: std.ArrayList(u8) = .empty;
+    const count = smith.valueRangeAtMost(u8, 0, 40);
+    for (0..count) |_| {
+        const piece = smith.valueRangeLessThan(u8, 0, fuzz_pieces.len);
+        try envelope.appendSlice(arena, fuzz_pieces[piece]);
+    }
+    const parsed: ?Value = std.json.parseFromSliceLeaky(
+        Value,
+        arena,
+        envelope.items,
+        .{ .parse_numbers = false },
+    ) catch null;
+    // What the engine frames: an object whose result is an object, with a list or no content.
+    const result: ?Value = if (parsed) |value| field(value, "result") else null;
+    const content: ?Value = if (result) |value| field(value, "content") else null;
+    const valid = result != null and result.? == .object and (content == null or content.? == .array);
+    for (std.enums.values(Form)) |form| {
+        const framed = frame(arena, form, "s", envelope.items) catch |err| {
+            try testing.expectEqual(error.InvalidResult, err);
+            try testing.expect(!valid);
+            continue;
+        };
+        try testing.expect(valid);
+        const value = try std.json.parseFromSliceLeaky(Value, arena, framed.json, .{});
+        try expectSent(form, value, if (content) |c| c.array.items else &.{});
+    }
+}
+
+/// `value` is what `form`'s provider takes for a result, and holds the text of each block.
+fn expectSent(form: Form, value: Value, content: []const Value) !void {
+    if (form == .cell) {
+        return testing.expectEqual(content.len, value.object.get("content").?.array.items.len);
+    }
+    if (value == .string) return;
+    for (value.array.items) |block| {
+        const kind = typeOf(block);
+        if (std.mem.eql(u8, kind, "text")) try testing.expect(!isBlank(textOf(block).?));
+        if (std.mem.eql(u8, kind, "image")) {
+            const source = field(block, "source").?;
+            try testing.expectEqualStrings("image/png", stringOf(field(source, "media_type")).?);
+            try testing.expectEqualStrings("iVBO", stringOf(field(source, "data")).?);
+        }
+        if (std.mem.eql(u8, kind, "input_image")) {
+            const url = stringOf(field(block, "image_url")).?;
+            try testing.expectEqualStrings("data:image/png;base64,iVBO", url);
+        }
+    }
+    var at: usize = 0;
+    for (content) |block| {
+        const text = textOf(block) orelse continue;
+        if (form == .claude and isBlank(text)) continue;
+        at = for (value.array.items[at..], at..) |sent, i| {
+            const got = stringOf(field(sent, "text")) orelse continue;
+            if (std.mem.eql(u8, got, text)) break i + 1;
+        } else return error.TextLost;
+    }
+}
