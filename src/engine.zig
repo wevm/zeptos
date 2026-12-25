@@ -4534,7 +4534,9 @@ pub const Engine = struct {
                 self.harnessOptions(),
                 self.prompt,
                 files,
-                if (self.prompts == 0) .first else if (self.model_switched or self.hand_switched)
+                if (self.prompts == 0) .first else if (self.model_switched or self.hand_switched or
+                    // The first prompt of a session that opened again, maybe on another model.
+                    (!self.rules_sent and claude.namesOtherModel(self.history.items, self.model)))
                     .switched
                 else
                     .later,
