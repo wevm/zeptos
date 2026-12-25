@@ -7099,6 +7099,23 @@ test "a store server ends a connection that sends no whole request in time" {
     }
 }
 
+test "a store server ends a silent connection while its store never answers" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    // The server recalls the sessions of its namespace first, which takes this store 20 s.
+    var hung: Hung = .{ .inner = memory.store(), .down = .init(true) };
+    var brain: Brain = undefined;
+    // Only a server with a provider recalls sessions. No turn starts here.
+    const providers = [_]zeptos.providers.Provider{zeptos.providers.anthropic(.{})};
+    try brain.start(hung.store(), &providers, .{ .head_ms = 50, .namespaces = &.{"viem"} });
+    defer brain.stop();
+    const stream = try Raw.open(&brain);
+    defer stream.close(io);
+    try brain.untilConnections(1);
+    try brain.untilConnections(0);
+}
+
 test "a store server keeps an open stream past the time of a request" {
     keepCancels();
     var memory: zeptos.store.Memory = .init(testing.allocator);
