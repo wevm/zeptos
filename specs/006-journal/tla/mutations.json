@@ -333,6 +333,28 @@
       ]
     },
     {
+      "id": "reopen_reuses_cell_id",
+      "breaks": "J10",
+      "file": "src/engine.zig",
+      "find": "            for (self.history.items) |segment| top = @max(top, topCell(segment));\n",
+      "replace": "            if (self.history.items.len == 0) top = 1;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=cell-ids-reopen"
+      ]
+    },
+    {
+      "id": "cell_id_overflows",
+      "breaks": "J10",
+      "file": "src/engine.zig",
+      "find": "std.fmt.parseInt(u31, rest[0..end], 10) catch 0);\n    }\n    return top;",
+      "replace": "std.fmt.parseInt(u32, rest[0..end], 10) catch 0);\n    }\n    return top;",
+      "check": [
+        "scenarios",
+        "-Dscenario=cell-ids-reopen"
+      ]
+    },
+    {
       "id": "nested_hides_outcome",
       "breaks": "J5",
       "find": "        if (r.type == .cancelling or r.kind == .nested) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k) continue;\n",
