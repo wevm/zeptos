@@ -53,7 +53,7 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 - `-Dfull` runs each simulation over its full `seeds` in ReleaseSafe, and adds the `check.tsv` rows and lab walks marked `deep`. `-Dpackets=` limits `spec`, `lab`, `mutate`, `mutants`, and `trace` to some packets, with `sim-NAME` for a simulation's planted bugs. `-Drows=` limits `spec` and `lab` to some configs, and `-Dsim=` takes a list.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=` and `-Dwasm-opt=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it, since a 4-core orb runs it about twice as fast.
-- **Run the tests of the features a change touches, then push to `main`.** Skip the rest of the suite. Run `zig build spec lab mutate -Dpackets=...` for each packet or simulation the change touches.
+- **Run the tests of the features a change touches, then open a pull request and merge it.** Skip the rest of the suite. Run `zig build spec lab mutate -Dpackets=...` for each packet or simulation the change touches.
 - **Write the tests.** Every behavior change adds or edits a test, and every new check plants a bug that it catches.
 
 ## CI
@@ -73,7 +73,7 @@ Verify runs on each push and pull request, and each of its jobs stays under 5 mi
 - **Release publishes each push to `main` that passes Verify and adds a changeset.** A dispatch releases a commit only once Verify passed on it. Pushes close together release once, with every changeset added since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
-- **After pushing to `main`, check the next Main and Nightly runs.** Fix any failure the commit caused before other work.
+- **Whoever merges a pull request watches Verify, Main, and the next Nightly on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify run that has not started, so the newest run covers both commits.
 
 ```sh
 # Check the latest Nightly, and dispatch a release or a dry run of one.
@@ -88,7 +88,7 @@ A dry run builds and checks every asset without tagging or publishing, and runs 
 
 Do not say the work is ready, done, or complete until every item holds:
 
-1. The change adds or edits the tests that cover it, `zig build spec lab mutate -Dpackets=...` passes for every packet or simulation it touches, Verify passes on the pushed commit, and the next Main and Nightly pass.
+1. The change adds or edits the tests that cover it, `zig build spec lab mutate -Dpackets=...` passes for every packet or simulation it touches, and Verify, Main, and the next Nightly pass, which they may do after the merge.
 2. You ran the freshly built `./zig-out/bin/zeptos`, or the packed tarball through `pnpm test:pack`, on the changed path, and its output is in the commit body.
 3. Every new check has a planted bug that it catches, and you saw it fail.
 4. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
@@ -619,7 +619,7 @@ Apply its writing rules, not its dictionary.
 - **State the change, not the reason.** Name what changed in the codebase's identifiers, and leave "because", "so that", and "in order to" out of the subject.
 - **Keep a pull request title conventional and accurate as the branch grows,** since a squash merge makes it the commit on `main`. Keep the body short: the problem, the resulting behavior, one small example, and one validation line.
 - **A pull request that changes the public API has an API changes section:** each change in its own `ts` fence as used, followed by one sentence. Mark a breaking change with **Breaking**, the old shape, and the migration.
-- **Push small commits to `main`,** one logical change each, not a record of iterations. Verify runs on each push, and Main and Nightly run the rest.
+- **Open a pull request for each change, and merge it without waiting for CI.** First run the checks in **Verification** for what the change touches. Keep each pull request to one logical change, not a record of iterations.
 - **Push every commit.** jxom's rule: no work stays unpushed.
 - **Preserve work you did not make.** Never revert, clean, or overwrite changes in the tree unless asked.
 - **Never commit generated output:** `zig-out/`, `.zig-cache/`, `node_modules/`, or `/tmp` graphs.

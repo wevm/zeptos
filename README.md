@@ -1739,7 +1739,7 @@ Every stateful core in `src/core` has a proof packet under `spec/<module>/`. A p
 Requires Zig 0.17.1 exactly, Java 11 or later with `tla2tools.jar` for the spec steps, and Binaryen's `wasm-opt`. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and `wasm-opt`:
 
 ```sh
-# Build, test, and run everything that gates a merge
+# Build, test, and run the checks
 zig build
 zig build -Doptimize=ReleaseSafe --prefix ~/.local   # zeptos on PATH, from ~/.local/bin
 zig build release   # zeptos for four targets, zeptos.wasm, and SHA256SUMS in zig-out/release
