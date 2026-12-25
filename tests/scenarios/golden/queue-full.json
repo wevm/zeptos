@@ -7033,7 +7033,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 60,
-   "outputTokens": 40
+   "outputTokens": 40,
+   "costUsd": 0.00104
   },
   {
    "requestId": "r2",
@@ -7041,7 +7042,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r3",
@@ -7049,7 +7051,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r4",
@@ -7057,7 +7060,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r5",
@@ -7065,7 +7069,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r6",
@@ -7073,7 +7078,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r7",
@@ -7081,7 +7087,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r8",
@@ -7089,7 +7096,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r9",
@@ -7097,7 +7105,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r10",
@@ -7105,7 +7114,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r11",
@@ -7113,7 +7123,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r12",
@@ -7121,7 +7132,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r13",
@@ -7129,7 +7141,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r14",
@@ -7137,7 +7150,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r15",
@@ -7145,7 +7159,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r16",
@@ -7153,7 +7168,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r17",
@@ -7161,7 +7177,8 @@
    "message": "Done.",
    "model": "claude-opus-5-5",
    "inputTokens": 30,
-   "outputTokens": 20
+   "outputTokens": 20,
+   "costUsd": 0.00052
   },
   {
    "requestId": "r19",
@@ -7866,7 +7883,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 60,
-      "output_tokens": 40
+      "output_tokens": 40,
+      "cost_usd": 0.00104
      }
     }
    },
@@ -7931,7 +7949,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -7996,7 +8015,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8061,7 +8081,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8126,7 +8147,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8191,7 +8213,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8256,7 +8279,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8321,7 +8345,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8386,7 +8411,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8451,7 +8477,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8516,7 +8543,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8581,7 +8609,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8646,7 +8675,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8711,7 +8741,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8776,7 +8807,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8841,7 +8873,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    },
@@ -8906,7 +8939,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 20
+      "output_tokens": 20,
+      "cost_usd": 0.00052
      }
     }
    }

@@ -3,6 +3,8 @@
  * @module
  */
 import type * as Provider from '../Provider.js'
+import * as Models from '../internal/Models.js'
+import { anthropic as models } from '../internal/Vendors.js'
 import type * as Transport from '../Transport.js'
 import { http } from '../transports/http.js'
 
@@ -31,6 +33,8 @@ export function anthropic(options: anthropic.Options = {}): Provider.Provider<'a
     },
     id: 'anthropic',
     plan: options.plan !== undefined,
+    // A subscription charges nothing for each token.
+    price: (model) => (options.plan ? undefined : Models.find(models, model)?.price),
     transport: options.transport ?? http(),
   }
 }

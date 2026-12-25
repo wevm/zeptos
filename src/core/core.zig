@@ -6,6 +6,7 @@ pub const sse = @import("sse.zig");
 pub const events = @import("events.zig");
 pub const turn = @import("turn.zig");
 pub const tools = @import("tools.zig");
+pub const price = @import("price.zig");
 pub const retry = @import("retry.zig");
 pub const queue = @import("queue.zig");
 pub const journal = @import("journal.zig");
@@ -44,6 +45,7 @@ test {
     _ = events;
     _ = turn;
     _ = tools;
+    _ = price;
     _ = retry;
     _ = queue;
     _ = journal;

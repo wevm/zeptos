@@ -25,12 +25,23 @@ pub const Routed = struct {
     harness: []const u8,
     provider: host.net.Provider,
     definition: *const Definition,
+};
 
-    /// The window of `model` in tokens, or 0 when the catalog does not know it.
-    pub fn window(ctx: *const anyopaque, model: []const u8) u32 {
-        const self: *const Routed = @ptrCast(@alignCast(ctx));
-        const known = self.definition.model(model) orelse return 0;
-        return known.context_window;
+/// The models of a run and its agents, which `--provider` or the harness's own vendor lists.
+pub const Models = struct {
+    definition: *const Definition,
+    /// The harness knows its own vendor's windows.
+    windows: bool,
+    /// A subscription charges nothing for each token.
+    prices: bool,
+
+    pub fn of(ctx: *const anyopaque, model: []const u8) host.tree.Known {
+        const self: *const Models = @ptrCast(@alignCast(ctx));
+        const known = self.definition.model(model) orelse return .{};
+        return .{
+            .window = if (self.windows) known.context_window else 0,
+            .price = if (self.prices) known.price else "",
+        };
     }
 };
 
@@ -49,7 +60,11 @@ const Custom = struct {
     models: std.json.Value = .null,
 };
 
-const CustomModel = struct { contextWindow: u32 = 0, protocol: ?catalog.Protocol = null };
+const CustomModel = struct {
+    contextWindow: u32 = 0,
+    price: []const u8 = "",
+    protocol: ?catalog.Protocol = null,
+};
 
 /// The harness and the provider that `--provider` picks, or null after printing why it cannot.
 /// `home` is null when neither `--home` nor `HOME` names one. Everything lives in the process's
@@ -374,9 +389,11 @@ fn modelsOf(arena: Allocator, value: std.json.Value) error{OutOfMemory}!?[]const
                     error.OutOfMemory => return error.OutOfMemory,
                     else => return null,
                 };
+            if (known.price.len > 0 and core.price.Price.parse(known.price) == null) return null;
             try models.append(arena, .{
                 .id = id,
                 .context_window = known.contextWindow,
+                .price = known.price,
                 .protocol = known.protocol,
             });
         },

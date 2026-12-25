@@ -1,0 +1,58 @@
+[
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "data: {\"id\": \"chatcmpl-zc1\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"index\": 0, \"id\": \"call_zc1\", \"type\": \"function\", \"function\": {\"name\": \"shell\", \"arguments\": \"{\\\"action\\\": \\\"run\\\", \\\"command\\\": \\\"echo one\\\"}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc1\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-zc1\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [], \"usage\": {\"prompt_tokens\": 900, \"prompt_tokens_details\": {\"cached_tokens\": 500}, \"completion_tokens\": 50, \"total_tokens\": 950}}\n\ndata: [DONE]\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "data: {\"id\": \"chatcmpl-zc2\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"One.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc2\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-zc2\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [], \"usage\": {\"prompt_tokens\": 1500, \"prompt_tokens_details\": {\"cached_tokens\": 1000}, \"completion_tokens\": 20, \"total_tokens\": 1520}}\n\ndata: [DONE]\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "data: {\"id\": \"chatcmpl-zc3\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"Two.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc3\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-zc3\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [], \"usage\": {\"prompt_tokens\": 800, \"prompt_tokens_details\": {\"cached_tokens\": 0}, \"completion_tokens\": 10, \"total_tokens\": 810}}\n\ndata: [DONE]\n\n"
+    }
+  },
+  {
+    "request": {
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "body": "data: {\"id\": \"chatcmpl-zc4\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"Three.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-zc4\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-zc4\", \"object\": \"chat.completion.chunk\", \"model\": \"acme-priced\", \"choices\": [], \"usage\": {\"prompt_tokens\": 500, \"prompt_tokens_details\": {\"cached_tokens\": 0}, \"completion_tokens\": 10, \"total_tokens\": 510}}\n\ndata: [DONE]\n\n"
+    }
+  }
+]

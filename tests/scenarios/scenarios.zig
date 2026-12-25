@@ -70,6 +70,7 @@ const acme = zeptos.Provider.define(.{
         },
         .{ .id = "acme-gpt", .protocol = .@"openai-responses" },
         .{ .id = "acme-long", .context_window = 1_000_000 },
+        .{ .id = "acme-priced", .price = "2/10/0.2>1000:4/15/0.4" },
     },
 });
 
@@ -1532,6 +1533,7 @@ fn outcome(arena: std.mem.Allocator, request: zeptos.Session.Request) !std.json.
             try o.put(arena, "model", .{ .string = try arena.dupe(u8, ok.model) });
             try o.put(arena, "inputTokens", .{ .integer = @intCast(ok.usage.input_tokens) });
             try o.put(arena, "outputTokens", .{ .integer = @intCast(ok.usage.output_tokens) });
+            if (ok.usage.cost_usd) |cost| try o.put(arena, "costUsd", .{ .float = cost });
             if (ok.output) |output| try o.put(
                 arena,
                 "output",

@@ -176,6 +176,9 @@ import Testing
         + "its outcome is unknown. Check what it did before you run it again.\n"
         + "job completed: Done.\n"),
     Row(
+      name: "Cost", fixture: "anthropic/hello.json",
+      stdout: "Hello from zeptos.\n$0.000216\n"),
+    Row(
       name: "Retries", fixture: "anthropic/server-error.json",
       stdout: "http_server: attempt 2 of 11 in 585 ms\nHello from zeptos.\n"),
     Row(

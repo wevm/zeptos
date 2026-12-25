@@ -38,6 +38,11 @@ A model the definition does not list still has a route, because vendors add mode
 list. Only its context window stays unknown, and the session then compacts when the vendor refuses a
 request for its length.
 
+The definition also holds each model's list price. The price goes to the engine with the model, so a
+turn's cost adds each call at the price of the model that ran it, also after a restart. A price is a
+text that only [`price.zig`](../../src/core/price.zig) reads. A provider that a subscription pays
+names none, and then a finished turn reports its tokens alone.
+
 ### Connection
 
 The host holds the base URL and the key as one value and replaces both at once. The engine writes a

@@ -65,7 +65,8 @@
    "message": "pong",
    "model": "gpt-6.1-sol",
    "inputTokens": 30,
-   "outputTokens": 5
+   "outputTokens": 5,
+   "costUsd": 0.00011
   }
  ],
  "store": {
@@ -157,7 +158,8 @@
      "model": "gpt-6.1-sol",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 5
+      "output_tokens": 5,
+      "cost_usd": 0.00011
      }
     }
    }

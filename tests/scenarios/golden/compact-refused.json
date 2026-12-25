@@ -240,7 +240,8 @@
    "message": "Done.",
    "model": "claude-sonnet-5-5",
    "inputTokens": 30,
-   "outputTokens": 3
+   "outputTokens": 3,
+   "costUsd": 0.00009
   },
   {
    "error": "CompactionFailed"
@@ -337,7 +338,8 @@
      "model": "claude-sonnet-5-5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 3
+      "output_tokens": 3,
+      "cost_usd": 0.00009
      }
     }
    },

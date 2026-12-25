@@ -6,6 +6,7 @@
 //! payload.
 const std = @import("std");
 const json = @import("json.zig");
+const price = @import("price.zig");
 const attachments = @import("attachments.zig");
 
 pub const protocol_version = 1;
@@ -85,6 +86,8 @@ pub const Payload = union(Kind) {
         model: []const u8,
         input_tokens: u64,
         output_tokens: u64,
+        /// The turn's model calls at list price, in pico-dollars. Null without a price.
+        cost: ?u64 = null,
         output: []const u8 = "",
     },
     /// `code` types a failure a host acts on, such as `model_calls` for a turn past its cap.
@@ -208,6 +211,10 @@ pub fn write(out: *json.Out, request_id: []const u8, seq: u64, payload: Payload)
             try out.int(p.input_tokens);
             try out.raw(",\"output_tokens\":");
             try out.int(p.output_tokens);
+            if (p.cost) |cost| {
+                try out.raw(",\"cost_usd\":");
+                try price.write(out, cost);
+            }
             try out.byte('}');
             if (p.output.len > 0) {
                 try out.raw(",\"output\":");

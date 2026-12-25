@@ -310,6 +310,8 @@ import Foundation
   /// The context window of a model on the session's provider, or 0 when it is unknown. Nil when
   /// the caller set the window or the provider has no definition.
   var windowOf: ((String) -> Int)?
+  /// The list price of a model on the session's provider, or nil when it is unknown.
+  var priceOf: ((String) -> String?)?
   var model: String
   var requests = Requests()
   var running: String?
@@ -422,6 +424,7 @@ import Foundation
     let session = Session(
       id: id, client: client, model: options.model ?? "claude-opus-5-5",
       resourceId: options.resourceId, store: store)
+    session.priceOf = chosen.price
     let state = OpenState(journaled: journal.count, written: log.count)
     if let own = chosen.route, let route,
       (given.compaction ?? client.options.compaction)?.windowTokens == nil
@@ -891,8 +894,9 @@ import Foundation
     let first = session.engine.command(
       .object(
         opening + [
-          // Each agent takes the window of its own model.
+          // Each agent takes the window and the price of its own model.
           ("context_window_tokens", window > 0 ? .number(Double(window)) : nil),
+          ("price", session.priceOf?(session.model).map { .string($0) }),
           ("default_hand", defaultHand.map { .string($0) }),
           ("session_id", .string(id)), ("journal", .bool(true)),
           // Only the root session runs the client's hooks.
@@ -1588,7 +1592,7 @@ import Foundation
       .object(
         [
           ("type", "switch"), ("context_window_tokens", window.map { .number(Double($0)) }),
-          ("model", .string(model)),
+          ("model", .string(model)), ("price", state.priceOf?(model).map { .string($0) }),
         ].compactMap { name, value in value.map { (name, $0) } }))
     if status != "ok" { throw CommandError(code: status) }
   }

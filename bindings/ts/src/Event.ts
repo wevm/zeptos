@@ -189,8 +189,13 @@ export type CompactionUsage = {
   outputTokens: number
 }
 
-/** A model's token usage. */
+/** A request's token usage. */
 export type Usage = {
+  /**
+   * The request's model calls at the provider's list price, in dollars. Left out when the price
+   * is unknown or a subscription pays.
+   */
+  costUsd?: number | undefined
   /** Input tokens. */
   inputTokens: number
   /** Output tokens. */
@@ -359,14 +364,18 @@ export function fromWire(wire: Wire): Event {
         type: wire.type,
       }
     case 'run.completed': {
-      const usage = payload.usage as Record<'input_tokens' | 'output_tokens', never>
+      const usage = payload.usage as Record<'cost_usd' | 'input_tokens' | 'output_tokens', never>
       return {
         ...base,
         payload: {
           model: payload.model,
           ...(payload.output === undefined ? {} : { output: payload.output }),
           status: payload.status,
-          usage: { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens },
+          usage: {
+            ...(usage.cost_usd === undefined ? {} : { costUsd: usage.cost_usd }),
+            inputTokens: usage.input_tokens,
+            outputTokens: usage.output_tokens,
+          },
         },
         type: wire.type,
       }

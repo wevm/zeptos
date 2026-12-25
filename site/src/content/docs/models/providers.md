@@ -49,6 +49,29 @@ zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
 
 Examples: [`vendors.ts`](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/vendors.ts), [`vendors.zig`](https://github.com/wevm/zeptos/blob/main/examples/vendors.zig), and the [Swift example](https://github.com/wevm/zeptos/blob/main/bindings/swift/Examples/Vendors/main.swift).
 
+## Costs
+
+A finished request's usage holds what it cost in dollars, at the vendor's list price for each of its model calls, summaries and cached tokens included. It is left out when the price is unknown, and on a subscription. The index holds the prices of [models.dev](https://models.dev), and `models: { 'acme-large': { price: '4/20/0.2/5' } }` sets one: input, output, cache reads and cache writes, for a million tokens.
+
+```ts
+// Print what a request cost.
+import { Client } from 'zeptos'
+import { anthropic } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+})
+const session = await client.session.create({ model: 'claude-opus-5-5' })
+
+const finished = await session.wait(await session.send({ prompt: 'ping' }))
+if (finished.result?.ok) {
+  const { message, usage } = finished.result.ok
+  process.stdout.write(`${message}\n$${usage.costUsd}\n`)
+}
+```
+
+Examples: [`cost.ts`](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/cost.ts), [`cost.zig`](https://github.com/wevm/zeptos/blob/main/examples/cost.zig), and the [Swift example](https://github.com/wevm/zeptos/blob/main/bindings/swift/Examples/Cost/main.swift).
+
 ## Custom endpoints
 
 `anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own, and a session on the last three names its harness. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:

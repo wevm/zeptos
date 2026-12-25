@@ -411,6 +411,12 @@ const examples: readonly {
       'Done.\n',
   },
   {
+    // 24 tokens in at $4 for a million, and 6 out at $20.
+    file: 'examples/cost.ts',
+    fixture: 'anthropic/hello.json',
+    stdout: 'Hello from zeptos.\n$0.000216\n',
+  },
+  {
     file: 'examples/retries.ts',
     fixture: 'anthropic/server-error.json',
     stdout: 'http_server: attempt 2 of 11 in 585 ms\nHello from zeptos.\n',

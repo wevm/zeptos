@@ -220,6 +220,7 @@ const acme = Provider.define({
     'acme-claude-small': { contextWindow: 100_000, protocol: 'anthropic-messages' },
     'acme-gpt': { protocol: 'openai-responses' },
     'acme-long': { contextWindow: 1_000_000 },
+    'acme-priced': { price: '2/10/0.2>1000:4/15/0.4' },
   },
 })
 
@@ -637,6 +638,7 @@ function outcome(request: Session.Request) {
       model: result.ok.model,
       inputTokens: result.ok.usage.inputTokens,
       outputTokens: result.ok.usage.outputTokens,
+      ...(result.ok.usage.costUsd === undefined ? {} : { costUsd: result.ok.usage.costUsd }),
       ...(result.ok.output === undefined ? {} : { output: result.ok.output }),
     }
   return {

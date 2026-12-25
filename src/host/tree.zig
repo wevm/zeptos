@@ -62,7 +62,7 @@ pub const Config = struct {
     settings: []const u8,
     /// The window of a child's own model, which `settings` leaves out. Null when the root's settings
     /// name one for every model, or the provider lists none.
-    window: ?Window = null,
+    models: ?Models = null,
     max_depth: u8,
     /// Who may manage whom by kinship (`specs/010-tree/README.md`, amended E4). The default is
     /// strict ancestors only.
@@ -110,11 +110,15 @@ pub const Config = struct {
     named: ?NamedHands = null,
 };
 
-/// The context window in tokens of each model on the tree's provider, 0 when it is unknown. Called
-/// from any drive thread, so what `ctx` points at does not change.
-pub const Window = struct {
+/// What a host knows of a model: its context window in tokens, or 0, and its price
+/// (`core/price.zig`), or empty.
+pub const Known = struct { window: u32 = 0, price: []const u8 = "" };
+
+/// What the host knows of each model on the tree's provider. Called from any drive thread, so what
+/// `ctx` points at does not change.
+pub const Models = struct {
     ctx: *const anyopaque,
-    of: *const fn (*const anyopaque, model: []const u8) u32,
+    of: *const fn (*const anyopaque, model: []const u8) Known,
 };
 
 pub const NamedHands = struct {
@@ -1052,10 +1056,15 @@ pub const Tree = struct {
             t.mutex.lockUncancelable(t.io);
             defer t.mutex.unlock(t.io);
             t.table.writeSettings(&commands.writer, id, t.config.settings) catch return false;
-            const window = if (t.config.window) |w| w.of(w.ctx, t.table.agents[id].model) else 0;
-            if (window > 0) commands.writer.print(
+            const known: Known = if (t.config.models) |m| m.of(m.ctx, t.table.agents[id].model) else .{};
+            if (known.window > 0) commands.writer.print(
                 "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}\x00",
-                .{window},
+                .{known.window},
+            ) catch return false;
+            // A price holds digits and separators only, which a string holds as they are.
+            if (known.price.len > 0) commands.writer.print(
+                "{{\"type\":\"settings\",\"price\":\"{s}\"}}\x00",
+                .{known.price},
             ) catch return false;
         }
         var it = std.mem.splitScalar(u8, commands.written(), 0);

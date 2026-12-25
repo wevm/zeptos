@@ -322,6 +322,9 @@ pub const Sink = struct {
     emit: *const fn (ctx: ?*anyopaque, event: []const u8) void,
 };
 
+/// The model of a session whose host names none.
+pub const default_model = "claude-opus-5-5";
+
 /// Every buffer the engine owns is sized from these. Defaults are measured in milestone 1
 /// (`bench/budgets.zon`). Reaching a limit fails the run with a typed reason.
 pub const Limits = extern struct {
@@ -889,6 +892,8 @@ pub const Engine = struct {
     next_provider: ?[]u8 = null,
     /// The window a `switch` named, which starts with `next_model`. 0 is an unknown one.
     next_window: ?u64 = null,
+    /// The price of `next_model`, null when it is unknown.
+    next_price: ?core.price.Price = null,
     /// A switch changed the model since the last prompt, so the next one names the new model.
     model_switched: bool = false,
     system: []u8 = &.{},
@@ -1073,6 +1078,8 @@ pub const Engine = struct {
     /// body of 4 KiB with room for its prefix and ", twice in a row".
     attempt_error: [4096 + 256]u8 = undefined,
     usage: messages.Usage = .{},
+    /// The turn's model calls so far at `price`, in pico-dollars.
+    cost: u64 = 0,
 
     // Buffers sized at open.
     frame_buffer: []u8,
@@ -1149,6 +1156,8 @@ pub const Engine = struct {
     /// The host's `context_window_tokens` and `auto_compact_token_limit`.
     window_tokens: ?u64 = null,
     compact_limit: ?u64 = null,
+    /// What the model costs, which the host names. Null when it is unknown.
+    price: ?core.price.Price = null,
     cstate: compaction.State = .{},
     summarizing: ?Summarizing = null,
     /// The API refused a summary, so later ones use the prompt.
@@ -1273,7 +1282,7 @@ pub const Engine = struct {
         const defaults = [_]struct { *[]u8, []const u8 }{
             .{
                 &self.model,
-                "claude-opus-5-5",
+                default_model,
             },
             .{ &self.session_id, "root" },
             .{ &self.device_id, "" },
@@ -1421,6 +1430,8 @@ pub const Engine = struct {
     /// while one runs or waits, when the next one begins. `provider`, in `settings` or `switch`,
     /// is the host's id of the provider that serves the model. A `switch` without one stays on the
     /// provider. A `switch` may name the new model's `context_window_tokens`, 0 when it is unknown.
+    /// `price`, in `settings` or `switch`, is the model's list price (`core/price.zig`), empty when
+    /// it is unknown, and each `run.completed` then holds the turn's cost.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
         // `json.String` and `json.Uint` read only a string and plain digits. std.json's own
@@ -1472,6 +1483,7 @@ pub const Engine = struct {
             restore_queue: ?bool = null,
             seq: ?json.Uint(u64) = null,
             context_window_tokens: ?json.Uint(u64) = null,
+            price: ?S = null,
             auto_compact_token_limit: ?json.Uint(u64) = null,
             hand_name: ?S = null,
             hand_workspace: ?S = null,
@@ -1577,6 +1589,7 @@ pub const Engine = struct {
                 ) orelse return error.InvalidCommand;
                 if (cmd.context_window_tokens) |n| self.window_tokens =
                     if (n.value == 0) return error.InvalidCommand else n.value;
+                if (cmd.price) |text| self.price = try readPrice(text.value);
                 if (cmd.auto_compact_token_limit) |n| self.compact_limit =
                     if (n.value == 0) return error.InvalidCommand else n.value;
                 if (cmd.servers) |list| if (serves_mcp) try self.setMcpServers(
@@ -1789,6 +1802,8 @@ pub const Engine = struct {
             .@"switch" => {
                 const model = (cmd.model orelse return error.InvalidCommand).value;
                 if (model.len == 0) return error.InvalidCommand;
+                // A switch without a price leaves the new model's unknown.
+                const price = try readPrice(if (cmd.price) |text| text.value else "");
                 if (cmd.harness) |h| {
                     const harness = switch (std.meta.stringToEnum(
                         Harness,
@@ -1802,7 +1817,10 @@ pub const Engine = struct {
                         harness,
                         model,
                         if (cmd.provider) |p| p.value else null,
-                        if (cmd.context_window_tokens) |n| n.value else null,
+                        .{
+                            .window = if (cmd.context_window_tokens) |n| n.value else null,
+                            .price = price,
+                        },
                         .{
                             // The texts of the old harness mean nothing on the new one.
                             if (cmd.instructions) |s| s.value else "",
@@ -1820,6 +1838,7 @@ pub const Engine = struct {
                 if (self.next_model) |old| self.gpa.free(old);
                 self.next_model = copy;
                 if (cmd.context_window_tokens) |n| self.next_window = n.value;
+                self.next_price = price;
                 if (self.phase == .idle) self.takeModel();
             },
             .notice => {
@@ -2087,8 +2106,11 @@ pub const Engine = struct {
         model: []const u8,
     ) error{InvalidCommand}!void {
         const request = &self.requests.items[known];
-        if (self.last_end) |*end| if (end.known == known)
-            return self.emitFor(request.id, end.report(model));
+        if (self.last_end) |*end| if (end.known == known) {
+            // The price is the engine's own model's, so another model's turn has no cost here.
+            const priced = self.price != null and std.mem.eql(u8, model, self.model);
+            return self.emitFor(request.id, end.report(model, priced));
+        };
         if (request.state != .steered and request.state != .dequeued) return error.InvalidCommand;
         self.reportEnd(known);
     }
@@ -2705,6 +2727,7 @@ pub const Engine = struct {
         self.summarizing = null;
         self.usage.input_tokens +|= s.usage.input;
         self.usage.output_tokens +|= s.usage.output;
+        self.cost +|= self.costOf(summaryTokens(s.usage));
         self.emit(.{ .model_compaction_completed = .{ .after_model_call_index = s.after, .usage = .{
             .input_tokens = s.usage.input,
             .cache_creation_input_tokens = s.usage.cache_write,
@@ -2756,6 +2779,7 @@ pub const Engine = struct {
         self.summarizing = null;
         self.usage.input_tokens +|= s.usage.input;
         self.usage.output_tokens +|= s.usage.output;
+        self.cost +|= self.costOf(summaryTokens(s.usage));
         self.emit(.{ .model_compaction_failed = .{
             .after_model_call_index = s.after,
             .message = "the summary is no smaller than the history it replaces",
@@ -2776,6 +2800,7 @@ pub const Engine = struct {
         self.prompt_files = &.{};
         self.call_index = 0;
         self.usage = .{};
+        self.cost = 0;
         self.openJournal(self.manual_resumed);
         self.manual_resumed = false;
         self.mark = @intCast(self.history.items.len);
@@ -3851,6 +3876,7 @@ pub const Engine = struct {
         self.gpa.free(self.model);
         self.model = model;
         self.next_model = null;
+        self.price = self.next_price;
         if (self.next_provider) |provider| {
             self.gpa.free(self.provider);
             self.provider = provider;
@@ -3870,7 +3896,7 @@ pub const Engine = struct {
         harness: Harness,
         model: []const u8,
         provider: ?[]const u8,
-        window: ?u64,
+        known: struct { window: ?u64, price: ?core.price.Price },
         rules: [2][]const u8,
     ) Error!void {
         if (self.phase != .idle) return error.Busy;
@@ -3896,7 +3922,7 @@ pub const Engine = struct {
         self.model = model_copy;
         // The transcript below must fit the new model's window.
         const old_window = self.window_tokens;
-        if (window orelse self.next_window) |n| self.window_tokens = if (n == 0) null else n;
+        if (known.window orelse self.next_window) |n| self.window_tokens = if (n == 0) null else n;
         self.instructions = instructions;
         self.skills = skills;
         errdefer {
@@ -3920,6 +3946,7 @@ pub const Engine = struct {
         self.gpa.free(old_model);
         self.gpa.free(self.provider);
         self.provider = provider_copy;
+        self.price = known.price;
         for (old_rules) |text| self.gpa.free(text);
         if (self.next_model) |next| self.gpa.free(next);
         self.next_model = null;
@@ -4141,6 +4168,7 @@ pub const Engine = struct {
         self.call_index = 0;
         self.steers = 0;
         self.usage = .{};
+        self.cost = 0;
         self.emit(.{ .input_accepted = .{
             .session_id = self.session_id,
             .text = self.prompt,
@@ -4913,6 +4941,15 @@ pub const Engine = struct {
         self.tookReply(reason, raw, usage);
     }
 
+    /// What a model call's tokens cost in pico-dollars, 0 without a price.
+    fn costOf(self: *const Engine, usage: messages.Usage) u64 {
+        const price = if (self.price) |*known| known else return 0;
+        var billed = usage;
+        // OpenAI's protocols count cached tokens in the input, and Messages counts them beside it.
+        if (self.on(.codex) or self.on(.generic)) billed.input_tokens -|= usage.cache_read_tokens;
+        return price.of(billed);
+    }
+
     /// The model call's reply, received or replayed: its text event, its history segment, and
     /// what the turn does next.
     fn tookReply(
@@ -4923,6 +4960,7 @@ pub const Engine = struct {
     ) void {
         self.usage.input_tokens += usage.input_tokens;
         self.usage.output_tokens += usage.output_tokens;
+        self.cost +|= self.costOf(usage);
         if (self.reply.texts.items.len > 0) {
             var parts: [64][]const u8 = undefined;
             const n = @min(parts.len, self.reply.texts.items.len);
@@ -7373,6 +7411,7 @@ pub const Engine = struct {
                     .model = self.model,
                     .input_tokens = self.usage.input_tokens,
                     .output_tokens = self.usage.output_tokens,
+                    .cost = if (self.price == null) null else self.cost,
                     .output = self.output.items,
                 },
             },
@@ -9359,6 +9398,8 @@ const StoredEnd = struct {
     cancelled: bool,
     input_tokens: u64 = 0,
     output_tokens: u64 = 0,
+    /// At the engine's price, in pico-dollars.
+    cost: u64 = 0,
     calls: u32 = 0,
     last: enum { completed, tools, stopped, unreplied, failed, capped } = .unreplied,
     /// The failure that the last reply gave the turn, if it gave one.
@@ -9401,6 +9442,7 @@ const StoredEnd = struct {
                 const summary = readStoredSummary(&r) catch return error.Corrupt;
                 end.input_tokens +|= summary.usage.input;
                 end.output_tokens +|= summary.usage.output;
+                end.cost +|= engine.costOf(summaryTokens(summary.usage));
             },
             .external, .safe => for (end.offers.items) |offer| {
                 if (offer.step != record.step or payload[0] != 0) continue;
@@ -9435,6 +9477,7 @@ const StoredEnd = struct {
         defer reply.reset();
         end.input_tokens +|= stored.usage.input_tokens;
         end.output_tokens +|= stored.usage.output_tokens;
+        end.cost +|= engine.costOf(stored.usage);
         end.calls += 1;
         end.last = switch (stored.reason) {
             .stop, .other => .completed,
@@ -9458,7 +9501,7 @@ const StoredEnd = struct {
         }
     }
 
-    fn report(end: *const StoredEnd, model: []const u8) events.Payload {
+    fn report(end: *const StoredEnd, model: []const u8, priced: bool) events.Payload {
         if (end.cancelled) return .{ .run_failed = .{
             .status = .cancelled,
             .model = model,
@@ -9469,6 +9512,7 @@ const StoredEnd = struct {
             .model = model,
             .input_tokens = end.input_tokens,
             .output_tokens = end.output_tokens,
+            .cost = if (priced) end.cost else null,
             .output = end.output.items,
         } };
         return .{ .run_failed = .{
@@ -9662,6 +9706,22 @@ fn resultsSegment(segment: []const u8) bool {
     };
     for (prefixes) |prefix| if (std.mem.startsWith(u8, segment, prefix)) return true;
     return false;
+}
+
+/// A command's `price`, null when it is empty.
+fn readPrice(text: []const u8) error{InvalidCommand}!?core.price.Price {
+    if (text.len == 0) return null;
+    return core.price.Price.parse(text) orelse error.InvalidCommand;
+}
+
+/// A summary call's tokens in the terms of a model call's.
+fn summaryTokens(usage: compaction.Usage) messages.Usage {
+    return .{
+        .input_tokens = usage.input,
+        .output_tokens = usage.output,
+        .cache_read_tokens = usage.cache_read,
+        .cache_write_tokens = usage.cache_write,
+    };
 }
 
 fn contextOverflow(status: u16, body: []const u8) bool {

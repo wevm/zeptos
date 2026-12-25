@@ -231,7 +231,8 @@
    "message": "Hello from zeptos.",
    "model": "claude-opus-5-5",
    "inputTokens": 24,
-   "outputTokens": 6
+   "outputTokens": 6,
+   "costUsd": 0.000216
   },
   {
    "requestId": "r2",
@@ -239,7 +240,8 @@
    "message": "Hello from zeptos.",
    "model": "claude-sonnet-5-5",
    "inputTokens": 24,
-   "outputTokens": 6
+   "outputTokens": 6,
+   "costUsd": 0.000108
   }
  ],
  "store": {
@@ -364,7 +366,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 24,
-      "output_tokens": 6
+      "output_tokens": 6,
+      "cost_usd": 0.000216
      }
     }
    },
@@ -463,7 +466,8 @@
      "model": "claude-sonnet-5-5",
      "usage": {
       "input_tokens": 24,
-      "output_tokens": 6
+      "output_tokens": 6,
+      "cost_usd": 0.000108
      }
     }
    }

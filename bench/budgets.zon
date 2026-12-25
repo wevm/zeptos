@@ -250,7 +250,9 @@
     // Servers that break small MCP rules add at most 14,800 bytes (2026-12-25, MCP servers).
     // Reads of images, PDFs and notebooks (`src/workspace/media.zig`): +38,528 bytes on an orb
     // (2026-12-25, media reads).
-    .zeptos_bytes = 16_478_112,
+    // Prices of 8,615 models and their sum: 16,629,712 bytes on an orb, plus 1024
+    // (2026-12-25, costs).
+    .zeptos_bytes = 16_630_736,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -397,7 +399,9 @@
     // (2026-12-25, MCP servers).
     // Blocks in stored tool results and the compaction of a full request: +2,226 bytes
     // (2026-12-25, media reads).
-    .wasm_bytes = 710_252,
+    // Prices of 8,615 models and their sum: 712,710 bytes, plus 256
+    // (2026-12-25, costs).
+    .wasm_bytes = 712_966,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -658,7 +662,9 @@
     // Servers that break small MCP rules add at most 12,544 bytes, as zeptos_bytes above
     // (2026-12-25, MCP servers).
     // Media reads, as zeptos_bytes above.
-    .zeptos_anthropic_bytes = 15_711_952,
+    // Prices of 8,615 models and their sum: 15,866,704 bytes, plus 1024
+    // (2026-12-25, costs).
+    .zeptos_anthropic_bytes = 15_867_728,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -823,7 +829,9 @@
     // Servers that break small MCP rules add at most 13,696 bytes, as zeptos_bytes above
     // (2026-12-25, MCP servers).
     // Media reads, as zeptos_bytes above.
-    .zeptos_openai_bytes = 15_949_008,
+    // Prices of 8,615 models and their sum: 16,101,840 bytes, plus 1024
+    // (2026-12-25, costs).
+    .zeptos_openai_bytes = 16_102_864,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -929,7 +937,9 @@
     // Servers that break small MCP rules add at most 1,079 bytes, as zeptos_bytes above
     // (2026-12-25, MCP servers).
     // Media reads, as wasm_bytes above.
-    .wasm_anthropic_bytes = 435_484,
+    // Prices of 8,615 models and their sum: 437,812 bytes, plus 256
+    // (2026-12-25, costs).
+    .wasm_anthropic_bytes = 438_068,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -1026,7 +1036,9 @@
     // Servers that break small MCP rules add at most 995 bytes, as zeptos_bytes above (2026-12-25,
     // MCP servers).
     // Media reads, as wasm_bytes above.
-    .wasm_openai_bytes = 512_886,
+    // Prices of 8,615 models and their sum: 515,284 bytes, plus 256
+    // (2026-12-25, costs).
+    .wasm_openai_bytes = 515_540,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1142,7 +1154,9 @@
     // Rules and skills, as zeptos_bytes above.
     // Asking on the terminal, as zeptos_bytes above.
     // A turn's end read back from its records adds 2,688 bytes (2026-12-25).
-    .zeptos_chat_bytes = 2_315_984,
+    // Prices of 8,615 models and their sum: 2,471,760 bytes, plus 1024
+    // (2026-12-25, costs).
+    .zeptos_chat_bytes = 2_472_784,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -1235,7 +1249,9 @@
     // Parallel reads, as wasm_bytes above.
     // A lost end's failure, as wasm_bytes above.
     // Media reads, as wasm_bytes above.
-    .wasm_chat_bytes = 240_510,
+    // Prices of 8,615 models and their sum: 243,410 bytes, plus 256
+    // (2026-12-25, costs).
+    .wasm_chat_bytes = 243_666,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

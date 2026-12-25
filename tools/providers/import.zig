@@ -8,7 +8,8 @@
 //! A model keeps its line only when zeptos can reach it: a chat model that is not deprecated, on a
 //! protocol zeptos speaks, at the base URL its provider has for that protocol.
 const std = @import("std");
-const catalog = @import("core").catalog;
+const core = @import("core");
+const catalog = core.catalog;
 
 const Model = struct {
     id: []const u8,
@@ -16,11 +17,29 @@ const Model = struct {
     status: []const u8 = "",
     canonical_model_id: []const u8 = "",
     limit: struct { context: u32 = 0 } = .{},
+    cost: ?Cost = null,
     provider: struct {
         npm: ?[]const u8 = null,
         api: ?[]const u8 = null,
         shape: ?[]const u8 = null,
     } = .{},
+};
+
+/// Dollars for a million tokens. A tier's rates hold for a call whose context passes its size.
+const Cost = struct {
+    input: f64,
+    output: f64,
+    cache_read: ?f64 = null,
+    cache_write: ?f64 = null,
+    tiers: []const Tier = &.{},
+
+    const Tier = struct {
+        input: f64,
+        output: f64,
+        cache_read: ?f64 = null,
+        cache_write: ?f64 = null,
+        tier: struct { size: u32 = 0 },
+    };
 };
 
 const Listed = struct {
@@ -210,6 +229,7 @@ fn define(
             .id = m.id,
             .context_window = m.limit.context,
             .protocol = if (protocol == default) null else protocol,
+            .price = if (m.cost) |cost| try priceOf(arena, cost) else "",
         });
     }
     std.mem.sort(catalog.Model, models.items, {}, struct {
@@ -257,6 +277,44 @@ fn baseUrl(protocol: catalog.Protocol, url: []const u8) []const u8 {
     return if (std.mem.endsWith(u8, trimmed, "/v1")) trimmed[0 .. trimmed.len - 3] else trimmed;
 }
 
+/// A price as `src/core/price.zig` reads it, or empty for a model that costs nothing for each token,
+/// as one of a subscription does.
+fn priceOf(arena: std.mem.Allocator, cost: Cost) ![]const u8 {
+    if (cost.input == 0 and cost.output == 0) return "";
+    var out: std.Io.Writer.Allocating = .init(arena);
+    try writeRates(&out.writer, cost);
+    for (cost.tiers) |tier| {
+        try out.writer.print(">{d}:", .{tier.tier.size});
+        try writeRates(&out.writer, tier);
+    }
+    // A price that no engine reads, such as one of five tiers, stays unknown.
+    return if (core.price.Price.parse(out.written()) == null) "" else out.written();
+}
+
+/// The rates of `cost`, a `Cost` or one of its tiers. A cache rate equal to input's is left out.
+fn writeRates(w: *std.Io.Writer, cost: anytype) std.Io.Writer.Error!void {
+    const read = cost.cache_read orelse cost.input;
+    const write = cost.cache_write orelse cost.input;
+    try w.print("{f}/{f}", .{ Dollars{ .value = cost.input }, Dollars{ .value = cost.output } });
+    if (read == cost.input and write == cost.input) return;
+    try w.writeByte('/');
+    if (read != cost.input) try w.print("{f}", .{Dollars{ .value = read }});
+    if (write != cost.input) try w.print("/{f}", .{Dollars{ .value = write }});
+}
+
+/// Writes at most six decimals and no trailing zeros.
+const Dollars = struct {
+    value: f64,
+
+    pub fn format(self: Dollars, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        std.debug.assert(self.value >= 0);
+        var buffer: [48]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "{d:.6}", .{self.value}) catch unreachable;
+        const digits = std.mem.trimEnd(u8, text, "0");
+        try w.writeAll(std.mem.trimEnd(u8, digits, "."));
+    }
+};
+
 /// How far the recordings under `fixtures` reach the provider.
 fn checked(
     arena: std.mem.Allocator,
@@ -274,13 +332,14 @@ fn checked(
     return .replies;
 }
 
-/// Writes `model` as one line of `Definition.model_lines`: its id, its window, and its protocol's
-/// first word when it is not the provider's default.
+/// Writes `model` as one line of `Definition.model_lines`: its id, its window, its protocol's word
+/// when it is not the provider's default, and its price when it is known.
 fn writeModel(w: *std.Io.Writer, model: catalog.Model) std.Io.Writer.Error!void {
     std.debug.assert(model.id.len > 0);
     std.debug.assert(std.mem.findAny(u8, model.id, " \n") == null);
     try w.print("{s} {d}", .{ model.id, model.context_window });
     if (model.protocol) |p| try w.print(" {s}", .{catalog.word(p)});
+    if (model.price.len > 0) try w.print(" {s}", .{model.price});
 }
 
 /// `providers.zig`, formatted as `zig fmt` does.

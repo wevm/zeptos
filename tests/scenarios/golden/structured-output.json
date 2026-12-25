@@ -343,6 +343,7 @@
    "model": "claude-opus-5-5",
    "inputTokens": 120,
    "outputTokens": 36,
+   "costUsd": 0.0012,
    "output": {
     "city": "Paris",
     "population": 2100000
@@ -526,7 +527,8 @@
      "model": "claude-opus-5-5",
      "usage": {
       "input_tokens": 120,
-      "output_tokens": 36
+      "output_tokens": 36,
+      "cost_usd": 0.0012
      },
      "output": {
       "city": "Paris",

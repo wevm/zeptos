@@ -405,7 +405,8 @@
    "message": "pong",
    "model": "gpt-5.5",
    "inputTokens": 30,
-   "outputTokens": 5
+   "outputTokens": 5,
+   "costUsd": 0.0003
   },
   {
    "requestId": "r2",
@@ -413,7 +414,8 @@
    "message": "Done.",
    "model": "gpt-6.1-sol",
    "inputTokens": 930,
-   "outputTokens": 45
+   "outputTokens": 45,
+   "costUsd": 0.00231
   },
   {
    "requestId": "r3",
@@ -421,7 +423,8 @@
    "message": "Done.",
    "model": "gpt-5.5",
    "inputTokens": 930,
-   "outputTokens": 45
+   "outputTokens": 45,
+   "costUsd": 0.006
   }
  ],
  "store": {
@@ -569,7 +572,8 @@
      "model": "gpt-5.5",
      "usage": {
       "input_tokens": 30,
-      "output_tokens": 5
+      "output_tokens": 5,
+      "cost_usd": 0.0003
      }
     }
    },
@@ -685,7 +689,8 @@
      "model": "gpt-6.1-sol",
      "usage": {
       "input_tokens": 930,
-      "output_tokens": 45
+      "output_tokens": 45,
+      "cost_usd": 0.00231
      }
     }
    },
@@ -772,7 +777,8 @@
      "model": "gpt-5.5",
      "usage": {
       "input_tokens": 930,
-      "output_tokens": 45
+      "output_tokens": 45,
+      "cost_usd": 0.006
      }
     }
    }

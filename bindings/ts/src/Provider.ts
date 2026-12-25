@@ -5,6 +5,7 @@
  * session on it after a throttled answer.
  * @module
  */
+import * as Models from './internal/Models.js'
 import type * as Transport from './Transport.js'
 import { http } from './transports/http.js'
 
@@ -91,6 +92,11 @@ export type Provider<id extends string = string, model extends string = string> 
    */
   readonly plan?: boolean | undefined
   /**
+   * Returns a model's list price, as {@link define.Model.price} writes it, or undefined when it is
+   * unknown. Each finished request's usage then holds its cost. @default no costs
+   */
+  readonly price?: ((model: string) => string | undefined) | undefined
+  /**
    * Picks the harness, base URL, and context window of a model, on `harness` when the caller names
    * one. Returns undefined when the provider does not serve the harness's protocol. A session on a
    * provider with it needs a `model`. @default the `claude` harness at `baseUrl`
@@ -144,8 +150,9 @@ export function define(definition: define.Options): Definition {
         return { authorization: `Bearer ${key}` }
       },
       id,
+      price: (model) => Models.find(definition.models, model)?.price,
       route(target) {
-        const known = find(definition.models, target.model)
+        const known = Models.find(definition.models, target.model)
         const spoken = target.harness ? protocols[target.harness] : (known?.protocol ?? protocol)
         const served = spoken === protocol ? definition.baseUrl : endpoints?.[spoken]
         if (served === undefined) return undefined
@@ -180,8 +187,8 @@ export declare namespace define {
     keyEnv?: readonly string[] | undefined
     /**
      * What is known of the models, by id. A string holds one a line, as `zeptos/providers` writes
-     * them: the id, the context window, and `chat`, `messages`, or `responses` when it is not the
-     * provider's `protocol`.
+     * them: the id, the context window, `chat`, `messages`, or `responses` when it is not the
+     * provider's `protocol`, and the price.
      */
     models?: Readonly<Record<string, Model>> | string | undefined
     /** The protocol `baseUrl` serves. @default 'openai-chat-completions' */
@@ -192,6 +199,12 @@ export declare namespace define {
   type Model = {
     /** The context window in tokens, at which a long session compacts. */
     contextWindow?: number | undefined
+    /**
+     * Dollars for a million tokens of input, output, cache reads, and cache writes, such as
+     * `4/20/0.2/5`. A cache price left out is the input's. `2/10>272000:4/15` charges the second
+     * prices for a call whose input passes 272,000 tokens.
+     */
+    price?: string | undefined
     /** The protocol the model answers on. @default the provider's */
     protocol?: Protocol | undefined
   }
@@ -211,13 +224,6 @@ const harnesses = {
   'openai-chat-completions': 'generic',
   'openai-responses': 'codex',
 } as const satisfies Record<Protocol, Harness>
-
-/** The protocol each word of a model's line stands for. */
-const words: Readonly<Record<string, Protocol>> = {
-  chat: 'openai-chat-completions',
-  messages: 'anthropic-messages',
-  responses: 'openai-responses',
-}
 
 /**
  * The URL that serves `urls.served` when `own` replaces `urls.default`. With defaults of
@@ -240,20 +246,6 @@ function rebase(own: string, urls: { default: string; served: string }): string 
     .map((part) => `/${part}`)
     .join('')
   return own.slice(0, own.length - ending.length) + path
-}
-
-/** What `models` knows of the model `id`. */
-function find(models: define.Options['models'], id: string): define.Model | undefined {
-  if (typeof models !== 'string')
-    return models && Object.hasOwn(models, id) ? models[id] : undefined
-  // The first and the last line may lack the break that ends every other one.
-  const lines = `\n${models}\n`
-  const at = lines.indexOf(`\n${id} `)
-  // An id with a line break names no model, and would match across lines.
-  if (at < 0 || id.includes('\n')) return undefined
-  const start = at + id.length + 2
-  const [window, word] = lines.slice(start, lines.indexOf('\n', start)).split(' ')
-  return { contextWindow: Number(window), protocol: word ? words[word] : undefined }
 }
 
 /**

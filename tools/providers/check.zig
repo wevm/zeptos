@@ -32,8 +32,20 @@ const Listed = struct {
     api: []const u8 = "https://api.acme.example/v1",
     env: []const u8 = "ACME_API_KEY",
     model: []const u8 = "acme-large",
+    /// The model's prices, and the line's text for them.
+    cost: ?Cost = null,
+    price: []const u8 = "",
     /// The list leaves out a provider that `vendors.zon` names.
     short: bool = false,
+};
+
+/// Dollars for a million tokens, where a tier holds from `size` input tokens.
+const Cost = struct {
+    input: f64,
+    output: f64,
+    cache_read: ?f64 = null,
+    cache_write: ?f64 = null,
+    tiers: []const struct { input: f64, output: f64, tier: struct { size: u32 } } = &.{},
 };
 
 const base = "/tmp/zeptos-providers-check";
@@ -73,6 +85,32 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
         .{
             .name = "a local server without TLS",
             .listed = .{ .api = "http://127.0.0.1:1234/v1" },
+            .refusal = null,
+        },
+        .{
+            .name = "a price with a cheaper cache and a longer context",
+            .listed = .{
+                .cost = .{
+                    .input = 1.25,
+                    .output = 10,
+                    .cache_read = 0.125,
+                    .tiers = &.{.{ .input = 2.5, .output = 15, .tier = .{ .size = 272_000 } }},
+                },
+                .price = " 1.25/10/0.125>272000:2.5/15",
+            },
+            .refusal = null,
+        },
+        .{
+            .name = "a price of cache writes alone",
+            .listed = .{
+                .cost = .{ .input = 3, .output = 15, .cache_read = 3, .cache_write = 3.75 },
+                .price = " 3/15//3.75",
+            },
+            .refusal = null,
+        },
+        .{
+            .name = "a model that a subscription pays for",
+            .listed = .{ .cost = .{ .input = 0, .output = 0 } },
             .refusal = null,
         },
         .{
@@ -152,10 +190,11 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
         );
         const written = cwd.readFileAlloc(io, out, arena, .limited(1 << 20)) catch "";
         const line = try arena.print("    .base_url = \"{s}\",\n", .{case.listed.api});
+        const model = try arena.print("\\\\acme-large 200000{s}\n", .{case.listed.price});
         const ok = if (case.refusal) |refusal| !result.term.success() and written.len == 0 and
             std.mem.find(u8, result.stderr, refusal) != null else result.term.success() and
             std.mem.find(u8, written, line) != null and
-            std.mem.find(u8, written, "\\\\acme-large 200000\n") != null;
+            std.mem.find(u8, written, model) != null;
         failures += expect(ok, case.name, result.stderr);
     }
     return failures;
@@ -173,7 +212,11 @@ fn listOf(arena: Allocator, listed: Listed) ![]const u8 {
         .npm = "@ai-sdk/openai-compatible",
         .api = listed.api,
         .env = [_][]const u8{listed.env},
-        .models = .{ .large = .{ .id = listed.model, .limit = .{ .context = 200_000 } } },
+        .models = .{ .large = .{
+            .id = listed.model,
+            .limit = .{ .context = 200_000 },
+            .cost = listed.cost,
+        } },
     });
     for (vendors.own) |own| try writeVendor(&json, own.id);
     for (vendors.skip[@intFromBool(listed.short)..]) |skip| try writeVendor(&json, skip.id);
