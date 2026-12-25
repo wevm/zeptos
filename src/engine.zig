@@ -5799,7 +5799,7 @@ pub const Engine = struct {
     fn answerUnrun(self: *Engine) error{OutOfMemory}!void {
         std.debug.assert(self.reply.calls.items.len > 0);
         for (self.reply.calls.items, 0..) |*call, i| {
-            // A reply near its limit leaves no room for the text. Its call then has an empty error.
+            // A reply near its limit leaves no room for the text, and `writeResults` fills in another.
             self.reply.setResult(@intCast(i), unrun_text) catch {};
             call.is_error = true;
         }
