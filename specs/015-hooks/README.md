@@ -99,7 +99,9 @@ answer. A call whose tool already answered keeps that result.
 
 The texts that hooks added about a call with a result stay, and the next prompt's request carries
 them after the prompt. The texts about a call that the cancel cut off go with it, since its result
-never came. Claude Code 2.1.337 does both, as a run that was interrupted during its second call shows.
+never came. Claude Code 2.1.337 does both, as a run that was interrupted during its second call
+shows. The hooks around a cell's nested calls share one text for the round, and that text stays
+whole.
 
 ### Restart
 
@@ -173,7 +175,7 @@ cancel and a crash at every step. The world answers each hook in every way its e
 | Config | Bounds | Result |
 | --- | --- | --- |
 | `hooks` | Every set of the three turn hooks, 2 prompts, 1 plain call, 1 block, 1 crash | 33,514 states, no violation |
-| `hooks-calls` | Every set of the two tool hooks, both modes, both batch orders, 2 calls, 1 crash | 65,422 states, no violation |
+| `hooks-calls` | Every set of the two tool hooks, both modes, both batch orders, 2 calls, 1 crash | 66,430 states, no violation |
 | `hooks-stop` | A Stop hook that may block 9 times, 1 crash | 101 states, no violation |
 
 Five witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
@@ -182,7 +184,7 @@ SessionStart text that a second process adds. Twelve planted
 faults in the model each violate their law.
 
 No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
-host does. It walks every edge of the three graphs, 270,076 in all. After each step it compares the
+host does. It walks every edge of the three graphs, 270,988 in all. After each step it compares the
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
@@ -218,7 +220,6 @@ The model leaves out:
 
 Known gaps:
 
-- A PostToolUse hook can run twice about one result. The process may end after the hook ran and before the store holds its answer, and no record can close that window. A hook must therefore be safe to repeat, and `tool_use_id` names the call it already handled.
 - The text of a PostToolUse hook is lost when the process ends between the record of a cancel and the last record of its turn. Nobody asks the hook again after a cancel.
 
 ```sh
