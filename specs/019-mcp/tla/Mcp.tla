@@ -33,6 +33,7 @@ VARIABLES
     owed,       \* The calls the server has read and will answer later, or never.
     noise,      \* The useless lines and requests written so far, up to MaxNoise.
     got,        \* How often the server read each call.
+    told,       \* How often the server read that each call was given up.
     holders,    \* The calls that read the server's lines.
     result,     \* Each call's end: "none", "own", "other" or "failed".
     lost,       \* A reader skipped the answer of a call that still waits.
@@ -41,7 +42,7 @@ VARIABLES
     asked,      \* The server's requests that the client read.
     refused     \* The refusals that the client wrote.
 
-vars == <<mode, phase, procs, starts, stage, disorder, up, down, garbage, owed, noise, got,
+vars == <<mode, phase, procs, starts, stage, disorder, up, down, garbage, owed, noise, got, told,
           holders, result, lost, broken, cut, asked, refused>>
 opening == <<mode, starts, stage, disorder>>
 calling == <<holders, result, lost, broken, cut, asked, refused>>
@@ -58,6 +59,7 @@ Init ==
     /\ up = <<>> /\ down = <<>> /\ garbage = FALSE
     /\ owed = {} /\ noise = 0
     /\ got = [c \in Calls |-> 0]
+    /\ told = [c \in Calls |-> 0]
     /\ holders = {}
     /\ result = [c \in Calls |-> "none"]
     /\ lost = FALSE /\ broken = FALSE /\ cut = FALSE
@@ -69,7 +71,7 @@ Init ==
 Send(kind, next) ==
     /\ up' = Append(up, Line(kind, None))
     /\ phase' = next
-    /\ UNCHANGED <<opening, procs, down, garbage, owed, noise, got, calling>>
+    /\ UNCHANGED <<opening, procs, down, garbage, owed, noise, got, told, calling>>
 
 Discover == phase = "discover" /\ Send("discover", "discovering")
 Initialize == phase = "initialize" /\ Send("initialize", "initializing")
@@ -86,7 +88,7 @@ Opened ==
        \/ phase = "initializing" /\ Head(down).kind = "initialized" /\ phase' = "initialized"
        \/ phase = "listing" /\ Head(down).kind = "listed" /\ phase' = "open"
     /\ down' = Tail(down)
-    /\ UNCHANGED <<opening, procs, up, garbage, owed, noise, got, calling>>
+    /\ UNCHANGED <<opening, procs, up, garbage, owed, noise, got, told, calling>>
 
 \* A server that ended on discovery is started again. One that ended later did not open.
 Ended ==
@@ -96,13 +98,13 @@ Ended ==
        THEN /\ phase' = "initialize" /\ procs' = 1 /\ starts' = starts + 1
             /\ stage' = "fresh" /\ up' = <<>>
        ELSE /\ phase' = "failed" /\ UNCHANGED <<procs, starts, stage, up>>
-    /\ UNCHANGED <<mode, disorder, down, garbage, owed, noise, got, calling>>
+    /\ UNCHANGED <<mode, disorder, down, garbage, owed, noise, got, told, calling>>
 
 \* A server silent past the deadline of discovery keeps its process.
 Silent ==
     /\ mode = "silent" /\ phase = "discovering" /\ up = <<>> /\ down = <<>> /\ procs = 1
     /\ phase' = "initialize"
-    /\ UNCHANGED <<opening, procs, up, down, garbage, owed, noise, got, calling>>
+    /\ UNCHANGED <<opening, procs, up, down, garbage, owed, noise, got, told, calling>>
 
 ------------------------------------------------------------------------------
 \* The calls. A call holds the server from its write to its end.
@@ -116,7 +118,7 @@ Begin(c) ==
        ELSE /\ holders' = holders \union {c}
             /\ up' = Append(up, Line("call", c))
             /\ UNCHANGED result
-    /\ UNCHANGED <<opening, phase, procs, down, garbage, owed, noise, got, lost, broken, cut,
+    /\ UNCHANGED <<opening, phase, procs, down, garbage, owed, noise, got, told, lost, broken, cut,
                    asked, refused>>
 
 \* A cancel or a deadline ends the write, before the line's first byte or inside the line.
@@ -129,7 +131,7 @@ CutOff(c) ==
         /\ broken' = CASE Bug = "write_after_part" -> FALSE
                        [] Bug = "give_up_early" -> TRUE
                        [] OTHER -> inside
-    /\ UNCHANGED <<opening, phase, procs, down, garbage, owed, noise, got, holders, lost, asked,
+    /\ UNCHANGED <<opening, phase, procs, down, garbage, owed, noise, got, told, holders, lost, asked,
                    refused>>
 
 \* A caller reads the next line: its answer ends the call, a request is refused, and any other line
@@ -147,10 +149,13 @@ Read(c) ==
           /\ asked' = asked + (IF line.kind = "ask" THEN 1 ELSE 0)
           /\ IF line.kind = "ask" /\ Bug # "no_refusal"
              THEN /\ up' = Append(up, Line("refuse", None)) /\ refused' = refused + 1
-             ELSE UNCHANGED <<up, refused>>
-    /\ UNCHANGED <<opening, phase, procs, garbage, owed, noise, got, broken, cut>>
+             ELSE /\ up' = IF mine /\ Bug = "notice_after_answer"
+                           THEN Append(up, Line("cancel", c)) ELSE up
+                  /\ UNCHANGED refused
+    /\ UNCHANGED <<opening, phase, procs, garbage, owed, noise, got, told, broken, cut>>
 
-\* The deadline of the call, which no line moves, a cancel, or the end of the server's output ends the call.
+\* The deadline of the call, which no line moves, a cancel, or the end of the server's output ends the
+\* call. The client tells the server, which may still answer.
 GiveUp(c) ==
     /\ c \in holders
     /\ Bug # "no_deadline" \/ (procs = 0 /\ down = <<>>)
@@ -159,8 +164,8 @@ GiveUp(c) ==
        THEN /\ up' = Append(up, Line("call", c)) /\ UNCHANGED <<holders, result>>
        ELSE /\ holders' = holders \ {c}
             /\ result' = [result EXCEPT ![c] = "failed"]
-            /\ UNCHANGED up
-    /\ UNCHANGED <<opening, phase, procs, down, garbage, owed, noise, got, lost, broken, cut,
+            /\ up' = IF Bug = "no_notice" THEN up ELSE Append(up, Line("cancel", c))
+    /\ UNCHANGED <<opening, phase, procs, down, garbage, owed, noise, got, told, lost, broken, cut,
                    asked, refused>>
 
 \* Once every call ended, the client closes the server and then kills it if it stays.
@@ -168,11 +173,11 @@ Close ==
     /\ \/ phase = "open" /\ \A c \in Calls : result[c] # "none"
        \/ phase = "failed"
     /\ phase' = IF Bug = "leave_running" THEN "closed" ELSE "closing"
-    /\ UNCHANGED <<opening, procs, up, down, garbage, owed, noise, got, calling>>
+    /\ UNCHANGED <<opening, procs, up, down, garbage, owed, noise, got, told, calling>>
 Reap ==
     /\ phase = "closing"
     /\ phase' = "closed" /\ procs' = 0
-    /\ UNCHANGED <<opening, up, down, garbage, owed, noise, got, calling>>
+    /\ UNCHANGED <<opening, up, down, garbage, owed, noise, got, told, calling>>
 
 ------------------------------------------------------------------------------
 \* The server.
@@ -189,8 +194,10 @@ ServerReads ==
     /\ LET line == Head(up)
        IN /\ IF line.kind = "part"
              THEN /\ Len(up) > 1 /\ garbage' = TRUE /\ up' = Tail(Tail(up))
-                  /\ UNCHANGED <<stage, disorder, down, procs, owed, got>>
+                  /\ UNCHANGED <<stage, disorder, down, procs, owed, got, told>>
              ELSE /\ UNCHANGED garbage /\ up' = Tail(up)
+                  /\ told' = IF line.kind = "cancel" THEN [told EXCEPT ![line.call] = @ + 1]
+                             ELSE told
                   /\ disorder' = (disorder \/ stage \notin Allowed(line.kind))
                   /\ \/ line.kind = "discover" /\ mode = "modern"
                         /\ stage' = "open" /\ down' = Append(down, Line("discovered", None))
@@ -215,7 +222,8 @@ ServerReads ==
                         /\ got' = [got EXCEPT ![line.call] = @ + 1]
                         /\ owed' = owed \union {line.call}
                         /\ UNCHANGED <<stage, down, procs>>
-                     \/ line.kind = "refuse" /\ UNCHANGED <<stage, down, procs, owed, got>>
+                     \/ line.kind \in {"refuse", "cancel"}
+                        /\ UNCHANGED <<stage, down, procs, owed, got>>
     /\ UNCHANGED <<mode, phase, starts, noise, calling>>
 
 \* An answer to a call the server read, once or twice, at any later time.
@@ -225,7 +233,7 @@ Answers(c) ==
         down' = IF twice THEN down \o <<Line("answer", c), Line("answer", c)>>
                 ELSE Append(down, Line("answer", c))
     /\ owed' = owed \ {c}
-    /\ UNCHANGED <<opening, phase, procs, up, garbage, noise, got, calling>>
+    /\ UNCHANGED <<opening, phase, procs, up, garbage, noise, got, told, calling>>
 
 \* A line that answers nothing: noise, or a request of the server's own. The server may write noise
 \* without end, whose lines past the count each wait for the pipe to be empty.
@@ -234,12 +242,12 @@ Writes ==
     /\ noise < MaxNoise \/ down = <<>>
     /\ noise' = IF noise < MaxNoise THEN noise + 1 ELSE noise
     /\ \E kind \in IF noise < MaxNoise THEN {"noise", "ask"} ELSE {"noise"} : down' = Append(down, Line(kind, None))
-    /\ UNCHANGED <<opening, phase, procs, up, garbage, owed, got, calling>>
+    /\ UNCHANGED <<opening, phase, procs, up, garbage, owed, got, told, calling>>
 
 Exits ==
     /\ procs = 1 /\ phase \notin {"discover", "discovering", "initialize"}
     /\ procs' = 0
-    /\ UNCHANGED <<opening, phase, up, down, garbage, owed, noise, got, calling>>
+    /\ UNCHANGED <<opening, phase, up, down, garbage, owed, noise, got, told, calling>>
 
 ------------------------------------------------------------------------------
 Client ==
@@ -284,6 +292,12 @@ Usable == ~lost /\ (broken => cut)
 Refused == refused = asked
 \* M8.
 NoneLeft == phase = "closed" => procs = 0
+\* M9.
+Withdrawn ==
+    LET Sent(kind, c) == Cardinality({i \in DOMAIN up : up[i] = Line(kind, c)})
+    IN \A c \in Calls :
+        told[c] + Sent("cancel", c) =
+            IF result[c] = "failed" /\ got[c] + Sent("call", c) > 0 THEN 1 ELSE 0
 
 \* Reachable states that the laws would hide if they never came up.
 WitnessLate == ~(\E c, d \in Calls : result[c] = "failed" /\ got[c] = 1 /\ result[d] = "own")

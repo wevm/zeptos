@@ -51,6 +51,24 @@ A cancel or a deadline can cut a write. If the server may hold part of the line,
 join it, so the host gives the server up and each later call fails at once. A write that stopped
 before its first byte leaves the server as it was.
 
+### Canceled calls
+
+The caller of a call can give it up, by a cancel or at its deadline. The server has no way to notice
+that over stdio, and would finish work that nobody reads. The host therefore sends
+`notifications/cancelled` with the call's id, before the next call takes the pipe.
+
+| Server | Hears of it by |
+| --- | --- |
+| Any era over stdio | The notification |
+| 2025 era over HTTP | The notification, in a request of its own |
+| 2026-07-28 era over HTTP | The closed response |
+
+A notice must not hold up a cancel. Over stdio it has 100 ms, since a server that reads nothing leaves
+no room in its pipe. A pipe takes so short a line whole or not at all, so a dropped notice breaks
+nothing. Over HTTP it has two seconds beside the other calls, and the close waits for it.
+
+A server may still answer. The answer names a call that has ended, so the next call skips it.
+
 ### Calls over HTTP
 
 Each request has a connection of its own, and calls run side by side. A pooled connection saves a
@@ -80,7 +98,8 @@ that did not finish its opening ends in the same way.
 ## Laws and invariants
 
 `M` names the laws of **MCP servers**. M5 is a progress law and the rest are safety laws. M5 assumes
-that the client's clock advances and that each step the client can take happens.
+that the client's clock advances and that each step the client can take happens. M9 assumes that the
+server reads its input.
 
 Status: pending jxom approval.
 
@@ -92,6 +111,7 @@ Status: pending jxom approval.
 - **M6. No call loses its answer to another, and only a line cut inside gives a server up.** Inv `Usable`. Mutation `spec:give_up_early`, `code:broken_by_cancel`. Test `sim:mcp`.
 - **M7. Each request that a server sends during a call gets one refusal.** Inv `Refused`. Mutation `spec:no_refusal`, `code:refusal_unwritten`. Test `sim:mcp`.
 - **M8. No server outlives its client.** Inv `NoneLeft`. Mutation `spec:leave_running`, `code:server_left_running`. Test `sim:mcp`.
+- **M9. A server hears once of each call it read that the client gave up, and of no other.** Inv `Withdrawn`. Mutation `spec:no_notice`, `code:notice_unsent`. Test `sim:mcp`.
 
 M2 holds for the client alone. The model may ask for the same call again once it has read that the
 outcome is unknown.
@@ -114,30 +134,30 @@ dependency would make a server useless. The official SDKs skip such a line.
 
 ## Verification
 
-The [model](tla/Mcp.tla) holds one stdio server and two calls in 80,383 states. The server may refuse,
-exit or stay silent, and answer now, later, twice or never. Three calls with three useless lines take
-4,718,843 states, in the deep row `mcp-wide`.
+The [model](tla/Mcp.tla) holds one stdio server and two calls in 130,039 states. The server may refuse,
+exit or stay silent, and answer now, later, twice or never. Three calls with two useless lines take
+2,375,803 states, in the deep row `mcp-wide`.
 
-Ten planted bugs in the model each violate the law they name. Three more rows require that a late
+Twelve planted bugs in the model each violate the law they name. Three more rows require that a late
 answer, a second start and a given-up server occur, so no law holds for want of the case.
 
 The [simulation](../../src/sim/mcp.zig) runs the native host with seeded servers in virtual time. The
 servers run as processes with bounded pipes or listen for HTTP. Bytes arrive in pieces, and each
-answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 22
-[planted bugs](dst): 18 in the host, 3 in the client and 1 in the HTTP connections.
+answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 27
+[planted bugs](dst): 23 in the host, 3 in the client and 1 in the HTTP connections.
 
-Seven scenarios hold faulty servers against each host, which must send equal requests:
+Nine scenarios hold faulty servers against each host, which must send equal requests:
 
 - faults over [stdio](../../tests/fixtures/mcp/faulty-stdio.json) and [HTTP](../../tests/fixtures/mcp/faulty-http.json)
 - useless lines without an answer over [stdio](../../tests/fixtures/mcp/flood-stdio.json) and [HTTP](../../tests/fixtures/mcp/flood-http.json)
 - answers without an end over [stdio](../../tests/fixtures/mcp/endless-stdio.json) and [HTTP](../../tests/fixtures/mcp/endless-http.json)
+- calls given up over [stdio](../../tests/fixtures/mcp/cancelled-stdio.json) and [HTTP](../../tests/fixtures/mcp/cancelled-http.json)
 - [an exit on discovery](../../tests/fixtures/mcp/strict-stdio.json)
 
 The gaps are:
 
 - The model covers stdio. The simulation alone checks HTTP.
 - A server with a full stdout and a client with a long call can wait for each other until the call's deadline.
-- The client sends no `notifications/cancelled`, so the server may finish a canceled call.
 - The simulation drives the native host. The TypeScript and Swift hosts run the scenarios.
 
 ```sh

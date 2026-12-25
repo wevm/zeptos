@@ -11,11 +11,14 @@ import Foundation
 /// server runs with the host's environment and its own `env`, and its stderr is dropped, as Codex
 /// CLI drops it. A request the server sends gets `-32601`, and a line that is no JSON-RPC message
 /// is skipped. A stdio server that ends on `server/discover` is started again, and one silent for
-/// `probeSeconds` keeps its process. Both then open in the 2025 era.
+/// `probeSeconds` keeps its process. Both then open in the 2025 era. A server hears of a call that
+/// its caller gave up from `notifications/cancelled`, or, in the 2026-07-28 era over HTTP, from the
+/// closed response.
 ///
 /// A call sends the input as `JSON.text` writes it, as TypeScript sends `JSON.stringify`, and a
 /// deadline here bounds only the messages that open a server, since the client's
-/// `deadlines.toolMs` ends a call through its signal. iOS lets an app start no process, so there a stdio server fails with `connect-failed`.
+/// `deadlines.toolMs` ends a call through its signal. iOS lets an app start no process, so there a
+/// stdio server fails with `connect-failed`.
 public enum Mcp {
   /// The most bytes one message holds, `max_message_bytes` in `src/host/mcp.zig`.
   static let maxMessageBytes = 8 << 20
@@ -27,6 +30,8 @@ public enum Mcp {
   static let maxServers = 32
   /// The deadline of each message that opens a server, `default_open_ms`.
   static let openSeconds = 300.0
+  /// The deadline of the notice of a given up call over HTTP, `post_notice_ms`.
+  static let postNoticeSeconds = 2.0
   /// The longest wait for a stdio server's answer to `server/discover`, `probe_ms`.
   static let probeSeconds = 60.0
   /// How long an exited server's stdout may still deliver an answer.
@@ -103,6 +108,8 @@ public enum Mcp {
     var arguments: String
     var name: String
     var schema: String
+    /// The notice that the caller gave the call up.
+    var withdrawal = ""
   }
 
   /// One tool of a `tools/list` page, with the server's own name for it in `tool`.
@@ -120,10 +127,14 @@ public enum Mcp {
     func close()
     /// Sends a notification.
     func notify(_ body: String, method: String, signal: AbortSignal) async throws
-    /// Sends request `id` and returns its response, or nil when the server refused it.
+    /// Sends request `id` and returns its response, or nil when the server refused it. A `call` that
+    /// its caller gives up sends the server the call's `withdrawal`.
     func request(body: String, call: Call?, id: Int, method: String, signal: AbortSignal?)
       async throws -> Message?
   }
+
+  /// The method of the notice that a call is over.
+  static let withdrawn = "notifications/cancelled"
 
   /// One open server.
   @ZeptosActor final class Connection {
@@ -160,7 +171,9 @@ public enum Mcp {
         a: call?.name ?? cursor ?? "", b: call?.arguments ?? "")
       let message = try await {
         // Only a tool call has a signal of its own.
-        if call != nil {
+        if var call {
+          call.withdrawal = try Bridge.message(
+            era: era, id: -1, method: Mcp.withdrawn, params: 4, a: "\(id)", b: "")
           return try await channel.request(
             body: body, call: call, id: id, method: method, signal: signal)
         }
@@ -605,6 +618,7 @@ public enum Mcp {
         signal?.onAbort { [weak self] in
           guard let waiting = self?.pending.removeValue(forKey: id) else { return }
           waiting.resume(throwing: ConnectError("cancelled"))
+          if let call { try? self?.write(call.withdrawal) }
         }
         // A failed write fails every pending request, this one with it.
         try? write(body)
@@ -679,13 +693,30 @@ public enum Mcp {
     func request(body: String, call: Call?, id: Int, method: String, signal: AbortSignal?)
       async throws -> Message?
     {
-      let answer = try await post(body: body, call: call, method: method, signal: signal)
+      let answer = try await {
+        do {
+          return try await post(body: body, call: call, method: method, signal: signal)
+        } catch {
+          // A 2026-07-28 server takes the closed response as the cancel. An older one works on.
+          if let call, era == 1 { withdraw(call) }
+          throw error
+        }
+      }()
       for bytes in Bridge.body(contentType: answer.contentType, body: answer.text) {
         if let message = Bridge.read(Array(bytes.utf8)), message.id == id { return message }
       }
       // A refusal without a JSON-RPC body, such as the legacy server's HTTP 400 to discovery.
       if answer.status >= 400 { return nil }
       throw ConnectError("invalid-message")
+    }
+
+    /// Posts the notice of a given up call, beside the calls that go on.
+    private func withdraw(_ call: Call) {
+      Task { @ZeptosActor in
+        try? await Mcp.within(Mcp.postNoticeSeconds) { signal in
+          try await self.notify(call.withdrawal, method: Mcp.withdrawn, signal: signal)
+        }
+      }
     }
   }
 

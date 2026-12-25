@@ -13926,5 +13926,71 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "mcp-cancelled-stdio",
+    "note": "A server over stdio hears of the call that passed its deadline, and of no other.",
+    "fixture": "zeptos/mcp-cancelled.json",
+    "workspace": {},
+    "deadlines": {
+      "toolMs": 1000
+    },
+    "mcp": {
+      "transport": "stdio",
+      "servers": [
+        {
+          "name": "slow",
+          "fixture": "mcp/cancelled-stdio.json"
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "call both tools",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "mcp-cancelled-http",
+    "note": "A 2025 server over HTTP hears of the same call.",
+    "fixture": "zeptos/mcp-cancelled.json",
+    "workspace": {},
+    "deadlines": {
+      "toolMs": 1000
+    },
+    "mcp": {
+      "transport": "http",
+      "servers": [
+        {
+          "name": "slow",
+          "fixture": "mcp/cancelled-http.json"
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "call both tools",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
   }
 ]

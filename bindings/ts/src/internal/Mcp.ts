@@ -9,7 +9,9 @@
  * runs under Node with the host's environment and its own `env`, and its stderr is dropped, as
  * Codex CLI drops it. A request the server sends gets `-32601`, and a line that is no JSON-RPC
  * message is skipped. A stdio server that ends on `server/discover` is started again, and one
- * silent for `probeMs` keeps its process. Both then open in the 2025 era.
+ * silent for `probeMs` keeps its process. Both then open in the 2025 era. A server hears of a call
+ * that its caller gave up from `notifications/cancelled`, or, in the 2026-07-28 era over HTTP, from
+ * the closed response.
  *
  * Two differences from the native host: a call sends the input as `JSON.stringify` writes it,
  * since a plugin receives the parsed input. A deadline here bounds only the messages that open a
@@ -34,8 +36,12 @@ const openMs = 300_000
 const exitMs = 100
 /** The longest wait for a stdio server's answer to `server/discover`, `probe_ms`. */
 const probeMs = 60_000
+/** The deadline of the notice of a given up call over HTTP, `post_notice_ms`. */
+const postNoticeMs = 2_000
 /** How long a server has to exit before it is killed, `stop_ms`. */
 const stopMs = 2_000
+/** The method of the notice that a call is over. */
+const withdrawn = 'notifications/cancelled'
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -157,6 +163,8 @@ type Transport = {
     id: number
     method: string
     signal?: AbortSignal | undefined
+    /** Renders the notice that the caller gave the request up. Only a call has one. */
+    withdrawal?: (() => string) | undefined
   }): Promise<Message | null>
 }
 
@@ -310,7 +318,17 @@ async function open(client: Client, server: Server): Promise<Connection> {
       method,
       params,
     })
-    const message = await transport.request({ body, call, id, method, signal })
+    // The server hears of a call that its caller gave up, so that it can stop the work.
+    const withdrawal = () =>
+      client.message({ a: `${id}`, b: '', era, id: -1, method: withdrawn, params: 4 })
+    const message = await transport.request({
+      body,
+      call,
+      id,
+      method,
+      signal,
+      withdrawal: call ? withdrawal : undefined,
+    })
     // A refusal of discovery leads to the 2025 era. Any other refusal fails the call.
     if (message === null || (method === 'server/discover' && message.result === undefined))
       return null
@@ -468,8 +486,10 @@ function stdio(client: Client, server: Server): Transport {
         signal?.addEventListener(
           'abort',
           () => {
-            pending.delete(options.id)
+            // A call that ended keeps its listener until the signal goes.
+            if (!pending.delete(options.id)) return
             reject(aborted(signal))
+            if (options.withdrawal) write(options.withdrawal())
           },
           { once: true },
         )
@@ -537,7 +557,16 @@ function http(client: Client, server: Server): Transport {
       await post(options)
     },
     async request(options) {
-      const answer = await post(options)
+      const answer = await post(options).catch((error: unknown) => {
+        // A 2026-07-28 server takes the closed response as the cancel. An older one works on.
+        if (options.withdrawal && era === 1)
+          void post({
+            body: options.withdrawal(),
+            method: withdrawn,
+            signal: AbortSignal.timeout(postNoticeMs),
+          }).catch(() => {})
+        throw error
+      })
       for (const bytes of client.body(answer.contentType, answer.text)) {
         const message = client.read(bytes)
         if (message?.id === options.id) return message

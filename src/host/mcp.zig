@@ -29,6 +29,10 @@
 //! deadline from its start to its answer: `call_ms` for a tool call, and `open_ms` for a request
 //! that opens a server. No line the server sends moves it. A later answer to a call past its
 //! deadline is skipped by its id, so the server serves the next call.
+//!
+//! A server hears of a call that its caller gave up, so that it can stop the work. Over stdio and in
+//! the 2025 era over HTTP the host sends `notifications/cancelled`. A server of the 2026-07-28 era
+//! over HTTP takes the closed response as the cancel (Streamable HTTP, "Cancellation").
 const std = @import("std");
 const dialer = @import("dialer.zig");
 const protocol = @import("mcp");
@@ -47,6 +51,11 @@ pub const default_call_ms = 900_000;
 /// The longest wait for a stdio server's answer to `server/discover`: the request timeout of the
 /// MCP TypeScript SDK, which bounds its probe.
 pub const probe_ms = 60_000;
+/// How long a canceled call waits for a server to take the notice of it. A server that reads
+/// nothing may leave no room in its pipe.
+pub const notice_ms = 100;
+/// The deadline of that notice over HTTP, which no call waits for.
+const post_notice_ms = 2_000;
 /// How long a stdio server has to exit before it is killed.
 const stop_ms = 2_000;
 
@@ -113,6 +122,8 @@ pub const Mcp = struct {
     connections: []Connection,
     tools: []Tool,
     http: ?*std.http.Client = null,
+    /// The notices of canceled calls on their way to HTTP servers.
+    notices: std.Io.Group = .init,
     open_ms: u64,
     call_ms: u64,
 
@@ -173,6 +184,7 @@ pub const Mcp = struct {
 
     fn close(self: *Mcp) void {
         for (self.connections) |*c| c.close(self.io);
+        self.notices.await(self.io) catch self.io.recancel();
         if (self.http) |h| {
             h.deinit();
             self.gpa.destroy(h);
@@ -559,7 +571,7 @@ const Connection = struct {
     ) Error!protocol.Message {
         std.debug.assert(body.written().len > 0);
         return switch (c.transport) {
-            .stdio => c.stdioExchange(mcp, arena, body, id),
+            .stdio => c.stdioExchange(mcp, arena, body, id, params == .call),
             .http => c.httpExchange(
                 mcp,
                 arena,
@@ -594,6 +606,34 @@ const Connection = struct {
         try (sent orelse return error.TimedOut);
     }
 
+    /// Tells the server that the caller of request `id` gave it up. A notice that does not go out in
+    /// time is dropped, since the call it names has ended.
+    fn withdraw(c: *Connection, mcp: *Mcp, arena: std.mem.Allocator, id: u32) void {
+        std.debug.assert(id > 0);
+        var body: std.Io.Writer.Allocating = .init(arena);
+        c.writeWithdrawal(&body.writer, id) catch return;
+        _ = within(mcp.io, notice_ms, writeLine, .{ c, mcp, &body });
+    }
+
+    fn writeWithdrawal(c: *const Connection, w: *std.Io.Writer, id: u32) std.Io.Writer.Error!void {
+        const params: protocol.Params = .{ .cancelled = id };
+        try protocol.writeMessage(w, c.era, .{ .version = "0.0.0" }, null, withdrawn, params);
+    }
+
+    /// Posts the notice of a given up request, beside the calls that go on.
+    fn postWithdrawal(c: *Connection, mcp: *Mcp, id: u32) void {
+        std.debug.assert(c.era == .legacy);
+        var arena: std.heap.ArenaAllocator = .init(mcp.gpa);
+        defer arena.deinit();
+        var body: std.Io.Writer.Allocating = .init(arena.allocator());
+        c.writeWithdrawal(&body.writer, id) catch return;
+        const text = body.written();
+        const args = .{ c, mcp, arena.allocator(), text, withdrawn };
+        _ = within(mcp.io, post_notice_ms, postNotice, args);
+    }
+
+    const withdrawn = "notifications/cancelled";
+
     fn postNotice(
         c: *Connection,
         mcp: *Mcp,
@@ -601,7 +641,7 @@ const Connection = struct {
         body: []const u8,
         method: []const u8,
     ) Error!void {
-        _ = try c.post(mcp, arena, body, method, null);
+        _ = try c.post(mcp, arena, body, method, null, null);
     }
 
     /// Ends `body` with a line break and writes it.
@@ -618,18 +658,20 @@ const Connection = struct {
     }
 
     /// Writes one line and reads lines until the response with `id`. A server's own request gets
-    /// `-32601`, and any other line is skipped.
+    /// `-32601`, and any other line is skipped. The server hears of a call that ends without one.
     fn stdioExchange(
         c: *Connection,
         mcp: *Mcp,
         arena: std.mem.Allocator,
         body: *std.Io.Writer.Allocating,
         id: u32,
+        calls: bool,
     ) Error!protocol.Message {
         const s = &c.transport.stdio;
         s.exchange.lock(mcp.io) catch return error.TimedOut;
         defer s.exchange.unlock(mcp.io);
         try c.writeLine(mcp, body);
+        errdefer if (calls) c.withdraw(mcp, arena, id);
         // A skipped line leaves nothing behind.
         var scratch: std.heap.ArenaAllocator = .init(mcp.gpa);
         defer scratch.deinit();
@@ -674,7 +716,7 @@ const Connection = struct {
             .call => |p| .{ .name = p.name, .arguments = p.arguments, .params = header_params },
             else => null,
         };
-        const answer = try c.post(mcp, arena, body, method, call);
+        const answer = try c.post(mcp, arena, body, method, call, if (call == null) null else id);
         for (try protocol.bodyMessages(arena, answer.content_type, answer.body)) |bytes| {
             const message = protocol.readMessage(arena, bytes) catch continue;
             if (message.id != null and message.id.? == id) return message;
@@ -686,6 +728,8 @@ const Connection = struct {
 
     const Posted = struct { status: u16, content_type: ?[]const u8, body: []const u8 };
 
+    /// Sends one POST and reads its response to the end. A failure after the request went out leaves
+    /// a server of the 2025 era at work on `call_id`, so it hears that the call is over.
     fn post(
         c: *Connection,
         mcp: *Mcp,
@@ -693,6 +737,7 @@ const Connection = struct {
         body: []const u8,
         method: []const u8,
         call: ?protocol.HeaderOptions.Call,
+        call_id: ?u32,
     ) Error!Posted {
         const h = &c.transport.http;
         const session = session: {
@@ -713,6 +758,8 @@ const Connection = struct {
         const uri = std.Uri.parse(h.url) catch return error.InvalidServer;
         var req = sendRequest(client, uri, extra.items, body) catch return error.ConnectFailed;
         defer req.deinit();
+        errdefer if (call_id) |id| if (c.era == .legacy)
+            mcp.notices.concurrent(mcp.io, postWithdrawal, .{ c, mcp, id }) catch {};
         var response = req.receiveHead(&.{}) catch return error.ConnectFailed;
         const status: u16 = @intCast(@backingInt(response.head.status));
         const content_type = if (response.head.content_type) |t| try arena.dupe(u8, t) else null;

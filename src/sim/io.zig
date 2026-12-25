@@ -82,6 +82,8 @@ const Channel = struct {
     capacity: u32 = std.math.maxInt(u32),
     /// Writers wait on this word, which each read and close bumps.
     room: u32 = 0,
+    /// The longest write it takes whole or not at all: `PIPE_BUF` for a pipe, 0 for a socket.
+    atomic: u32 = 0,
 };
 
 /// A program that a process the sim starts runs, with the ends of its stdin and stdout pipes.
@@ -97,6 +99,9 @@ pub const Program = struct {
     /// The most bytes each pipe holds, 64 KiB on Linux.
     pipe_bytes: u32 = 64 << 10,
 };
+
+/// The least `PIPE_BUF` that POSIX allows, and that of macOS. Linux has 4,096.
+const pipe_atomic_bytes = 512;
 
 /// The first id of a spawned process, past every id a kernel gives (Linux's `pid_max` is at most
 /// 2^22), so a direct `std.posix.kill` on one finds no process.
@@ -323,6 +328,13 @@ pub const Sim = struct {
             .in = .{ .handle = in, .flags = .{ .nonblocking = false } },
             .out = .{ .handle = out, .flags = .{ .nonblocking = false } },
         };
+    }
+
+    /// The bytes a pipe takes at its write end `out` before a write waits.
+    pub fn roomOf(sim: *Sim, out: Io.File) u32 {
+        const c = sim.lookup(out.handle).?.write;
+        std.debug.assert(c.bytes.items.len <= c.capacity);
+        return @intCast(c.capacity - c.bytes.items.len);
     }
 
     /// Starts `function` as a task of simulated process `process`, as `Io.concurrent` does.
@@ -1165,7 +1177,9 @@ const Impl = struct {
     ) error{ Broken, Canceled }!u64 {
         // A write with a bound can block, so it ends on a cancel before its first byte.
         if (c.capacity < std.math.maxInt(u32) and sim.takeCancel()) return error.Canceled;
-        while (c.bytes.items.len >= c.capacity) {
+        const length = header.len + dataBytes(data, splat);
+        const least = if (length <= c.atomic) @max(length, 1) else 1;
+        while (c.bytes.items.len + least > c.capacity) {
             if (c.gone or c.closed) return error.Broken;
             if (sim.takeCancel()) return error.Canceled;
             sim.block(&c.room, null);
@@ -1173,7 +1187,7 @@ const Impl = struct {
         }
         if (c.gone or c.closed) return error.Broken;
         const left = c.capacity - c.bytes.items.len;
-        if (header.len + dataBytes(data, splat) > left) {
+        if (length > left) {
             // A pipe takes what fits, and the writer comes back with the rest.
             const first = if (header.len > 0) header else for (data) |d| {
                 if (d.len > 0) break d;
@@ -1500,6 +1514,7 @@ const Impl = struct {
         for (&channels) |*c| {
             c.* = try sim.channel();
             c.*.capacity = program.pipe_bytes;
+            c.*.atomic = @min(pipe_atomic_bytes, program.pipe_bytes);
         }
         const stdin = try sim.endpoint(.{ .write = channels[0] });
         const stdout = try sim.endpoint(.{ .read = channels[1] });

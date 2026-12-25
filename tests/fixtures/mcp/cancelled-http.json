@@ -1,0 +1,160 @@
+{
+  "transport": "http",
+  "exchanges": [
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover"
+      },
+      "status": 404,
+      "raw": "",
+      "content_type": "text/plain"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": "2025-11-25",
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "old",
+            "version": "1"
+          },
+          "instructions": "A server that a client gives up."
+        }
+      },
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+      }
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tools": [
+            {
+              "name": "ready",
+              "description": "Answers after a while.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "hold",
+              "description": "Never answers in time.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "heard",
+              "description": "Lists the requests that the client gave up.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "ready",
+          "arguments": {}
+        }
+      },
+      "delay_ms": 400,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "ready"
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "hold",
+          "arguments": {}
+        }
+      },
+      "delay_ms": 2500,
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "too late"
+            }
+          ]
+        }
+      },
+      "status": 200,
+      "content_type": "application/json"
+    },
+    {
+      "era": "legacy",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "heard",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"given up: {cancelled}\"}]}}",
+      "status": 200,
+      "content_type": "application/json"
+    }
+  ]
+}

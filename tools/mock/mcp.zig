@@ -12,7 +12,9 @@
 //! byte in place of messages, with the request's id for each `{id}` and the id before it for each
 //! `{previous}`, while `response` still tells whether an opening succeeded. Its `delay_ms` holds
 //! the answer back, and `exit` ends a stdio server after it. With `repeat` and `every_ms`, the bytes
-//! go out that often, that long apart.
+//! go out that often, that long apart. `{cancelled}` stands for the ids of the requests that the client
+//! gave up so far, in order, and each of them must be one that the server read. Over Streamable HTTP
+//! only a 2025-era client may send that notice, since a later one closes the response instead.
 //!
 //! The eras follow the 2026-07-28 specification's version negotiation. A modern client sends
 //! `server/discover` first and `_meta` with the protocol version, client info, and capabilities
@@ -34,6 +36,10 @@ const Value = std.json.Value;
 pub const modern_version = "2026-07-28";
 /// The most legacy sessions an HTTP server mints. Another `initialize` is refused.
 pub const max_sessions = 64;
+/// The most request ids the server remembers, for `notifications/cancelled`.
+const max_ids = 4096;
+/// The most notices of given up requests the server remembers.
+const max_cancelled = 64;
 /// The most pairs of JSON values `same` compares, which bounds both depth and size.
 const max_compare_nodes = 4096;
 
@@ -166,6 +172,10 @@ pub const State = struct {
     /// HTTP: the legacy sessions, where session `zeptos-mock-session-N` is `sessions[N - 1]`.
     sessions: [max_sessions]Session = undefined,
     session_count: u32 = 0,
+    /// The ids of the requests the server read, and of those the client gave up, in order.
+    ids: std.StaticBitSet(max_ids) = .empty,
+    cancelled: [max_cancelled]u32 = undefined,
+    cancelled_count: u32 = 0,
 };
 
 /// One client message.
@@ -227,9 +237,16 @@ pub fn answer(
     const message = try parse(arena, fixture, state, request, &violations) orelse
         return failure(arena, 400, null, -32600, violations.items);
     try check(arena, fixture, state, request, message, &violations);
+    try note(arena, fixture, state, message, &violations);
     if (violations.items.len > 0 and !lenient)
         return failure(arena, 400, message.id, -32600, violations.items);
 
+    if (std.mem.eql(u8, message.method, cancelled_method)) return .{
+        .status = 202,
+        .content_type = null,
+        .messages = &.{},
+        .violations = violations.items,
+    };
     const recorded = find(fixture, message) orelse {
         const why = try arena.print("no recorded exchange for {t} {s}{s}{s}", .{
             message.era,
@@ -250,7 +267,7 @@ pub fn answer(
     };
     const content_type = if (messages.items.len == 0) null else recorded.content_type orelse
         "application/json";
-    const raw = if (recorded.raw) |text| try fill(arena, text, message.id) else null;
+    const raw = if (recorded.raw) |text| try fill(arena, state, text, message.id) else null;
     return .{
         .status = recorded.status orelse if (message.id == null) 202 else 200,
         .content_type = if (raw == null) content_type else recorded.content_type,
@@ -265,12 +282,54 @@ pub fn answer(
     };
 }
 
-/// The bytes of `raw` with the request's id in its placeholders.
-fn fill(arena: Allocator, raw: []const u8, id: ?Value) Allocator.Error![]const u8 {
+const cancelled_method = "notifications/cancelled";
+
+/// Remembers the id of a request, or of the request a notice names as given up, which the server
+/// must have read and not heard of before.
+fn note(
+    arena: Allocator,
+    fixture: *const Fixture,
+    state: *State,
+    message: Message,
+    violations: *Violations,
+) Allocator.Error!void {
+    if (message.id) |id| {
+        if (id == .integer and id.integer >= 0 and id.integer < max_ids)
+            state.ids.set(@intCast(id.integer));
+        return;
+    }
+    if (!std.mem.eql(u8, message.method, cancelled_method)) return;
+    if (fixture.http and message.era == .modern)
+        try violations.append(arena, "a request over HTTP is cancelled by closing its response");
+    const params = message.params orelse Value{ .null = {} };
+    const named = if (params == .object) params.object.get("requestId") else null;
+    const known = named != null and named.? == .integer and named.?.integer >= 0 and
+        named.?.integer < max_ids and state.ids.isSet(@intCast(named.?.integer));
+    if (!known) return violations.append(arena, "requestId names no request the server read");
+    const id: u32 = @intCast(named.?.integer);
+    if (std.mem.indexOfScalar(u32, state.cancelled[0..state.cancelled_count], id) != null)
+        return violations.append(arena, "the request was cancelled before");
+    if (state.cancelled_count == max_cancelled) return;
+    state.cancelled[state.cancelled_count] = id;
+    state.cancelled_count += 1;
+}
+
+/// The bytes of `raw` with their placeholders filled: the ids of the request, of the one before it
+/// and of the requests given up.
+fn fill(
+    arena: Allocator,
+    state: *const State,
+    raw: []const u8,
+    id: ?Value,
+) Allocator.Error![]const u8 {
     const n: i64 = if (id != null and id.? == .integer) id.?.integer else 0;
     const own = try std.mem.replaceOwned(u8, arena, raw, "{id}", try arena.print("{d}", .{n}));
     const text = try arena.print("{d}", .{n -| 1});
-    return std.mem.replaceOwned(u8, arena, own, "{previous}", text);
+    const both = try std.mem.replaceOwned(u8, arena, own, "{previous}", text);
+    var ids: std.ArrayList(u8) = .empty;
+    for (state.cancelled[0..state.cancelled_count], 0..) |given_up, i|
+        try ids.print(arena, "{s}{d}", .{ if (i == 0) "" else ",", given_up });
+    return std.mem.replaceOwned(u8, arena, both, "{cancelled}", ids.items);
 }
 
 /// Parses the body and works out its era, or returns null with a violation.

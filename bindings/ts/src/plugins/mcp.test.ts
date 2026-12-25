@@ -144,6 +144,53 @@ describe('mcp', () => {
     await client.dispose()
   })
 
+  // The Zig SDK runs a session on its caller's thread, so no scenario cancels a call midway.
+  test.each(['stdio', 'http'])('tells a server over %s of a canceled call', async (transport) => {
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-mcp-'))
+    const model = await Replay.start({ fixture: 'zeptos/mcp-cancelled-turn.json', record })
+    const tools =
+      transport === 'http'
+        ? await Replay.start({ fixture: 'mcp/cancelled-http.json', mode: 'mcp' })
+        : undefined
+    const client = Client.create({
+      parallelTools: true,
+      plugins: [
+        mcp({
+          servers: [
+            tools
+              ? { name: 'slow', url: `${tools.url}/mcp` }
+              : { args: ['mcp', fixture('cancelled-stdio')], command: mock, name: 'slow' },
+          ],
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: model.url })],
+    })
+    const session = await client.session.create({
+      model: 'claude-opus-5-5',
+      orchestration: 'direct',
+    })
+    // The server answers `ready` after 400 ms, so it has the call of `hold` by then.
+    const ready = new Promise<void>((resolve) => {
+      session.on('events', (events) => {
+        if (events.some((event) => event.type === 'tool.result')) resolve()
+      })
+    })
+    const first = await session.send({ prompt: 'call both tools' })
+    await ready
+    await session.cancel()
+    await session.wait(first)
+    await session.wait(await session.send({ prompt: 'list the calls that ended' }))
+
+    const heard = (await Replay.request(record, 2)).body as Body
+    expect(heard.messages.at(-1)!.content[0]!.content).toStrictEqual([
+      { text: `given up: ${transport === 'http' ? 5 : 4}`, type: 'text' },
+    ])
+    await client.dispose()
+    await model.close()
+    await tools?.close()
+    await Fs.rm(record, { force: true, recursive: true })
+  })
+
   test('kills a server that ignores the end of its stdin and SIGTERM', async () => {
     const temporary = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-mcp-'))
     const pidFile = Path.join(temporary, 'pid')
