@@ -50,14 +50,20 @@
       "breaks": "G6",
       "find": "            state.phase = .failed;\n            return .{ .fail = .lock_lost };",
       "replace": "            return .none;",
-      "unreachable": "only a holder paused past its lease loses its lock while it lives, and no host check pauses a process: the hosts kill processes, and a killed holder reaches no step after its lock is broken"
+      "check": [
+        "sim",
+        "-Dsim=login"
+      ]
     },
     {
       "id": "delete_unchecked",
       "breaks": "G4",
       "find": "    if (saved.token == state.redeemed.?) return .delete_fail;",
       "replace": "    if (true) return .delete_fail;",
-      "unreachable": "the login read after a refusal differs from the refused one only when another process saved while this one held the lock, which takes a holder that lost its lock or a writer that takes none, and no host check runs either"
+      "check": [
+        "sim",
+        "-Dsim=login"
+      ]
     }
   ]
 }
