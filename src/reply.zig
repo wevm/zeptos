@@ -39,7 +39,8 @@ pub const Call = struct {
     is_error: bool = false,
     /// Its journal step, once begun: it acts or replays once the journal lets it.
     step: ?u32 = null,
-    /// A `StructuredOutput` call the engine answers itself on its next `poll`.
+    /// A call the engine answers itself on its next `poll`: `StructuredOutput`, or a malformed
+    /// one.
     local: bool = false,
     /// A Responses call whose arguments are not one JSON value, or a Messages or Chat Completions
     /// call whose input is not a JSON object, which `close` wrote as `{}`.
