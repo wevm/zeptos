@@ -762,6 +762,44 @@ pub fn main(init: std.process.Init) !void {
             turns += 1;
         }
 
+        // `--permission-mode ask` asks on the terminal, and only a line typed after the question
+        // answers it. `a` allows the tool for the rest of the run.
+        for ([_][]const []const u8{ &.{ "n", "y" }, &.{"a"} }) |answers| {
+            const ok = try asksOnTerminal(
+                arena,
+                io,
+                init.environ_map,
+                mock_path,
+                zeptos_path,
+                fixtures,
+                answers,
+            );
+            std.debug.print(
+                "{s} zeptos exec --permission-mode ask answered {s} on a terminal\n",
+                .{ if (ok) "ok  " else "FAIL", try std.mem.join(arena, ", ", answers) },
+            );
+            if (!ok) failures += 1;
+            turns += 1;
+        }
+
+        // An interrupt from the agent that started another ends the other's question.
+        {
+            const ok = try interruptsQuestion(
+                arena,
+                io,
+                init.environ_map,
+                mock_path,
+                zeptos_path,
+                fixtures,
+            );
+            std.debug.print(
+                "{s} zeptos exec --permission-mode ask drops an interrupted agent's question\n",
+                .{if (ok) "ok  " else "FAIL"},
+            );
+            if (!ok) failures += 1;
+            turns += 1;
+        }
+
         // A model that sends no response head, or stalls after its first word, holds up neither a
         // prompt nor a cancel that another process sends.
         for ([_]Silence{ .head, .stall }) |silence| {
@@ -4670,6 +4708,14 @@ fn resumeFails(
     return ok;
 }
 
+/// Sends SIGKILL to `pid` after 10 s, unless it is canceled first.
+const Watchdog = struct {
+    fn run(io: std.Io, pid: std.posix.pid_t) std.Io.Cancelable!void {
+        try io.sleep(.fromMilliseconds(10_000), .awake);
+        std.posix.kill(pid, .KILL) catch {};
+    }
+};
+
 /// Runs `argv` with stdout ignored and returns its exit and its stderr, at most 64 KiB. A
 /// watchdog sends SIGKILL after 10 s, so a process that never exits ends as killed.
 fn boundedRun(
@@ -4685,12 +4731,6 @@ fn boundedRun(
         .stdout = .ignore,
         .stderr = .pipe,
     });
-    const Watchdog = struct {
-        fn run(io_: std.Io, pid: std.posix.pid_t) std.Io.Cancelable!void {
-            try io_.sleep(.fromMilliseconds(10_000), .awake);
-            std.posix.kill(pid, .KILL) catch {};
-        }
-    };
     var watchdog = try io.concurrent(Watchdog.run, .{ io, child.id.? });
     var buffer: [4096]u8 = undefined;
     var reader = child.stderr.?.reader(io, &buffer);
@@ -5534,6 +5574,128 @@ fn sendSteer(
         "  exec: {any}, send: ({any}) {s}{s}, steer in req-1: {}, req-2 sent: {}\n",
         .{ term, sent.term, sent.stdout, sent.stderr, steer != null, third },
     );
+    return false;
+}
+
+/// What a terminal showed, the questions it answered, and the directory of recorded requests.
+const Asked = struct { count: u32, shown: []const u8, record: []const u8 };
+
+/// Runs `zeptos exec --permission-mode ask` on a terminal of its own, which `script` opens. It
+/// types `y` before the first question, one of `answers` after each question, and nothing after
+/// the last. The caller deletes `record`.
+fn askOnTerminal(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    paths: struct { mock: []const u8, zeptos: []const u8, fixture: []const u8 },
+    answers: []const []const u8,
+) !Asked {
+    const cwd = std.Io.Dir.cwd();
+    var tag: [4]u8 = undefined;
+    io.random(&tag);
+    const record = try arena.print("/tmp/zeptos-replay-ask-{x}", .{&tag});
+    try cwd.createDirPath(io, record);
+    errdefer cwd.deleteTree(io, record) catch {};
+    var mock = try Mock.startArgs(
+        io,
+        &.{ paths.mock, "script", paths.fixture, "--record", record },
+    );
+    defer mock.stop(io);
+    var env = try environ.clone(arena);
+    try env.put("ZEPTOS_ANTHROPIC_BASE_URL", try arena.print("http://127.0.0.1:{d}", .{mock.port}));
+    try env.put("ZEPTOS_ANTHROPIC_API_KEY", "sk-replay");
+    const command = [_][]const u8{
+        try cwd.realPathFileAlloc(io, paths.zeptos, arena), "exec",          "--ephemeral",
+        "--orchestration",                                  "direct",        "--permission-mode",
+        "ask",                                              "--max-depth",   "1",
+        "-m",                                               "custom-claude", "go",
+    };
+    // util-linux takes the command as one string, and BSD's `script` as arguments.
+    const argv: []const []const u8 = if (@import("builtin").os.tag == .macos)
+        try std.mem.concat(arena, []const u8, &.{ &.{ "script", "-q", "/dev/null" }, &command })
+    else
+        &.{ "script", "-qec", try std.mem.join(arena, " ", &command), "/dev/null" };
+    var child = try std.process.spawn(io, .{
+        .argv = argv,
+        .cwd = .{ .path = record },
+        .environ_map = &env,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer child.kill(io);
+    var watchdog = try io.concurrent(Watchdog.run, .{ io, child.id.? });
+    defer watchdog.cancel(io) catch {};
+    try child.stdin.?.writeStreamingAll(io, "y\n");
+    var buffer: [4096]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(io, &buffer);
+    var shown: std.ArrayList(u8) = .empty;
+    var count: u32 = 0;
+    // The output ends with the process, which the watchdog bounds.
+    while (reader.interface.takeByte()) |byte| {
+        try shown.append(arena, byte);
+        if (!std.mem.endsWith(u8, shown.items, "[N]o: ")) continue;
+        count += 1;
+        if (count > answers.len) continue;
+        const answer = try arena.print("{s}\n", .{answers[count - 1]});
+        try child.stdin.?.writeStreamingAll(io, answer);
+    } else |_| {}
+    return .{ .count = count, .shown = shown.items, .record = record };
+}
+
+/// A reply with two Bash calls asks about each. Expected: as many questions as answers, `one` in
+/// the next request only when the first answer allows it, and `two` always.
+fn asksOnTerminal(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+    answers: []const []const u8,
+) !bool {
+    std.debug.assert(answers.len > 0);
+    const asked = try askOnTerminal(arena, io, environ, .{
+        .mock = mock_path,
+        .zeptos = zeptos_path,
+        .fixture = try std.fs.path.join(arena, &.{ fixtures, "zeptos/bash-parallel.json" }),
+    }, answers);
+    defer std.Io.Dir.cwd().deleteTree(io, asked.record) catch {};
+    const path = try std.fs.path.join(arena, &.{ asked.record, "req-1.json" });
+    const next = bodyOf(arena, io, path) catch "";
+    const denied = std.mem.count(u8, next, "The user denied this tool call.");
+    const one = std.mem.indexOf(u8, next, "\"one\"") != null;
+    const two = std.mem.indexOf(u8, next, "\"two\"") != null;
+    const allowed = !std.mem.eql(u8, answers[0], "n");
+    if (asked.count == answers.len and one == allowed and two and
+        denied == @intFromBool(!allowed) and
+        std.mem.indexOf(u8, asked.shown, "sleep 0.5; echo one") != null) return true;
+    std.debug.print(
+        "  asked {d}, one {}, two {}, denied {d}: {s}\n",
+        .{ asked.count, one, two, denied, asked.shown },
+    );
+    return false;
+}
+
+/// The root starts an agent and interrupts it, and `a` allows both tools. It does so again while
+/// the second agent's question about Bash waits for an answer that never comes. Expected: the
+/// interrupt passes that question and ends it, and the root's turn completes.
+fn interruptsQuestion(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+) !bool {
+    const asked = try askOnTerminal(arena, io, environ, .{
+        .mock = mock_path,
+        .zeptos = zeptos_path,
+        .fixture = try std.fs.path.join(arena, &.{ fixtures, "zeptos/agents-interrupt-ask.json" }),
+    }, &.{ "a", "a" });
+    defer std.Io.Dir.cwd().deleteTree(io, asked.record) catch {};
+    if (asked.count == 3 and std.mem.indexOf(u8, asked.shown, "Done.") != null) return true;
+    std.debug.print("  asked {d}: {s}\n", .{ asked.count, asked.shown });
     return false;
 }
 

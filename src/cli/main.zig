@@ -58,6 +58,7 @@
 //! - The replay applies whether or not stdout is a terminal.
 const std = @import("std");
 const core = @import("core");
+const permit = @import("permit.zig");
 const providers = @import("providers.zig");
 const serve = @import("serve.zig");
 const sandbox = @import("sandbox");
@@ -105,7 +106,8 @@ const usage =
     \\                            or generic (Chat Completions, needs -m)
     \\      --provider NAME       run -m on the provider NAME of `zeptos providers`, on its
     \\                            harness for the model unless --harness names one
-    \\      --permission-mode M   bypass (default) or ask
+    \\      --permission-mode M   bypass (default) or ask, which asks on the terminal before
+    \\                            each call and denies it without a terminal
     \\      --parallel-tools      run a reply's tool calls together
     \\      --no-rules            do not load AGENTS.md, CLAUDE.md, or skills
     \\      --max-depth N         let the model start agents up to N levels deep with
@@ -1251,6 +1253,10 @@ fn exec(
     } else null;
     defer if (comptime engine.serves_mcp) if (mcp) |m| m.deinit();
     host.queue.mcp = mcp;
+    const asks = std.mem.eql(u8, options.permission_mode orelse "bypass", "ask");
+    var terminal: ?permit.Terminal = if (asks) .open(init.io) else null;
+    defer if (terminal) |*t| t.close();
+    if (terminal) |*t| host.queue.permit = t.permit();
 
     // Commands are JSON, the same bytes a wasm or C host sends. The settings an agent's session
     // shares are written once, without the closing brace, and each session adds its own id.
@@ -1412,6 +1418,7 @@ fn exec(
         .max_engines = if (build_options.park_agents) 0 else 64,
         .sessions = sessions,
         .log = if (tree_log) |*l| l else null,
+        .permit = host.queue.permit,
         .events = if (options.json or options.trajectory != null) .{
             .ctx = &host,
             .call = Host.onChildEvent,

@@ -244,7 +244,8 @@
     // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
     // Rules and skills (`src/workspace/rules.zig`): 16,410,752 bytes on an orb, plus 1 KiB
     // (2026-12-25, rules and skills).
-    .zeptos_bytes = 16_411_776,
+    // `--permission-mode ask` on a terminal: about 8 KB (2026-12-25, ask on the terminal).
+    .zeptos_bytes = 16_420_992,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -620,7 +621,8 @@
     // +2,304 bytes, as zeptos_bytes above.
     // The anthropic family alone grew with zeptos_bytes above, plus 1 KiB (2026-12-25).
     // Rules and skills, as zeptos_bytes above.
-    .zeptos_anthropic_bytes = 15_634_768,
+    // Asking on the terminal, as zeptos_bytes above.
+    .zeptos_anthropic_bytes = 15_643_984,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -780,7 +782,8 @@
     // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
     // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
     // Rules and skills, as zeptos_bytes above.
-    .zeptos_openai_bytes = 15_907_792,
+    // Asking on the terminal, as zeptos_bytes above.
+    .zeptos_openai_bytes = 15_917_008,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -1079,7 +1082,8 @@
     // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
     // through a cancel: +4,224 bytes on an orb with the five changes (2026-12-25, resumed turns).
     // Rules and skills, as zeptos_bytes above.
-    .zeptos_chat_bytes = 2_304_080,
+    // Asking on the terminal, as zeptos_bytes above.
+    .zeptos_chat_bytes = 2_313_296,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
