@@ -2767,10 +2767,14 @@ test "cancel during a batch stops the workspace command still running" {
     try testing.expectEqual(null, try it.next(io));
 }
 
-/// A store whose network swallows each call once `down` is set, and fails it after 20 s.
+/// A store whose network swallows each call once `down` is set, and fails it after 20 s. The first
+/// read after the first renewal of a lease takes `slow_ms`.
 const Hung = struct {
     inner: zeptos.Store,
     down: std.atomic.Value(bool) = .init(false),
+    slow_ms: u32 = 0,
+    leases: u32 = 0,
+    slowed: std.atomic.Value(u32) = .init(0),
 
     fn store(h: *Hung) zeptos.Store {
         return .{ .ctx = h, .append = append, .append_fenced = appendFenced, .read = read };
@@ -2789,7 +2793,9 @@ const Hung = struct {
         expected: u32,
         rows: []const []const u8,
     ) zeptos.Store.Error!void {
+        const h: *Hung = @ptrCast(@alignCast(ctx.?));
         const inner = try of(ctx);
+        h.leases += @intFromBool(std.mem.startsWith(u8, rows[0], "{\"lease\":"));
         return inner.append(inner.ctx, scope, expected, rows);
     }
 
@@ -2811,7 +2817,15 @@ const Hung = struct {
         limit: u32,
         arena: std.mem.Allocator,
     ) zeptos.Store.Error![]const []const u8 {
+        const h: *Hung = @ptrCast(@alignCast(ctx.?));
         const inner = try of(ctx);
+        if (h.slow_ms > 0 and h.leases == 2 and h.slowed.load(.acquire) == 0) {
+            io.sleep(.fromMilliseconds(h.slow_ms), .awake) catch {
+                io.recancel();
+                return error.Unavailable;
+            };
+            h.slowed.store(1, .release);
+        }
         return inner.read(inner.ctx, scope, from, limit, arena);
     }
 };
@@ -2826,7 +2840,8 @@ test "a session stops its call before the lease ends although the store never an
     const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
     var memory: zeptos.store.Memory = .init(testing.allocator);
     defer memory.deinit();
-    var hung: Hung = .{ .inner = memory.store() };
+    // The read ends past the first term's margin, and within the renewed one's.
+    var hung: Hung = .{ .inner = memory.store(), .slow_ms = 1500 };
     var mock: Mock = try .start("zeptos/crash-pid.json", null);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
     var client: zeptos.Client = try .init(testing.allocator, io, .{
@@ -2835,7 +2850,7 @@ test "a session stops its call before the lease ends although the store never an
         .store = hung.store(),
     });
     defer client.deinit();
-    const lease_ms = 2000;
+    const lease_ms = 3000;
     const session = try client.session(.{
         .id = "s1",
         .inbox = true,
@@ -2853,6 +2868,9 @@ test "a session stops its call before the lease ends although the store never an
             break :pid try std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, text, "\n"), 10);
         try io.sleep(.fromMilliseconds(10), .awake);
     } else return error.TestTimeout;
+    try Watched.until(&hung.slowed, 1);
+    try io.sleep(.fromMilliseconds(100), .awake);
+    try std.posix.kill(pid, @fromBackingInt(0));
     hung.down.store(true, .release);
 
     // Another process may take the lease this long after its last row.

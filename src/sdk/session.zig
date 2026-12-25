@@ -2664,6 +2664,8 @@ pub const Session = struct {
             }
         }
         while (true) {
+            // A renewal moves the deadline of the reads after it.
+            self.fence() catch |err| return self.ownerFailed(err);
             const polled = owner.poll(self.io, due and !ran) catch |err| return self.ownerFailed(err);
             const claim = polled orelse return ran;
             var word: [32]u8 = undefined;
@@ -3280,6 +3282,7 @@ pub const Session = struct {
     /// The lease's fence, with `inbox`: an error once this process no longer holds the lease.
     fn fence(self: *Session) inbox.OwnerError!void {
         if (self.owner) |*o| try o.hold(self.io);
+        self.boundStore();
     }
 
     fn onOp(ctx: ?*anyopaque, header: *const engine.OpHeader, payload: []const u8) void {
