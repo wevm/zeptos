@@ -50,6 +50,8 @@ const Fiber = struct {
     futex: ?*const u32 = null,
     wake_at: ?i96 = null,
     timed_out: bool = false,
+    /// A `futexWake` ended the last block, so the fiber owes the wake to its caller.
+    woken: bool = false,
     cancel: enum { none, requested, acknowledged } = .none,
     protection: Io.CancelProtection = .unblocked,
     /// Waits for this fiber to end, in `await` or a group's `await`.
@@ -420,6 +422,7 @@ pub const Sim = struct {
         while (i < sim.blocked.items.len and woken < max_waiters) {
             const f = sim.blocked.items[i];
             if (f.futex == ptr) {
+                f.woken = true;
                 sim.wake(f);
                 woken += 1;
             } else i += 1;
@@ -443,6 +446,7 @@ pub const Sim = struct {
         f.futex = futex;
         f.wake_at = wake_at;
         f.timed_out = false;
+        f.woken = false;
         sim.blocked.append(sim.gpa, f) catch @panic("sim: out of memory");
         sim.schedule();
     }
@@ -855,6 +859,10 @@ const Impl = struct {
         if (sim.takeCancel()) return error.Canceled;
         if (@atomicLoad(u32, ptr, .monotonic) != expected) return;
         sim.block(ptr, sim.deadline(timeout));
+        // A wake that arrived before the cancel ends the wait without an error, and the cancel
+        // stays pending, as on `std.Io.Threaded`. A waiter that dropped its wake would leave the
+        // other waiters of a free mutex asleep.
+        if (sim.current.woken) return;
         if (sim.takeCancel()) return error.Canceled;
     }
 
@@ -1431,6 +1439,36 @@ test "tasks interleave by seed, a mutex and a condition hand off work, and time 
     var differs = false;
     for (2..40) |seed| differs = differs or !std.mem.eql(u8, &first, &(try Run.order(seed)));
     try std.testing.expect(differs);
+}
+
+test "a cancel after an unlock woke its waiter leaves the mutex to the next waiter" {
+    // Both tasks wait for the mutex, the unlock wakes one of them, and the cancel reaches that
+    // one before it runs. `preempt` is 0, so no other order exists. A waiter that returned
+    // `error.Canceled` there lost the wake, and the other waited forever.
+    const Waiter = struct {
+        fn hold(mutex: *Io.Mutex, io: Io, held: *u32) void {
+            mutex.lock(io) catch return;
+            defer mutex.unlock(io);
+            held.* += 1;
+        }
+    };
+    var sim: Sim = undefined;
+    sim.init(std.testing.allocator, 1);
+    defer sim.deinit();
+    sim.preempt = 0;
+    const io = sim.io();
+    var mutex: Io.Mutex = .init;
+    var held: u32 = 0;
+    mutex.lockUncancelable(io);
+    var first = try io.concurrent(Waiter.hold, .{ &mutex, io, &held });
+    try io.sleep(.fromMilliseconds(1), .awake);
+    var second = try io.concurrent(Waiter.hold, .{ &mutex, io, &held });
+    try io.sleep(.fromMilliseconds(1), .awake);
+    mutex.unlock(io);
+    first.cancel(io);
+    second.await(io);
+    try std.testing.expectEqual(2, held);
+    try std.testing.expect(mutex.tryLock());
 }
 
 test "a pipe carries bytes in order at seeded splits, ends at close, and a cancel ends a read" {
