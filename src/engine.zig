@@ -1911,7 +1911,9 @@ pub const Engine = struct {
                 // Nothing runs, so the queue was empty and this request starts. Otherwise it
                 // waits, and the host hears so. A request that starts at once sends neither
                 // `queued` nor `running`, which keeps a single run's events as they were.
-                if (self.inbox.turn == .idle and !self.manual) {
+                // An idle engine that a yield stops once its records are stored starts nothing, and
+                // the request waits in the journal for the engine that goes on.
+                if (self.inbox.turn == .idle and !self.manual and !self.yield_asked) {
                     // A hand selection or prompt hook can block before the first intent. Keep
                     // this admission ahead of later sends even if the host dies in that gap.
                     const early = self.journal_on and (hand.len != 0 or
