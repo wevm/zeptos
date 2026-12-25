@@ -417,7 +417,9 @@ import Foundation
       journal = try await readAll(store, "journal/\(id)")
       log = try await readAll(store, "log/\(id)")
     } catch {
-      await owner?.release(false)
+      // A turn of an earlier process may be open, so a session that does not open releases
+      // nothing (B2).
+      await owner?.release(true)
       throw error
     }
 
@@ -460,7 +462,7 @@ import Foundation
     } catch {
       // The session never opens, so no later dispose releases its lease.
       session.emit(.status, .closed)
-      await owner?.release(false)
+      await owner?.release(true)
       throw error
     }
     session.hands = Set(configured.hands.keys)
@@ -651,14 +653,14 @@ import Foundation
     if let refused {
       // The session never opens, so plugins release what they opened for it.
       session.emit(.status, .closed)
-      await owner?.release(false)
+      await owner?.release(true)
       throw refused
     }
 
     let cellsServed = CellModule.available
     if orchestration == "code-mode" && !cellsServed {
       session.emit(.status, .closed)
-      await owner?.release(false)
+      await owner?.release(true)
       throw InvalidOptionError(option: "cellModule", reason: "is required on a host that cannot read files")
     }
     // A default session whose host cannot run cells runs direct calls.
@@ -684,7 +686,7 @@ import Foundation
     } catch {
       // The session never opens, so no later dispose releases its lease.
       session.emit(.status, .closed)
-      await owner?.release(false)
+      await owner?.release(true)
       throw error
     }
     func text(_ value: String?) -> JSON? { (value ?? "").isEmpty ? nil : .string(value!) }
@@ -894,7 +896,7 @@ import Foundation
       session.agents?.close()
       session.agents = nil
       session.emit(.status, .closed)
-      await owner?.release(false)
+      await owner?.release(true)
       throw error
     }
 
@@ -938,7 +940,7 @@ import Foundation
       // The engine's host closures hold the session, so releasing the engine frees both.
       session.engine = nil
       session.emit(.status, .closed)
-      await owner?.release(false)
+      await owner?.release(true)
       throw CommandError(code: resumed)
     }
 

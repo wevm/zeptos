@@ -461,4 +461,31 @@ describe('server', () => {
     await expect.poll(ended).toBe(true)
     await after.dispose()
   })
+
+  test('runs on an open turn after another process failed to open its session', async () => {
+    const stalled = await Replay.start({ fixture: 'anthropic/stall.json' })
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const before = serve({ brain: false, store })
+    const headers = { authorization: 'ana/viem' }
+    const device = Client.create({
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: stalled.url })],
+      store: Store.remote({ headers, transport: loopback(before), url: 'http://brain.local' }),
+    })
+    const session = await device.session.create({ id: 's1', inbox: true })
+    await session.send({ prompt: 'ping', requestId: 'r1' })
+    await expect.poll(async () => (await store.read('journal/viem/s1', 0, 9)).length).not.toBe(0)
+    await session.dispose()
+    await expect(device.session.create({ id: 's1', inbox: true, maxDrives: 0 })).rejects.toThrow(
+      'maxDrives',
+    )
+
+    const after = serve({
+      namespaces: ['viem'],
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+      store,
+    })
+    await expect.poll(() => completed(store), { timeout: 10_000 }).toBe(true)
+    await after.dispose()
+  })
 })

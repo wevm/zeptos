@@ -69,7 +69,7 @@ pub const Probe = struct {
     dead: bool = false,
     crashed: bool = false,
     appends: u32 = 0,
-    /// The first append that the store itself refused, as a scenario with `storeFails` plants.
+    /// The last append that the store itself refused, as a scenario with `storeFails` plants.
     refused: ?u32 = null,
     /// The scope of the append that the process died at.
     scope: []const u8 = "",
@@ -108,7 +108,7 @@ pub const Probe = struct {
         const at = if (p.cut) |cut| cut.at else index +| 1;
         if (p.crashed or index != at)
             return p.inner.append(p.inner.ctx, scope, expected, rows) catch |err| {
-                if (p.refused == null) p.refused = index;
+                p.refused = index;
                 return err;
             };
         p.dead = true;

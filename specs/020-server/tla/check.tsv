@@ -23,6 +23,8 @@ Server	server-mutation-late-end	RunsAreBounded
 Server	server-mutation-carry-count	OnlyStopsEnd
 Server	server-mutation-clear-own	OnlyStopsEnd
 Server	server-mutation-count-close	OnlyStopsEnd
+Server	server-mutation-close-forgets	RunsAreBounded
+Server	server-mutation-release-unopened	ReleaseIsDone
 Server	server-witness-spent	WitnessSpent
 Server	server-witness-saved	WitnessSaved
 # A known gap. Without `namespaces`, a server that starts looks after no session of an earlier one.

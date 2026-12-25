@@ -10,9 +10,9 @@
 //!   OWNER, a random id for one process, holds the lease until the wall clock reaches MS, which `0`
 //!   sets at once. The holder writes a row again every third of its term. HOST and PID name the
 //!   holder's machine and process when its host knows them, so a process on the same machine takes
-//!   over at once from a holder that no longer runs (`probe`). `crashes` counts the holders in a row
-//!   before this one that stopped in the middle of the open turn, 0 when absent. `cut` ends a term
-//!   early on purpose, so its holder is not one of them. `open` lists the messages that wait
+//!   over at once from a holder that no longer runs (`probe`). `crashes` counts the holders before
+//!   this one that stopped in the middle of the open turn, 0 when absent. `cut` ends a term early on
+//!   purpose, so its holder is not one of them and the count stays. `open` lists the messages that wait
 //!   unclaimed when the row lands, so a reader may start at the last lease row (`begin`).
 //! - `{"msg":COMMAND}`: a message, an engine command or an `agent` message as `zeptos send` writes
 //!   it (`src/host/inbox.zig`). Its seq is its row's position plus one.
@@ -332,11 +332,12 @@ pub const Log = struct {
         return n;
     }
 
-    /// How many holders in a row stopped in the middle of the turn this process goes on with.
+    /// How many holders stopped in the middle of the turn this process goes on with.
     pub fn crashes(self: *const Log) u32 {
         const l = self.lease orelse return 0;
         if (std.mem.eql(u8, l.owner, self.me)) return l.crashes;
-        return if (l.until == 0 or l.cut) 0 else l.crashes +| 1;
+        if (l.until == 0) return 0;
+        return if (l.cut) l.crashes else l.crashes +| 1;
     }
 
     /// This owner is about to store a journal record that starts with `head`. When it is the first
@@ -363,7 +364,7 @@ pub const Log = struct {
         const own = self.lease != null and std.mem.eql(u8, self.lease.?.owner, self.me);
         const cut = own and until != 0 and until < self.lease.?.until;
         if (cut) w.writeAll(",\"cut\":true") catch return error.OutOfMemory;
-        const count = if (cut or until == 0) 0 else self.crashes();
+        const count = if (until == 0) 0 else self.crashes();
         if (count > 0) w.print(",\"crashes\":{d}", .{count}) catch return error.OutOfMemory;
         w.writeAll(",\"open\":[") catch return error.OutOfMemory;
         var first = true;
