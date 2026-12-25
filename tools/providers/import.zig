@@ -92,11 +92,30 @@ fn missing(id: []const u8) error{UnknownProvider} {
     return error.UnknownProvider;
 }
 
+/// Refuses text of the list that could end the string, comment, or table cell it is written into.
+fn plain(id: []const u8, text: []const u8) error{InvalidText}!void {
+    const bad = for (text) |c| {
+        if (c < ' ' or std.mem.findScalar(u8, "\\'`|<>\"", c) != null) break true;
+    } else std.mem.find(u8, text, "*/") != null;
+    if (!bad) return;
+    std.debug.print("{s} holds text no index takes: {s}\n", .{ id, text });
+    return error.InvalidText;
+}
+
+/// Refuses a base URL that would send a key in the clear to another machine.
+fn secure(id: []const u8, url: []const u8) error{InsecureUrl}!void {
+    for ([_][]const u8{ "https://", "http://localhost:", "http://127.0.0.1:", "${" }) |start|
+        if (std.mem.startsWith(u8, url, start)) return;
+    std.debug.print("{s} has an address without TLS: {s}\n", .{ id, url });
+    return error.InsecureUrl;
+}
+
 /// The definition of `listed`, or null after printing why it has none.
 fn define(
     arena: std.mem.Allocator,
     listed: Listed,
 ) !?catalog.Definition {
+    for ([_][]const u8{ listed.id, listed.name, listed.doc }) |text| try plain(listed.id, text);
     const own: ?Own = for (vendors.own) |o| {
         if (std.mem.eql(u8, o.id, listed.id)) break o;
     } else null;
@@ -141,6 +160,9 @@ fn define(
     });
     var models: std.ArrayList(catalog.Model) = .empty;
     for (listed.models.map.values()) |m| {
+        try plain(listed.id, m.id);
+        // A model's line ends its id at a space.
+        if (std.mem.findScalar(u8, m.id, ' ') != null) return error.InvalidText;
         if (!std.mem.eql(u8, m.type, "chat")) continue;
         if (std.mem.eql(u8, m.status, "deprecated")) continue;
         const named = if (m.provider.npm) |npm|
@@ -178,6 +200,12 @@ fn define(
             return std.mem.lessThan(u8, a.id, b.id);
         }
     }.before);
+    try plain(listed.id, definition.base_url);
+    try secure(listed.id, definition.base_url);
+    for (endpoints.items) |endpoint| {
+        try plain(listed.id, endpoint.base_url);
+        try secure(listed.id, endpoint.base_url);
+    }
     definition.endpoints = endpoints.items;
     definition.models = models.items;
     return definition;

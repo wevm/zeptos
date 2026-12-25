@@ -34,6 +34,7 @@ zig build coverage -Dkcov=kcov    # line coverage of src under kcov, in zig-out/
 ZEPTOS_REPLAY_UPDATE=1 zig build replay   # record tests/golden from the current zeptos, then review the diff
 zig build providers               # write each binding's provider index from src/core/providers.zig
 zig build providers -Dmodels=LIST # import src/core/providers.zig first, from tools/providers/list.ts
+zig build addresses               # post an empty request without a key to each listed provider
 zig build capture                 # capture Claude Code's and Codex CLI's prompts and tools into src/core/harness
 zig build record-mcp              # record the reference MCP servers into tests/fixtures/mcp for zeptos-mock mcp
 zig build eval                    # outcome graders on evals/workspace for zeptos and examples/basic, against zeptos-mock, free
@@ -63,13 +64,14 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 
 ## CI
 
-Three workflows split the checks, and a fourth deploys the site.
+Three workflows split the checks, a fourth deploys the site, and a fifth updates the provider index.
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
 | Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts per platform, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
 | Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
 | Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
+| Providers (`providers.yml`) | Mondays at 05:23 UTC, and dispatch | the import of the newest provider list, `addresses`, and a pull request when the index changed |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |
 
 Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. Both platforms must pass. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).

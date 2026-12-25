@@ -433,6 +433,11 @@ pub fn build(b: *std.Build) void {
         written.addArg("--check");
         tidy.dependOn(&written.step);
     }
+    const addresses = b.addRunArtifact(devTool(b, "providers-addresses", "tools/providers/addresses.zig", &.{ core_import, .{ .name = "host", .module = host } }));
+    addresses.setCwd(b.path("."));
+    addresses.addPassthruArgs();
+    addresses.has_side_effects = true;
+    b.step("addresses", "Post an empty request without a key to each listed provider, and report the silent ones").dependOn(&addresses.step);
 
     // Spec, lab, mutate, trace.
     const graph_mod = b.createModule(.{ .root_source_file = b.path("tools/graph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
