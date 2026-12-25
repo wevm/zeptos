@@ -15,6 +15,10 @@
 //!   zeptos sends a whole PDF of at most 10 pages, the length that Read's description allows without
 //!   `pages`, and names a command for a longer one. The provider refuses a PDF past its own limit,
 //!   and the file would then stay in every later request.
+//! - Claude Code reads a PDF whose name lacks `.pdf` as text. zeptos knows it by its first bytes, as
+//!   both do an image.
+//! - Claude Code sends a notebook's image of any size. zeptos names the size of one past 2,000 pixels
+//!   a side instead, since the provider refuses it once a request holds many images.
 //! - The error for a notebook that is not JSON leaves out the parser's own words.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -147,19 +151,34 @@ pub fn detected(arena: Allocator, head: []const u8) error{OutOfMemory}![]const u
 }
 
 /// How many pages a PDF names in objects that are not compressed, or null for none. The page tree's
-/// root counts every page, and each node below it fewer, so the largest count is the PDF's.
+/// root counts every page, and each node below it fewer, so the largest count is the PDF's. A
+/// count elsewhere, as in bookmarks or a page's text, is not one of pages.
 pub fn pagesOf(bytes: []const u8) ?u32 {
     var most: ?u32 = null;
-    var rest = bytes;
-    while (std.mem.find(u8, rest, "/Count")) |at| {
-        rest = rest[at + "/Count".len ..];
-        const text = std.mem.trimStart(u8, rest[0..@min(rest.len, 24)], " \t\r\n");
+    var objects = std.mem.splitSequence(u8, bytes, "endobj");
+    while (objects.next()) |object| {
+        const dictionary = object[0 .. std.mem.find(u8, object, "stream") orelse object.len];
+        if (!treeNode(dictionary)) continue;
+        const key = "/Count";
+        const at = std.mem.find(u8, dictionary, key) orelse continue;
+        const text = std.mem.trimStart(u8, dictionary[at + key.len ..], pdf_space);
         var end: u32 = 0;
         while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
         const count = std.fmt.parseInt(u32, text[0..end], 10) catch continue;
         most = @max(most orelse 0, count);
     }
     return most;
+}
+
+const pdf_space = " \t\r\n";
+
+/// Whether a PDF dictionary is a node of the page tree. Its fonts may name types of their own.
+fn treeNode(dictionary: []const u8) bool {
+    var names = std.mem.splitSequence(u8, dictionary, "/Type");
+    _ = names.next();
+    while (names.next()) |rest|
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, rest, pdf_space), "/Pages")) return true;
+    return false;
 }
 
 /// Writes the content items of one result.
@@ -342,7 +361,19 @@ fn outputOf(arena: Allocator, value: std.json.Value) error{OutOfMemory}!Output {
     var output: Output = .{ .text = try textOf(arena, field(data, "text/plain")) };
     for ([_][]const u8{ "image/png", "image/jpeg" }) |name| {
         const encoded = try imageOf(arena, field(data, name)) orelse continue;
-        output.image = .{ .kind = encoded.kind, .data = encoded.data };
+        const size = encoded.size;
+        if (@max(size.width, size.height) <= max_side) {
+            output.image = .{ .kind = encoded.kind, .data = encoded.data };
+        } else output.text = try arena.print(
+            "{s}{s}An image of {d}x{d} pixels is not shown, since a read returns at most {d} a side.",
+            .{
+                output.text,
+                if (output.text.len > 0) "\n" else "",
+                size.width,
+                size.height,
+                max_side,
+            },
+        );
         break;
     }
     return output;
@@ -352,7 +383,7 @@ fn outputOf(arena: Allocator, value: std.json.Value) error{OutOfMemory}!Output {
 fn imageOf(
     arena: Allocator,
     value: ?std.json.Value,
-) error{OutOfMemory}!?struct { kind: Kind, data: []const u8 } {
+) error{OutOfMemory}!?struct { kind: Kind, size: Size, data: []const u8 } {
     const text = try textOf(arena, value);
     var data: std.ArrayList(u8) = try .initCapacity(arena, text.len);
     for (text) |c| if (!std.ascii.isWhitespace(c)) data.appendAssumeCapacity(c);
@@ -362,7 +393,8 @@ fn imageOf(
     const bytes = try arena.alloc(u8, size);
     decoder.decode(bytes, data.items) catch return null;
     const kind = kindOf(bytes) orelse return null;
-    return if (sizeOf(kind, bytes) == null) null else .{ .kind = kind, .data = data.items };
+    const image_size = sizeOf(kind, bytes) orelse return null;
+    return .{ .kind = kind, .size = image_size, .data = data.items };
 }
 
 fn field(value: std.json.Value, name: []const u8) ?std.json.Value {

@@ -425,7 +425,9 @@
     // the block sort.
     // 309,308 bytes with the readers of images, PDFs and notebooks, plus 256
     // (2026-12-25, media reads).
-    .workspace_wasm_bytes = 309_564,
+    // 310,316 bytes with a page count from the page tree alone and a notebook's wide images named,
+    // plus 256 (2026-12-25, media review).
+    .workspace_wasm_bytes = 310_572,
     // 119,578 bytes measured for zeptos-tree.wasm, the agent tree's semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it restores a saved tree (2026-11-19, durable
     // TypeScript trees): 90.6 KB of code, 4.1 KB of it `zt_restore`. +1.2%.
@@ -666,7 +668,9 @@
     // Media reads, as zeptos_bytes above.
     // Prices of 8,615 models and their sum: 15,866,704 bytes, plus 1024
     // (2026-12-25, costs).
-    .zeptos_anthropic_bytes = 15_867_728,
+    // Reads that review corrected: 15,868,368 bytes, plus 1024
+    // (2026-12-25, media review).
+    .zeptos_anthropic_bytes = 15_869_392,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared

@@ -926,7 +926,8 @@ const Call = struct {
             extension(fileName(real) orelse "") orelse "",
         );
         if (std.mem.eql(u8, ext, "ipynb")) return try c.notebook(real);
-        if (std.mem.eql(u8, ext, "pdf")) return try c.pdf(real, head, fields);
+        if (std.mem.eql(u8, ext, "pdf") or std.mem.startsWith(u8, head, "%PDF-"))
+            return try c.pdf(real, fields);
         const named = oneOf(ext, &.{ "png", "jpg", "jpeg", "gif", "webp" });
         if (!named and media_mod.kindOf(head) == null) return null;
         return try c.image(real, head);
@@ -971,9 +972,10 @@ const Call = struct {
         return .{ .text = try items.finish(), .is_error = false };
     }
 
-    fn pdf(c: *Call, real: []const u8, head: []const u8, fields: json.ObjectMap) Failure!Reply {
-        if (head.len == 0) return c.fail("PDF file is empty: {s}", .{real});
-        if (!std.mem.startsWith(u8, head, "%PDF-")) return c.fail(
+    fn pdf(c: *Call, real: []const u8, fields: json.ObjectMap) Failure!Reply {
+        const bytes = try c.bytesOf(real, media_mod.max_pdf_bytes + 1);
+        if (bytes.len == 0) return c.fail("PDF file is empty: {s}", .{real});
+        if (!std.mem.startsWith(u8, bytes, "%PDF-")) return c.fail(
             "File is not a valid PDF (missing %PDF- header): {s}",
             .{real},
         );
@@ -984,7 +986,6 @@ const Call = struct {
                 "{d} pages. " ++ text_hint,
             .{media_mod.max_pages},
         );
-        const bytes = try c.bytesOf(real, media_mod.max_pdf_bytes + 1);
         const pages = media_mod.pagesOf(bytes);
         if (pages) |n| if (n > media_mod.max_pages) return c.fail(
             "The PDF has {d} pages, more than the {d} a read returns. " ++ text_hint,
@@ -1008,15 +1009,20 @@ const Call = struct {
     }
 
     fn notebook(c: *Call, real: []const u8) Failure!Reply {
+        const modified_ns = try c.modified(real) orelse 0;
         const bytes = try c.bytesOf(real, max_notebook_bytes + 1);
         if (bytes.len > max_notebook_bytes) return c.fail(
             "Notebook file is larger than {s}. " ++ notebook_hint,
             .{try sizeText(c.arena, max_notebook_bytes)},
         );
+        // The result leaves out the JSON around the cells, so an Edit still names the file unread.
+        const view: View = .{ .whole = digest(bytes) };
         var items = switch (try media_mod.notebook(c.arena, bytes)) {
             .failed => |text| return c.fail("{s}", .{text}),
-            .items => |items| items orelse
-                return .{ .text = "(Read completed with no output)", .is_error = false },
+            .items => |items| items orelse {
+                try c.ws.remember(real, modified_ns, view);
+                return .{ .text = "(Read completed with no output)", .is_error = false };
+            },
         };
         const text = try items.finish();
         if (text.len > max_read_bytes) return c.fail(
@@ -1028,6 +1034,7 @@ const Call = struct {
             "File content ({d} tokens) exceeds maximum allowed tokens ({d}). " ++ notebook_hint,
             .{ tokens, max_read_tokens },
         );
+        try c.ws.remember(real, modified_ns, view);
         return .{ .text = text, .is_error = false };
     }
 
