@@ -477,12 +477,18 @@ fn writeContext(out: *json.Out, options: Options, segment: u64, n: *u32) json.Er
     return true;
 }
 
-/// The texts of history's last skills and `AGENTS.md` messages, as JSON escapes them, or empty.
-pub const Sent = struct { skills: []const u8 = "", instructions: []const u8 = "" };
+/// The texts of history's last skills, `AGENTS.md` and environment messages, as JSON escapes them,
+/// or empty.
+pub const Sent = struct {
+    skills: []const u8 = "",
+    instructions: []const u8 = "",
+    environment: []const u8 = "",
+};
 
 /// The start of every skills message, and of every `AGENTS.md` message.
 const skills_head = "<skills_instructions>";
 const instructions_head = "# AGENTS.md instructions";
+const environment_head = "<environment_context>";
 /// `NO_SKILLS_UPDATE` in Codex's `ext/skills`, and the notices of
 /// `core/src/context/world_state/agents_md.rs`.
 const no_skills = skills_head ++ "\n## Host skills update\nNo host skills are currently " ++
@@ -492,7 +498,7 @@ const rules_replaced = "These AGENTS.md instructions replace all previously prov
 const rules_removed = instructions_head ++ "\n\n<INSTRUCTIONS>\nThe previously provided AGENTS.md " ++
     "instructions no longer apply.\n</INSTRUCTIONS>";
 
-/// Finds what `history` last sent of the skills and rules. The result borrows from `history`.
+/// Finds what `history` last sent of the skills, the rules and the environment. The result borrows from `history`.
 pub fn sentRules(history: []const []const u8) Sent {
     var sent: Sent = .{};
     const start = "\"content\":[{\"type\":\"input_text\",\"text\":\"";
@@ -506,6 +512,7 @@ pub fn sentRules(history: []const []const u8) Sent {
             const user = std.mem.endsWith(u8, item[0..found], "\"role\":\"user\",");
             if (developer and std.mem.startsWith(u8, text, skills_head)) sent.skills = text;
             if (user and std.mem.startsWith(u8, text, instructions_head)) sent.instructions = text;
+            if (user and std.mem.startsWith(u8, text, environment_head)) sent.environment = text;
         }
     }
     return sent;
@@ -533,7 +540,7 @@ fn skillParts(text: []const u8) [3][]const u8 {
 
 /// Sends the skills and rules that differ from `sent`, as Codex does when it resumes a session:
 /// the new skills list, then the rules that replace the old ones or a notice that they are gone,
-/// then a notice that no skill is left.
+/// then a notice that no skill is left, then the environment when the working directory moved.
 fn writeChanges(
     out: *json.Out,
     options: Options,
@@ -561,6 +568,34 @@ fn writeChanges(
         _ = try writeChange(out, options, segment, n, .user, &.{rules_removed}, sent.instructions);
     if (options.skills.len == 0 and sent.skills.len > 0)
         _ = try writeChange(out, options, segment, n, .developer, &.{no_skills}, sent.skills);
+    try writeMoved(out, options, segment, n, sent.environment);
+}
+
+/// Writes the environment message and a comma when `sent`, history's last one, names another
+/// working directory, as `EnvironmentsState::render_diff` of Codex's
+/// `core/src/context/world_state/environment.rs` does.
+fn writeMoved(
+    out: *json.Out,
+    options: Options,
+    segment: u64,
+    n: *u32,
+    sent: []const u8,
+) json.Error!void {
+    if (sent.len == 0) return;
+    const end = "</cwd>";
+    const start = out.len;
+    try itemStart(out, options, segment, n, .user);
+    const text = out.len;
+    try writeEnvironment(out, options.env);
+    const written = out.written()[text..];
+    const line = std.mem.indexOf(u8, written, end).? + end.len;
+    if (std.mem.startsWith(u8, sent, written[0..line])) {
+        out.len = start;
+        n.* -= 1;
+        return;
+    }
+    try itemEnd(out);
+    try out.byte(',');
 }
 
 /// Writes a message of `parts` and a comma, or nothing when `sent` already holds its text.
@@ -654,7 +689,7 @@ pub fn keptPrompt(item: []const u8) bool {
     // The id holds no quote, so the role follows it directly.
     if (std.mem.indexOfScalar(u8, item[head.len..at], '"') != null) return false;
     const text = item[at + user.len ..];
-    if (std.mem.startsWith(u8, text, "<environment_context>")) return false;
+    if (std.mem.startsWith(u8, text, environment_head)) return false;
     // `AGENTS_MD_FRAGMENT` in Codex's `context/user_instructions.rs`.
     if (std.mem.startsWith(u8, text, instructions_head)) return false;
     return !std.mem.startsWith(u8, text, comptime escapeLiteral(summary_prefix ++ "\n"));
@@ -946,7 +981,7 @@ fn itemEnd(out: *json.Out) json.Error!void {
 
 /// `render_environment` of a full snapshot, escaped into the string `out` writes.
 fn writeEnvironment(out: *json.Out, env: Environment) json.Error!void {
-    try out.escaped("<environment_context>\n");
+    try out.escaped(environment_head ++ "\n");
     inline for (.{
         .{ "cwd", "workdir" },
         .{ "shell", "shell" },

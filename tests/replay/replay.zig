@@ -471,6 +471,25 @@ pub fn main(init: std.process.Init) !void {
             turns += 2;
         }
 
+        // A saved session resumed in another directory tells the model where it now works.
+        for ([_]bool{ false, true }) |codex_model| {
+            const ok = try resumeMoved(
+                arena,
+                io,
+                init.environ_map,
+                mock_path,
+                zeptos_path,
+                fixtures,
+                codex_model,
+            );
+            std.debug.print(
+                "{s} zeptos exec --resume in another directory names it ({s})\n",
+                .{ if (ok) "ok  " else "FAIL", if (codex_model) "codex" else "claude" },
+            );
+            if (!ok) failures += 1;
+            turns += 3;
+        }
+
         // Two runs that share one stdout file, as `(zeptos ...; zeptos ...) > log` does, both land in it:
         // stdout writes at the file's offset, not from 0.
         {
@@ -4662,6 +4681,79 @@ fn matchesYield(
         same = false;
     } else |_| {}
     return same;
+}
+
+/// Runs `zeptos exec` in a directory, then `--resume` in the same directory and in another. Only the
+/// third request may hold a second environment message, which names the other directory. Its name
+/// holds a quote and an ampersand, which JSON and Codex's XML escape.
+fn resumeMoved(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+    codex: bool,
+) !bool {
+    var nonce: [8]u8 = undefined;
+    io.random(&nonce);
+    const made = try arena.print("/tmp/zeptos-resume-moved-{x}", .{&nonce});
+    try std.Io.Dir.cwd().createDirPath(io, made);
+    defer std.Io.Dir.cwd().deleteTree(io, made) catch {};
+    const base = try std.Io.Dir.cwd().realPathFileAlloc(io, made, arena);
+    const dirs = [_][]const u8{ "home", "record", "a\"&b", "a\"&c" };
+    for (dirs) |dir|
+        try std.Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ base, dir }));
+    const record = try std.fs.path.join(arena, &.{ base, "record" });
+    const hello = if (codex) "openai/https.json" else "anthropic/hello.json";
+    const fixture = try std.fs.path.join(arena, &.{ fixtures, hello });
+    const binary = try std.Io.Dir.cwd().realPathFileAlloc(io, zeptos_path, arena);
+    const flags = [_][]const u8{
+        binary,
+        "exec",
+        "--orchestration",
+        "direct",
+        "--home",
+        try std.fs.path.join(arena, &.{ base, "home" }),
+        "-m",
+        if (codex) "gpt-5.5" else "claude-opus-5-5",
+    };
+    var id: []const u8 = "";
+    for ([_][]const u8{ dirs[2], dirs[2], dirs[3] }, 0..) |dir, i| {
+        var mock = try Mock.startArgs(io, &.{ mock_path, "replay", fixture, "--record", record });
+        defer mock.stop(io);
+        var env = try environ.clone(arena);
+        const url = try arena.print("http://127.0.0.1:{d}", .{mock.port});
+        try env.put(if (codex) "ZEPTOS_OPENAI_BASE_URL" else "ZEPTOS_ANTHROPIC_BASE_URL", url);
+        const key = if (codex) "ZEPTOS_OPENAI_API_KEY" else "ZEPTOS_ANTHROPIC_API_KEY";
+        try env.put(key, "sk-replay");
+        const resumed = flags ++ [_][]const u8{ "--resume", id, "again" };
+        const done = try std.process.run(arena, io, .{
+            .argv = if (i == 0) &(flags ++ [_][]const u8{"ping"}) else &resumed,
+            .cwd = .{ .path = try std.fs.path.join(arena, &.{ base, dir }) },
+            .environ_map = &env,
+        });
+        const marker = "zeptos: session ";
+        const at = std.mem.lastIndexOf(u8, done.stderr, marker);
+        if (!done.term.success() or at == null) {
+            std.debug.print("  zeptos exec ({any}): {s}\n", .{ done.term, done.stderr });
+            return false;
+        }
+        id = std.mem.trimEnd(u8, done.stderr[at.? + marker.len ..], "\n");
+        const body = try bodyOf(arena, io, try arena.print("{s}/req-0.json", .{record}));
+        // How each harness writes the two directories, inside a JSON string.
+        const line: [2][]const u8 = if (codex)
+            .{ "<cwd>", "/a&quot;&amp;" }
+        else
+            .{ "directory: ", "/a\\\"&" };
+        const start = try std.mem.concat(arena, u8, &.{ line[0], base, line[1] });
+        const here = std.mem.count(u8, body, try arena.print("{s}b", .{start}));
+        const moved = std.mem.count(u8, body, try arena.print("{s}c", .{start}));
+        if (here == 1 and moved == @intFromBool(i == 2)) continue;
+        std.debug.print("  request {d} names {d} and {d}\n", .{ i, here, moved });
+        return false;
+    }
+    return true;
 }
 
 /// Runs `zeptos exec ping` against `hello.json` twice, then breaks each saved session. The first gets
