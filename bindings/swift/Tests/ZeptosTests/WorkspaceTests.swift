@@ -178,7 +178,7 @@ import Testing
 
   /// One Swift session on `entry` that must complete.
   @ZeptosActor static func swift(
-    _ entry: Case, parallelTools: Bool? = nil, retrySeed: UInt32? = nil,
+    _ entry: Case, retrySeed: UInt32? = nil,
     events: (@ZeptosActor ([Event]) -> Void)? = nil
   ) async throws -> Outcome {
     try await run(entry) { url, work in
@@ -186,7 +186,7 @@ import Testing
       options.counted = entry.counted
       let client = try Client.create(
         .init(
-          parallelTools: parallelTools, plugins: [try workspace(options)],
+          plugins: [try workspace(options)],
           providers: [anthropic(.init(apiKey: "sk-test", baseUrl: url))], retrySeed: retrySeed))
       let session = try await client.session.create(
         .init(model: "claude-opus-5-5", orchestration: "direct"))
@@ -337,35 +337,26 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)))
-  @ZeptosActor func runsConsecutiveReadsTogetherOnlyWithParallelTools() async throws {
-    // One reply with three Read calls. No tool is parallel safe, so without parallel tools each
-    // Read is a batch of its own.
+  @ZeptosActor func runsConsecutiveReadsTogetherWithoutParallelTools() async throws {
+    // One reply with three Read calls, which only read and so share a batch.
     let entry = try #require(Self.cases.first { $0.id == "parallel-signature" })
     let native = try await Self.native(entry)
-    var orders: [[String]] = []
-    for parallelTools in [false, true] {
-      var order: [String] = []
-      let sent = try await Self.swift(entry, parallelTools: parallelTools) { events in
-        for event in events {
-          switch event.payload {
-          case let .toolCall(_, callId, _, tool) where tool == "Read":
-            order.append("call \(callId)")
-          case let .toolResult(callId, _, _, tool) where tool == "Read":
-            order.append("result \(callId)")
-          default: break
-          }
+    var order: [String] = []
+    let sent = try await Self.swift(entry) { events in
+      for event in events {
+        switch event.payload {
+        case let .toolCall(_, callId, _, tool) where tool == "Read":
+          order.append("call \(callId)")
+        case let .toolResult(callId, _, _, tool) where tool == "Read":
+          order.append("result \(callId)")
+        default: break
         }
       }
-      orders.append(order)
-      // The batches change when calls run, not what the model reads.
-      Self.same(sent, native)
     }
-    #expect(
-      orders[0] == [
-        "call toolu_01", "result toolu_01", "call toolu_02", "result toolu_02", "call toolu_03",
-        "result toolu_03",
-      ])
-    #expect(Array(orders[1].prefix(3)) == ["call toolu_01", "call toolu_02", "call toolu_03"])
+    #expect(Array(order.prefix(3)) == ["call toolu_01", "call toolu_02", "call toolu_03"])
+    #expect(order.count == 6)
+    // The batches change when calls run, not what the model reads.
+    Self.same(sent, native)
   }
 
   @Test(.timeLimit(.minutes(1)))
