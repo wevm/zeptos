@@ -828,6 +828,10 @@ pub const invalid_mcp_text = cells_mod.mcp_result.invalid_text;
 pub const interrupted_text = "This tool call was interrupted, so its outcome is unknown. Check " ++
     "what it did before you run it again.";
 
+/// The result text of a tool call the model asked for in a reply that did not end with its calls,
+/// such as one cut off by the output limit. zeptos's own.
+pub const unrun_text = "This tool call did not run, since the reply that asked for it ended early.";
+
 /// The name `table` gives `value`, compared without case, or `fallback` and `value` in lowercase.
 fn writeNamed(
     out: *json.Out,
@@ -4711,6 +4715,10 @@ pub const Engine = struct {
             .length => .cut_off,
             .content_filter, .pause => .model_failed,
         };
+        // The calls of a reply that ended for another reason never run. Each gets its result, so
+        // history stays a sequence that a provider takes (T5).
+        if (calls > 0 and reason != .tool_calls) self.answerUnrun() catch
+            return self.fail("out of memory for history", .{});
         const plan = self.tstep(event);
         if (plan.run_tools > 0) return self.runTools();
         if (plan.hold) return self.hold();
@@ -5399,6 +5407,39 @@ pub const Engine = struct {
         self.takeResult(index, hook.ok, outcome.updated_output orelse held, how);
     }
 
+    /// Answers every call of a reply that will not run.
+    fn answerUnrun(self: *Engine) error{OutOfMemory}!void {
+        std.debug.assert(self.reply.calls.items.len > 0);
+        for (self.reply.calls.items, 0..) |*call, i| {
+            // A reply near its limit leaves no room for the text. Its call then has an empty error.
+            self.reply.setResult(@intCast(i), unrun_text) catch {};
+            call.is_error = true;
+        }
+        return self.appendResults();
+    }
+
+    /// Writes the reply's results into history, in call order.
+    fn appendResults(self: *Engine) error{OutOfMemory}!void {
+        const n = self.reply.calls.items.len;
+        self.segment.clearRetainingCapacity();
+        if (self.on(.codex))
+            try self.reply.writeOutputs(
+                &self.segment,
+                self.session_id,
+                @intCast(self.history.items.len + self.dropped),
+            )
+        else if (self.on(.generic))
+            try self.reply.writeToolMessages(&self.segment)
+        else
+            try self.reply.writeResults(&self.segment);
+        try self.appendSegment(self.segment.items);
+        // The results' estimate joins the reply's, counted on the batch's last result.
+        const results: u8 = @intCast(@min(n, std.math.maxInt(u8)));
+        for (0..results) |i| _ = self.cstep(
+            .{ .result = if (i + 1 == results) estimateTokens(self.segment.items) else 0 },
+        );
+    }
+
     /// Every call is done: the results go into history in call order, and the turn goes on.
     fn toolsFinished(self: *Engine) void {
         const n = self.reply.calls.items.len;
@@ -5415,26 +5456,7 @@ pub const Engine = struct {
             }
             self.reply.calls.items[i].is_error = call.outcome != .ok;
         }
-        self.segment.clearRetainingCapacity();
-        const written = if (self.on(.codex))
-            self.reply.writeOutputs(
-                &self.segment,
-                self.session_id,
-                @intCast(self.history.items.len + self.dropped),
-            )
-        else if (self.on(.generic))
-            self.reply.writeToolMessages(&self.segment)
-        else
-            self.reply.writeResults(&self.segment);
-        written catch return self.fail("out of memory for history", .{});
-        self.appendSegment(
-            self.segment.items,
-        ) catch return self.fail("out of memory for history", .{});
-        // The results' estimate joins the reply's, counted on the batch's last result.
-        const results: u8 = @intCast(@min(n, std.math.maxInt(u8)));
-        for (0..results) |i| _ = self.cstep(
-            .{ .result = if (i + 1 == results) estimateTokens(self.segment.items) else 0 },
-        );
+        self.appendResults() catch return self.fail("out of memory for history", .{});
         // L2: the turn core decides whether the round goes on, so a cancelled or failed turn
         // stops here, and its notices stay queued for the next turn.
         var plan: turn.Plan = .{};
@@ -6982,6 +7004,14 @@ pub const Engine = struct {
 
     fn failWith(self: *Engine, message: []const u8) void {
         if (self.phase == .closing) return;
+        // T5: a run that fails during a batch, as on results past their limit, ends the batch as a
+        // cancel does. Each call gets its result, so history stays a sequence that a provider takes.
+        if (self.phase == .tools and !self.tool_reply.finished) {
+            _ = self.tstep(.cancel);
+            self.carryOut(tools.step(&self.tool_reply, .cancel));
+            // Without memory for the results, the run failed there and is over.
+            if (self.phase != .tools) return;
+        }
         // A run that fails before its turn starts, such as on a refused store, has no turn to end.
         if (self.state.phase != .queued and !self.state.terminal()) _ = self.tstep(.model_failed);
         self.endRun(
