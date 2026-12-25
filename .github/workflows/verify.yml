@@ -303,6 +303,7 @@ jobs:
           - { name: 'Proofs · journal 1', args: 'proofs -Dpackets=journal -Dmutate-shard=0/3', lean: true }
           - { name: 'Proofs · journal 2', args: 'proofs -Dpackets=journal -Dmutate-shard=1/3', lean: true }
           - { name: 'Proofs · journal 3', args: 'proofs -Dpackets=journal -Dmutate-shard=2/3', lean: true }
+          - { name: 'Proofs · cells', args: 'proofs -Dpackets=cells', lean: true }
           - { name: 'Proofs · inbox', args: 'proofs -Dpackets=inbox', lean: true }
           - { name: 'Proofs · follow', args: 'proofs -Dpackets=follow', lean: true }
           - { name: 'Proofs · tree 1', args: 'proofs -Dpackets=tree -Dmutate-shard=0/3', lean: true }
