@@ -578,7 +578,7 @@ pub const Remote = struct {
             .extra_headers = headers,
             .redirect_behavior = .unhandled,
         });
-        errdefer open.request.deinit();
+        errdefer host.dialer.abandon(&open.request);
         if (method == .POST) {
             open.request.transfer_encoding = .{ .content_length = body.len };
             // The writer takes a mutable slice, and reads it only.

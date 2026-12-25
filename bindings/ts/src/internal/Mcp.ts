@@ -510,9 +510,12 @@ function bridge(module: Module) {
     try {
       const result = fn(copies.flatMap((c) => [c.ptr, c.len]))
       if (result === 0) return undefined
-      const text = decoder.decode(
-        new Uint8Array(e.memory.buffer, e.zm_result_ptr(result) >>> 0, e.zm_result_len(result)),
-      )
+      const len = e.zm_result_len(result)
+      // The pointer of an empty result points nowhere, and no view may start there.
+      const text =
+        len === 0
+          ? ''
+          : decoder.decode(new Uint8Array(e.memory.buffer, e.zm_result_ptr(result) >>> 0, len))
       e.zm_result_free(result)
       return text
     } finally {

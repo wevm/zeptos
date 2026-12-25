@@ -83,6 +83,20 @@ workspace stay as they were.
 - The tree may hold 4,096 paths, 16 MiB of file bytes and 64 levels of directories. Past a limit the call fails and nothing lands.
 - A file keeps the mode it had in the base, and a new file has mode 0644. A mode that the command changes is not reported.
 
+A sandbox made with `sandbox({ files })` starts with files of its own under the mount. The base holds
+edits only, so these seeds stay out of the tree until the cell edits them. The hand turns the tree
+back into changes against files that it never saw, by these rules:
+
+| Path in the base | Left by the command | In the changes |
+| --- | --- | --- |
+| A deletion | Nothing | The same deletion |
+| A seeded directory that the cell moved, as an empty directory | A directory | The same move |
+| A directory's new mode | The directory | The same mode |
+| A file or a link | Nothing, or another kind | A deletion, with any new entry over it |
+| A seeded directory above an edit | A directory | Nothing |
+
+Without the first four, the merge reads the path as the seed's and shows an old file again.
+
 The tree is no security boundary, since the command holds every right of the hand's process.
 
 ### Landing
@@ -150,9 +164,12 @@ $$
 Larger trees need the local workspace, where only the limits of the scratch tree apply. The
 [hands chapter](../011-hands/README.md#verification) states what happens to a longer reply.
 
-The base holds edits only. A file that the host placed under the mount with `sandbox({ files })` does
-not reach the scratch tree until the cell edits it. After a cell deletes or moves such a file, each
-delegated command fails with `sh.command: the base deletes or moves backend paths`.
+A command does not see a seeded file that the cell never edited, and a seeded directory that the cell
+moved stands empty. A command that removes a directory of the mount removes the edits in it and leaves
+the seeds.
+
+When the cell and the command both delete one file that the cell made, the landing conflicts. The hand
+cannot tell such a file from an edited seed, whose deletion it must report.
 
 ## Laws and invariants
 
@@ -221,7 +238,8 @@ Nine planted faults sit in the core, the engine and the sandbox, all in one
 `answer_unsaved` and `skip_interrupt`, and the lab catches them.
 
 The [scenarios](../../tests/scenarios/scenarios.json) `codex-cell-sandbox` and `hand-cell-sandbox` run a
-delegated command on the native, TypeScript and Swift hosts.
+delegated command on the native, TypeScript and Swift hosts. `codex-cell-seeded` and `hand-cell-seeded`
+add seeds that the cell deletes, edits and moves, and a command that deletes and replaces some of them.
 
 These gaps remain:
 
@@ -247,6 +265,7 @@ zig build sim -Dsim=delegate -Dseed=14
 
 - [Core](../../src/core/delegate.zig): `State`, `Event`, `Plan`, `Restart`, `landing`, `step`
 - [Scratch tree](../../src/workspace/delegate.zig): `prepare`, `finish`
+- [Record](../../src/workspace/record.zig): `of`
 - Sandbox in [Zig](../../src/sdk/sandbox.zig) (`writeBase`, `land`), [TypeScript](../../bindings/ts/src/internal/Cell.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Cell.swift)
 - [Engine](../../src/engine.zig): `saveReceipt`, `storedNest`, `withoutBase`
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)

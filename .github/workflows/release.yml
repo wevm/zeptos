@@ -103,15 +103,16 @@ jobs:
           retention-days: 1
 
   # zeptos for each target tools/install.sh serves, and the wasm engine, built with the plan's version
-  # so `zeptos --version` names the release. Each target builds in its own job on macOS, which compiled
-  # a ReleaseSafe zeptos in 4 minutes where Linux took 13 (Main, 547af64).
+  # so `zeptos --version` names the release. Each target cross-compiles in its own job on Linux, which
+  # compiled a ReleaseSafe zeptos in 5 minutes on Main's 0ba4d00. The few macOS runners queue:
+  # two of v0.0.8's binaries waited an hour for one.
   zeptos:
     name: Binaries · ${{ matrix.label }}
     needs: plan
     if: needs.plan.outputs.publish
     permissions:
       contents: read
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         include:
@@ -127,7 +128,7 @@ jobs:
           - assets: aarch64-macos
             label: macOS arm64
             triple: aarch64-macos
-    timeout-minutes: 7
+    timeout-minutes: 10
 
     steps:
       - name: Clone repository
@@ -310,7 +311,7 @@ jobs:
           mkdir dist
           # Each zeptos job's SHA256SUMS covers only its files, and the release writes its own.
           find "$artifacts"/zeptos-* -type f ! -name SHA256SUMS -exec cp -t dist {} +
-          # The zeptos jobs run on macOS, so the Linux zeptos runs here. Artifacts drop the mode bits.
+          # The zeptos jobs only build, so the Linux zeptos runs here. Artifacts drop the mode bits.
           chmod +x dist/zeptos-*
           version=$(dist/zeptos-x86_64-linux --version)
           echo "$version"
