@@ -1,0 +1,60 @@
+{
+  "about": "Planted bugs in the Lean model of the SSE framer. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/018-streams/lean/Sse.lean",
+  "code": [
+    {
+      "id": "forget_line_feed",
+      "breaks": "S1",
+      "find": "    if assemble [] none lines = some .tooLarge then\n      ([.tooLarge], { first := false, skip := cr, buf := rest, dead := true })\n    else\n      let next := blocks cr rest",
+      "replace": "    if assemble [] none lines = some .tooLarge then\n      ([.tooLarge], { first := false, skip := cr, buf := rest, dead := true })\n    else\n      let next := blocks false rest"
+    },
+    {
+      "id": "line_feed_inside_block",
+      "breaks": "S1",
+      "find": "    (scan cr rest).map fun (lines, cr, rest) => ((b :: line) :: lines, cr, rest)\ntermination_by",
+      "replace": "    (scan false rest).map fun (lines, cr, rest) => ((b :: line) :: lines, cr, rest)\ntermination_by"
+    },
+    {
+      "id": "settle_mark_early",
+      "breaks": "S1",
+      "find": "  else if f.first then\n    if unsettled f.buf then ([], f) else",
+      "replace": "  else if f.first then\n    if f.buf = [] then ([], f) else"
+    },
+    {
+      "id": "drop_partial",
+      "breaks": "S1",
+      "find": "  | none => ([], { first := false, skip, buf := bs })",
+      "replace": "  | none => ([], { first := false, skip, buf := [] })"
+    },
+    {
+      "id": "one_event_a_read",
+      "breaks": "S1",
+      "find": "      ((assemble [] none lines).toList ++ next.1, next.2)",
+      "replace": "      ((assemble [] none lines).toList, { first := false, skip := cr, buf := rest })"
+    },
+    {
+      "id": "dispatch_on_line",
+      "breaks": "S2",
+      "find": "  else (none, { r with skip := cr, line := [], lines := r.lines ++ [r.line] })",
+      "replace": "  else (assemble [] none (r.lines ++ [r.line]), { r with skip := cr, line := [], lines := [] })"
+    },
+    {
+      "id": "name_past_bound",
+      "breaks": "S3",
+      "find": "      if maxName < value.length then some .tooLarge",
+      "replace": "      if maxName + 1 < value.length then some .tooLarge"
+    },
+    {
+      "id": "join_with_crlf",
+      "breaks": "S3",
+      "find": "some d => d ++ 10 :: value",
+      "replace": "some d => d ++ 13 :: 10 :: 10 :: 10 :: value"
+    },
+    {
+      "id": "push_off_by_one",
+      "breaks": "S3",
+      "find": "  if cap - f.buf.length < chunk.length then none",
+      "replace": "  if cap - f.buf.length ≤ chunk.length then none"
+    }
+  ]
+}

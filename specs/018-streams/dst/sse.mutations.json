@@ -1,0 +1,83 @@
+{
+  "about": "Planted bugs in src/core/sse.zig. The comparison with the Lean model must catch each (tests/labs/model_check.sh), and so must the integration check in its `check` unless `unreachable` says why no host reaches it.",
+  "file": "src/core/sse.zig",
+  "code": [
+    {
+      "id": "forget_line_feed",
+      "breaks": "S1",
+      "find": "        self.skip_lf = skip_lf;",
+      "replace": "        self.skip_lf = false;",
+      "unreachable": "a LF that opens the next read then ends an empty line between two events, which dispatches nothing"
+    },
+    {
+      "id": "settle_mark_early",
+      "breaks": "S1",
+      "find": "if (head.len < 3 and std.mem.startsWith(u8, \"\\xef\\xbb\\xbf\", head)) return null;",
+      "replace": "if (head.len == 0) return null;",
+      "check": [
+        "sim",
+        "-Dsim=streams"
+      ]
+    },
+    {
+      "id": "consume_partial",
+      "breaks": "S2",
+      "find": "orelse return null;\n            std.debug.assert(cursor + len < self.end);",
+      "replace": "orelse {\n                self.start = cursor;\n                return null;\n            };\n            std.debug.assert(cursor + len < self.end);",
+      "check": [
+        "sim",
+        "-Dsim=streams"
+      ]
+    },
+    {
+      "id": "dispatch_on_line",
+      "breaks": "S2",
+      "find": "            if (len == 0) blank = cursor;",
+      "replace": "            if (len == 0 or std.mem.startsWith(u8, self.buffer[cursor..self.end], \"data\")) blank = cursor;",
+      "check": [
+        "sim",
+        "-Dsim=streams"
+      ]
+    },
+    {
+      "id": "crlf_is_two_lines",
+      "breaks": "S1",
+      "find": "            if (skip_lf and cursor < self.end and self.buffer[cursor] == '\\n') cursor += 1;",
+      "replace": "",
+      "check": [
+        "sim",
+        "-Dsim=streams"
+      ]
+    },
+    {
+      "id": "join_without_break",
+      "breaks": "S3",
+      "find": "                        self.buffer[event_start + data_len] = '\\n';\n                        data_len += 1;",
+      "replace": "",
+      "check": [
+        "sim",
+        "-Dsim=streams"
+      ]
+    },
+    {
+      "id": "name_past_bound",
+      "breaks": "S3",
+      "find": "                    if (field.value.len > max_name) return error.EventTooLarge;",
+      "replace": "                    if (field.value.len > max_name) continue;",
+      "check": [
+        "sim",
+        "-Dsim=streams"
+      ]
+    },
+    {
+      "id": "push_drops_overflow",
+      "breaks": "S3",
+      "find": "        if (bytes.len > self.buffer.len - self.end) return error.EventTooLarge;",
+      "replace": "        if (bytes.len > self.buffer.len - self.end) return;",
+      "check": [
+        "sim",
+        "-Dsim=streams"
+      ]
+    }
+  ]
+}

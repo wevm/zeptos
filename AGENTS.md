@@ -243,6 +243,10 @@ Each packet holds:
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
 8. **A Lean proof, where a law speaks about every input.** TLC checks the model within bounds. `lean/<Packet>.lean` restates the core's `step` in core Lean, without a library, and proves the law with no bound. Its `main` answers generated cases, and `tests/labs/<packet>_model_lab.zig` requires the Zig core to answer the same. `lean/mutations.json` plants bugs in the Lean model that must break a proof, and the bugs of `tla/mutations.json` must fail the comparison. A bug that the model cannot show holds the reason in `unmodeled`. Register the proof in `lean_proofs` in `build.zig`.
 
+One kind of chapter has no packet of its own:
+
+- **A proof chapter** covers functions over a byte stream, such as `specs/018-streams`. Each law names `Theorem `x`` in place of an invariant and `proof:x` in place of `spec:x`, and `trace --proof` checks it. It is in the `lean_proofs` and `proved` tables in `build.zig`.
+
 Register a new packet with its `dir` in the `packets` table in `build.zig`, with `.integration = true` once its mutations name their checks. A rejected law reopens its spec, its code, and its mutations together. When a change alters behavior a spec models, update the spec in the same change and rerun `spec`, `lab`, and `mutate`.
 
 Use these evidence words and no others: proved, model-checked (bounds), compile-time checked, exhaustively tested (domain), conformance-tested, simulated, fuzzed, differential (N). Give the bound or domain every time.

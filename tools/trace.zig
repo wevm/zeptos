@@ -3,10 +3,18 @@
 //! that exists in the named Zig file. Every invariant and property in the design config is
 //! cited by some law.
 //!
-//! Usage: trace <chapter dir> [--model]
+//! Usage: trace <chapter dir> [--model <table>...]
+//!        trace <chapter dir> --proof <name>...
 //!
-//! `--model` checks a packet written before its core: each law names its invariant and its spec
-//! mutation, and the code mutation, the test, and `mutations.json` land with the core.
+//! `--proof` checks a chapter that only Lean proves. A law names its theorem as Theorem `name` in
+//! place of the invariant, and its planted bug in a proof as `proof:x` in place of `spec:x`. The
+//! theorems and bugs come from `lean/<Name>.lean`, `lean/<name>.mutations.json`, and
+//! `dst/<name>.mutations.json` of each name.
+//!
+//! `--model` checks a chapter without a pure core. Each law names its invariant and its spec
+//! mutation. With `<table>.mutations.json` files, a host follows the model: each law also names a
+//! `code:` bug of a table that breaks it and its simulation as the test, which plants every bug of
+//! the tables. Without them, those land with the core.
 //!
 //! A law line is a capital letter and a number, the packet's law prefix (`L` for turn, `T` for
 //! tools), and looks like:
@@ -24,23 +32,17 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
-    const model_only = args.len == 3 and std.mem.eql(u8, args[2], "--model");
+    const model_only = args.len >= 3 and std.mem.eql(u8, args[2], "--model");
+    if (args.len > 3 and std.mem.eql(u8, args[2], "--proof"))
+        return proof(arena, io, args[1], args[3..]);
     if (args.len != 2 and !model_only) {
-        std.debug.print("usage: trace <chapter dir> [--model]\n", .{});
+        std.debug.print(
+            "usage: trace <chapter dir> [--model <table>... | --proof <name>...]\n",
+            .{},
+        );
         std.process.exit(2);
     }
     const dir = args[1];
-    const cwd = std.Io.Dir.cwd();
-    const read = struct {
-        fn f(a: std.mem.Allocator, i: std.Io, d: []const u8, name: []const u8) ![]const u8 {
-            return std.Io.Dir.cwd().readFileAlloc(
-                i,
-                try std.fs.path.join(a, &.{ d, name }),
-                a,
-                .limited(16 << 20),
-            );
-        }
-    }.f;
     const design = try read(arena, io, dir, "README.md");
     const model = try std.fs.path.join(arena, &.{ dir, "tla" });
     const mutations = if (model_only) "" else try read(arena, io, model, "mutations.json");
@@ -64,14 +66,8 @@ pub fn main(init: std.process.Init) !void {
     var cited: std.ArrayList([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, design, '\n');
     while (lines.next()) |line| {
-        if (!std.mem.startsWith(
-            u8,
-            line,
-            "- **",
-        ) or line.len < 6 or !std.ascii.isUpper(line[4]) or !std.ascii.isDigit(line[5])) continue;
+        const law = lawOf(line) orelse continue;
         laws += 1;
-        const id_end = std.mem.indexOfScalar(u8, line[5..], '.') orelse continue;
-        const law = line[4 .. 5 + id_end];
         const definitions = [_][]const u8{ " Inv `", " Property `" };
         var found_def = false;
         for (definitions) |key| {
@@ -105,7 +101,10 @@ pub fn main(init: std.process.Init) !void {
                 m,
             );
         }
-        if (model_only) continue;
+        if (model_only) {
+            if (args.len > 3) problems += try checkHost(arena, io, law, line, args[3..]);
+            continue;
+        }
         const code_mut = token(line, "`code:") orelse blk: {
             problems += say(law, "names no code mutation", "");
             break :blk null;
@@ -118,90 +117,7 @@ pub fn main(init: std.process.Init) !void {
                 m,
             );
         }
-        const test_name = token(line, " Test `") orelse {
-            problems += say(law, "names no test", "");
-            continue;
-        };
-        const colon = std.mem.indexOfScalar(u8, test_name, ':') orelse {
-            problems += say(law, "test {s} names no kind", test_name);
-            continue;
-        };
-        const kind = test_name[0..colon];
-        const name = test_name[colon + 1 ..];
-        // A law whose bug no host can reach names its lab, and its mutation says why.
-        if (std.mem.eql(u8, kind, "lab")) {
-            if (code_mut == null or !isUnreachable(arena, mutations, code_mut.?)) problems += say(
-                law,
-                "names lab test {s}, but its code mutation is not marked unreachable",
-                test_name,
-            );
-            continue;
-        }
-        // A packet that has not moved to integration tests yet still names a unit test.
-        if (std.mem.eql(u8, kind, "zig")) {
-            const hash = std.mem.indexOfScalar(u8, name, '#') orelse {
-                problems += say(law, "test {s} has no #name", name);
-                continue;
-            };
-            const source = cwd.readFileAlloc(io, name[0..hash], arena, .limited(16 << 20)) catch {
-                problems += say(law, "test file {s} does not exist", name[0..hash]);
-                continue;
-            };
-            const decl = try arena.print("test \"{s}\"", .{name[hash + 1 ..]});
-            if (std.mem.indexOf(u8, source, decl) == null) problems += say(
-                law,
-                "names test {s}, which does not exist",
-                test_name,
-            );
-            continue;
-        }
-        // Where the test is defined, and what the mutation's check must hold to run it.
-        const where: struct { file: []const u8, holds: []const u8, runs: []const u8 } =
-            if (std.mem.eql(u8, kind, "scenario"))
-                .{
-                    .file = "tests/scenarios/scenarios.json",
-                    .holds = try arena.print("\"name\": \"{s}\"", .{name}),
-                    .runs = name,
-                }
-            else if (std.mem.eql(u8, kind, "replay"))
-                .{ .file = "tests/replay/replay.zig", .holds = name, .runs = "replay" }
-            else if (std.mem.eql(u8, kind, "sim"))
-                .{
-                    .file = try arena.print("src/sim/{s}.zig", .{name}),
-                    .holds = "",
-                    .runs = try arena.print("-Dsim={s}", .{name}),
-                }
-            else {
-                const kinds = "a scenario, replay, or sim test";
-                problems += say(law, "test {s} is not " ++ kinds, test_name);
-                continue;
-            };
-        const source = cwd.readFileAlloc(io, where.file, arena, .limited(16 << 20)) catch {
-            problems += say(law, "test file {s} does not exist", where.file);
-            continue;
-        };
-        const cases = if (std.mem.eql(u8, kind, "replay")) cwd.readFileAlloc(
-            io,
-            "tests/replay/cases.json",
-            arena,
-            .limited(16 << 20),
-        ) catch "" else "";
-        if (std.mem.indexOf(
-            u8,
-            source,
-            where.holds,
-        ) == null and std.mem.indexOf(
-            u8,
-            cases,
-            where.holds,
-        ) == null) problems += say(law, "names test {s}, which does not exist", test_name);
-        if (code_mut) |m| {
-            if (!checkRuns(arena, mutations, m, where.runs)) problems += say(
-                law,
-                "code mutation {s} does not run its test in its check",
-                m,
-            );
-        }
+        problems += try checkTest(arena, io, .{ .law = law, .line = line, .mutation = code_mut, .table = mutations });
     }
     if (laws == 0) problems += say("README.md", "has no laws", "");
 
@@ -238,6 +154,224 @@ fn checkConfig(config: []const u8, cited: []const []const u8) usize {
         } else problems += say("config", "checks {s}, which no law cites", line);
     }
     return problems;
+}
+
+/// Requires the law of a model without a core to name a planted bug of `tables` that breaks it,
+/// and a simulation that exists. Returns the problems found.
+fn checkHost(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    law: []const u8,
+    line: []const u8,
+    tables: []const [:0]const u8,
+) !usize {
+    var problems: usize = 0;
+    const bug = token(line, "`code:") orelse "";
+    const breaks = for (tables) |table| {
+        const text = try read(arena, io, "", try arena.print("{s}.mutations.json", .{table}));
+        if (planted(arena, text, bug, law)) break true;
+    } else false;
+    if (!breaks) problems += say(law, "code mutation {s} does not break it", bug);
+    const key = " Test `sim:";
+    const sim = token(line, key) orelse return problems + say(law, "names no simulation", "");
+    const path = try arena.print("src/sim/{s}.zig", .{sim});
+    std.Io.Dir.cwd().access(io, path, .{}) catch {
+        problems += say(law, "simulation {s} does not exist", path);
+    };
+    return problems;
+}
+
+/// A law's test, and the planted bug in the core that must fail it.
+const Citation = struct {
+    law: []const u8,
+    line: []const u8,
+    mutation: ?[]const u8,
+    /// The text of the table that holds the bug.
+    table: []const u8,
+};
+
+/// Requires the law to name a test that exists, which the `check` of its bug runs. Returns the
+/// problems found.
+fn checkTest(arena: std.mem.Allocator, io: std.Io, citation: Citation) error{OutOfMemory}!usize {
+    const law = citation.law;
+    var problems: usize = 0;
+    const test_name = token(citation.line, " Test `") orelse {
+        problems += say(law, "names no test", "");
+        return problems;
+    };
+    const colon = std.mem.indexOfScalar(u8, test_name, ':') orelse {
+        problems += say(law, "test {s} names no kind", test_name);
+        return problems;
+    };
+    const kind = test_name[0..colon];
+    const name = test_name[colon + 1 ..];
+    // A law whose bug no host can reach names its lab, and its mutation says why.
+    if (std.mem.eql(u8, kind, "lab")) {
+        if (citation.mutation == null or !isUnreachable(arena, citation.table, citation.mutation.?)) problems += say(
+            law,
+            "names lab test {s}, but its code mutation is not marked unreachable",
+            test_name,
+        );
+        return problems;
+    }
+    // A packet that has not moved to integration tests yet still names a unit test.
+    if (std.mem.eql(u8, kind, "zig")) {
+        const hash = std.mem.indexOfScalar(u8, name, '#') orelse {
+            problems += say(law, "test {s} has no #name", name);
+            return problems;
+        };
+        const source = std.Io.Dir.cwd().readFileAlloc(io, name[0..hash], arena, .limited(16 << 20)) catch {
+            problems += say(law, "test file {s} does not exist", name[0..hash]);
+            return problems;
+        };
+        const decl = try arena.print("test \"{s}\"", .{name[hash + 1 ..]});
+        if (std.mem.indexOf(u8, source, decl) == null) problems += say(
+            law,
+            "names test {s}, which does not exist",
+            test_name,
+        );
+        return problems;
+    }
+    // Where the test is defined, and what the mutation's check must hold to run it.
+    const where: struct { file: []const u8, holds: []const u8, runs: []const u8 } =
+        if (std.mem.eql(u8, kind, "scenario"))
+            .{
+                .file = "tests/scenarios/scenarios.json",
+                .holds = try arena.print("\"name\": \"{s}\"", .{name}),
+                .runs = name,
+            }
+        else if (std.mem.eql(u8, kind, "replay"))
+            .{ .file = "tests/replay/replay.zig", .holds = name, .runs = "replay" }
+        else if (std.mem.eql(u8, kind, "sim"))
+            .{
+                .file = try arena.print("src/sim/{s}.zig", .{name}),
+                .holds = "",
+                .runs = try arena.print("-Dsim={s}", .{name}),
+            }
+        else {
+            const kinds = "a scenario, replay, or sim test";
+            problems += say(law, "test {s} is not " ++ kinds, test_name);
+            return problems;
+        };
+    const source = std.Io.Dir.cwd().readFileAlloc(io, where.file, arena, .limited(16 << 20)) catch {
+        problems += say(law, "test file {s} does not exist", where.file);
+        return problems;
+    };
+    const cases = if (std.mem.eql(u8, kind, "replay")) std.Io.Dir.cwd().readFileAlloc(
+        io,
+        "tests/replay/cases.json",
+        arena,
+        .limited(16 << 20),
+    ) catch "" else "";
+    if (std.mem.indexOf(
+        u8,
+        source,
+        where.holds,
+    ) == null and std.mem.indexOf(
+        u8,
+        cases,
+        where.holds,
+    ) == null) problems += say(law, "names test {s}, which does not exist", test_name);
+    if (citation.mutation) |m| {
+        if (!checkRuns(arena, citation.table, m, where.runs)) problems += say(
+            law,
+            "code mutation {s} does not run its test in its check",
+            m,
+        );
+    }
+    return problems;
+}
+
+/// The id of the law that `line` states, or null for any other line.
+fn lawOf(line: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, line, "- **") or line.len < 6) return null;
+    if (!std.ascii.isUpper(line[4]) or !std.ascii.isDigit(line[5])) return null;
+    const end = std.mem.indexOfScalar(u8, line[5..], '.') orelse return null;
+    return line[4 .. 5 + end];
+}
+
+fn read(arena: std.mem.Allocator, io: std.Io, dir: []const u8, name: []const u8) ![]const u8 {
+    return std.Io.Dir.cwd().readFileAlloc(
+        io,
+        try std.fs.path.join(arena, &.{ dir, name }),
+        arena,
+        .limited(16 << 20),
+    );
+}
+
+/// The laws of a chapter that only Lean proves, against the proofs `names`.
+fn proof(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    dir: []const u8,
+    names: []const [:0]const u8,
+) !void {
+    const design = try read(arena, io, dir, "README.md");
+    const lean = try std.fs.path.join(arena, &.{ dir, "lean" });
+    const Tables = struct { theorems: []const u8, bugs: []const u8, core: []const u8 };
+    const tables = try arena.alloc(Tables, names.len);
+    for (tables, names) |*t, name| {
+        const file = try arena.print("{s}.lean", .{name});
+        file[0] = std.ascii.toUpper(file[0]);
+        t.* = .{
+            .theorems = try read(arena, io, lean, file),
+            .bugs = try read(arena, io, lean, try arena.print("{s}.mutations.json", .{name})),
+            .core = try read(arena, io, dir, try arena.print("dst/{s}.mutations.json", .{name})),
+        };
+    }
+
+    var problems: usize = 0;
+    var laws: usize = 0;
+    var lines = std.mem.splitScalar(u8, design, '\n');
+    while (lines.next()) |line| {
+        const law = lawOf(line) orelse continue;
+        laws += 1;
+        const theorem = token(line, " Theorem `") orelse {
+            problems += say(law, "names no theorem", "");
+            continue;
+        };
+        // The bugs of a law come from the proof that holds its theorem.
+        const start = try arena.print("\ntheorem {s} ", .{theorem});
+        const t = for (tables) |t| {
+            if (std.mem.indexOf(u8, t.theorems, start) != null) break t;
+        } else {
+            problems += say(law, "names {s}, which no proof holds", theorem);
+            continue;
+        };
+        const bug = token(line, "`proof:") orelse "";
+        if (!planted(arena, t.bugs, bug, law))
+            problems += say(law, "proof mutation {s} does not break it", bug);
+        const code = token(line, "`code:") orelse "";
+        if (!planted(arena, t.core, code, law))
+            problems += say(law, "code mutation {s} does not break it", code);
+        problems += try checkTest(arena, io, .{
+            .law = law,
+            .line = line,
+            .mutation = code,
+            .table = t.core,
+        });
+    }
+    if (laws == 0) problems += say("README.md", "has no laws", "");
+    std.debug.print("trace {s}: {d} laws, {d} problems\n", .{ dir, laws, problems });
+    if (problems != 0) std.process.exit(1);
+}
+
+/// Whether `table` holds mutation `id`, which breaks `law`.
+fn planted(arena: std.mem.Allocator, table: []const u8, id: []const u8, law: []const u8) bool {
+    const Table = struct { code: []const struct { id: []const u8, breaks: []const u8 } };
+    const parsed = std.json.parseFromSliceLeaky(
+        Table,
+        arena,
+        table,
+        .{ .ignore_unknown_fields = true },
+    ) catch return false;
+    for (parsed.code) |m| {
+        if (!std.mem.eql(u8, m.id, id)) continue;
+        // The law stands alone, or before a colon and what the bug breaks of it.
+        if (!std.mem.startsWith(u8, m.breaks, law)) return false;
+        return m.breaks.len == law.len or m.breaks[law.len] == ':';
+    }
+    return false;
 }
 
 /// Whether mutation `id` in `mutations` is marked unreachable through the hosts.

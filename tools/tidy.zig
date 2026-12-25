@@ -379,7 +379,8 @@ const Workflows = struct {
 
 /// Requires a job for each packet, proof, and simulation that `build.zig` registers. A packet's
 /// entry holds `.dir` after its name, a proof's `.packet`, and a simulation's `.seeds`. An entry of
-/// `models` has no planted bugs in a core.
+/// `models` has no planted bugs in a core. A chapter that only Lean proves holds `.proofs` and no
+/// model.
 /// `delegate` had both and ran in no workflow until a reader of the matrix noticed.
 fn checkWorkflows(files: Workflows) usize {
     var problems: usize = 0;
@@ -394,11 +395,15 @@ fn checkWorkflows(files: Workflows) usize {
         const after = std.mem.trimStart(u8, rest[name.len + 1 ..], ", \n");
         if (std.mem.startsWith(u8, after, ".dir = \"specs/")) {
             names += 1;
-            problems += requireJob("verify.yml", files.verify, "spec lab -Dpackets=", name);
+            const line = after[0 .. std.mem.indexOfScalar(u8, after, '\n') orelse after.len];
             const offset = files.build.len - rest.len;
+            if (std.mem.indexOf(u8, line, ".proofs = ") != null) {
+                problems += requireJob("main.yml", files.main, "packet: ", name);
+                continue;
+            }
+            problems += requireJob("verify.yml", files.verify, "spec lab -Dpackets=", name);
             if (offset > models and offset < models_end) continue;
             // A packet without a lab plants its bugs in `mutants` alone.
-            const line = after[0 .. std.mem.indexOfScalar(u8, after, '\n') orelse after.len];
             if (std.mem.indexOf(u8, line, ".labs = &.{}") == null)
                 problems += requireJob("verify.yml", files.verify, "mutate -Dpackets=", name);
             problems += requireJob("main.yml", files.main, "packet: ", name);

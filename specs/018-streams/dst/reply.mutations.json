@@ -1,0 +1,30 @@
+{
+  "about": "Planted bugs in src/reply.zig that src/sim/streams.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/streams_check.sh to fail.",
+  "file": "src/reply.zig",
+  "code": [
+    {
+      "id": "blank_text_kept",
+      "breaks": "history holds no blank text block, which the Messages API refuses",
+      "find": ".text => if (self.drop_blank and blank(",
+      "replace": ".text => if (false and blank("
+    },
+    {
+      "id": "partial_input_kept",
+      "breaks": "history is JSON after a reply cut off inside a call",
+      "find": "                if (!std.mem.startsWith(u8, input, \"{\") or\n                    !try std.json.validate(self.gpa, input))",
+      "replace": "                if (input.len == 0)"
+    },
+    {
+      "id": "spaces_in_strings_dropped",
+      "breaks": "an input keeps the white space inside its strings",
+      "find": "if (!quoted and std.ascii.isWhitespace(c)) continue;",
+      "replace": "if (std.ascii.isWhitespace(c)) continue;"
+    },
+    {
+      "id": "empty_input_missing",
+      "breaks": "a call without input takes an empty object",
+      "find": "if (self.len() == self.input_start) try self.raw(\"{}\");",
+      "replace": ""
+    }
+  ]
+}

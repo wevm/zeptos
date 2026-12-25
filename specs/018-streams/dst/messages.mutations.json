@@ -1,0 +1,54 @@
+{
+  "about": "Planted bugs in src/core/protocol/anthropic_messages.zig that src/sim/streams.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/streams_check.sh to fail.",
+  "file": "src/core/protocol/anthropic_messages.zig",
+  "code": [
+    {
+      "id": "unknown_type_fails",
+      "breaks": "a later event type fails no reply",
+      "find": "            else => self.unread(data),",
+      "replace": "            else => error.InvalidEvent,"
+    },
+    {
+      "id": "unknown_block_reads",
+      "breaks": "a later block type streams nothing into the reply",
+      "find": "                if (self.skipped == index) return .none;\n                const delta",
+      "replace": "                const delta"
+    },
+    {
+      "id": "fast_path_skips_escapes",
+      "breaks": "the text is the one the provider sent",
+      "find": "    if (json.plainLen(text) != text.len or !std.unicode.utf8ValidateSlice(text)) return null;",
+      "replace": "    if (!std.unicode.utf8ValidateSlice(text)) return null;"
+    },
+    {
+      "id": "skipped_block_text_shown",
+      "breaks": "text of a block of an unknown type stays out of the reply",
+      "find": "            return if (self.skipped == out.text.index) .none else out;",
+      "replace": "            return out;"
+    },
+    {
+      "id": "fast_path_takes_any_bytes",
+      "breaks": "history is valid UTF-8",
+      "find": "    if (json.plainLen(text) != text.len or !std.unicode.utf8ValidateSlice(text)) return null;",
+      "replace": "    if (json.plainLen(text) != text.len) return null;"
+    },
+    {
+      "id": "stop_without_reason",
+      "breaks": "a reply without its stop reason is not whole",
+      "find": "const reason = self.stop orelse return error.IncompleteStream;",
+      "replace": "const reason = self.stop orelse if (self.tool_blocks > 0) StopReason.tool_calls else StopReason.stop;"
+    },
+    {
+      "id": "error_event_ignored",
+      "breaks": "a stream error ends the attempt",
+      "find": "            .@\"error\" => {\n                self.phase = .failed;",
+      "replace": "            .@\"error\" => {\n                if (event.@\"error\" == null) return .none;\n                self.phase = .failed;"
+    },
+    {
+      "id": "unknown_delta_fails",
+      "breaks": "a later event type fails no reply",
+      "find": "        if (known) return error.InvalidEvent;",
+      "replace": "        if (known or !starts) return error.InvalidEvent;"
+    }
+  ]
+}

@@ -1,0 +1,82 @@
+{
+  "about": "Planted bugs in src/core/websocket.zig. The comparison with the Lean model must catch each (tests/labs/model_check.sh), and so must the integration check in its `check` unless `unreachable` says why no host reaches it.",
+  "file": "src/core/websocket.zig",
+  "code": [
+    {
+      "id": "wait_for_header",
+      "breaks": "S6",
+      "find": "        if (consumed > room) return error.MessageTooLong;\n",
+      "replace": "",
+      "unreachable": "a hand buffer holds 1 MiB or more, and no Zeptos peer sends the fragments that fill it"
+    },
+    {
+      "id": "wait_for_payload",
+      "breaks": "S6",
+      "find": "        if (length > room - consumed) return error.MessageTooLong;",
+      "replace": "        if (length > self.buffer.len) return error.MessageTooLong;",
+      "unreachable": "a hand buffer holds 1 MiB or more, and no Zeptos peer sends the fragments that fill it"
+    },
+    {
+      "id": "length_little_end",
+      "breaks": "S4",
+      "find": "            2 => std.mem.readInt(u16, input[2..4], .big),",
+      "replace": "            2 => std.mem.readInt(u16, input[2..4], .little),",
+      "check": [
+        "sim",
+        "-Dsim=hands"
+      ]
+    },
+    {
+      "id": "write_length_126",
+      "breaks": "S4",
+      "find": "    if (len < 126) {",
+      "replace": "    if (len < 127) {",
+      "unreachable": "no hand message of the simulation is 126 bytes long"
+    },
+    {
+      "id": "mask_from_start",
+      "breaks": "S4",
+      "find": "            mask(payload, key, 0);",
+      "replace": "            mask(payload, key, 1);",
+      "check": [
+        "sim",
+        "-Dsim=hands"
+      ]
+    },
+    {
+      "id": "fragment_over_unread",
+      "breaks": "S5",
+      "find": "        self.message_len += @intCast(payload.len);",
+      "replace": "        self.message_len = @intCast(payload.len);",
+      "unreachable": "no Zeptos peer sends a message in fragments"
+    },
+    {
+      "id": "utf8_restarts",
+      "breaks": "S5",
+      "find": "        self.utf8_checked += try validPrefix(checked);",
+      "replace": "        self.utf8_checked = self.message_len;\n        _ = try validPrefix(checked);",
+      "unreachable": "no Zeptos peer sends a message in fragments"
+    },
+    {
+      "id": "text_cut_short",
+      "breaks": "S7",
+      "find": "            if (op == .text and self.utf8_checked != self.message_len) return error.InvalidUtf8;",
+      "replace": "",
+      "unreachable": "Zeptos peers send valid UTF-8, and the JSON reader above refuses the rest"
+    },
+    {
+      "id": "surrogates_pass",
+      "breaks": "S7",
+      "find": "                0xed => .{ 0x80, 0x9f },\n",
+      "replace": "",
+      "unreachable": "Zeptos peers send valid UTF-8, and the JSON reader above refuses the rest"
+    },
+    {
+      "id": "read_after_close",
+      "breaks": "S8",
+      "find": "        if (!self.state.canRead()) return error.ReceivedAfterClosing;",
+      "replace": "        if (self.state == .close_acknowledged) return error.ReceivedAfterClosing;",
+      "unreachable": "no Zeptos peer sends a frame after its close"
+    }
+  ]
+}
