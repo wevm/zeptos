@@ -490,6 +490,24 @@ pub fn main(init: std.process.Init) !void {
             turns += 3;
         }
 
+        // A saved session does not overwrite an edit that the user made before the resume.
+        {
+            const ok = try resumeEdited(
+                arena,
+                io,
+                init.environ_map,
+                mock_path,
+                zeptos_path,
+                fixtures,
+            );
+            std.debug.print(
+                "{s} zeptos exec --resume keeps an edit that the model did not read\n",
+                .{if (ok) "ok  " else "FAIL"},
+            );
+            if (!ok) failures += 1;
+            turns += 5;
+        }
+
         // Two runs that share one stdout file, as `(zeptos ...; zeptos ...) > log` does, both land in it:
         // stdout writes at the file's offset, not from 0.
         {
@@ -4754,6 +4772,71 @@ fn resumeMoved(
         return false;
     }
     return true;
+}
+
+/// A saved session shows a file, the user edits it, and `zeptos exec --resume` overwrites it. The
+/// Write must fail until the model read the edit.
+fn resumeEdited(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+) !bool {
+    var nonce: [8]u8 = undefined;
+    io.random(&nonce);
+    const made = try arena.print("/tmp/zeptos-resume-edited-{x}", .{&nonce});
+    try std.Io.Dir.cwd().createDirPath(io, made);
+    defer std.Io.Dir.cwd().deleteTree(io, made) catch {};
+    const base = try std.Io.Dir.cwd().realPathFileAlloc(io, made, arena);
+    for ([_][]const u8{ "home", "record", "work" }) |dir|
+        try std.Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ base, dir }));
+    const work = try std.fs.path.join(arena, &.{ base, "work" });
+    const file = try std.fs.path.join(arena, &.{ work, "a.txt" });
+    const record = try std.fs.path.join(arena, &.{ base, "record" });
+    const fixture = try std.fs.path.join(arena, &.{ fixtures, "zeptos/write-after-restart.json" });
+    const flags = [_][]const u8{
+        try std.Io.Dir.cwd().realPathFileAlloc(io, zeptos_path, arena),
+        "exec",
+        "--orchestration",
+        "direct",
+        "--home",
+        try std.fs.path.join(arena, &.{ base, "home" }),
+        "-m",
+        "claude-opus-5-5",
+    };
+    var mock = try Mock.startArgs(io, &.{ mock_path, "script", fixture, "--record", record });
+    defer mock.stop(io);
+    var env = try environ.clone(arena);
+    try env.put(
+        "ZEPTOS_ANTHROPIC_BASE_URL",
+        try arena.print("http://127.0.0.1:{d}", .{mock.port}),
+    );
+    try env.put("ZEPTOS_ANTHROPIC_API_KEY", "sk-replay");
+    var id: []const u8 = "";
+    for ([_][]const u8{ "one\n", "edited by the user\n" }, 0..) |text, i| {
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text });
+        const resumed = flags ++ [_][]const u8{ "--resume", id, "Overwrite it." };
+        const done = try std.process.run(arena, io, .{
+            .argv = if (i == 0) &(flags ++ [_][]const u8{"Show a.txt."}) else &resumed,
+            .cwd = .{ .path = work },
+            .environ_map = &env,
+        });
+        const marker = "zeptos: session ";
+        const at = std.mem.lastIndexOf(u8, done.stderr, marker);
+        if (!done.term.success() or at == null) {
+            std.debug.print("  zeptos exec ({any}): {s}\n", .{ done.term, done.stderr });
+            return false;
+        }
+        id = std.mem.trimEnd(u8, done.stderr[at.? + marker.len ..], "\n");
+    }
+    const body = try bodyOf(arena, io, try arena.print("{s}/req-5.json", .{record}));
+    const refused = std.mem.count(u8, body, "File has not been read yet.");
+    const read = std.mem.count(u8, body, "1\\tedited by the user");
+    if (refused == 1 and read == 1) return true;
+    std.debug.print("  {d} refusals and {d} reads of the edit\n", .{ refused, read });
+    return false;
 }
 
 /// Runs `zeptos exec ping` against `hello.json` twice, then breaks each saved session. The first gets

@@ -276,7 +276,8 @@ import Foundation
     let workspaceCall = Plugin.Workspace.Call(
       callId: call["call_id"]?.string ?? "", cell: false, harness: codex ? "codex" : "claude",
       input: call["input"]?.string ?? "", model: call["model"]?.string ?? "", name: name,
-      sessionId: context.name, signal: signal, tools: nil)
+      // A brain does not say what its sessions read before this hand started.
+      resumed: true, sessionId: context.name, signal: signal, tools: nil)
     return try await context.workspace.run(workspaceCall, budget: budget)
   }
 

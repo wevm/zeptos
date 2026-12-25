@@ -38,6 +38,10 @@
 //! - At most `tasks.max_tasks` tasks are tracked (`tasks.Table`).
 //! - At most `max_seen` files keep a read state, and a Write target resolves at most
 //!   `max_link_hops` links.
+//! - Read state lives in memory, so a host that runs a session with a past sets `resumed`.
+//!   A Write over a file without read state then fails until a Read, since the file may hold an
+//!   edit that the model never saw. Claude Code 2.1.337 rebuilds the state of whole Reads from its
+//!   transcript when it resumes. It forgets what it wrote, so it overwrites an edit of such a file.
 //!
 //! The expected strings in the tests, here, in `memory_test.zig`, and in the native host, come
 //! from the reviewed goldens under `tests/golden`, recorded from zeptos driven by `zeptos-mock`, or from a
@@ -224,6 +228,9 @@ pub const Workspace = struct {
     root: []const u8, // absolute working directory, relative paths resolve against it; borrowed
     /// Read state by canonical path. Keys are owned by `gpa`. At most `max_seen` entries.
     seen: std.StringArrayHashMapUnmanaged(Seen) = .empty,
+    /// The session of the next call may have read files before this workspace opened, so a Write
+    /// over a file that `seen` does not hold fails until a Read. The host sets it.
+    resumed: bool = false,
     /// The shell's working directory, carried between Bash calls.
     /// Empty means `root`.
     cwd_buffer: [max_path_bytes]u8 = undefined,
@@ -1378,7 +1385,7 @@ const Call = struct {
                 const current = try c.digestFile(path);
                 if (!knows(s.view, current)) return c.fail(modified_since_read, .{});
             };
-        };
+        } else if (c.ws.resumed) return c.fail(not_read, .{});
         if (refusal) |text| return c.failed(text);
         try c.atomicWrite(path, content);
         try c.see(path, .{ .current = digest(content) });

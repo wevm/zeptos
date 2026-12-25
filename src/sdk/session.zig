@@ -1126,6 +1126,7 @@ pub const Session = struct {
             w.print("{s}\"{s}\"", .{ if (i == 0) "" else ",", row }) catch return error.OutOfMemory;
         }
         w.print("],\"seq\":{d}}}", .{self.log_rows}) catch return error.OutOfMemory;
+        if (self.workspace) |*workspace| workspace.tools.resumed = true;
         try self.engine.command(bytes.written());
         try self.reportEnds();
         const inbox_state = &self.engine.inbox;

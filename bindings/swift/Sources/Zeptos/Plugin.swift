@@ -208,6 +208,8 @@ public struct Plugin: Sendable {
       public var model: String
       public var name: String
       var receipt: HandReceipt? = nil
+      /// The session began in another process, so the workspace may not know what the model read.
+      public var resumed = false
       public var sessionId: String
       public var signal: AbortSignal
       public var tools: NestedTools?

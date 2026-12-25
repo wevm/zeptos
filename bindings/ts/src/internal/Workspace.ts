@@ -92,7 +92,8 @@ export type Workspace = {
    * directory of Bash task files, and `model` the session's, which sets how a codex command's
    * output is cut. `budget` is a hand call's `output_token_budget`, which cuts a codex command's
    * output and is the room a Read with `allow_large` may use. Without it a codex command takes
-   * the model's budget, and a Read has no room.
+   * the model's budget, and a Read has no room. `resumed` says that the session may have read files
+   * before the workspace opened, so a Write over a file the workspace never saw needs a Read first.
    */
   run(options: {
     budget?: bigint | undefined
@@ -101,6 +102,7 @@ export type Workspace = {
     input: string
     model: string
     name: string
+    resumed?: boolean | undefined
     sessionId: string
     signal: AbortSignal
   }): Promise<{ error: boolean; text: string }>
@@ -139,6 +141,7 @@ type Exports = {
     nameLen: number,
     inputPtr: number,
     inputLen: number,
+    resumed: number,
   ): number
   zw_codex_prepare(
     handle: number,
@@ -824,7 +827,9 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
         module.zw_read_room(handle, options.budget ?? noBudget)
         return reply(
           withBytes(name, (namePtr, nameLen) =>
-            withBytes(input, (ptr, len) => module.zw_run(handle, namePtr, nameLen, ptr, len)),
+            withBytes(input, (ptr, len) =>
+              module.zw_run(handle, namePtr, nameLen, ptr, len, options.resumed ? 1 : 0),
+            ),
           ),
         )
       },

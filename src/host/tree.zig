@@ -949,6 +949,7 @@ pub const Tree = struct {
         t.mutex.unlock(t.io);
         if (!restored) return live;
         const e = live.engine.?;
+        live.ws.tools.resumed = live.entries.items.len > 0;
         if (live.entries.items.len > 0) {
             if (!resumeFrom(e, live.entries.items, live.host.rows)) return live;
             // The log ends a finished turn before the child does anything else (J17).

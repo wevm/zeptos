@@ -150,7 +150,7 @@ zw_workspace *zw_open(const uint8_t *root, uint32_t len);
 void zw_close(zw_workspace *workspace);
 void zw_read_room(zw_workspace *workspace, uint64_t room);
 zw_result *zw_run(zw_workspace *workspace, const uint8_t *name, uint32_t name_len,
-                  const uint8_t *input, uint32_t input_len);
+                  const uint8_t *input, uint32_t input_len, uint32_t resumed);
 zw_result *zw_codex_prepare(zw_workspace *workspace, const uint8_t *name, uint32_t name_len,
                             const uint8_t *input, uint32_t input_len);
 uint64_t zw_codex_budget(const uint8_t *model, uint32_t model_len);
