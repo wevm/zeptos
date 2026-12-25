@@ -95,7 +95,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, platform: Linux }
           - { os: macos-15, platform: macOS }
-          - { group: 1, sims: 'hands,sandbox,store,voice,tree' }
+          - { group: 1, sims: 'hands,sandbox,store,voice,tree,delegate' }
           - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow' }
     timeout-minutes: 20
 
@@ -125,6 +125,10 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
         # Each part's args are the simulation, its seeds, and the zero-based shard.
         part:
+          - { name: delegate 1, args: delegate 1600 0/4 }
+          - { name: delegate 2, args: delegate 1600 1/4 }
+          - { name: delegate 3, args: delegate 1600 2/4 }
+          - { name: delegate 4, args: delegate 1600 3/4 }
           - { name: engine 1, args: engine 50000 0/3 }
           - { name: engine 2, args: engine 50000 1/3 }
           - { name: engine 3, args: engine 50000 2/3 }
@@ -156,6 +160,10 @@ jobs:
           - { name: login 6, args: login 25000 5/8 }
           - { name: login 7, args: login 25000 6/8 }
           - { name: login 8, args: login 25000 7/8 }
+          - { name: retry 1, args: retry 50000 0/4 }
+          - { name: retry 2, args: retry 50000 1/4 }
+          - { name: retry 3, args: retry 50000 2/4 }
+          - { name: retry 4, args: retry 50000 3/4 }
           - { name: sandbox 1, args: sandbox 3200 0/3 }
           - { name: sandbox 2, args: sandbox 3200 1/3 }
           - { name: sandbox 3, args: sandbox 3200 2/3 }
@@ -359,6 +367,8 @@ jobs:
           - { name: cells 2, packet: cells, shard: 1/2 }
           - { name: tools 1, packet: tools, shard: 0/2 }
           - { name: tools 2, packet: tools, shard: 1/2 }
+          - { name: delegate 1, packet: delegate, shard: 0/2 }
+          - { name: delegate 2, packet: delegate, shard: 1/2 }
           - { name: follow 1, packet: follow, shard: 0/3 }
           - { name: follow 2, packet: follow, shard: 1/3 }
           - { name: follow 3, packet: follow, shard: 2/3 }
