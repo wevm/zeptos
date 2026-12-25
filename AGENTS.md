@@ -72,7 +72,7 @@ Three workflows split the checks, and a fourth deploys the site.
 
 Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. Both platforms must pass. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
 
-- **Release publishes each push to `main`, and waits for no tests.** If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
+- **Release publishes each push to `main`, and waits for no tests.** Commits of type `docs`, `test`, and `ci` alone start no release. If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify run that has not started, so the newest run covers both commits.
@@ -644,7 +644,7 @@ Apply its writing rules, not its dictionary.
 
 ### Release notes
 
-Release writes the changelog and the GitHub release from the commits since the last tag, as wevm/zembed does. `feat` and `perf` commits list under Features, `fix` under Fixes, and `!` under Breaking changes. Other types appear only in a release that has none of these.
+Release writes the changelog and the GitHub release from the commits since the last tag, as wevm/zembed does. `feat` and `perf` commits list under Features, `fix` under Fixes, and `!` under Breaking changes. `refactor`, `build`, and `chore` appear only in a release that has none of these. `docs`, `test`, and `ci` commits start no release and never appear, so use them only for a change that ships nothing.
 
 - **Version.** A breaking change bumps the minor version and resets the patch. Any other release bumps the patch. Only the tag carries the version commit.
 - **Subject.** Write an imperative subject that a user of the package understands, since its past tense becomes the release note. A squash merge takes the pull request's title. Use `test` or `ci`, not `fix`, for a repair to a simulation, a check, or a tool, so it stays out of the notes.

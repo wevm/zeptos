@@ -4582,6 +4582,54 @@
     ]
   },
   {
+    "name": "journal-fails-cell-batch-late",
+    "note": "The first exec of a batch ends while the cell of the second still runs a nested call. The store refuses that call's result. The restart replays the first result, though the nested call's record, which names a later step, comes before it (J5).",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 5,
+      "times": 1
+    },
+    "fixture": "zeptos/spare/claude-cell-batch-late.json",
+    "codeMode": true,
+    "parallelTools": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "journal-fails-cell-tool-2",
     "note": "The journal store refuses its append 2 once while a cell calls a host tool and then exec_command, and a session created on the same store resumes. No nested call runs again.",
     "storeFails": {

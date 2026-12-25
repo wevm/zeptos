@@ -585,11 +585,12 @@ fn begin(state: *State, b: Begin) Plan {
     // their first step, so the scan stops at the first record of a later one.
     while (i < state.log.len) : (i += 1) {
         const r = state.log[i];
-        // The cancelling record names the next step and no batch, and outcomes follow it.
-        if (r.type == .cancelling) continue;
+        // The cancelling record names the next step and no batch, and outcomes follow it. So do a
+        // nested call's records, which name their cell's step: a later step of this batch may start
+        // a cell whose calls come before this step's outcome.
+        if (r.type == .cancelling or r.kind == .nested) continue;
         if (r.step - r.offset > k) break;
-        // A nested call's records belong to no batch, and are never replayed.
-        if (r.step != k or r.kind == .nested) continue;
+        if (r.step != k) continue;
         switch (r.type) {
             .intent => intent = r,
             .result, .interrupted => outcome = .{ .record = r, .at = i },
