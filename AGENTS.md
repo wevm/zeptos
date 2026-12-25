@@ -644,6 +644,8 @@ Apply its writing rules, not its dictionary.
 - **Keep a pull request title conventional and accurate as the branch grows,** since a squash merge makes it the commit on `main`. Keep the body short: the problem, the resulting behavior, one small example, and one validation line.
 - **A pull request that changes the public API has an API changes section:** each change in its own `ts` fence as used, followed by one sentence. Mark a breaking change with **Breaking**, the old shape, and the migration.
 - **Open a pull request for each change, and merge it without waiting for CI.** First run the checks in **Verification** for what the change touches. Keep each pull request to one logical change, not a record of iterations.
+- **Address every open automated review comment before merging, for up to five rounds.** Codex comments on a pull request's lines. A lower Uphill score or a Socket alert counts as a comment too. Fix each problem, or reply with the reason it stays. A round is one push and the reviews it brings. After the fifth round, merge and list what remains open in a comment.
+- **Merge without waiting for a review that has not arrived.** Whoever merged the pull request still handles its late comments, in a follow-up pull request. A follow-up continues the same count of rounds.
 - **Push every commit.** jxom's rule: no work stays unpushed.
 - **Preserve work you did not make.** Never revert, clean, or overwrite changes in the tree unless asked.
 - **Never commit generated output:** `zig-out/`, `.zig-cache/`, `node_modules/`, or `/tmp` graphs.
