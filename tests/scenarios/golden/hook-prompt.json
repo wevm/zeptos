@@ -188,7 +188,7 @@
  ],
  "hooks": [
   {
-   "matcher": "startup",
+   "matcher": "startup|resume",
    "hook_event_name": "SessionStart",
    "source": "startup"
   },
