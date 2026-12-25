@@ -1159,11 +1159,13 @@ fn exec(
         std.debug.print("zeptos: ZEPTOS_MODEL_CALLS must be a number from 1\n", .{});
         return false;
     }
-    if (env.get("ZEPTOS_MCP_CALL_TIMEOUT_MS")) |text| host.queue.mcp_call_ms =
-        std.fmt.parseUnsigned(u64, text, 10) catch {
+    const mcp_call_ms: u32 = if (env.get("ZEPTOS_MCP_CALL_TIMEOUT_MS")) |text|
+        std.fmt.parseUnsigned(u32, text, 10) catch {
             std.debug.print("zeptos: ZEPTOS_MCP_CALL_TIMEOUT_MS must be a number of milliseconds\n", .{});
             return false;
-        };
+        }
+    else
+        host_mod.mcp.default_call_ms;
     const e = try engine.Engine.open(gpa, .{ .model_calls = model_calls }, host.sink());
     defer e.close();
 
@@ -1247,8 +1249,7 @@ fn exec(
                 gpa,
                 init.io,
                 servers,
-                env,
-                host_mod.mcp.default_read_ms,
+                .{ .environ = env, .call_ms = mcp_call_ms },
             ) catch |err| {
                 std.debug.print(
                     "zeptos: cannot open the MCP servers of {s}: {s}\n",

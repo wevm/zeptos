@@ -80,7 +80,8 @@ pub const Client = struct {
         /// of the body, and for one whole attempt. TypeScript's `deadlines` has no connect
         /// deadline, since `fetch` exposes no connect step. It also has `toolMs` and `permitMs`,
         /// which this SDK cannot apply: its tools and permits are Zig calls that run to their end
-        /// on the session's thread, and Zig cannot stop one from outside.
+        /// on the session's thread, and Zig cannot stop one from outside. `Mcp.Options.tool_ms`
+        /// bounds the calls of MCP tools.
         deadlines: host.net.Deadlines = .{},
         /// The bounds of each session's engine.
         limits: Limits = .{},

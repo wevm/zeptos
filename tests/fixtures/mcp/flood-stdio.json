@@ -1,0 +1,92 @@
+{
+  "transport": "stdio",
+  "exchanges": [
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover"
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"faulty\",\"version\":\"1\"},\"instructions\":\"A server that floods.\"}}\n",
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "supportedVersions": [
+            "2026-07-28"
+          ],
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "faulty",
+            "version": "1"
+          },
+          "instructions": "A server that floods."
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"tools\":[{\"name\":\"flood\",\"description\":\"Writes lines a client skips and no answer.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"echo\",\"description\":\"Echoes.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}]}}\n",
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tools": [
+            {
+              "name": "flood",
+              "description": "Writes lines a client skips and no answer.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            },
+            {
+              "name": "echo",
+              "description": "Echoes.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "flood",
+          "arguments": {}
+        }
+      },
+      "repeat": 12,
+      "every_ms": 100,
+      "raw": "working\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n"
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+          "name": "echo",
+          "arguments": {}
+        }
+      },
+      "raw": "{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
+    }
+  ]
+}

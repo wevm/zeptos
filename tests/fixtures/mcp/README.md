@@ -19,6 +19,7 @@ The hand-written files hold what no recorded server does. Their `raw` text goes 
 
 - **`faulty-stdio.json`:** a server that logs to stdout, answers late, twice or without a result, reports an error without a text, and ends during a call. The scenario `mcp-faulty-stdio` replays it.
 - **`faulty-http.json`:** a server with a tool whose name is not ASCII, an `x-mcp-header` inside a nested schema, an event stream that never ends, an HTTP 500, and a body cut short. The scenario `mcp-faulty-http` replays it.
+- **`flood-stdio.json`, `flood-http.json`:** a server whose `flood` tool writes lines that answer nothing for 1.2 s, and whose `echo` tool answers. The scenarios `mcp-flood-stdio` and `mcp-flood-http` replay them.
 - **`strict-stdio.json`:** a 2025-era server that logs to stdout, ends on `server/discover` instead of refusing it, and sends no instructions. The scenario `mcp-strict-stdio` replays it.
 - **`quiet-stdio.json`:** a modern server that sends no `instructions`, which the reference server always sends.
 - **`silent-stdio.json`:** a server that never answers a call, for the call deadline and for a server that ignores its close.

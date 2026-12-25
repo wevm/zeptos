@@ -100,8 +100,9 @@ const Scenario = struct {
         inbox: ?bool = null,
     },
     permissionMode: []const u8 = "bypass",
-    /// The model call deadlines, such as a short stall timeout for a stalled stream.
-    deadlines: ?struct { stallMs: ?u64 = null, attemptMs: ?u64 = null } = null,
+    /// The model call deadlines, such as a short stall timeout for a stalled stream, and the
+    /// deadline of an MCP tool call, which this SDK takes as `Mcp.Options.tool_ms`.
+    deadlines: ?struct { stallMs: ?u64 = null, attemptMs: ?u64 = null, toolMs: ?u32 = null } = null,
     /// The most model calls in one turn, the default when null.
     modelCalls: ?u32 = null,
     /// `allow` answers every permit in `ask` mode with allow. Without it every gated call is
@@ -891,7 +892,12 @@ fn run(
                 .{mcp_mocks.items[mcp_mocks.items.len - 1].url},
             ) };
         }
-        servers = try zeptos.Mcp.connect(gpa, io, .{ .servers = list, .environ = environ });
+        const tool_ms = if (scenario.deadlines) |d| d.toolMs else null;
+        servers = try zeptos.Mcp.connect(gpa, io, .{
+            .servers = list,
+            .environ = environ,
+            .tool_ms = tool_ms orelse (zeptos.mcp.Options{ .servers = list }).tool_ms,
+        });
         try plugins.append(arena, servers.?.plugin());
     }
     if (scenario.trajectory) try plugins.append(arena, zeptos.plugins.trajectory());

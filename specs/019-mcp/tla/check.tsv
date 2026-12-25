@@ -7,6 +7,7 @@ Mcp	mcp-mutation-resend	AtMostOnce
 Mcp	mcp-mutation-write-after-part	WholeLines
 Mcp	mcp-mutation-no-notification	InOrder
 Mcp	mcp-mutation-no-deadline	CallsEnd
+Mcp	mcp-mutation-deadline-per-line	CallsEnd
 Mcp	mcp-mutation-unlocked	Usable
 Mcp	mcp-mutation-give-up-early	Usable
 Mcp	mcp-mutation-no-refusal	Refused

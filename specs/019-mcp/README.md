@@ -59,9 +59,18 @@ cannot tell whether the call ran.
 
 ### Deadlines
 
-Every wait on a server has a bound $d$: a write, one line, a response head or a response body. The
-session's own deadline for a call and a cancel are shorter bounds from outside. The client never
-sends a call again.
+Each request has one deadline, from its start to its answer. It covers the wait for the calls before
+it, the write and every line that answers nothing. A useless line therefore cannot keep a call alive.
+
+A tool call has 900 seconds. The CLI reads another time from `ZEPTOS_MCP_CALL_TIMEOUT_MS`, the Zig SDK
+from `Mcp.Options.tool_ms`, and TypeScript and Swift from `deadlines.toolMs`. A request that opens a
+server has 300 seconds, and discovery over stdio has 60. The client never sends a call again.
+
+### Sizes
+
+A message holds at most 8 MiB. A longer one fails its call, and over stdio each later call too. The
+Messages API refuses a tool name of more than 128 bytes. A name holds the server's name and the tool's
+own, and the host sends it as it is, so a tool with a longer one fails the session's requests.
 
 ### Closing
 
@@ -79,7 +88,7 @@ Status: pending jxom approval.
 - **M2. A server reads each call at most once.** Inv `AtMostOnce`. Mutation `spec:resend`, `code:post_sent_again`. Test `sim:mcp`.
 - **M3. A server reads whole messages, never one joined to part of another.** Inv `WholeLines`. Mutation `spec:write_after_part`, `code:line_after_part`. Test `sim:mcp`.
 - **M4. A server reads the messages of its opening in the order of its era.** Inv `InOrder`. Mutation `spec:no_notification`, `code:never_initialized`. Test `sim:mcp`.
-- **M5. Every opening, call and close ends, and a cancel ends a call at once.** Property `CallsEnd`. Mutation `spec:no_deadline`, `code:read_unbounded`. Test `sim:mcp`.
+- **M5. Every opening, call and close ends, and a cancel ends a call at once.** Property `CallsEnd`. Mutation `spec:deadline_per_line`, `code:request_unbounded`. Test `sim:mcp`.
 - **M6. No call loses its answer to another, and only a line cut inside gives a server up.** Inv `Usable`. Mutation `spec:give_up_early`, `code:broken_by_cancel`. Test `sim:mcp`.
 - **M7. Each request that a server sends during a call gets one refusal.** Inv `Refused`. Mutation `spec:no_refusal`, `code:refusal_unwritten`. Test `sim:mcp`.
 - **M8. No server outlives its client.** Inv `NoneLeft`. Mutation `spec:leave_running`, `code:server_left_running`. Test `sim:mcp`.
@@ -105,28 +114,29 @@ dependency would make a server useless. The official SDKs skip such a line.
 
 ## Verification
 
-The [model](tla/Mcp.tla) holds one stdio server and two calls in 74,375 states. The server may refuse,
+The [model](tla/Mcp.tla) holds one stdio server and two calls in 80,383 states. The server may refuse,
 exit or stay silent, and answer now, later, twice or never. Three calls with three useless lines take
-4,595,767 states, in the deep row `mcp-wide`.
+4,718,843 states, in the deep row `mcp-wide`.
 
-Nine planted bugs in the model each violate the law they name. Three more rows require that a late
+Ten planted bugs in the model each violate the law they name. Three more rows require that a late
 answer, a second start and a given-up server occur, so no law holds for want of the case.
 
 The [simulation](../../src/sim/mcp.zig) runs the native host with seeded servers in virtual time. The
 servers run as processes with bounded pipes or listen for HTTP. Bytes arrive in pieces, and each
-answer has one of 16 faults. The host cancels some calls midway. The simulation catches all 24
-[planted bugs](dst): 20 in the host, 3 in the client and 1 in the HTTP connections.
+answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 22
+[planted bugs](dst): 18 in the host, 3 in the client and 1 in the HTTP connections.
 
-Three scenarios hold faulty servers against the Zig and the TypeScript hosts, which must send equal
-requests: [stdio](../../tests/fixtures/mcp/faulty-stdio.json),
-[HTTP](../../tests/fixtures/mcp/faulty-http.json) and
-[a server that exits on discovery](../../tests/fixtures/mcp/strict-stdio.json).
+Five scenarios hold faulty servers against each host, which must send equal requests:
+
+- faults over [stdio](../../tests/fixtures/mcp/faulty-stdio.json) and [HTTP](../../tests/fixtures/mcp/faulty-http.json)
+- useless lines without an answer over [stdio](../../tests/fixtures/mcp/flood-stdio.json) and [HTTP](../../tests/fixtures/mcp/flood-http.json)
+- [an exit on discovery](../../tests/fixtures/mcp/strict-stdio.json)
 
 The gaps are:
 
 - The model covers stdio. The simulation alone checks HTTP.
-- No check covers a server that writes useless lines forever. Each line restarts the read's deadline, so the session's deadline or a cancel must end such a call.
-- A server with a full stdout and a client with a long call can wait for each other until the write's deadline.
+- The TypeScript and Swift hosts send `notifications/initialized` over HTTP without a deadline.
+- A server with a full stdout and a client with a long call can wait for each other until the call's deadline.
 - The client sends no `notifications/cancelled`, so the server may finish a canceled call.
 - The simulation drives the native host. The TypeScript and Swift hosts run the scenarios.
 

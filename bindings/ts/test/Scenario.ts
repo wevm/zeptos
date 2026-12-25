@@ -33,7 +33,13 @@ export type Scenario = {
   /** The setup scripts of the sandbox's image (`sandbox({ image })`), built with `Image.build`. */
   image?: readonly string[] | undefined
   /** The model call deadlines, such as a short stall timeout for a stalled stream. */
-  deadlines?: { attemptMs?: number | undefined; stallMs?: number | undefined } | undefined
+  deadlines?:
+    | {
+        attemptMs?: number | undefined
+        stallMs?: number | undefined
+        toolMs?: number | undefined
+      }
+    | undefined
   /** The fixture under `tests/fixtures` that `zeptos-mock` replays. */
   fixture: string
   /** The most model calls in one turn (`limits.modelCalls`), the default when undefined. */

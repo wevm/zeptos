@@ -17,7 +17,7 @@ EXTENDS Integers, Sequences, FiniteSets
 
 CONSTANTS
     Calls,      \* The calls, as numbers from 1.
-    MaxNoise,   \* The useless lines the server writes.
+    MaxNoise,   \* The useless lines and requests that the server may write at once.
     Bug         \* The planted bug, or "none".
 
 VARIABLES
@@ -31,7 +31,7 @@ VARIABLES
     down,       \* The lines on the way to the client.
     garbage,    \* The server read part of a line joined to another line.
     owed,       \* The calls the server has read and will answer later, or never.
-    noise,      \* The useless lines written so far.
+    noise,      \* The useless lines and requests written so far, up to MaxNoise.
     got,        \* How often the server read each call.
     holders,    \* The calls that read the server's lines.
     result,     \* Each call's end: "none", "own", "other" or "failed".
@@ -150,10 +150,11 @@ Read(c) ==
              ELSE UNCHANGED <<up, refused>>
     /\ UNCHANGED <<opening, phase, procs, garbage, owed, noise, got, broken, cut>>
 
-\* The deadline of a read, a cancel, or the end of the server's output ends the call.
+\* The deadline of the call, which no line moves, a cancel, or the end of the server's output ends the call.
 GiveUp(c) ==
     /\ c \in holders
     /\ Bug # "no_deadline" \/ (procs = 0 /\ down = <<>>)
+    /\ Bug # "deadline_per_line" \/ down = <<>>
     /\ IF Bug = "resend" /\ got[c] = 1
        THEN /\ up' = Append(up, Line("call", c)) /\ UNCHANGED <<holders, result>>
        ELSE /\ holders' = holders \ {c}
@@ -226,11 +227,13 @@ Answers(c) ==
     /\ owed' = owed \ {c}
     /\ UNCHANGED <<opening, phase, procs, up, garbage, noise, got, calling>>
 
-\* A line that answers nothing: noise, or a request of the server's own.
+\* A line that answers nothing: noise, or a request of the server's own. The server may write noise
+\* without end, whose lines past the count each wait for the pipe to be empty.
 Writes ==
-    /\ procs = 1 /\ stage = "open" /\ phase = "open" /\ noise < MaxNoise
-    /\ noise' = noise + 1
-    /\ \E kind \in {"noise", "ask"} : down' = Append(down, Line(kind, None))
+    /\ procs = 1 /\ stage = "open" /\ phase = "open"
+    /\ noise < MaxNoise \/ down = <<>>
+    /\ noise' = IF noise < MaxNoise THEN noise + 1 ELSE noise
+    /\ \E kind \in IF noise < MaxNoise THEN {"noise", "ask"} ELSE {"noise"} : down' = Append(down, Line(kind, None))
     /\ UNCHANGED <<opening, phase, procs, up, garbage, owed, got, calling>>
 
 Exits ==

@@ -20,6 +20,9 @@ pub const Options = struct {
     servers: []const Server,
     /// The environment a stdio server inherits besides its own `env`, or none.
     environ: ?*const std.process.Environ.Map = null,
+    /// How long one call of a server's tool may take, in milliseconds, before it fails. TypeScript
+    /// bounds every host tool with the client's `deadlines.toolMs`.
+    tool_ms: u32 = host.mcp.default_call_ms,
 };
 
 pub const Mcp = struct {
@@ -36,8 +39,7 @@ pub const Mcp = struct {
             gpa,
             io,
             options.servers,
-            options.environ,
-            host.mcp.default_read_ms,
+            .{ .environ = options.environ, .call_ms = options.tool_ms },
         );
         errdefer inner.deinit();
         const a = inner.arena.allocator();

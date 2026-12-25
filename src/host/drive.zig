@@ -86,8 +86,6 @@ pub const Queue = struct {
     deadline_ms: ?i64 = null,
     /// Asks about gated calls. Null denies them.
     permit: ?Permit = null,
-    /// The longest an MCP tool call may run before it is stopped and answered as an error.
-    mcp_call_ms: u64 = 900_000,
     /// A flag a signal handler sets. Once it reads true while a run is open, the loop asks the
     /// engine to yield.
     yield_signal: ?*const std.atomic.Value(bool) = null,
@@ -483,7 +481,7 @@ pub const Queue = struct {
 
     /// Answers tool operation `id` when it calls one of `mcp`'s tools, and returns whether it
     /// did. The call runs beside the loop, which serves the inbox every `tick_ms` meanwhile, so a
-    /// cancel stops the wait. Past `mcp_call_ms` the host cannot confirm what the server did.
+    /// cancel stops the wait. The call ends itself at its deadline.
     fn mcpCall(
         self: *Queue,
         e: *engine.Engine,
@@ -508,10 +506,6 @@ pub const Queue = struct {
             try e.complete(id, @intFromBool(reply.failed), reply.text);
             return true;
         };
-        const deadline: std.Io.Clock.Timestamp = .fromNow(
-            mcp.io,
-            .{ .raw = .fromMilliseconds(@intCast(self.mcp_call_ms)), .clock = .awake },
-        );
         while (true) {
             select.concurrent(.tick, std.Io.sleep, .{
                 mcp.io,
@@ -539,16 +533,6 @@ pub const Queue = struct {
             _ = e.poll();
             if (cancelled(self.items.items[self.head..], id)) {
                 select.cancelDiscard();
-                return true;
-            }
-            if (deadline.compare(.lt, .now(mcp.io, .awake))) {
-                select.cancelDiscard();
-                var text: [96]u8 = undefined;
-                try e.complete(id, 1, std.fmt.bufPrint(
-                    &text,
-                    "The MCP tool call passed its deadline of {d} s. Its outcome is unknown.",
-                    .{self.mcp_call_ms / 1000},
-                ) catch unreachable);
                 return true;
             }
         }

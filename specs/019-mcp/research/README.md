@@ -74,16 +74,16 @@ may do one of three things:
 
 The host keeps a silent process, since it may only be slow. Proposition 2 covers its late answer.
 
-## Bounding every wait
+## Bounding every request
 
-An interrupted call must also end. Each wait therefore has its own bound, where $d$ is the
-configured deadline:
+An interrupted call must also end. A bound for each read is not enough, because a server that writes
+a useless line before each deadline moves it forever. The bound therefore covers the whole request:
 
-| Wait | Server that causes it | Bound |
+| Request | Server that needs the bound | Bound |
 | --- | --- | --- |
-| Write a line | Reads nothing | $d$ |
-| Read a line, a response head or a body | Answers nothing | $d$ |
-| Discovery | Ignores requests before `initialize` | $\min(d, 60\text{ s})$ |
+| Tool call | Reads nothing, answers nothing or writes useless lines | 900 s, or the configured time |
+| Discovery over stdio | Ignores requests before `initialize` | 60 s |
+| Other request of the opening | As a tool call | 300 s |
 | Exit | Ignores the end of stdin and SIGTERM | 2 s, then SIGKILL |
 
 ## Alternatives
@@ -102,15 +102,15 @@ then cost every other session its server.
 **Unknown outcomes.** The host cannot tell whether a server ran a call that was sent whole. It
 reports the outcome as unknown, and the model decides what to do.
 
-**Total time of a call.** The bounds apply to single waits. A server that writes a line without an
-answer before each deadline keeps a call alive until the session cancels it.
+**Calls that wait.** One call at a time uses a stdio server, and the deadline counts the wait for the
+calls before it. A call can thus fail before the host sends it, with the same report as a sent one.
 
 **Notice to the server.** The host does not send `notifications/cancelled`, so a server may finish a
 call that nobody waits for.
 
 ## Evidence
 
-TLC checks the [model](../tla/Mcp.tla) of one stdio server and two calls over 74,375 states. Both
+TLC checks the [model](../tla/Mcp.tla) of one stdio server and two calls over 80,383 states. Both
 propositions are invariants there, M3 and M1. The mutation `write_after_part` keeps a server after a
 cut line and breaks M3. The mutation `give_up_early` gives up a server too soon and breaks M6.
 
@@ -124,9 +124,10 @@ these faults on 2026-12-25, all fixed since:
 | Never answers `server/discover` | The server did not open |
 | Ignores SIGTERM | The host did not exit |
 | Stops reading during a large call | The call had no deadline |
+| Writes useless lines without end | The call had no deadline |
 | Received part of an interrupted line | Later calls failed |
 
-The simulation replaces pipes, processes and the clock. The replay case `mcp-deadline` and three
+The simulation replaces pipes, processes and the clock. The replay case `mcp-deadline` and five
 scenarios run real server processes.
 
 ```sh

@@ -61,7 +61,7 @@
    {
     "content": [
      {
-      "content": "The MCP tool call passed its deadline of 1 s. Its outcome is unknown.",
+      "content": "The tool call passed its deadline of 1 s. Its outcome is unknown.",
       "is_error": true,
       "tool_use_id": "toolu_01Wait",
       "type": "tool_result"
