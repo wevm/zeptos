@@ -7175,6 +7175,96 @@ test "a stream delivers a scope's rows as they land until the app closes the cal
     try testing.expectEqualStrings("23", heard.text[0..heard.len]);
 }
 
+test "close with a session and a name ends the streams of either" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    const scopes = [_][]const u8{ "log/s1", "log/s2", "app/a", "app/b" };
+    var heard: [scopes.len]Heard = @splat(.{});
+    var readers: [scopes.len]std.Io.Future(zeptos.Store.Error!void) = undefined;
+    var started: u32 = 0;
+    defer for (readers[0..started]) |*reader| reader.cancel(io) catch {};
+    for (scopes, &heard, &readers) |scope, *h, *reader| {
+        reader.* = try io.concurrent(Heard.follow, .{ h, ana, scope, 0 });
+        started += 1;
+    }
+    for (&heard) |*h| try h.until("");
+    brain.server.close(.{ .caller = "ana", .session = "s1", .name = "app/a" });
+    // Only the two streams it left hear the next row.
+    const inner = memory.store();
+    for ([_][]const u8{ "log/viem/s1", "app/viem/a", "log/viem/s2", "app/viem/b" }) |scope|
+        try inner.append(inner.ctx, scope, 0, &.{"1"});
+    try heard[1].until("1");
+    try heard[3].until("1");
+    brain.server.close(.{ .caller = "ana" });
+    for (&readers) |*reader| try reader.await(io);
+    try testing.expectEqualStrings("", heard[0].text[0..heard[0].len]);
+    try testing.expectEqualStrings("", heard[2].text[0..heard[2].len]);
+}
+
+/// Counts the short messages of a topic and keeps the first and the last. It reads none before
+/// `go`.
+const Backlog = struct {
+    go: std.atomic.Value(bool) = .init(false),
+    stopped: std.atomic.Value(bool) = .init(false),
+    first: u32 = 0,
+    count: std.atomic.Value(u32) = .init(0),
+
+    fn subscribe(b: *Backlog, channel: zeptos.Channel) void {
+        channel.subscribe(channel.ctx, "app/typing", .{ .ctx = b, .heard = heard }) catch {};
+    }
+
+    fn heard(ctx: ?*anyopaque, data: []const u8) void {
+        const b: *Backlog = @ptrCast(@alignCast(ctx.?));
+        if (!b.stopped.swap(true, .acq_rel)) for (0..12_000) |_| {
+            if (b.go.load(.acquire)) break;
+            io.sleep(.fromMilliseconds(5), .awake) catch break;
+        };
+        const number = std.fmt.parseInt(u32, data, 10) catch return;
+        if (b.count.load(.acquire) == 0) b.first = number;
+        // Each message that waited arrives once, in order.
+        if (number == b.first + b.count.load(.acquire)) _ = b.count.fetchAdd(1, .acq_rel);
+    }
+};
+
+test "a topic keeps the last 1,024 messages for a reader that fell behind" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const channel = remote.channel();
+    var backlog: Backlog = .{};
+    var reader = try io.concurrent(Backlog.subscribe, .{ &backlog, channel });
+    defer reader.cancel(io);
+    try brain.untilStreams(1);
+    // The reader stops at the first, and the others fill the sockets, so the server's writes wait.
+    const long = try testing.allocator.alloc(u8, 512 << 10);
+    defer testing.allocator.free(long);
+    @memset(long, 'x');
+    for (0..48) |_| {
+        channel.publish(channel.ctx, "app/typing", long);
+        try io.sleep(.fromMilliseconds(20), .awake);
+    }
+    for (0..1100) |i| {
+        var buffer: [8]u8 = undefined;
+        const number = try std.fmt.bufPrint(&buffer, "{d}", .{i});
+        channel.publish(channel.ctx, "app/typing", number);
+    }
+    backlog.go.store(true, .release);
+    try Watched.until(&backlog.count, 1024);
+    try testing.expectEqual(1100 - 1024, backlog.first);
+}
+
 /// Looks a grant up and answers late, so the app may revoke it in between.
 const Gate = struct {
     revoked: std.atomic.Value(bool) = .init(false),
