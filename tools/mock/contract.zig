@@ -206,6 +206,16 @@ const Checker = struct {
                 const content = try c.blocks(where, get(message, "content") orelse .null);
                 for (content) |block| if (!isString(get(block, "type"), "text"))
                     try c.push("{s} is a system message with a non-text block", .{where});
+                // The API's placement rule: it follows a user turn, and a reply or nothing follows
+                // it. Several in a row count as one.
+                // https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+                if (content.len > 0) {
+                    const all = list.?;
+                    if (index == 0 or isString(get(all[index - 1], "role"), "assistant"))
+                        try c.push("{s} is a system message that follows no user turn", .{where});
+                    if (index + 1 < all.len and isString(get(all[index + 1], "role"), "user"))
+                        try c.push("{s} is a system message before a user turn", .{where});
+                }
                 continue;
             }
 

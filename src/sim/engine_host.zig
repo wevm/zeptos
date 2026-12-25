@@ -14,7 +14,8 @@
 //!   UserPromptSubmit, a blocked prompt reaches no model, and a turn completes only after its Stop
 //!   hooks answered.
 //! - **History only grows.** Without a compaction each request starts with the messages of the
-//!   last one, across every crash.
+//!   last one, across every crash. After the last reply the user messages come first, and the
+//!   system messages follow them, so each of the two grows on its own there.
 const std = @import("std");
 const engine_mod = @import("engine");
 
@@ -66,7 +67,7 @@ stops: u8 = 0,
 /// A compaction started, as a recovery from an overflow may in any world.
 compacted: bool = false,
 /// The messages of the last request, hashed one by one.
-messages: std.ArrayList(u64) = .empty,
+messages: std.ArrayList(Sent) = .empty,
 why: [320]u8 = undefined,
 
 const Result = ?[]const u8;
@@ -395,7 +396,7 @@ pub fn request(host: *Host, arena: std.mem.Allocator, body: []const u8) error{Ou
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch
         return "a request body is not JSON";
     const list = parsed.object.get("messages") orelse return "a request has no messages";
-    var hashes: std.ArrayList(u64) = .empty;
+    var sent: std.ArrayList(Sent) = .empty;
     for (list.array.items) |message| {
         const content = message.object.get("content") orelse continue;
         if (content == .array) for (content.array.items) |*block| {
@@ -408,21 +409,45 @@ pub fn request(host: *Host, arena: std.mem.Allocator, body: []const u8) error{Ou
         var blocked = host.blocked.keyIterator();
         while (blocked.next()) |prompt| if (std.mem.indexOf(u8, text, prompt.*) != null)
             return host.fail("the blocked \"{s}\" reached the model (K2)", .{prompt.*});
-        try hashes.append(arena, std.hash.Wyhash.hash(0, text));
+        const role = message.object.get("role") orelse return "a message has no role";
+        try sent.append(arena, .{
+            .role = std.meta.stringToEnum(Sent.Role, role.string) orelse return "a message has a wrong role",
+            .hash = std.hash.Wyhash.hash(0, text),
+        });
     }
     // An eager call goes out beside its intent, so a crash may lose both.
     if (host.compacts or host.compacted or host.eager) return null;
-    const shared = @min(host.messages.items.len, hashes.items.len);
-    if (shared < host.messages.items.len or
-        !std.mem.eql(u64, host.messages.items, hashes.items[0..shared]))
-    {
-        return host.fail("a request of {d} messages does not start with the last one's {d}", .{
-            hashes.items.len, host.messages.items.len,
-        });
-    }
+    if (!grown(host.messages.items, sent.items)) return host.fail(
+        "a request of {d} messages does not go on from the last one's {d}",
+        .{ sent.items.len, host.messages.items.len },
+    );
     host.messages.clearRetainingCapacity();
-    try host.messages.appendSlice(host.arena, hashes.items);
+    try host.messages.appendSlice(host.arena, sent.items);
     return null;
+}
+
+/// A message of a request, by its role and its hash.
+const Sent = struct {
+    const Role = enum { user, assistant, system };
+    role: Role,
+    hash: u64,
+};
+
+/// Whether `now` holds the messages of `before` and goes on from them.
+fn grown(before: []const Sent, now: []const Sent) bool {
+    var closed = before.len;
+    while (closed > 0 and before[closed - 1].role != .assistant) closed -= 1;
+    if (now.len < before.len) return false;
+    for (before[0..closed], now[0..closed]) |a, b| if (a.hash != b.hash) return false;
+    for ([_]Sent.Role{ .user, .system }) |role| {
+        var at = closed;
+        for (before[closed..]) |old| if (old.role == role) {
+            while (at < now.len and now[at].role != role) at += 1;
+            if (at == now.len or now[at].hash != old.hash) return false;
+            at += 1;
+        };
+    }
+    return true;
 }
 
 /// One content block: a tool result is its call's own.
