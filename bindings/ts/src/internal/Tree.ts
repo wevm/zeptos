@@ -277,6 +277,8 @@ export declare namespace open {
     load(node: number): Promise<Resume>
     /** A failed load must not start the child's original assignment again. */
     loadFailed(error: unknown): void
+    /** The log and the journal both lack the end of the child's `unended` run. */
+    lost(node: number): void
     /** The most children whose turns run at once, blocked ones aside. */
     maxDrives: number
     /** The most nodes, the root included. */
@@ -580,8 +582,11 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     }
     // The log ends a finished turn before the child does anything else (J17). A run that goes on,
     // or that the journal never held, has no end, and the engine refuses.
-    if (unended)
-      engine.command({ model: unended.model, request_id: unended.requestId, type: 'report' })
+    if (unended) {
+      const { model, requestId } = unended
+      const status = engine.command({ model, request_id: requestId, type: 'report' })
+      if (status !== 'ok' && !busy.has(node)) options.lost(node)
+    }
     if (entries.length === 0) exports.zt_retask(handle, node)
     else if (!busy.has(node)) exports.zt_resumed(handle, node)
     return engine

@@ -229,11 +229,16 @@ type TreeRow = {
   waited?: number
 }
 
+/** `requestId` as the engine names it, and `event` as the log's reader does. */
+type Unended = { event: string; model: string; requestId: string }
+
 type Admission = { completion: Tree.Completion; prompt: string; steer: boolean }
 
 type ChildState = {
   admissions: Map<string, Admission & { refused?: string }>
   count: number
+  /** The write of the last end, or of the last message that an end reports. */
+  ending?: Promise<void>
   idle: boolean
   load?: () => Promise<void>
   messages: Map<string, string>
@@ -241,7 +246,7 @@ type ChildState = {
   requests: Map<string, Request>
   sessionId: string
   /** The run that the log starts and does not end, once restored. */
-  unended?: { model: string; requestId: string }
+  unended?: Unended
   virgin: boolean
   waiters: Set<() => void>
   written: number
@@ -865,7 +870,7 @@ export async function create<
     const rows = snapshot?.rows ?? (await readAll(store, scope))
     const journals = new Map<number, readonly string[]>([[0, journal]])
     const seq = new Map<number, number>()
-    const unended = new Map<number, { model: string; requestId: string }>()
+    const unended = new Map<number, Unended>()
     const latest = new Map<number, TreeRow>()
     const recipients = new Set<number>()
     for (const row of rows) {
@@ -919,7 +924,12 @@ export async function create<
       )
       journals.set(node, entries)
       seq.set(node, child.written)
-      if (child.unended) unended.set(node, child.unended)
+      // A drive may stand in line behind others, so the run is open until its engine reports.
+      if (child.unended && !child.idle && latest.get(node)!.status !== 'closed') {
+        const requestId = child.unended.event
+        child.requests.set(requestId, { requestId, result: undefined, status: 'running' })
+        unended.set(node, child.unended)
+      }
     }
     let saved = snapshot?.count ?? rows.length
     state.tree = trees.open({
@@ -940,6 +950,10 @@ export async function create<
       },
       loadFailed(error) {
         if (state.status !== 'closed') fail(error)
+      },
+      lost(node) {
+        const child = state.children.get(node)!
+        loseRequest(child, child.unended!.event)
       },
       maxDepth,
       maxDrives,
@@ -1004,6 +1018,7 @@ export async function create<
                     fail(error)
                   }
                 })
+              if (outcome || event.type === 'assistant.message') record.ending = state.writing
             }
             state.tree?.emit(child.id, json)
             emit('child', { events: [event], id: child.id })
@@ -1024,6 +1039,8 @@ export async function create<
           async store(records) {
             try {
               await state.saving
+              // J15, as for the root.
+              await record.ending
               if (logFailed) throw new ClosedError()
               await store.append(`journal/${child.session}`, childJournaled, records.map(toBase64))
             } catch (error) {
@@ -3150,20 +3167,20 @@ async function restoreChild(child: ChildState, options: { root: string; store: S
       child.requests.delete(requestId)
     } else throw new CommandError({ code: 'corrupt' })
   }
-  let started: string | undefined
+  let started: { event: string; row: string } | undefined
   for (const row of log) {
     const event = Pages.childEvent(row)
     const outcome = trackChild(child, event)
     if (outcome) child.requests.set(outcome.requestId, outcome)
-    if (event.type === 'run.started') started = row
+    if (event.type === 'run.started') started = { event: event.requestId, row }
     if (event.type === 'run.completed' || event.type === 'run.failed') started = undefined
   }
   if (started) {
-    const { payload, request_id } = JSON.parse(started) as {
+    const { payload, request_id } = JSON.parse(started.row) as {
       payload: { model: string }
       request_id: string
     }
-    child.unended = { model: payload.model, requestId: request_id }
+    child.unended = { event: started.event, model: payload.model, requestId: request_id }
   }
   // A started event alone does not prove that a turn survived. Resume publishes `running`.
   finishUnconfirmed(child)
@@ -3172,12 +3189,15 @@ async function restoreChild(child: ChildState, options: { root: string; store: S
 
 function finishUnconfirmed(child: ChildState) {
   for (const [requestId, request] of child.requests)
-    if (open(request))
-      child.requests.set(requestId, {
-        requestId,
-        result: { error: lostError, status: 'failed' },
-        status: 'failed',
-      })
+    if (open(request)) loseRequest(child, requestId)
+}
+
+function loseRequest(child: ChildState, requestId: string) {
+  child.requests.set(requestId, {
+    requestId,
+    result: { error: lostError, status: 'failed' },
+    status: 'failed',
+  })
   for (const wake of child.waiters) wake()
 }
 
