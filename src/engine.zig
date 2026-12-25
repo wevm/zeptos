@@ -328,11 +328,13 @@ pub const default_model = "claude-opus-5-5";
 /// Every buffer the engine owns is sized from these. Defaults are measured in milestone 1
 /// (`bench/budgets.zon`). Reaching a limit fails the run with a typed reason.
 pub const Limits = extern struct {
-    /// The largest SSE event. Anthropic events are a few hundred bytes.
+    /// The SSE event the engine has room for at open. Anthropic events are a few hundred bytes, but
+    /// a Responses server repeats a whole message or call in one event, so the buffer grows for a
+    /// larger one, up to twice `reply_bytes` more.
     event_bytes: u32 = 64 << 10,
     /// The most bytes asked for per `read`.
     read_bytes: u32 = 16 << 10,
-    /// JSON scratch for one SSE event's decoded strings.
+    /// JSON scratch for one SSE event's decoded strings. It grows with the event.
     scratch_bytes: u32 = 64 << 10,
     /// The largest reply content, escaped. Claude's 32,768 output tokens fit with room to spare.
     reply_bytes: u32 = 1 << 20,
@@ -3122,17 +3124,21 @@ pub const Engine = struct {
                         "Messages stream ended before message_stop",
                         .{},
                     );
+                self.growFrame(bytes.len) catch
+                    return self.fail("out of memory for an SSE event", .{});
                 self.framer.push(
                     bytes,
                 ) catch return self.fail(
                     "an SSE event exceeded {d} bytes",
-                    .{self.limits.event_bytes},
+                    .{self.mostEventBytes()},
                 );
                 while (self.phase == .streaming) {
                     const event = (self.framer.next() catch return self.fail(
-                        "an SSE event exceeded {d} bytes",
-                        .{self.limits.event_bytes},
+                        "an SSE event names a type longer than {d} bytes",
+                        .{core.sse.Framer.max_name},
                     )) orelse break;
+                    self.growScratch(event.data.len) catch
+                        return self.fail("out of memory for an SSE event", .{});
                     self.onEvent(event.name, event.data);
                 }
                 if (self.phase == .streaming and self.waiting == 0) self.read();
@@ -4764,6 +4770,39 @@ pub const Engine = struct {
             .limit = self.limits.read_bytes,
         };
         self.sink.op(self.sink.ctx, &header, &.{});
+    }
+
+    /// The largest SSE event. A Responses server sends a reply's text again in the item that ends
+    /// it, and once more in the event that ends the reply.
+    fn mostEventBytes(self: *const Engine) u32 {
+        return @intCast(@min(
+            @as(u64, self.limits.event_bytes) + 2 * @as(u64, self.limits.reply_bytes),
+            std.math.maxInt(u32) - self.limits.read_bytes,
+        ));
+    }
+
+    /// Makes room for a read of `len` bytes after the unread input. A read past the largest event
+    /// and one read leaves the buffer as it is, and the push fails.
+    fn growFrame(self: *Engine, len: usize) error{OutOfMemory}!void {
+        const need = @as(u64, self.framer.end - self.framer.start) + len;
+        const most = self.mostEventBytes() + self.limits.read_bytes;
+        if (need <= self.frame_buffer.len or need > most) return;
+        const size = @min(most, @max(need, 2 * @as(u64, self.frame_buffer.len)));
+        self.frame_buffer = try self.gpa.realloc(self.frame_buffer, @intCast(size));
+        self.framer.buffer = self.frame_buffer;
+        std.debug.assert(self.framer.end <= self.framer.buffer.len);
+    }
+
+    /// Makes room for the decoded strings of an event of `len` bytes. A decoded string is no longer
+    /// than its JSON, and the list that collects it grows by half more than it needs.
+    fn growScratch(self: *Engine, len: usize) error{OutOfMemory}!void {
+        if (len <= self.scratch.len / 4) return;
+        const size = self.limits.scratch_bytes + 2 * len;
+        if (size <= self.scratch.len) return;
+        self.scratch = try self.gpa.realloc(self.scratch, size);
+        self.reducer.scratch = self.scratch;
+        self.responses_reducer.scratch = self.scratch;
+        if (self.on(.generic)) self.chat_reducer.buffers.scratch = self.scratch;
     }
 
     fn onEvent(self: *Engine, name: []const u8, data: []const u8) void {

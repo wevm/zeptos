@@ -28,9 +28,9 @@
 //! provider contract (`tools/mock/contract.zig`), so no reply leaves history that a provider
 //! refuses.
 //!
-//! An event whose bytes lie between `Limits.event_bytes` and that plus `Limits.read_bytes` may
-//! pass or fail with the split, since the frame buffer holds one read more than an event, so the
-//! sim grows events only past both.
+//! An event whose bytes lie between `most_event_bytes` and that plus `Limits.read_bytes` may pass
+//! or fail with the split, since the frame buffer holds one read more than an event, so the sim
+//! grows events only past both.
 //!
 //! Usage: streams_sim [first_seed] [count] [--trace], as `src/sim/engine.zig`.
 const std = @import("std");
@@ -49,16 +49,19 @@ const lenient: std.json.ParseOptions = .{
     .duplicate_field_behavior = .use_last,
 };
 
-/// Small limits, so a grown event is a few kilobytes and a seed costs little.
+/// Small limits, so a grown event is a few kilobytes and a seed costs little. Most replies hold an
+/// event larger than `event_bytes`, which the engine makes room for.
 const limits: engine_mod.Limits = .{
-    .event_bytes = 8 << 10,
-    .read_bytes = 1 << 10,
-    .scratch_bytes = 16 << 10,
-    .reply_bytes = 64 << 10,
+    .event_bytes = 512,
+    .read_bytes = 256,
+    .scratch_bytes = 128,
+    .reply_bytes = 8 << 10,
     .request_bytes = 1 << 20,
     .tool_calls = 4,
     .result_bytes = 64 << 10,
 };
+/// The largest event the engine takes, `Engine.mostEventBytes`.
+const most_event_bytes = limits.event_bytes + 2 * limits.reply_bytes;
 /// Operations one engine may ask for. One byte per read of the longest stream stays below it.
 const max_steps = 200_000;
 
@@ -569,8 +572,11 @@ const Writer = struct {
                 0 => _ = out.orderedRemove(at),
                 1 => try out.insert(w.arena, at, out.items[at]),
                 2 => std.mem.swap(Event, event, &out.items[w.r.uintLessThan(usize, out.items.len)]),
-                // Truncated JSON.
-                3 => event.data = event.data[0..w.r.uintLessThan(usize, event.data.len + 1)],
+                // Truncated JSON. A grown event ends below the limit, not between it and the buffer.
+                3 => {
+                    const most = @min(event.data.len, most_event_bytes / 2);
+                    event.data = event.data[0..w.r.uintAtMost(usize, most)];
+                },
                 4 => {
                     const bytes = try w.arena.dupe(u8, event.data);
                     if (bytes.len > 0) {
@@ -582,7 +588,7 @@ const Writer = struct {
                 },
                 // Past the frame buffer, whatever the split.
                 5 => {
-                    const pad = try w.arena.alloc(u8, limits.event_bytes + limits.read_bytes + 1);
+                    const pad = try w.arena.alloc(u8, most_event_bytes + limits.read_bytes + 1);
                     @memset(pad, ' ');
                     event.data = try w.print("{s}{s}", .{ event.data, pad });
                 },

@@ -410,7 +410,9 @@
     // (2026-12-25, model notice).
     // SessionStart texts that history holds stay out of a prompt: 713,419 bytes, plus 256
     // (2026-12-25, session texts).
-    .wasm_bytes = 713_675,
+    // An event buffer and a scratch that grow add 936 bytes to `zeptos.wasm`. The row is the
+    // measured size and a margin (2026-12-25, large events).
+    .wasm_bytes = 714_858,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -849,7 +851,9 @@
     // Prices of 8,615 models and their sum: 16,101,840 bytes, plus 1024
     // (2026-12-25, costs).
     // Shared-session gaps, as zeptos_bytes above: 16,127,184 bytes, plus 1 KiB.
-    .zeptos_openai_bytes = 16_128_208,
+    // An event buffer and a scratch that grow add 936 bytes to `zeptos.wasm`, as wasm_bytes above.
+    // The row is the measured size and a margin (2026-12-25, large events).
+    .zeptos_openai_bytes = 16_129_488,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -963,7 +967,9 @@
     // (2026-12-25, session texts).
     // System messages go after the user messages that follow them: 438,865 bytes, plus 256
     // (2026-12-25, message order).
-    .wasm_anthropic_bytes = 439_121,
+    // An event buffer and a scratch that grow add 936 bytes to `zeptos.wasm`, as wasm_bytes above.
+    // The row is the measured size and a margin (2026-12-25, large events).
+    .wasm_anthropic_bytes = 440_034,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -1063,7 +1069,9 @@
     // Prices of 8,615 models and their sum: 515,284 bytes, plus 256
     // (2026-12-25, costs).
     // As `main` at d192a1c has it, after #110: 515,657 bytes, plus 256 (2026-12-25).
-    .wasm_openai_bytes = 515_913,
+    // An event buffer and a scratch that grow add 936 bytes to `zeptos.wasm`, as wasm_bytes above.
+    // The row is the measured size and a margin (2026-12-25, large events).
+    .wasm_openai_bytes = 516_835,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1277,7 +1285,9 @@
     // Media reads, as wasm_bytes above.
     // Prices of 8,615 models and their sum: 243,410 bytes, plus 256
     // (2026-12-25, costs).
-    .wasm_chat_bytes = 243_666,
+    // An event buffer and a scratch that grow add 936 bytes to `zeptos.wasm`, as wasm_bytes above.
+    // The row is the measured size and a margin (2026-12-25, large events).
+    .wasm_chat_bytes = 244_793,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

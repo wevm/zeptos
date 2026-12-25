@@ -34,8 +34,10 @@ Two facts outlive a read. The first is whether the previous line ended in CR, si
 the next read belongs to it. The second is whether the stream may still open with a byte order mark,
 which three reads can carry.
 
-The buffer holds one event and one read. An event of at most `Limits.event_bytes` therefore always
-fits. A name past 64 bytes is an error rather than a shorter name.
+The buffer holds one event and one read. It opens with room for `Limits.event_bytes` and grows for a
+larger event, since a Responses server repeats a whole message or call in the event that ends it. The
+largest event is `Limits.event_bytes` and twice `Limits.reply_bytes`. A name past 64 bytes is an error
+rather than a shorter name.
 
 ### WebSocket frames
 
@@ -83,7 +85,7 @@ progress, and the rest are safety laws.
 
 Status: pending jxom approval.
 
-- **S1. The events of a stream depend on its bytes and not on how reads split them.** Theorem `split_free`. Mutation `proof:forget_line_feed`, `code:settle_mark_early`. Test `sim:streams`.
+- **S1. The events of a stream depend on its bytes and not on how reads split them, when each fits the limit or exceeds it by more than a read.** Theorem `split_free`. Mutation `proof:forget_line_feed`, `code:settle_mark_early`. Test `sim:streams`.
 - **S2. An event comes out only once a blank line ended it, so a cut stream yields a prefix of the whole stream's events.** Theorem `cut_emits_prefix`. Mutation `proof:dispatch_on_line`, `code:dispatch_on_line`. Test `sim:streams`.
 - **S3. An event within the limit always fits, and longer input is an error, never a shorter event.** Theorem `push_fits`. Mutation `proof:push_off_by_one`, `code:push_drops_overflow`. Test `sim:streams`.
 - **S4. A frame that one end writes reads back as the same frame at the other, and the bytes after it stay.** Theorem `decode_encode`. Mutation `proof:length_little_end`, `code:length_little_end`. Test `sim:hands`.
@@ -127,14 +129,14 @@ provider events in any spelling the grammar allows, and serves it whole, byte by
 pieces. The three transcripts must be equal. It also cuts the stream before its last event, drops,
 repeats, swaps and damages events, and requires a valid request afterwards.
 
-The simulation catches 7 of the 8 planted faults in the framer and all 25 in the reducers, the reply
+The simulation catches 7 of the 8 planted faults in the framer and all 27 in the reducers, the reply
 and the engine. The eighth changes no event. The [hands simulation](../../src/sim/hands.zig) catches 2
 of the 10 in the frame reader. The other 8 need a peer that no host runs, so the lab alone catches
 them.
 
 The gaps are:
 
-- An event between `Limits.event_bytes` and one read more passes or fails with the split, since the buffer holds both.
+- An event between the largest event and one read more passes or fails with the split, since the buffer holds both.
 - The proofs take the core's integer widths as unbounded. The labs run the real ones.
 - The network carries text that TCP or TLS already ordered. No check loses or reorders bytes.
 - The Chat Completions reducer has its own fuzz target, and this chapter's simulation does not drive it.
