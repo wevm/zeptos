@@ -235,17 +235,17 @@ TypeOK == /\ pc \in {"ready", "sync", "tmp_sync", "rename", "dir_sync", "closed"
           /\ \A i \in 2..Len(main.c) : ~main.c[i].ck
 
 Opened == pc \in {"open_sync", "open_dir"}
-\* K1.
+\* P1.
 Durable == Opened => IsPrefix(log, seen)
-\* K2.
+\* P2.
 WholeAppends == Opened => seen \in {log, Append(log, flight)}
-\* K3.
+\* P3.
 TornOpens == pc = "refused" => flipped
-\* K4.
+\* P4.
 DamageRefused == hurt => pc \in {"closed", "refused", "copy_sync"}
-\* K5.
+\* P5.
 CopyKept == dropped => copy = "drive"
-\* K3 too.
+\* P3 too.
 OpensAgain == pc = "closed" ~> pc \in {"ready", "refused"}
 
 WitnessCheckpointAfterPower == ~(Opened /\ faults > 0 /\ main.c # <<>> /\ main.c[1].ck)
