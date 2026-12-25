@@ -284,8 +284,11 @@ export function create(client: Client.Client, options: create.Options): Space {
     const release = known?.release ?? hold()
     const timer = setTimeout(
       () => {
+        // The brain takes its hold before the lease lets go, so the server keeps this space.
+        const keep = hold()
         forget(sessionId)
         wake(sessionId)
+        keep()
       },
       Math.min(0x7fffffff, Math.max(0, at - Date.now())),
     )
