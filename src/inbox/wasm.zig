@@ -26,7 +26,7 @@
 //! - `zi_lease_row(log, until) -> result`: this process's lease row until `until`, 0 to release.
 //! - `zi_owned(log) -> u32`: after its lease row was ingested, 1 while no other process's lease
 //!   row followed it (X1).
-//! - `zi_crashes(log) -> u32`: the holders in a row that stopped in the middle of the open turn,
+//! - `zi_crashes(log) -> u32`: the holders that stopped in the middle of the open turn,
 //!   which the host names in the engine's `resume` command.
 //! - `zi_storing(log, head) -> u32`: the host is about to store a journal record that starts with the
 //!   16 bytes at `head`. 1 when it writes its lease row again first, since the record opens a turn

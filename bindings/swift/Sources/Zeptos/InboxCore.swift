@@ -211,7 +211,7 @@ enum InboxCore {
     /// Holds the lease and reads the rows since the last read, so a lease that another process took
     /// is known now and not at the next renewal. Throws `LeaseLostError` then.
     let confirm: () async throws -> Void
-    /// How many holders in a row stopped in the middle of the turn this process goes on with.
+    /// How many holders stopped in the middle of the turn this process goes on with.
     let crashes: UInt32
     let existing: (Bool) -> Bool
     /// Renews the lease once a third of it passed. Throws `LeaseLostError` once another process

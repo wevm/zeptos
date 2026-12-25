@@ -115,16 +115,17 @@ session, without a limit. A turn that waits for a provider ends by the [retry li
 ### The limit of crashes
 
 A turn can stop the process that runs it, such as a command that takes all memory. Each of its
-runs may cost a model call. After six holders in a row stopped in one turn, the next one ends the
-turn: `run.failed` with the code `crashes`. That holder replays the journal, sends no model call and
-runs no tool. The [cancelling record](../006-journal/README.md) (J12) makes the end durable, and the
+runs may cost a model call. After six holders stopped in one turn, the next one ends the turn:
+`run.failed` with the code `crashes`. That holder replays the journal, sends no model call and runs
+no tool. The [cancelling record](../006-journal/README.md) (J12) makes the end durable, and the
 finished record names the reason. The next queued message then runs.
 
 The lease row holds the count, so several servers on one store share it:
 
 - A holder that finds a lease that ran out adds one to its count. The new lease row carries the sum.
-- A release ends the count. So does a term that its holder ends early on purpose, as a server does on
-  a normal exit.
+- A holder that closes with the turn open, as a server does on a normal exit, ends its term early. It
+  adds nothing, and the count stays. The next holder can then end a turn whose end was cut short.
+- A release ends the count. A session that fails to open releases nothing, since a turn may be open.
 - The first record of a new turn ends the count. The holder writes its lease row again before it
   stores that record, so a crash between a turn's end and the next turn does not count against
   the next one. If the store refuses the row, the record does not land either.
@@ -152,7 +153,7 @@ promise progress, under weak fairness of every step but a fault, an arrival or a
 - **B8. Every row reaches each open stream of its scope, also a row that another process appended.** Property `RowsArrive`. Mutation `spec:late_forget`.
 - **B9. Every stream ends once its caller is closed or the server stops.** Property `StreamsEnd`. Mutation `spec:deaf_wait`.
 - **B10. A server lists each space that a call, a brain or a timer works in, so `dispose` stops every brain.** Inv `WorkIsListed`, `DisposeStopsAll`. Mutation `spec:timer_first`.
-- **B11. A turn whose last six holders stopped in the middle of it ends with an error before another run, and no other turn ends for that reason.** Inv `RunsAreBounded`, `OnlyStopsEnd`. Mutation `spec:late_end`. Test `scenario:crashes-end`, `scenario:crashes-below`, `scenario:crashes-count-refused`.
+- **B11. A turn that six of its holders stopped in ends with an error before another run, and no other turn ends for that reason.** Inv `RunsAreBounded`, `OnlyStopsEnd`. Mutation `spec:late_end`. Test `scenario:crashes-end`, `scenario:crashes-below`, `scenario:crashes-count-refused`, `scenario:crashes-end-closed`.
 
 B3 and B4 across a restart need `namespaces`.
 
@@ -179,15 +180,15 @@ once nothing holds them.
 
 | Config | Bounds | Distinct states |
 | --- | --- | --- |
-| `server` | 2 messages, 2 holders, 2 failed calls | 12,891 |
-| `server-restart` | 2 messages, 1 holder, 2 failed calls, 1 restart | 23,046 |
-| `server-wide` | 3 messages, 3 holders, 2 failed calls, 2 restarts | 354,496 |
-| `server-sick` | 2 messages, 1 turn that kills its process, a limit of 3 stops | 27,728 |
-| `server-sick-six` | 3 messages, 2 such turns, the limit of 6 stops | 32,139 |
+| `server` | 2 messages, 2 holders, 2 failed calls | 14,844 |
+| `server-restart` | 2 messages, 1 holder, 2 failed calls, 1 restart | 26,525 |
+| `server-wide` | 3 messages, 3 holders, 2 failed calls, 2 restarts | 418,030 |
+| `server-sick` | 2 messages, 1 turn that kills its process, a limit of 3 stops | 30,461 |
+| `server-sick-six` | 3 messages, 2 such turns, the limit of 6 stops | 33,746 |
 | `stream` | 3 rows, 2 closes | 5,273 |
 | `space` | 3 spaces, 3 failed brains | 98 |
 
-Twenty-four planted faults each violate their law, and six witnesses reach the hard paths. The
+Twenty-six planted faults each violate their law, and six witnesses reach the hard paths. The
 rows `server-forgotten` and `server-forgotten-turn` keep one gap visible: a restart without
 `namespaces` breaks B3 and B4.
 
@@ -204,11 +205,13 @@ TypeScript server, where a brain that started again ran on after `dispose`. The 
 spaces and cannot drop one.
 
 A **sick turn** in the model kills each process that runs it, and another process always starts. B4
-then depends on the count alone. Seven of the planted faults break the count. `clear_own` is the
+then depends on the count alone. Eight of the planted faults break the count. `clear_own` is the
 least obvious: a holder ends the turn and stops before it clears the count, and the next holder
 finds no open turn and leaves the count. The next message then ends for the stops of the turn before.
 `carry_count` stood in all three SDKs until this model: when the store refused the row without a
-count, the next turn's first record landed all the same.
+count, the next turn's first record landed all the same. The crash sweep of the shared scenarios
+found `close_forgets` and `release_unopened` there. A seventh holder that closed or failed to open
+let the turn run again.
 
 What the checks leave out:
 
