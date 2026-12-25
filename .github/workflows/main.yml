@@ -224,6 +224,31 @@ jobs:
           echo "Replay one seed with: zig build sim -Dsim=$1 -Dseed=N (seeds $first to $(( first + $2 )), part $3)" >> "$GITHUB_STEP_SUMMARY"
           "$ZIG" build sim -Dsim=$1 -Dseed=$first -Dseeds=$2 -Dsim-shard=$3 -Dfull --summary failures
 
+  # The crash sweep: each shared scenario with its process dead at a store append. A part takes every
+  # 16th crash from a first one that moves with each run, so four runs in a row take them all.
+  sweep:
+    name: Crash sweep · ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    timeout-minutes: 20
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: sweep
+
+      - name: Sweep
+        run: |
+          first=$(( (GITHUB_RUN_NUMBER * 4 + ${{ matrix.part }} - 1) % 16 ))
+          "$ZIG" build sweep -Dsweep=$first/16 --summary failures
+
   # The brain here and its hand in a Docker container, the hand killed mid-call, then the brain.
   container:
     name: Container

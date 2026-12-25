@@ -44,6 +44,7 @@
 //! reviewed like code: it records zeptos's own behavior, and the TypeScript side checks it.
 const std = @import("std");
 const zeptos = @import("zeptos");
+const sweep = @import("sweep.zig");
 
 /// The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
 /// and Messages at a path of its own.
@@ -252,6 +253,16 @@ pub fn main(init: std.process.Init) !void {
         };
     } else .{ 0, 1 };
     if (shard[1] == 0 or shard[0] >= shard[1]) return error.BadShard;
+    // `ZEPTOS_SCENARIO_SWEEP=I/N` runs the crash sweep over every Nth crash from the Ith.
+    const cuts: ?[2]u32 = if (init.environ_map.get("ZEPTOS_SCENARIO_SWEEP")) |v| parsed: {
+        const slash = std.mem.indexOfScalar(u8, v, '/') orelse return error.BadSweep;
+        break :parsed .{
+            try std.fmt.parseInt(u32, v[0..slash], 10),
+            try std.fmt.parseInt(u32, v[slash + 1 ..], 10),
+        };
+    } else null;
+    if (cuts) |c| if (c[1] == 0 or c[0] >= c[1]) return error.BadSweep;
+    var crashes: u32 = 0;
     const dir = try std.fs.path.join(arena, &.{ args[2], "scenarios" });
     const text = try std.Io.Dir.cwd().readFileAlloc(
         io,
@@ -281,6 +292,28 @@ pub fn main(init: std.process.Init) !void {
         _ = watched.started.fetchAdd(1, .release);
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
+        const world: World = .{
+            .gpa = gpa,
+            .io = io,
+            .environ = &environ,
+            .zeptos_mock = args[1],
+            .tests = args[2],
+            .zeptos = zeptos_bin,
+        };
+        if (cuts) |c| {
+            const n = sweepScenario(scratch.allocator(), world, scenario, c) catch |err| {
+                std.debug.print("FAIL {s}: {t}\n", .{ scenario.name, err });
+                failed += 1;
+                continue;
+            };
+            crashes += n.crashes;
+            failed += n.failed;
+            if (n.failed == 0) std.debug.print(
+                "ok   {s}: {d} crashes\n",
+                .{ scenario.name, n.crashes },
+            );
+            continue;
+        }
         const actual = run(
             gpa,
             io,
@@ -290,6 +323,7 @@ pub fn main(init: std.process.Init) !void {
             args[2],
             zeptos_bin,
             scenario,
+            null,
         ) catch |err| {
             std.debug.print("FAIL {s}: {t}\n", .{ scenario.name, err });
             failed += 1;
@@ -320,8 +354,104 @@ pub fn main(init: std.process.Init) !void {
         }
         std.debug.print("ok   {s}\n", .{scenario.name});
     }
+    if (cuts != null) std.debug.print("{d} crashes\n", .{crashes});
     std.debug.print("{d} scenarios, {d} failed\n", .{ ran, failed });
     if (ran == 0 or failed != 0) std.process.exit(1);
+}
+
+/// What every run of the sweep shares.
+const World = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    zeptos_mock: []const u8,
+    tests: []const u8,
+    zeptos: []const u8,
+
+    fn runWith(w: World, arena: std.mem.Allocator, s: Scenario, probe: *sweep.Probe) !void {
+        _ = watched.started.fetchAdd(1, .release);
+        _ = try run(w.gpa, w.io, arena, w.environ, w.zeptos_mock, w.tests, w.zeptos, s, probe);
+    }
+};
+
+/// Why the sweep leaves a scenario out, or null.
+fn unswept(scenario: Scenario) ?[]const u8 {
+    if (scenario.storeFails != null) return "it plants its own store failure";
+    // Their Bash calls poll for a file that a child writes, and a crash can cut its spawn off.
+    for ([_][]const u8{ "close", "interrupt", "message", "subtree" }) |name|
+        if (std.mem.startsWith(u8, scenario.name, "agents-") and
+            std.mem.eql(u8, scenario.name["agents-".len..], name)) return "its script waits";
+    for (scenario.steps) |step| if (step.inbox != null) return "its sender waits for the owner";
+    return null;
+}
+
+/// Runs the scenario whole, then once for each crash that `cuts` picks, and returns how many ran
+/// and how many failed.
+fn sweepScenario(
+    arena: std.mem.Allocator,
+    world: World,
+    scenario: Scenario,
+    cuts: [2]u32,
+) !struct { crashes: u32, failed: u32 } {
+    if (unswept(scenario)) |_| return .{ .crashes = 0, .failed = 0 };
+    var whole: sweep.Probe = .{ .arena = arena, .inner = undefined, .io = world.io };
+    try world.runWith(arena, scenario, &whole);
+    std.debug.assert(!whole.crashed);
+    var prompts: std.ArrayList([]const u8) = .empty;
+    // A lazy hand counts its starts, and a restart starts it once more. A command in the background
+    // dies with its process, so its notice never comes.
+    whole.raced = scenario.concurrent or std.mem.eql(u8, scenario.name, "bash-moved") or
+        (scenario.hand != null and scenario.hand.?.lazy != null);
+    for (scenario.steps) |step| {
+        if (step.steer != null or step.compact != null or step.cancel != null) whole.raced = true;
+        const send = step.send orelse continue;
+        if (send.steer) whole.raced = true;
+        try prompts.append(arena, try std.json.Stringify.valueAlloc(arena, send.prompt, .{}));
+    }
+    whole.prompts = prompts.items;
+    whole.compacts = scenario.session.compaction != null;
+    for (whole.requests) |request| {
+        const body = try std.json.Stringify.valueAlloc(arena, request, .{});
+        if (std.mem.indexOf(u8, body, "<compacted_conversation>") != null) whole.compacts = true;
+    }
+    var crashes: u32 = 0;
+    var failed: u32 = 0;
+    // The name's hash spreads one shard's crashes over each scenario's appends.
+    const skew: u32 = @truncate(std.hash.Fnv1a_64.hash(scenario.name));
+    for (0..whole.appends * 2) |i| {
+        const index: u32 = @intCast(i);
+        if ((index +% skew) % cuts[1] != cuts[0]) continue;
+        var scratch: std.heap.ArenaAllocator = .init(world.gpa);
+        defer scratch.deinit();
+        const cut: sweep.Cut = .{ .at = index / 2, .landed = index % 2 == 1 };
+        var probe: sweep.Probe = .{
+            .arena = scratch.allocator(),
+            .inner = undefined,
+            .io = world.io,
+            .cut = cut,
+            .raced = whole.raced,
+        };
+        watched.name = try arena.print("{s}, append {d} {s}", .{
+            scenario.name,
+            cut.at,
+            if (cut.landed) "landed" else "lost",
+        });
+        const problem: ?[]const u8 = if (world.runWith(scratch.allocator(), scenario, &probe))
+            try sweep.differs(scratch.allocator(), &whole, &probe)
+        else |err|
+            try scratch.allocator().print("{t}", .{err});
+        crashes += 1;
+        const why = problem orelse continue;
+        failed += 1;
+        std.debug.print("FAIL {s}: append {d} to {s} {s}: {s}\n", .{
+            scenario.name,
+            cut.at,
+            probe.scope,
+            if (cut.landed) "landed" else "lost",
+            why,
+        });
+    }
+    return .{ .crashes = crashes, .failed = failed };
 }
 
 /// `text` parsed and written back as the runner writes a transcript, so a golden compares byte
@@ -374,6 +504,7 @@ fn allowAll(_: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
 }
 
 const Tools = struct {
+    probe: ?*sweep.Probe,
     specs: []const ToolSpec,
     /// The calls each spec answered.
     calls: []u32,
@@ -385,6 +516,7 @@ const Tools = struct {
         const self: *Tools = @ptrCast(@alignCast(ctx.?));
         for (self.specs, self.calls) |spec, *n| if (std.mem.eql(u8, spec.name, c.name)) {
             defer n.* += 1;
+            if (self.probe) |p| try p.ran(c.name, c.input);
             if (spec.results.len == 0) return .{ .text = spec.result, .is_error = spec.isError };
             return .{
                 .text = spec.results[@min(n.*, spec.results.len - 1)],
@@ -402,6 +534,11 @@ const Hook = struct {
     event: []const u8,
     calls: u32 = 0,
     log: *std.json.Array,
+    /// In the sweep, the last question before the crash is asked again when no record holds its
+    /// answer, and gets the answer it had.
+    probe: ?*sweep.Probe = null,
+    revived: bool = false,
+    question: []const u8 = "",
 
     fn run(
         ctx: ?*anyopaque,
@@ -438,6 +575,18 @@ const Hook = struct {
             .{ .bool = input.stop_hook_active },
         );
         try self.log.append(.{ .object = entry });
+        if (self.probe) |probe| {
+            const question = try std.json.Stringify.valueAlloc(
+                a,
+                std.json.Value{ .object = entry },
+                .{},
+            );
+            if (probe.crashed and !self.revived) {
+                self.revived = true;
+                if (std.mem.eql(u8, question, self.question)) self.calls -= 1;
+            }
+            self.question = question;
+        }
         defer self.calls += 1;
         const value = self.spec.outputs[@min(self.calls, self.spec.outputs.len - 1)];
         return output(input.arena, value);
@@ -481,13 +630,14 @@ fn scenarioHooks(
     arena: std.mem.Allocator,
     specs: std.json.ArrayHashMap([]const HookSpec),
     log: *std.json.Array,
+    probe: ?*sweep.Probe,
 ) !zeptos.Hooks {
     var hooks: zeptos.Hooks = .{};
     for (specs.map.keys(), specs.map.values()) |event, list| {
         const matchers = try arena.alloc(zeptos.hooks.Matcher, list.len);
         for (matchers, list) |*m, spec| {
             const hook = try arena.create(Hook);
-            hook.* = .{ .spec = spec, .event = event, .log = log };
+            hook.* = .{ .spec = spec, .event = event, .log = log, .probe = probe };
             const callbacks = try arena.alloc(zeptos.hooks.Callback, 1);
             callbacks[0] = .{ .ctx = hook, .run = Hook.run };
             m.* = .{ .matcher = spec.matcher, .hooks = callbacks };
@@ -530,7 +680,14 @@ const Mock = struct {
         fixture: []const u8,
         record: ?[]const u8,
     ) !Mock {
-        const with_record = [_][]const u8{ zeptos_mock, mode, fixture, "--record", record orelse "" };
+        const with_record = [_][]const u8{
+            zeptos_mock,
+            mode,
+            fixture,
+            "--record",
+            record orelse "",
+            "--restarts",
+        };
         var child = try std.process.spawn(
             io,
             .{
@@ -571,12 +728,14 @@ fn run(
     tests: []const u8,
     zeptos_bin: []const u8,
     scenario: Scenario,
+    probe: ?*sweep.Probe,
 ) ![]const u8 {
     // As long as the TypeScript side's `/tmp/zeptos-scenarios-wsm`, so journal rows match in length.
-    // The trace build (`zig build traces`) runs beside this one in a directory of its own.
+    // The trace build (`zig build traces`) and the sweep run beside this one in directories of their
+    // own.
     const traced = std.meta.Child(@FieldType(zeptos.Session, "engine")).trace_dir != null;
     const base = try arena.print("/tmp/zeptos-scenarios-{s}/{s}", .{
-        if (traced) "trc" else "zig",
+        if (traced) "trc" else if (probe != null) "swp" else "zig",
         scenario.name,
     });
     const record = try std.fs.path.join(arena, &.{ base, "record" });
@@ -590,6 +749,16 @@ fn run(
     var own = try shared.clone(arena);
     _ = own.swapRemove("CODEX_HOME");
     if (scenario.rules) try own.put("HOME", try std.fs.path.join(arena, &.{ root, "home" }));
+    // In a sweep each Bash command writes itself to a log before it runs.
+    const command_log = try std.fs.path.join(arena, &.{ base, "commands" });
+    if (probe != null) {
+        const script = try std.fs.path.join(arena, &.{ base, "log.sh" });
+        try cwd.writeFile(io, .{ .sub_path = script, .data = try arena.print(
+            "[ -z \"$BASH_EXECUTION_STRING\" ] || printf '%s\\0' \"$BASH_EXECUTION_STRING\" >> {s}\n",
+            .{command_log},
+        ) });
+        try own.put("BASH_ENV", script);
+    }
     const environ = &own;
     if (scenario.workspace) |files| for (files.map.keys(), files.map.values()) |name, content| {
         const path = try std.fs.path.join(arena, &.{ root, name });
@@ -621,6 +790,7 @@ fn run(
         return error.UnknownProvider;
 
     var tools: Tools = .{
+        .probe = probe,
         .specs = scenario.tools,
         .calls = try arena.alloc(u32, scenario.tools.len),
     };
@@ -744,11 +914,13 @@ fn run(
         .rows = if (scenario.storeFails) |f| f.rows else false,
         .io = io,
     };
+    if (probe) |p| p.inner = memory.store();
     var hook_log: std.json.Array = .init(arena);
     const hooks: zeptos.Hooks = if (scenario.hooks) |h| try scenarioHooks(
         arena,
         h,
         &hook_log,
+        probe,
     ) else .{};
     var client: zeptos.Client = try .init(gpa, io, .{
         .providers = &.{provider},
@@ -771,7 +943,7 @@ fn run(
         .limits = .{ .model_calls = scenario.modelCalls orelse 500 },
         // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
         .retry_seed = 0,
-        .store = failing.store(),
+        .store = if (probe) |p| p.store() else failing.store(),
         .environ_map = environ,
     });
     defer client.deinit();
@@ -806,8 +978,6 @@ fn run(
         .child_events = scenario.trajectory,
     };
     var session = try client.session(options);
-    var session_open = true;
-    defer if (session_open) session.deinit();
 
     var results: std.json.Array = .init(arena);
     // How many events of each type `next` returned, for `until`.
@@ -819,11 +989,14 @@ fn run(
         .session = session,
         .results = &results,
         .seen = &seen,
+        .probe = probe,
+        .mock_url = mock.url,
     };
+    defer if (run_state.open) run_state.session.deinit();
     for (scenario.steps) |step| {
         // A step the session refuses reads as its error's name, as TypeScript's
         // `Session.ClosedError` reads `Closed`.
-        run_state.step(step) catch |err| switch (err) {
+        run_state.stepAcross(step) catch |err| switch (err) {
             error.Closed,
             error.CompactionFailed,
             error.InvalidCommand,
@@ -834,26 +1007,26 @@ fn run(
                 try o.put(arena, "error", .{ .string = @errorName(err) });
                 try results.append(.{ .object = o });
             },
-            else => {
-                // A `reopen` that fails has closed the session already.
-                session_open = run_state.open;
-                return err;
-            },
+            else => return err,
         };
         session = run_state.session;
-        session_open = run_state.open;
     }
     // Run what is left until the session waits for nothing, as `Session.settle` does.
-    if (session.status != .closed) while (try session.next()) |_| {};
+    if (probe != null) {
+        try run_state.settle();
+        session = run_state.session;
+    } else if (session.status != .closed) while (try session.next()) |_| {};
     const folded: ?[]const u8 = if (session.trajectory()) |t| folded: {
         var out: std.Io.Writer.Allocating = .init(arena);
         try t.write(&out.writer, session.id, "0.0.0");
         break :folded out.written();
     } else null;
     session.deinit();
-    session_open = false;
+    run_state.open = false;
     mock_stopped = true;
-    try mock.stop(io, arena);
+    // After a crash the sweep compares every request instead: a model that reads an interrupted
+    // call may need a reply that the script does not hold.
+    mock.stop(io, arena) catch |err| if (probe == null or !probe.?.crashed) return err;
 
     var transcript: std.json.ObjectMap = .empty;
     var requests: std.json.Array = .init(arena);
@@ -892,6 +1065,19 @@ fn run(
     }
     var date_buffer: [10]u8 = undefined;
     const date = today(io, &date_buffer);
+    if (probe) |p| {
+        p.requests = (try normalize(arena, .{ .array = requests }, root, date)).array.items;
+        p.results = (try normalize(arena, .{ .array = results }, root, date)).array.items;
+        const log = cwd.readFileAlloc(io, command_log, arena, .limited(1 << 20)) catch "";
+        var commands = std.mem.splitScalar(u8, log, 0);
+        while (commands.next()) |command| {
+            // `run_on_hand`'s own steps (`src/core/offload.sh`) hold random keys. The command that
+            // they carry is logged on its own.
+            if (command.len == 0 or std.mem.indexOf(u8, command, offload_steps) != null) continue;
+            try sweep.count(arena, &p.commands, try sweep.plain(arena, try times(arena, command)));
+        }
+        return "";
+    }
     // Agents send at once, so their requests go by session, each session's in order, and the
     // sessions sort by their normalized text.
     try transcript.put(
@@ -1059,6 +1245,70 @@ const Run = struct {
     open: bool = true,
     results: *std.json.Array,
     seen: *std.StringHashMapUnmanaged(u32),
+    /// The sweep's probe and the mock it restarts, or null outside a sweep.
+    probe: ?*sweep.Probe,
+    mock_url: []const u8,
+    /// The `send` steps so far, which a client sends again after a restart.
+    sent: std.ArrayList(Step) = .empty,
+
+    /// Runs a step. In a sweep it goes on in a new session when the process died in it.
+    fn stepAcross(self: *Run, s: Step) !void {
+        const probe = self.probe orelse return self.step(s);
+        if (s.send != null) try self.sent.append(self.arena, s);
+        const before = self.results.items.len;
+        const first = self.step(s);
+        if (!probe.dead) {
+            // The session refused the request, and a client does not send that again.
+            if (s.send != null) _ = first catch self.sent.pop();
+            return first;
+        }
+        try self.revive();
+        // A step that ended before the process died has its result.
+        if (first) |_| return else |err| if (err != error.Closed) return err;
+        if (s.send != null or s.reopen != null) return;
+        self.results.shrinkRetainingCapacity(before);
+        self.step(s) catch |err| switch (err) {
+            // The request ended, or the event came, before the process died.
+            error.RequestNotFound, error.UntilNeverHappened, error.NoRun => if (s.wait != null)
+                return err,
+            else => return err,
+        };
+    }
+
+    /// Opens the session again after the process died, and sends its requests again.
+    fn revive(self: *Run) !void {
+        const probe = self.probe.?;
+        std.debug.assert(probe.dead);
+        if (self.open) self.session.deinit();
+        self.open = false;
+        try restartMock(self.client.io, self.client.gpa, self.mock_url);
+        probe.dead = false;
+        self.session = try self.client.session(self.options);
+        self.open = true;
+        for (self.sent.items) |s| try self.step(s);
+    }
+
+    /// Runs what is left, then opens the session once more, which must have nothing to do.
+    fn settle(self: *Run) !void {
+        const probe = self.probe.?;
+        for (0..2) |_| {
+            if (self.open and self.session.status != .closed) while (true) {
+                const event = self.session.next() catch |err| {
+                    if (err != error.Closed or !probe.dead) return err;
+                    break;
+                };
+                if (event == null) break;
+            };
+            if (!probe.dead) break;
+            try self.revive();
+        }
+        if (self.open) self.session.deinit();
+        self.open = false;
+        self.session = try self.client.session(self.options);
+        self.open = true;
+        while (try self.session.next()) |event| if (event.payload == .run_started)
+            return error.EndedRequestRanAgain;
+    }
 
     fn step(self: *Run, s: Step) !void {
         const session = self.session;
@@ -1084,6 +1334,8 @@ const Run = struct {
             _ = try session.compact();
         } else if (s.settings) |settings| {
             try session.settings(.{ .model = settings.model });
+            // The journal records no model, so a session opened again names this one.
+            if (self.probe != null) self.options.model = settings.model;
         } else if (s.until) |u| {
             while ((self.seen.get(u.event) orelse 0) < u.count) {
                 _ = try session.next() orelse return error.UntilNeverHappened;
@@ -1142,6 +1394,22 @@ const Run = struct {
         } else return error.EmptyStep;
     }
 };
+
+/// What marks a step of `run_on_hand`'s script among a hand's commands.
+const offload_steps = "step=$1 root=$2 key=$3";
+
+/// Says to the mock that its client died (`exchange.Script.restart`).
+fn restartMock(io: std.Io, gpa: std.mem.Allocator, url: []const u8) !void {
+    var client: std.http.Client = .{ .allocator = gpa, .io = io };
+    defer client.deinit();
+    var buffer: [128]u8 = undefined;
+    const answer = try client.fetch(.{
+        .location = .{ .url = try std.fmt.bufPrint(&buffer, "{s}/zeptos-mock/restart", .{url}) },
+        .method = .POST,
+        .payload = "",
+    });
+    if (answer.status != .no_content) return error.MockDidNotRestart;
+}
 
 /// A `client.inbox().send` on its own task, and its answer.
 const Sent = struct {

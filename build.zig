@@ -1077,6 +1077,22 @@ pub fn build(b: *std.Build) void {
         scenarios.dependOn(&scenarios_run.step);
     }
 
+    // The crash sweep (tests/scenarios/sweep.zig): each scenario again and again, with the process
+    // dead at a store append, lost or landed, and a session that goes on from the store.
+    const sweep = b.step("sweep", "Crash the shared scenarios at their store appends and compare what the resumed session does");
+    const cuts = b.option([]const u8, "sweep", "The crashes of each scenario to run, as I/N: every Nth from the Ith (default 0/50)") orelse "0/50";
+    const sweep_shards: u32 = if (scenario == null) 3 else 1;
+    for (0..sweep_shards) |shard| {
+        const sweep_run = parallel(b.addRunArtifact(scenarios_exe));
+        sweep_run.addArtifactArg(mock);
+        sweep_run.addDirectoryArg(b.path("tests"));
+        sweep_run.addArtifactArg(zeptos);
+        if (scenario) |name| sweep_run.addArg(name);
+        sweep_run.setEnvironmentVariable("ZEPTOS_SCENARIO_SHARD", b.fmt("{d}/{d}", .{ shard, sweep_shards }));
+        sweep_run.setEnvironmentVariable("ZEPTOS_SCENARIO_SWEEP", cuts);
+        sweep.dependOn(&sweep_run.step);
+    }
+
     // Every reply recorded from a real provider through a session of the Zig SDK.
     const recordings_exe = b.addExecutable(.{
         .name = "recordings",

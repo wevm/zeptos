@@ -27,6 +27,10 @@
 //! clock a harness reads, and `--lenient` records a contract violation instead of refusing it, so
 //! `zig build metrics` times harnesses the rules were not written for.
 //!
+//! With `--restarts`, `POST /zeptos-mock/restart` says that the client died and starts again from
+//! its store. Each request it then sends again gets the answer it had before, so the crash sweep
+//! (`tests/scenarios/sweep.zig`) stops a session anywhere in a fixture.
+//!
 //! Startup prints one line, `{"port":N}`, to stdout. The process exits when stdin reaches end of
 //! file. It binds 127.0.0.1 only and serves one connection at a time with keep-alive.
 //!
@@ -190,6 +194,9 @@ const Server = struct {
     /// With `--lenient`, a request that breaks a contract rule is recorded with its violations and
     /// answered as if it broke none, so a harness the rules were not written for still runs.
     lenient: bool = false,
+    /// With `--restarts`, the replies that a client reads again after `/zeptos-mock/restart`,
+    /// guarded by `mutex`.
+    replies: ?exchange.Replies = null,
     /// MCP mode: the fixture and what the server remembers between messages, guarded by `mutex`.
     mcp_fixture: ?*const mcp.Fixture = null,
     mcp_state: mcp.State = .{},
@@ -393,6 +400,15 @@ const Server = struct {
             path,
             body,
         );
+        if (s.replies) |*replies| if (std.mem.eql(u8, path, "/zeptos-mock/restart")) {
+            {
+                s.mutex.lockUncancelable(s.io);
+                defer s.mutex.unlock(s.io);
+                try replies.restart();
+            }
+            try request.respond("", .{ .status = .no_content });
+            return true;
+        };
         if (s.mode == .mcp) return s.mcpAnswer(
             c,
             request,
@@ -465,7 +481,11 @@ const Server = struct {
         // Pick the exchange, or name why there is none.
         var exchange_found: ?*const Exchange = null;
         var mismatch: ?[]const u8 = null;
-        var mismatch_status: http.Status = .internal_server_error;
+        // A client that starts again may ask for more than the script holds. It ends at once.
+        var mismatch_status: http.Status = if (s.replies == null)
+            .internal_server_error
+        else
+            .bad_request;
         // A queued exchange answers ahead of the mode. Its copy lives in the request's arena, so
         // a reset during the answer frees nothing it reads.
         var queued: Exchange = undefined;
@@ -490,13 +510,20 @@ const Server = struct {
             queued.headers = copies;
             exchange_found = &queued;
         } else if (!refuse) switch (s.mode) {
-            .replay, .script => |mode| switch (s.script.answer(
-                if (mode == .replay) .replay else .script,
-                method,
-                path,
-                decoded,
-            )) {
-                .exchange => |e| exchange_found = e,
+            .replay, .script => |mode| switch (if (s.repeated(decoded)) |e|
+                exchange.Answer{ .exchange = e }
+            else
+                s.script.answer(
+                    if (mode == .replay) .replay else .script,
+                    method,
+                    path,
+                    decoded,
+                )) {
+                .exchange => |e| {
+                    exchange_found = e;
+                    if (s.replies) |*replies| replies.keep(decoded, e) catch
+                        fatal(s.io, "out of memory for a reply", .{});
+                },
                 .missing => |index| mismatch = try arena.print(
                     "no recorded exchange for request {d}",
                     .{index},
@@ -750,6 +777,12 @@ const Server = struct {
     /// before each, so a client meets the reply's bytes at other times and split points on each
     /// seed. The draws depend only on the seed and the request's number, so a seed replays the
     /// same timing for the same arrival order.
+    /// The answer that a restarted client had to the same request, or null.
+    fn repeated(s: *Server, body: []const u8) ?*const exchange.Exchange {
+        const replies = if (s.replies) |*r| r else return null;
+        return replies.repeat(body);
+    }
+
     fn jittered(
         s: *Server,
         c: *Connection,
@@ -1637,8 +1670,8 @@ const usage = if (options.sim)
     \\requests, POST /zeptos-sim/reset empties the queue, and GET /zeptos-sim/queue reads it.
     \\
 else
-    \\usage: zeptos-mock replay <fixture.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient]
-    \\       zeptos-mock script <script.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient]
+    \\usage: zeptos-mock replay <fixture.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient] [--restarts]
+    \\       zeptos-mock script <script.json> [--port N] [--record DIR] [--issuer] [--jitter SEED] [--timing] [--lenient] [--restarts]
     \\       zeptos-mock mcp <tests/fixtures/mcp/NAME.json> [--port N] [--record DIR] [--lenient]
     \\       zeptos-mock claude <tests/fixtures/claude-code/NAME.jsonl> CLAUDE-ARGS...
     \\
@@ -1681,6 +1714,7 @@ pub fn main(init: std.process.Init) !void {
     var issuer = false;
     var timing = false;
     var lenient = false;
+    var restarts = false;
     var jitter: ?u64 = if (init.environ_map.get("ZEPTOS_MOCK_JITTER")) |text| std.fmt.parseInt(
         u64,
         text,
@@ -1688,6 +1722,11 @@ pub fn main(init: std.process.Init) !void {
     ) catch fatal(io, "bad ZEPTOS_MOCK_JITTER {s}", .{text}) else null;
     var i: usize = 3;
     while (i < args.len) : (i += 2) {
+        if (std.mem.eql(u8, args[i], "--restarts")) {
+            restarts = true;
+            i -= 1;
+            continue;
+        }
         if (std.mem.eql(u8, args[i], "--issuer")) {
             issuer = true;
             i -= 1;
@@ -1788,6 +1827,7 @@ pub fn main(init: std.process.Init) !void {
         .jitter = jitter,
         .timing = timing,
         .lenient = lenient,
+        .replies = if (restarts) .{ .arena = arena } else null,
         .mcp_fixture = mcp_fixture,
     };
     defer server.queue_arena.deinit();
