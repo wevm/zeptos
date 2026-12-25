@@ -416,8 +416,8 @@ The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edg
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 34 planted bugs: 20 in the core and 14 in the engine. The lab or a
-unit test catches each core bug. A scenario or simulation catches 25 of the 34. No host reaches the
+The [bug table](tla/mutations.json) holds 38 planted bugs: 22 in the core and 16 in the engine. The lab, a
+unit test or a host test catches each core bug. Host tests catch 29 of the 38. No host reaches the
 other nine, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen

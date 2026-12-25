@@ -1822,7 +1822,7 @@ fn login(
         };
         if (!any) std.debug.print("zeptos: this build links no harness that signs in\n", .{});
         try providers.listKeys(init, home, out);
-        return any;
+        return true;
     }
     const k = kind.?;
     if (!k.linkedAtRuntime()) {

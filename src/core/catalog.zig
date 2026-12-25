@@ -109,7 +109,9 @@ pub const Definition = struct {
         while (lines.next()) |line| {
             // The id ends at the space, so a longer id with this prefix does not match.
             if (line.len <= id.len or line[id.len] != ' ') continue;
-            if (std.mem.startsWith(u8, line, id)) return readModel(line);
+            if (!std.mem.startsWith(u8, line, id)) continue;
+            // The lines are zeptos's own, so a malformed one is a bug.
+            return readModel(line).?;
         }
         return null;
     }
@@ -186,21 +188,19 @@ pub fn word(protocol: Protocol) []const u8 {
     };
 }
 
-/// Reads one line of `Definition.model_lines`.
-fn readModel(line: []const u8) Model {
-    std.debug.assert(line.len > 0);
+/// Reads one line of the form of `Definition.model_lines`, or null when it has another.
+pub fn readModel(line: []const u8) ?Model {
     var parts = std.mem.splitScalar(u8, line, ' ');
     const id = parts.first();
-    const window = parts.next().?;
+    const window = parts.next() orelse return null;
     const last = parts.next();
-    // The lines are zeptos's own, so a malformed one is a bug.
-    std.debug.assert(parts.next() == null);
+    if (id.len == 0 or parts.next() != null) return null;
     return .{
         .id = id,
-        .context_window = std.fmt.parseInt(u32, window, 10) catch unreachable,
+        .context_window = std.fmt.parseInt(u32, window, 10) catch return null,
         .protocol = if (last) |text| for (std.enums.values(Protocol)) |p| {
             if (std.mem.eql(u8, word(p), text)) break p;
-        } else unreachable else null,
+        } else return null else null,
     };
 }
 

@@ -3383,6 +3383,22 @@ fn providerKeys(
             .stdout = "1\n",
             .stderr = "zeptos: login groq reads one line of stdin, the key\n",
         },
+        // A string holds a model on each line, as `Provider.define` takes it.
+        .{
+            .command = "printf '%s' '{\"lines\":{\"baseUrl\":\"http://x\",\"models\":\"\\nm 9 chat\\n" ++
+                "n 200000 messages\\n\"}}' >$HOME/.zeptos/providers.json; " ++
+                "$ZEPTOS exec --provider lines -m n ping; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: lines has no endpoint for anthropic-messages, the protocol of n\n",
+        },
+        .{
+            .command = "echo '{\"lines\":{\"baseUrl\":\"http://x\",\"models\":\"m many\"}}' " ++
+                ">$HOME/.zeptos/providers.json; $ZEPTOS providers; echo $?; " ++
+                "rm $HOME/.zeptos/providers.json",
+            .stdout = "1\n",
+            .stderr = "zeptos: " ++ base ++ "/.zeptos/providers.json names no provider zeptos can " ++
+                "reach in lines\n",
+        },
         // `openai` signs in to ChatGPT without `--key`.
         .{
             .command = "echo key-3 | $ZEPTOS login openai --key && cat $HOME/.zeptos/keys/openai",
