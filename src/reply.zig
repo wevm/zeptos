@@ -503,17 +503,19 @@ pub const Reply = struct {
     pub fn setEcho(self: *Reply, reducer: *const chat.Reducer, tag: chat.Tag) Error!void {
         std.debug.assert(self.block == .none);
         std.debug.assert(chat.Echo.read(self.content.items) == null);
-        // The log holds every member's bytes, and each group adds two keys and its end.
-        const keys = "\"extra_content\":\"thought_signature\":\"reasoning_details\":".len + 8;
-        const groups: u32 = @intCast(self.calls.items.len + 1);
-        try self.content.ensureUnusedCapacity(
-            self.gpa,
-            reducer.log_len + groups * keys + tag.len + 8,
-        );
-        var out: json.Out = .{ .buffer = self.content.allocatedSlice(), .len = self.len() };
-        reducer.writeEcho(&out, tag) catch unreachable;
-        if (out.len > self.max_bytes) return error.TooLarge;
-        self.content.items.len = out.len;
+        // The echo is about the log's size. A member that arrived late is escaped only now and may
+        // take six times its bytes, so a full buffer doubles up to the reply's cap.
+        var size: usize = reducer.log_len + tag.len + 256;
+        while (true) : (size *= 2) {
+            try self.content.ensureUnusedCapacity(self.gpa, size);
+            var out: json.Out = .{ .buffer = self.content.allocatedSlice(), .len = self.len() };
+            reducer.writeEcho(&out, tag) catch |err| switch (err) {
+                error.Full => if (size > self.max_bytes) return error.TooLarge else continue,
+            };
+            if (out.len > self.max_bytes) return error.TooLarge;
+            self.content.items.len = out.len;
+            return;
+        }
     }
 
     /// The reply as a Chat Completions assistant message: `content` is the text blocks joined, or
