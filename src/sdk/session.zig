@@ -104,6 +104,10 @@ pub const Session = struct {
     /// Events the engine published and `next` has not returned, each owned.
     events: std.ArrayList([]u8) = .empty,
     event_head: u32 = 0,
+    /// How many of `events` the log holds.
+    event_logged: u32 = 0,
+    /// The request of the log's last turn as the session opened, and the model that ran it.
+    prior: Prior = .{},
     /// The event `next` returned last, and what parsing it allocated. Both live until the next
     /// call of `next`, `wait`, or `deinit`.
     current: ?[]u8 = null,
@@ -160,6 +164,8 @@ pub const Session = struct {
 
     const Op = host.drive.Queue.Pending;
     const ChildEvent = struct { agent: u32, bytes: []u8 };
+
+    const Prior = struct { id: []const u8 = "", model: []const u8 = "" };
 
     /// A store whose calls take one mutex, and the same store as the host tree's journals see it.
     const Locked = struct {
@@ -1037,6 +1043,7 @@ pub const Session = struct {
         const rows = try readAll(store, self.log_scope, arena.allocator());
         self.log_rows = std.math.cast(u32, rows.len) orelse return error.StoreUnavailable;
         var message: []const u8 = "";
+        var prior: Prior = .{};
         const data = self.data.allocator();
         for (rows) |row| {
             const event = event_mod.parse(arena.allocator(), row) catch |err| return switch (err) {
@@ -1044,10 +1051,18 @@ pub const Session = struct {
                 error.InvalidEvent => error.StoreUnavailable,
             };
             if (event.payload == .assistant_message) message = event.payload.assistant_message.text;
+            if (event.payload == .run_started) prior = .{
+                .id = event.request_id,
+                .model = event.payload.run_started.model,
+            };
             const request = try ended(data, event, message) orelse continue;
             if (event.payload != .result) message = "";
             try self.requests.put(self.gpa, request.id, request);
         }
+        self.prior = .{
+            .id = try data.dupe(u8, prior.id),
+            .model = try data.dupe(u8, prior.model),
+        };
         // A turn whose end the log lost keeps its message for the end the engine reports.
         self.message.clearRetainingCapacity();
         try self.message.appendSlice(self.gpa, message);
@@ -1142,8 +1157,12 @@ pub const Session = struct {
             });
             const report = try std.json.Stringify.valueAlloc(
                 self.gpa,
-                .{ .type = "report", .request_id = id },
-                .{},
+                .{
+                    .type = "report",
+                    .request_id = id,
+                    .model = if (std.mem.eql(u8, self.prior.id, id)) self.prior.model else null,
+                },
+                .{ .emit_null_optional_fields = false },
             );
             defer self.gpa.free(report);
             try self.engine.command(report);
@@ -2067,7 +2086,10 @@ pub const Session = struct {
                 self.event_head += 1;
                 self.current = bytes;
                 errdefer self.close();
-                if (self.store != null) try self.commitRoot(bytes);
+                if (self.event_logged < self.event_head) {
+                    if (self.store != null) try self.commitRoot(bytes);
+                    self.event_logged = self.event_head;
+                }
                 var event = try event_mod.parse(self.scratch.allocator(), bytes);
                 event.live = self.client.stream != null and event.payload.delta();
                 try self.track(event);
@@ -2076,6 +2098,7 @@ pub const Session = struct {
             }
             self.events.clearRetainingCapacity();
             self.event_head = 0;
+            self.event_logged = 0;
             // A yield stopped the engine, and every record it made is stored.
             if (self.engine.yielded) {
                 self.close();
@@ -3189,17 +3212,25 @@ pub const Session = struct {
     fn drainStores(self: *Session) void {
         if (self.store == null) return;
         while (true) {
-            for (self.events.items[self.event_head..]) |bytes| {
-                if (!self.log_failed) self.commitRoot(bytes) catch break;
-            }
+            if (!self.log_failed) self.logEvents() catch {};
             for (self.events.items[self.event_head..]) |bytes| self.gpa.free(bytes);
             self.events.clearRetainingCapacity();
             self.event_head = 0;
+            self.event_logged = 0;
             // J15: a checkpoint drops the records that a lost end is read back from.
             if (self.log_failed) return;
             if (!(self.flushStores() catch return)) return;
             _ = self.engine.poll();
         }
+    }
+
+    /// Logs the events that wait for `next`. A checkpoint drops the records that a lost end is read
+    /// back from, so no journal record lands before the end of the turn before it (J15).
+    fn logEvents(self: *Session) error{ Closed, OutOfMemory }!void {
+        std.debug.assert(self.event_logged <= self.events.items.len);
+        self.event_logged = @max(self.event_logged, self.event_head);
+        while (self.event_logged < self.events.items.len) : (self.event_logged += 1)
+            try self.commitRoot(self.events.items[self.event_logged]);
     }
 
     fn flushStores(self: *Session) Error!bool {
@@ -3262,6 +3293,7 @@ pub const Session = struct {
         // process took over makes its next append conflict.
         const failure: ?[]const u8 = failure: {
             self.fence() catch |err| break :failure @errorName(err);
+            self.logEvents() catch |err| break :failure @errorName(err);
             self.launch();
             store.append(
                 store.ctx,

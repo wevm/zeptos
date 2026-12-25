@@ -279,6 +279,8 @@ type Internal = {
   messages: Map<string, string>
   /** The model of the running request, or the last one to run, for the workspace and the tree. */
   model: string
+  /** The model that ran each request the log had not ended at open. */
+  models: Map<string, string>
   /** Looks up a request in the event log as it stood at open. */
   prior: Store.Recovery['request']
   /** Each request by id. A finished request changes here once the store holds its events. */
@@ -465,6 +467,7 @@ export async function create<
     known,
     messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
+    models: new Map(),
     prior: written ? opened.recovery?.request : undefined,
     requests: new Map(),
     resourceId: options.resourceId,
@@ -1291,7 +1294,12 @@ export async function create<
       : status
   restoring = false
   if (resumed === 'ok')
-    for (const requestId of lost) state.engine.command({ request_id: requestId, type: 'report' })
+    for (const requestId of lost)
+      state.engine.command({
+        model: state.models.get(requestId),
+        request_id: requestId,
+        type: 'report',
+      })
   if (resumed !== 'ok') {
     state.tree?.close()
     state.engine.close()
@@ -1383,6 +1391,7 @@ async function share(
     known: { requests: new Set(), steered: new Set() },
     messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
+    models: new Map(),
     prior: undefined,
     requests: new Map(),
     resourceId: options.resourceId,
@@ -1914,6 +1923,7 @@ function restoreResults(state: Internal, rows: readonly string[]) {
   for (const row of rows) {
     const event = Event.fromWire(JSON.parse(row) as Event.Wire)
     if (!state.starts.has(event.requestId)) state.starts.set(event.requestId, event.seq)
+    if (event.type === 'run.started') state.models.set(event.requestId, event.payload.model)
     if (event.type === 'assistant.message') state.messages.set(event.requestId, event.payload.text)
     if (event.type !== 'run.completed' && event.type !== 'run.failed' && event.type !== 'result')
       continue
@@ -1922,6 +1932,7 @@ function restoreResults(state: Internal, rows: readonly string[]) {
     state.known?.requests.add(event.requestId)
     state.requests.set(event.requestId, ended(event, state.messages.get(event.requestId)))
     state.messages.delete(event.requestId)
+    state.models.delete(event.requestId)
   }
 }
 

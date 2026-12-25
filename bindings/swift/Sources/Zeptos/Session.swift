@@ -434,16 +434,20 @@ import Foundation
     // The requests the log ended come back, so a send of one of their ids returns it and `wait`
     // resolves. An open one comes back only when the engine resumes it.
     var logged: [String: String] = [:]
+    // The model that ran each request without an end in the log.
+    var models: [String: String] = [:]
     for row in log {
       let event = Event.fromWire((try? JSON.parse(row)) ?? .object([]))
       if session.starts[event.requestId] == nil { session.starts[event.requestId] = event.seq }
       if case let .assistantMessage(text) = event.payload { logged[event.requestId] = text.text }
+      if case let .runStarted(model) = event.payload { models[event.requestId] = model }
       guard Session.endsRequest(event) else { continue }
       // The log names a request before the journal holds it, so only its end proves the record.
       // The engine names each open request it restores.
       session.known?.requests.insert(event.requestId)
       session.requests[event.requestId] = ended(event, logged[event.requestId])
       logged[event.requestId] = nil
+      models[event.requestId] = nil
     }
 
     let configured: Plugin.Configured
@@ -908,7 +912,10 @@ import Foundation
     if resumed == "ok" {
       for requestId in state.lost {
         _ = session.engine.command(
-          .object([("type", "report"), ("request_id", .string(requestId))]))
+          .object([
+            ("type", "report"), ("request_id", .string(requestId)),
+            ("model", models[requestId].map { .string($0) }),
+          ]))
       }
     }
     if resumed != "ok" {
