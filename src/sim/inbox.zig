@@ -1,5 +1,5 @@
 //! Deterministic simulation of the native host's session inbox (`src/host/inbox.zig`,
-//! `spec/inbox`) with several `zeptos` processes on one session, one seed per run.
+//! `specs/008-inbox`) with several `zeptos` processes on one session, one seed per run.
 //!
 //! Each process runs what `zeptos send` and `zeptos exec -r` run (`awaitLease` and the release loop in
 //! `src/cli/main.zig`): it tries the lease, and as owner it runs its own request and serves

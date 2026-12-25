@@ -9,7 +9,7 @@
 //! (`src/host/tree.zig`) runs it on threads, and `zeptos-tree.wasm` (`src/tree/wasm.zig`) runs
 //! it for JavaScript hosts.
 //!
-//! Model: `spec/tree` (E1 to E6). Every rule the core owns is a `core.tree.step` here: spawn,
+//! Model: `specs/010-tree` (E1 to E6). Every rule the core owns is a `core.tree.step` here: spawn,
 //! message, read, finish, deliver, routed, interrupt, close, stop_next, and stopped.
 //! The tool texts, prompts, receipts, and refusals are zeptos's own. Replay records the
 //! requests of agent sessions in `tests/golden/claude-direct-agents-*`.
@@ -81,8 +81,8 @@ pub const Hooks = struct {
 
 pub const Config = struct {
     max_depth: u8,
-    /// Who may manage whom by kinship (`spec/tree/DESIGN.md`, amended E4). The default is strict
-    /// ancestors only.
+    /// Who may manage whom by kinship (`specs/010-tree/README.md`, amended E4). The default is
+    /// strict ancestors only.
     policy: tree.Policy = .{},
     /// The most nodes the table holds, the root included.
     max_nodes: u32 = 256,

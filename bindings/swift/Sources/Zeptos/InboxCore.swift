@@ -6,7 +6,7 @@ import Foundation
 /// The module decides every row, and this file reads and appends them. A sender appends its
 /// message and waits for the owner's answer row (`send`). An owner holds the lease, renews it,
 /// claims each message, and appends its answer (`acquire`). Each rule here carries its law from
-/// `spec/inbox`.
+/// `specs/008-inbox`.
 enum InboxCore {
   /// How long a lease lasts unless its holder renews it, in ms.
   static let defaultLeaseMs = 30_000
@@ -202,6 +202,9 @@ enum InboxCore {
   @ZeptosActor final class Owner {
     let fence: Store.Fence
     let answer: (Claim, String) async throws -> Void
+    /// Holds the lease and reads the rows since the last read, so a lease that another process took
+    /// is known now and not at the next renewal. Throws `LeaseLostError` then.
+    let confirm: () async throws -> Void
     let existing: (Bool) -> Bool
     /// Renews the lease once a third of it passed. Throws `LeaseLostError` once another process
     /// holds it. Nil when no renewal is due.
@@ -211,20 +214,22 @@ enum InboxCore {
     /// most every 100 ms, or every 5 s from a store that reports each row.
     let poll: (Bool) async throws -> Claim?
     /// Releases the lease when nothing waits (X4). With `true`, the lease ends at once but does
-    /// not read as released, since a turn is open (`spec/follow` F9).
+    /// not read as released, since a turn is open (`specs/009-follow` F9).
     let release: (Bool) async -> Void
     /// Calls the closure for each row of the inbox that lands, until the signal aborts.
     let watch: (AbortSignal, @escaping @ZeptosActor () -> Void) -> Void
 
     init(
       fence: Store.Fence,
-      answer: @escaping (Claim, String) async throws -> Void, existing: @escaping (Bool) -> Bool,
+      answer: @escaping (Claim, String) async throws -> Void,
+      confirm: @escaping () async throws -> Void, existing: @escaping (Bool) -> Bool,
       hold: @escaping () throws -> Future<Result<Void, Error>>?, lost: @escaping () -> Bool,
       poll: @escaping (Bool) async throws -> Claim?, release: @escaping (Bool) async -> Void,
       watch: @escaping (AbortSignal, @escaping @ZeptosActor () -> Void) -> Void
     ) {
       self.fence = fence
       self.answer = answer
+      self.confirm = confirm
       self.existing = existing
       self.hold = hold
       self.lost = lost
@@ -352,6 +357,11 @@ enum InboxCore {
           try await log.readNew()
         }
         log.answered()
+      },
+      confirm: {
+        if let renewal = try hold() { try await renewal.value.get() }
+        try await log.readNew()
+        if !log.owned() { throw lose() }
       },
       existing: { log.existing($0) },
       hold: hold,

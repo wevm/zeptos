@@ -7,14 +7,14 @@
 //! call table, one slot per hand operation of the session, and a slot's request id is its index
 //! plus one, so an id names one call across reconnects and brain restarts.
 //!
-//! Model: `spec/hands/Hands.tla`. Laws: `spec/hands/DESIGN.md` (H1 to H6 and H9). Each rule
-//! names its law. The `request`, `ack`, and `resume` frames are the hand protocol's
+//! Model: `specs/011-hands/tla/Hands.tla`. Laws: `specs/011-hands/README.md` (H1 to H6 and H9).
+//! Each rule names its law. The `request`, `ack`, and `resume` frames are the hand protocol's
 //! (`core.remote`).
 //!
 //! The ledger lives in the brain's memory. The session's journal is the durable record: it holds
 //! the call's intent before the request goes out (J3), and a call it holds no outcome for resumes
-//! interrupted (J4) (DESIGN.md, Decisions on the ledger). A request id is the call's slot, not a
-//! count per connection. The host attaches the hand and starts each brain with an empty ledger, so
+//! interrupted (J4). The chapter's alternatives give the reason. A request id is the call's slot, not
+//! a count per connection. The host attaches the hand and starts each brain with an empty ledger, so
 //! the core neither provisions nor restores.
 const std = @import("std");
 const json = @import("json.zig");

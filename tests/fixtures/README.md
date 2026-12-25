@@ -4,7 +4,7 @@ Recorded Anthropic and OpenAI exchanges in `anthropic/` and `openai/`. Each file
 
 ## Structured output in `anthropic/`
 
-Hand-written on 2026-12-05 from the Messages event shapes of `hello.json` and `tool.json`, for structured output (`spec/turn` L7 and L8). `zig build capture` also runs Claude Code 2.1.325 against `structured-output.json` with `--json-schema` and the schema in `schemas/structured-output.json`.
+Hand-written on 2026-12-05 from the Messages event shapes of `hello.json` and `tool.json`, for structured output (`specs/001-turn` L7 and L8). `zig build capture` also runs Claude Code 2.1.325 against `structured-output.json` with `--json-schema` and the schema in `schemas/structured-output.json`.
 
 - `structured-output.json`: a text reply, then a `StructuredOutput` call whose `population` is a string, then a valid call with `{"city": "Paris", "population": 2100000}`.
 - `structured-output-enforce.json`: a text reply, then another text reply.

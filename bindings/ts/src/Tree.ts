@@ -1,5 +1,5 @@
 /**
- * A session's agent tree at one moment, with kinship (`spec/tree`): every node and its parent,
+ * A session's agent tree at one moment, with kinship (`specs/010-tree`): every node and its parent,
  * and the queries derived from `parent` alone. `session.tree()` returns one. Mirrors the Zig
  * SDK's `Tree` (`src/sdk/tree.zig`), where `relation` and `relatives` are methods.
  * @module

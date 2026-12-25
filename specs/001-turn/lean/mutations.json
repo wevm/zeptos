@@ -1,0 +1,78 @@
+{
+  "about": "Planted bugs in the Lean model of the turn. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/001-turn/lean/Turn.lean",
+  "code": [
+    {
+      "id": "reopen",
+      "breaks": "L1",
+      "find": "  | .completed, _ | .failed, _ | .cancelled, _ => (s, {})",
+      "replace": "  | .completed, .start _ _ => sendNext l s\n  | .completed, _ | .failed, _ | .cancelled, _ => (s, {})"
+    },
+    {
+      "id": "send_after_cancel",
+      "breaks": "L2",
+      "find": "    ({ s with pending := s.pending - 1 }, {})\n",
+      "replace": "    ({ s with pending := s.pending - 1 }, { send := s.pending == 1 })\n"
+    },
+    {
+      "id": "send_with_pending",
+      "breaks": "L3",
+      "find": "    else if 1 < s.pending then ({ s with pending := s.pending - 1 }, {})",
+      "replace": "    else if 1 < s.pending then sendNext l { s with pending := s.pending - 1 }"
+    },
+    {
+      "id": "cap_off_by_one",
+      "breaks": "L4",
+      "find": "  if l.calls ≤ s.sent then finish s .failed .model_calls",
+      "replace": "  if l.calls < s.sent then finish s .failed .model_calls"
+    },
+    {
+      "id": "lose_last_result",
+      "breaks": "L5",
+      "find": "    else if 1 < s.pending then ({ s with pending := s.pending - 1 }, {})",
+      "replace": "    else if 1 ≤ s.pending then ({ s with pending := s.pending - 1 }, {})"
+    },
+    {
+      "id": "complete_without_hold",
+      "breaks": "L6",
+      "find": "    if n = 0 then ({ s with phase := .holding }, { hold := true })",
+      "replace": "    if n = 0 then complete s"
+    },
+    {
+      "id": "call_after_output",
+      "breaks": "L7",
+      "find": "    else if s.output then ({ s with pending := 0, phase := .holding }, { hold := true })\n",
+      "replace": ""
+    },
+    {
+      "id": "enforce_forever",
+      "breaks": "L8",
+      "find": "sendNext l { s with enforced := true }",
+      "replace": "sendNext l s"
+    },
+    {
+      "id": "complete_without_stop",
+      "breaks": "L9",
+      "find": "  if s.stop then ({ s with phase := .stopping }, { stop := true })\n  else finish s .completed .none",
+      "replace": "  finish s .completed .none"
+    },
+    {
+      "id": "continue_forever",
+      "breaks": "L10",
+      "find": "    if blocked && decide (s.continues < l.continues) then",
+      "replace": "    if blocked then"
+    },
+    {
+      "id": "yield_first",
+      "breaks": "L11",
+      "find": "    if s.sent < 2 then (s, {})",
+      "replace": "    if s.sent < 1 then (s, {})"
+    },
+    {
+      "id": "bound_without_hooks",
+      "breaks": "L5",
+      "find": "accepted l {} es ≤ 1 + l.calls * (T + 3) + 2 := by",
+      "replace": "accepted l {} es ≤ 1 + l.calls * (T + 2) + 2 := by"
+    }
+  ]
+}

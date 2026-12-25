@@ -1,5 +1,5 @@
-//! RFC 6455 WebSocket framing, push style, for the hands wire (`spec/hands`). The host feeds the
-//! bytes it reads and pulls whole messages, and writes the frames this module encodes. Pure: no
+//! RFC 6455 WebSocket framing, push style, for the hands wire (`specs/011-hands`). The host feeds
+//! the bytes it reads and pulls whole messages, and writes the frames this module encodes. Pure: no
 //! I/O, no entropy, and no allocation. The caller owns the buffer, which bounds a frame and a
 //! fragmented message together, and supplies each client mask key.
 //!

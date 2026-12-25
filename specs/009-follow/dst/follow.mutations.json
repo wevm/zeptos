@@ -1,0 +1,12 @@
+{
+  "about": "Planted bugs in src/sdk/store.zig, the fence a brain's and a device's appends rely on, that src/sim/follow.zig must catch. The bugs in src/core/follow.zig are in specs/009-follow/tla/mutations.json. tools/mutate.zig applies one at a time to a copy and requires src/sim/follow_check.sh to fail.",
+  "file": "src/sdk/store.zig",
+  "code": [
+    {
+      "id": "memory_unfenced",
+      "breaks": "fence, a brain whose lease another process took still appends to the journal and the log",
+      "find": "            try fence.check(row);\n            return self.insert(scope, expected, rows);",
+      "replace": "            return self.insert(scope, expected, rows);"
+    }
+  ]
+}

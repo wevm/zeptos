@@ -13,8 +13,8 @@ import Foundation
 /// before the loop's next statement.
 ///
 /// On a client with `remote`, a session is this device's view of one that several devices share
-/// (`spec/follow`, `Shared.swift`). It reads its copy of the log, keeps input until the log shows
-/// it, and follows whichever process holds the lease, which may be a session of its own.
+/// (`specs/009-follow`, `Shared.swift`). It reads its copy of the log, keeps input until the log
+/// shows it, and follows whichever process holds the lease, which may be a session of its own.
 @ZeptosActor public final class Session: Emitter<Session.EventMap> {
   /// The events a session emits.
   public enum EventMap {}

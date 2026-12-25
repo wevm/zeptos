@@ -20,8 +20,8 @@
  * at settle and resume from their journals on the next message.
  *
  * On a client with `remote`, a session is this device's view of one that several devices share
- * (`spec/follow`). It reads its copy of the log, keeps input until the log shows it, and follows
- * whichever process holds the lease, which may be a session of its own (`share`).
+ * (`specs/009-follow`). It reads its copy of the log, keeps input until the log shows it, and
+ * follows whichever process holds the lease, which may be a session of its own (`share`).
  *
  * {@link events} removes its listeners before the statement after a loop that breaks. Swift's
  * stream removes them one actor hop later, since its termination handler runs off the actor.
@@ -1706,7 +1706,7 @@ function serveInbox(
 
 /**
  * @internal Serves the session until nothing waits and no turn is open, then releases its lease
- * and disposes it (`spec/follow` F9). Returns early once the session closes on its own.
+ * and disposes it (`specs/009-follow` F9). Returns early once the session closes on its own.
  */
 export async function retire(session: Session): Promise<void> {
   const state = session[internal]

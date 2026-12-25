@@ -31,10 +31,15 @@ comptime {
 /// A packet: a pure core with a TLA+ model, a lab, and planted bugs.
 const Packet = struct {
     name: []const u8,
+    /// Its chapter, `specs/<number>-<name>`, which holds the laws in `README.md` and the model in
+    /// `tla`, from the repository root.
+    dir: []const u8,
     /// The configs whose state graphs the lab walks.
     labs: []const Lab,
     /// Its planted bugs also name the integration checks that catch them (`tools/mutate.zig --tree`).
     integration: bool = false,
+    /// The engine traces its core, and `tla` holds `Trace<Packet>.tla` and `trace.cfg`.
+    traced: bool = false,
 };
 
 /// One lab run: a config, and the lab's arguments after the graph.
@@ -49,23 +54,24 @@ const Lab = struct {
 };
 
 const packets = [_]Packet{
-    .{ .name = "turn", .labs = &.{.{ .config = "turn", .args = &.{} }}, .integration = true },
-    .{ .name = "tools", .labs = &.{.{ .config = "tools", .args = &.{} }}, .integration = true },
+    .{ .name = "turn", .dir = "specs/001-turn", .labs = &.{.{ .config = "turn", .args = &.{} }}, .integration = true, .traced = true },
+    .{ .name = "tools", .dir = "specs/002-tools", .labs = &.{.{ .config = "tools", .args = &.{} }}, .integration = true },
     // The arguments are each config's `ToolsOff`, `Index`, and `Seed`.
-    .{ .name = "retry", .labs = &.{
+    .{ .name = "retry", .dir = "specs/003-retry", .labs = &.{
         .{ .config = "retry-lab", .args = &.{ "0", "0", "0" } },
         .{ .config = "retry-hint", .args = &.{ "0", "1", "13" } },
         .{ .config = "retry-tools-off", .args = &.{ "1", "0", "0" } },
         .{ .config = "retry-throttled-lab", .args = &.{ "0", "2", "0" } },
     }, .integration = true },
     // The arguments are each config's `Cap` and `MaxSteps`.
-    .{ .name = "queue", .labs = &.{
+    .{ .name = "queue", .dir = "specs/004-queue", .labs = &.{
         .{ .config = "queue", .args = &.{ "2", "2", "1" } },
         .{ .config = "queue-tight", .args = &.{ "1", "1", "1" } },
         .{ .config = "queue-wide", .args = &.{ "3", "3", "2" }, .deep = true },
     }, .integration = true },
     .{
         .name = "journal",
+        .dir = "specs/006-journal",
         .labs = &.{
             .{ .config = "journal", .args = &.{} },
             .{ .config = "journal-drift", .args = &.{} },
@@ -80,24 +86,24 @@ const packets = [_]Packet{
         .integration = true,
     },
     // The argument is each config's `Cap`.
-    .{ .name = "cells", .labs = &.{
+    .{ .name = "cells", .dir = "specs/007-cells", .labs = &.{
         .{ .config = "cells", .args = &.{"1"} },
         .{ .config = "cells-wide", .args = &.{"2"}, .deep = true },
     }, .integration = true },
     // The argument is each config's `Cap`.
-    .{ .name = "inbox", .labs = &.{
+    .{ .name = "inbox", .dir = "specs/008-inbox", .labs = &.{
         .{ .config = "inbox", .args = &.{"2"} },
         .{ .config = "inbox-tight", .args = &.{"1"} },
         .{ .config = "inbox-crashy", .args = &.{"2"} },
     }, .integration = true },
     // The arguments are each config's `Cap` and `PendCap`.
-    .{ .name = "follow", .labs = &.{
+    .{ .name = "follow", .dir = "specs/009-follow", .labs = &.{
         .{ .config = "follow-lab", .args = &.{ "1", "2" } },
         .{ .config = "follow-tight", .args = &.{ "1", "1" } },
         .{ .config = "follow-pair", .args = &.{ "1", "2" } },
     }, .integration = true },
     // The arguments are each config's `MaxDepth`, `Cap`, `Budget`, and `Kin`.
-    .{ .name = "tree", .labs = &.{
+    .{ .name = "tree", .dir = "specs/010-tree", .labs = &.{
         .{ .config = "tree", .args = &.{ "2", "1", "3", "0" } },
         .{ .config = "tree-crashy", .args = &.{ "2", "1", "2", "0" } },
         .{ .config = "tree-messages", .args = &.{ "2", "2", "2", "0" } },
@@ -105,13 +111,14 @@ const packets = [_]Packet{
         .{ .config = "tree-kin", .args = &.{ "2", "1", "3", "2" }, .deep = true },
     }, .integration = true },
     // The argument is each config's `Limit`.
-    .{ .name = "compaction", .labs = &.{
+    .{ .name = "compaction", .dir = "specs/005-compaction", .labs = &.{
         .{ .config = "compaction", .args = &.{ "3", "1" } },
         .{ .config = "compaction-tight", .args = &.{ "3", "0" } },
         .{ .config = "compaction-wide", .args = &.{ "3", "1" } },
-    }, .integration = true },
+    }, .integration = true, .traced = true },
     .{
         .name = "login",
+        .dir = "specs/013-login",
         .labs = &.{
             .{ .config = "login", .args = &.{} },
             // The walk reads a 925 MB graph and peaks at 1.9 GB.
@@ -119,20 +126,28 @@ const packets = [_]Packet{
         },
         .integration = true,
     },
-    .{ .name = "hands", .labs = &.{
+    .{ .name = "hands", .dir = "specs/011-hands", .labs = &.{
         .{ .config = "hands", .args = &.{} },
         .{ .config = "hands-routed", .args = &.{} },
     }, .integration = true },
-    .{ .name = "delegate", .labs = &.{
+    .{ .name = "delegate", .dir = "specs/012-delegate", .labs = &.{
         .{ .config = "delegate", .args = &.{} },
         .{ .config = "delegate-touch", .args = &.{} },
     }, .integration = true },
 };
 
+/// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
+/// an executable model, and `tests/labs/<name>_model_lab.zig` compares the model with `core`.
+const Proof = struct { name: []const u8, dir: []const u8, core: []const u8 };
+
+const lean_proofs = [_]Proof{
+    .{ .name = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
+};
+
 /// Packets whose model comes before their core. `spec` runs their verdict tables and `trace`
 /// checks their laws against the model. The lab, the code mutations, and the tests land with
 /// the core, which then moves the packet to `packets`.
-const models = [_][]const u8{};
+const models = [_]struct { name: []const u8, dir: []const u8 }{};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -416,7 +431,7 @@ pub fn build(b: *std.Build) void {
     var last_tree_run: ?*std.Build.Step.Run = null;
     for (packets) |packet| {
         if (!selected(only_packets, packet.name)) continue;
-        const dir = b.fmt("spec/{s}", .{packet.name});
+        const dir = b.fmt("{s}/tla", .{packet.dir});
         // TLC dumps each lab config's graph while it checks the config's row.
         const dumps = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = dir, .labs = packet.labs, .spec = capitalized(b, packet.name), .full = full, .rows = only_rows });
 
@@ -466,17 +481,37 @@ pub fn build(b: *std.Build) void {
 
         const trace_run = parallel(b.addRunArtifact(trace_exe));
         trace_run.setCwd(b.path("."));
-        trace_run.addArg(dir);
+        trace_run.addArg(packet.dir);
         trace.dependOn(&trace_run.step);
     }
-    for (models) |name| {
-        if (!selected(only_packets, name)) continue;
-        const dir = b.fmt("spec/{s}", .{name});
+    // Lean checks each proof with no output, so a `sorry` or a warning fails as an error does, and
+    // each planted bug in its model must break it. The model then answers generated cases that the
+    // lab compares with the core, and each planted bug in the core must fail that comparison.
+    const proofs = b.step("proofs", "Check the Lean proofs, compare their models with the cores, and require each planted bug to fail one");
+    if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
+        const lean_mod = b.createModule(.{ .root_source_file = b.path("tools/lean.zig"), .target = b.graph.host, .optimize = .Debug });
+        for (lean_proofs) |proof| {
+            if (!selected(only_packets, proof.name)) continue;
+            const file = b.fmt("{s}/lean/{s}.lean", .{ proof.dir, capitalized(b, proof.name) });
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/lean/mutations.json", .{proof.dir}), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
+
+            const model_lab = devTool(b, b.fmt("{s}_model_lab", .{proof.name}), b.fmt("tests/labs/{s}_model_lab.zig", .{proof.name}), &.{
+                .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(proof.core), .target = b.graph.host, .optimize = .Debug }) },
+                .{ .name = "lean", .module = lean_mod },
+            });
+            check.dependOn(&model_lab.step);
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/tla/mutations.json", .{proof.dir}), .name = b.fmt("model-{s}", .{proof.name}), .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, proof.core, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
+        }
+    } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
+
+    for (models) |model| {
+        if (!selected(only_packets, model.name)) continue;
+        const dir = b.fmt("{s}/tla", .{model.dir});
         _ = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = dir, .labs = &.{}, .spec = "", .full = full, .rows = only_rows });
 
         const trace_run = parallel(b.addRunArtifact(trace_exe));
         trace_run.setCwd(b.path("."));
-        trace_run.addArgs(&.{ dir, "--model" });
+        trace_run.addArgs(&.{ model.dir, "--model" });
         trace.dependOn(&trace_run.step);
     }
 
@@ -505,33 +540,33 @@ pub fn build(b: *std.Build) void {
     // `mutate_seeds` covers each planted bug's first failing seed about twice over, so a mutant's
     // Debug build runs few seeds, and the `sim` step runs more in ReleaseSafe. `gate_seeds`, at least
     // twice `mutate_seeds`, keeps each Debug run near 10 s on a 4-core machine.
-    // `tables` names the suffixes of the tables of planted bugs, each in another file, that the same
-    // check catches.
-    const sims = [_]struct { name: []const u8, seeds: u64, gate_seeds: u64, mutate_seeds: u64, imports: []const std.Build.Module.Import, tables: []const []const u8 = &.{""} }{
-        .{ .name = "tree", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "tree", .module = sim_tree } } },
-        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = sim_mode }) } } },
+    // `tables` holds the tables of planted bugs that the same check catches, each for another file.
+    // A chapter's tables live in its `dst`, and a table that several chapters share in `src/sim`.
+    const sims = [_]struct { name: []const u8, seeds: u64, gate_seeds: u64, mutate_seeds: u64, imports: []const std.Build.Module.Import, tables: []const []const u8 }{
+        .{ .name = "tree", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "tree", .module = sim_tree } }, .tables = &.{"specs/010-tree/dst/tree"} },
+        .{ .name = "engine", .seeds = 1000, .gate_seeds = 300, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract }, .{ .name = "exchange", .module = b.createModule(.{ .root_source_file = b.path("tools/mock/exchange.zig"), .target = b.graph.host, .optimize = sim_mode }) } }, .tables = &.{"src/sim/engine"} },
         // Each seed syncs a real file about 100 times, so it runs fewer seeds.
-        .{ .name = "inbox", .seeds = 2000, .gate_seeds = 2000, .mutate_seeds = 600, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host } } },
+        .{ .name = "inbox", .seeds = 2000, .gate_seeds = 2000, .mutate_seeds = 600, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host } }, .tables = &.{"specs/008-inbox/dst/inbox"} },
         // Each seed runs real HTTP and file calls on the sim's `std.Io`, about 10 ms.
-        .{ .name = "login", .seeds = 500, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{.{ .name = "login", .module = b.createModule(.{ .root_source_file = b.path("src/host/login.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine } } }) }} },
-        .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "host", .module = sim_host } }, .tables = &.{ "", "_brain" } },
-        .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }}, .tables = &.{ "", "_owner" } },
+        .{ .name = "login", .seeds = 500, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{.{ .name = "login", .module = b.createModule(.{ .root_source_file = b.path("src/host/login.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine } } }) }}, .tables = &.{"specs/013-login/dst/login"} },
+        .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "host", .module = sim_host } }, .tables = &.{ "specs/011-hands/dst/hands", "specs/011-hands/dst/hands_brain" } },
+        .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }}, .tables = &.{ "specs/008-inbox/dst/inbox_log", "specs/008-inbox/dst/inbox_log_owner" } },
         // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
-        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 400, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "", "_device", "_host" } },
-        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/conversation.zig"), .target = b.graph.host, .optimize = sim_mode }) }} },
-        .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 20, .imports = &.{.{ .name = "engine", .module = sim_engine }} },
+        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
+        .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/conversation.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"src/sim/voice"} },
+        .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 20, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
         .{ .name = "sandbox", .seeds = 64, .gate_seeds = 64, .mutate_seeds = 16, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
         }, .tables = &.{} },
-        // Each seed runs real `python3` processes in the hand, about 0.5 s.
+        // Each seed runs real Perl processes in the hand, about 0.5 s.
         .{ .name = "delegate", .seeds = 256, .gate_seeds = 64, .mutate_seeds = 64, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
         }, .tables = &.{} },
-        .{ .name = "store", .seeds = 200, .gate_seeds = 100, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }} },
+        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
     };
     var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;
     for (sims, &sim_exes) |sim, *sim_exe| {
@@ -556,7 +591,7 @@ pub fn build(b: *std.Build) void {
         }
         if (selected(only_packets, b.fmt("sim-{s}", .{sim.name}))) for (sim.tables) |table| {
             const sim_check: []const []const u8 = &.{ b.fmt("src/sim/{s}_check.sh", .{sim.name}), b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
-            plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("src/sim/{s}{s}.mutations.json", .{ sim.name, table }), .name = b.fmt("sim-{s}{s}", .{ sim.name, table }), .check = sim_check, .after = &.{}, .shard = mutate_shard });
+            plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = sim_check, .after = &.{}, .shard = mutate_shard });
         };
     }
 
@@ -905,11 +940,11 @@ pub fn build(b: *std.Build) void {
         runs[3].addArgs(&.{ "0", "300" });
         runs[3].step.dependOn(&clear.step);
         // The packets whose cores the engine traces, each with `Trace<Packet>.tla` and `trace.cfg`.
-        for ([_][]const u8{ "compaction", "turn" }) |name| {
-            if (!selected(only_packets, name)) continue;
+        for (packets) |packet| {
+            if (!packet.traced or !selected(only_packets, packet.name)) continue;
             const check_run = parallel(b.addRunArtifact(tracecheck));
-            check_run.setName(b.fmt("tracecheck {s}", .{name}));
-            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", b.fmt("spec/{s}", .{name}), dir });
+            check_run.setName(b.fmt("tracecheck {s}", .{packet.name}));
+            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", packet.name, b.fmt("{s}/tla", .{packet.dir}), dir });
             check_run.setCwd(b.path("."));
             for (runs) |run| check_run.step.dependOn(&run.step);
             traces.dependOn(&check_run.step);
@@ -1596,7 +1631,7 @@ const Verdicts = struct {
     exe: *std.Build.Step.Compile,
     java: []const u8,
     jar: ?[]const u8,
-    /// `spec/<module>`, from the repository root.
+    /// The chapter's `tla` directory, from the repository root.
     dir: []const u8,
     /// The configs whose state graphs the packet's lab walks.
     labs: []const Lab,
@@ -1674,6 +1709,8 @@ const Planted = struct {
     after: []const *std.Build.Step,
     /// The peak RSS of the check, which runs every lab walk in turn.
     rss: u64 = 0,
+    /// Whether the check itself must catch each bug that does not name why it cannot.
+    strict: bool = false,
     shard: Shard,
 };
 
@@ -1716,7 +1753,7 @@ fn plantAll(b: *std.Build, planted: Planted) void {
         const run = parallel(b.addRunArtifact(planted.exe));
         run.setName(b.fmt("mutate {s} {s}", .{ planted.name, mutation.id }));
         run.setCwd(b.path("."));
-        run.addArgs(&.{ planted.table, "--index", b.fmt("{d}", .{index}) });
+        run.addArgs(&.{ planted.table, if (planted.strict) "--strict" else "--index", b.fmt("{d}", .{index}) });
         run.addArgs(planted.check);
         run.step.max_rss = planted.rss;
         for (planted.after) |step| run.step.dependOn(step);

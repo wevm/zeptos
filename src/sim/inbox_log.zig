@@ -1,5 +1,5 @@
 //! Deterministic simulation of the store inbox (`src/inbox/log.zig` under `src/sdk/inbox.zig`,
-//! `spec/inbox`) with several processes on one session's log, one seed per run.
+//! `specs/008-inbox`) with several processes on one session's log, one seed per run.
 //!
 //! Owners run what a Zig session opened with `inbox` runs (`serveInbox` and `append` in
 //! `src/sdk/session.zig`): `Owner.acquire`, then `poll`, and each claimed command runs as a

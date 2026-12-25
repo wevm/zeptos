@@ -1,5 +1,5 @@
-//! A session's inbox across processes that share a store (`spec/inbox`), as `zeptos send` reaches
-//! the process that runs a saved session. A session opened with `inbox` holds the session's
+//! A session's inbox across processes that share a store (`specs/008-inbox`), as `zeptos send`
+//! reaches the process that runs a saved session. A session opened with `inbox` holds the session's
 //! lease in the store, renews it while `next` or `wait` run, and runs each message `send` queues
 //! as a command of its engine. `send` from any process queues a prompt for that session and
 //! returns the owner's answer, or reports that no process holds the lease, so the caller opens
@@ -459,6 +459,16 @@ pub const Owner = struct {
         }
     }
 
+    /// Holds the lease and reads the rows since the last read, so a lease that another process took
+    /// is known now and not at the next renewal.
+    pub fn confirm(self: *Owner, io: std.Io) OwnerError!void {
+        try self.hold(io);
+        try readNew(&self.log, self.store, self.scope);
+        if (self.log.owned()) return;
+        self.lost = true;
+        return error.LeaseLost;
+    }
+
     /// A hand about to send on another task uses the same boot clock and skew margin as `hold`.
     pub fn dispatchUntil(self: *const Owner) u64 {
         std.debug.assert(!self.lost);
@@ -559,12 +569,7 @@ pub const Owner = struct {
     /// not still holds the lease and serves on. TypeScript's `quit`.
     pub fn quit(self: *Owner, io: std.Io) OwnerError!bool {
         std.debug.assert(self.log.claiming == null);
-        try self.hold(io);
-        try readNew(&self.log, self.store, self.scope);
-        if (!self.log.owned()) {
-            self.lost = true;
-            return error.LeaseLost;
-        }
+        try self.confirm(io);
         if (try self.log.next() != null) return false;
         const row = try self.log.leaseRow(0);
         defer self.log.gpa.free(row);
@@ -576,7 +581,7 @@ pub const Owner = struct {
 
     /// Releases the lease when nothing waits and every claim is answered (X4). Otherwise the
     /// lease ends at its deadline, and a sender then withdraws its message. With `cut`, the lease
-    /// ends at once but does not read as released, since a turn is open (`spec/follow` F9).
+    /// ends at once but does not read as released, since a turn is open (`specs/009-follow` F9).
     pub fn release(self: *Owner, io: std.Io, options: struct { cut: bool = false }) void {
         if (self.lost) return;
         readNew(&self.log, self.store, self.scope) catch return;

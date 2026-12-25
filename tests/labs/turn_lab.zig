@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/turn.zig` against `spec/turn/Turn.tla`.
+//! Conformance lab for `src/core/turn.zig` against `specs/001-turn/tla/Turn.tla`.
 //!
 //! Usage: turn_lab <graph.dot>
 //!
@@ -51,11 +51,11 @@ fn isTrue(text: []const u8) bool {
     std.debug.panic("bad boolean {s}", .{text});
 }
 
-/// `MaxContinues` in `spec/turn/*.cfg`. The module's own cap is Claude Code's 8, so the lab
-/// sets the model's smaller bound on each state it walks.
+/// `MaxContinues` in `specs/001-turn/tla/*.cfg`. The module's own cap is Claude Code's 8, so the
+/// lab sets the model's smaller bound on each state it walks.
 const model_max_continues: u8 = 2;
 
-/// `MaxCalls` in `spec/turn/*.cfg`, which the lab sets as the module's `max_calls`.
+/// `MaxCalls` in `specs/001-turn/tla/*.cfg`, which the lab sets as the module's `max_calls`.
 const model_max_calls: u32 = 5;
 
 /// The refinement mapping: the model's variables as a function of the module's state.

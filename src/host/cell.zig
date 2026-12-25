@@ -2,8 +2,8 @@
 //! runtime, the Zembed sandbox in `src/sdk/sandbox.zig`, which runs the cells in process. The
 //! runtime opens its state at the first operation, so a session that never runs a cell builds no
 //! sandbox. A cell's nested calls run between its operations. Each report gets `"now"`, the
-//! host's monotonic clock in milliseconds, the clock its `wait` answers carry (`spec/cells`). A
-//! waiting cell's snapshot, which a request with `"snapshot":true` asks for, follows its report
+//! host's monotonic clock in milliseconds, the clock its `wait` answers carry (`specs/007-cells`).
+//! A waiting cell's snapshot, which a request with `"snapshot":true` asks for, follows its report
 //! after a newline, as base64 text. The runtime is a vtable so that `src/host` names no Zembed
 //! type, since the hand-built simulation checks compile the host without Zembed.
 const std = @import("std");

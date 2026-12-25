@@ -3,7 +3,8 @@
  * its sessions. A space lives while a request, a stream, a brain, or a lease's deadline needs it.
  *
  * The server starts a brain in three cases: an input lands for a session whose lease nobody holds,
- * a device asks with `wake`, or a lease reaches its deadline without a release (`spec/follow` F9).
+ * a device asks with `wake`, or a lease reaches its deadline without a release (`specs/009-follow`
+ * F9).
  * @module
  */
 import * as Channel from '../Channel.js'

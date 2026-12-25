@@ -148,7 +148,7 @@ pub const Workspace = struct {
     };
 
     /// A codex catalog command (`codexCall`) that runs on its own task, so a drive loop waits for
-    /// it beside other calls and timers, such as a Code Mode cell's yield (`spec/cells`). The
+    /// it beside other calls and timers, such as a Code Mode cell's yield (`specs/007-cells`). The
     /// task sets `done` and broadcasts `ended` as a Bash job's pump does.
     pub const Script = struct {
         ws: *Workspace,

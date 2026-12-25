@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/hands.zig` against `spec/hands/Hands.tla`.
+//! Conformance lab for `src/core/hands.zig` against `specs/011-hands/tla/Hands.tla`.
 //!
 //! Usage: hands_lab <graph.dot>
 //!

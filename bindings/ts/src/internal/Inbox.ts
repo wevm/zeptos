@@ -375,6 +375,11 @@ export type Owner = {
   /** Writes the answer to a claimed message. Throws {@link LeaseLostError} once the lease is gone. */
   answer(claim: Claim, text: string): Promise<void>
   /**
+   * Holds the lease and reads the rows since the last read, so a lease that another process took
+   * is known now and not at the next renewal. Throws {@link LeaseLostError} then.
+   */
+  confirm(): Promise<void>
+  /**
    * Whether a claimed message's request is one the session holds, so it is answered with it (X6).
    */
   existing(known: boolean): boolean
@@ -405,7 +410,7 @@ export type Owner = {
   /**
    * Releases the lease when nothing waits and every claim is answered (X4), and frees the log.
    * With `cut`, the lease ends at once but does not read as released, since a turn is open
-   * (`spec/follow` F9).
+   * (`specs/009-follow` F9).
    */
   release(options?: { cut: boolean }): Promise<void>
   /** Calls `landed` for each row of the inbox that lands, while `signal` lets it. */
@@ -573,6 +578,12 @@ export async function acquire(options: {
       })
   }
 
+  const confirm = async () => {
+    await hold()
+    await log.readNew()
+    if (!log.owned()) throw lose()
+  }
+
   return {
     async answer(claim, text) {
       const row = log.answerRow(claim.seq, text)
@@ -584,6 +595,7 @@ export async function acquire(options: {
       }
       log.answered()
     },
+    confirm,
     existing: (known) => log.existing(known),
     fence: log.fence,
     hold,
@@ -610,9 +622,7 @@ export async function acquire(options: {
       return undefined
     },
     async quit() {
-      await hold()
-      await log.readNew()
-      if (!log.owned()) throw lose()
+      await confirm()
       // A message that lands first makes the append conflict, so none is left behind.
       if (log.next() !== 0n) return false
       if (!(await log.append(log.length(), log.leaseRow(0)))) return false

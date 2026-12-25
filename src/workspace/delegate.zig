@@ -21,8 +21,8 @@
 //! - The scratch tree is `{temp}/zeptos/{session}/sh-{random}/tree`, and the host deletes
 //!   `{temp}/zeptos/{session}/sh-{random}` once `finish` returns, so the workspace's own files
 //!   never change. Stdin waits in that directory's `stdin` file.
-//! - The mount's backend is empty, so a base holds no deletions or moves, and the scratch tree
-//!   starts from the base alone.
+//! - A base holds the sandbox's edits only, so the scratch tree starts without the files the mount
+//!   was made with, and a base that deletes or moves one of them fails the command.
 //! - The script sets the base's modes and links before it runs the command, since the host
 //!   filesystem interface writes plain files. A file the command leaves keeps the base's mode,
 //!   or 0o644 when it is new: a mode the command changes is not reported.

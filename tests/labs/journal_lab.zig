@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/journal.zig` against `spec/journal/Journal.tla`.
+//! Conformance lab for `src/core/journal.zig` against `specs/006-journal/tla/Journal.tla`.
 //!
 //! Usage: journal_lab <graph.dot>
 //!

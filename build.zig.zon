@@ -9,14 +9,14 @@
             .hash = "zembed-0.38.3-85koY0ogHQKMdMpn4jYhj9-812QqCs-qSyF8ZuFrxMEH",
         },
     },
-    // A consumer's build runs build.zig, which reads each packet's tables in spec while it
-    // configures, so the package needs spec as well as src. A consumer's tests build zeptos-mock
+    // A consumer's build runs build.zig, which reads each chapter's tables in specs while
+    // it configures, so the package needs specs as well as src. A consumer's tests build zeptos-mock
     // from tools/mock, and replay the recorded Claude Code sessions with it.
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
-        "spec",
+        "specs",
         "tests/fixtures/claude-code",
         "tools/mock",
         "LICENSE-MIT",

@@ -1,10 +1,10 @@
 #!/bin/sh
 # The check a planted bug in src/core/compaction.zig must fail: the lab, on its three configs.
-# The integration check each bug must also fail is its `check` in spec/compaction/mutations.json.
-# tools/mutate.zig sets ZEPTOS_MUTANT to the patched copy. Without it the real file is checked. The
-# copy sits beside journal.zig, which the module imports. Thin wrapper (AGENTS.md): no logic of its
-# own. Args: <zig>, then <graph.dot> <Limit> <Provider> for each of the three lab configs in
-# build.zig.
+# The integration check each bug must also fail is its `check` in
+# specs/005-compaction/tla/mutations.json. tools/mutate.zig sets ZEPTOS_MUTANT to the patched copy.
+# Without it the real file is checked. The copy sits beside journal.zig, which the module imports.
+# Thin wrapper (AGENTS.md): no logic of its own. Args: <zig>, then <graph.dot> <Limit> <Provider>
+# for each of the three lab configs in build.zig.
 set -eu
 zig=$1
 file=${ZEPTOS_MUTANT:-src/core/compaction.zig}

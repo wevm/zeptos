@@ -2,7 +2,7 @@ import CZeptos
 
 /// One process's view of a device's pending list, inbox, and copy of the log, through the remote
 /// exports of the static library (`src/remote/wasm.zig`), as `internal/Remote.ts` runs them. The
-/// module decides each step (`spec/follow`), and `Follow` carries them out.
+/// module decides each step (`specs/009-follow`), and `Follow` carries them out.
 @ZeptosActor final class RemoteDevice {
   /// The most messages that wait unclaimed in an inbox, `limits.inbox`.
   private static let inboxLimit: UInt32 = 64

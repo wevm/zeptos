@@ -1,10 +1,10 @@
 /**
- * A session's inbox across processes that share a store (`spec/inbox`), as `zeptos send` reaches the
- * process that runs a saved session. A session created with `inbox` holds the session's lease in
- * the store, renews it, and runs each message {@link send} queues as a command of its engine.
- * {@link send} from any process queues a prompt for that session and resolves with the owner's
- * answer, or reports that no process holds the lease, so the caller creates the session itself.
- * The rows and every decision come from `zeptos-inbox.wasm`, the Zig code the Zig SDK's
+ * A session's inbox across processes that share a store (`specs/008-inbox`), as `zeptos send`
+ * reaches the process that runs a saved session. A session created with `inbox` holds the session's
+ * lease in the store, renews it, and runs each message {@link send} queues as a command of its
+ * engine. {@link send} from any process queues a prompt for that session and resolves with the
+ * owner's answer, or reports that no process holds the lease, so the caller creates the session
+ * itself. The rows and every decision come from `zeptos-inbox.wasm`, the Zig code the Zig SDK's
  * `inbox` runs (`src/inbox/log.zig`).
  *
  * Differences from `zeptos`, whose inbox is files and an exclusive `flock`: the lease is rows in the

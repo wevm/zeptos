@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/cells.zig` against `spec/cells/Cells.tla`.
+//! Conformance lab for `src/core/cells.zig` against `specs/007-cells/tla/Cells.tla`.
 //!
 //! Usage: cells_lab <graph.dot> <Cap>
 //!

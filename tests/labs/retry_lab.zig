@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/retry.zig` against `spec/retry/Retry.tla`.
+//! Conformance lab for `src/core/retry.zig` against `specs/003-retry/tla/Retry.tla`.
 //!
 //! Usage: retry_lab <graph.dot> <tools_off 0|1> <index> <seed>
 //!

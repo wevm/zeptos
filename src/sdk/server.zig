@@ -5,7 +5,7 @@
 //!
 //! The server starts a brain in three cases: an input lands for a session whose lease nobody
 //! holds, a device asks with `wake`, or a lease reaches its deadline without a release
-//! (`spec/follow` F9).
+//! (`specs/009-follow` F9).
 //!
 //! Bounds: `Options.max_connections` open connections, each on a thread with one arena,
 //! `rules.max_append_bytes` for one body, and `max_messages` channel messages for each reader, of

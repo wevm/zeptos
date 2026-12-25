@@ -4,8 +4,8 @@
 //! fallback brain. The host reports an event, `step` answers with a `Plan`, and the host carries
 //! out the plan. Pure: no I/O, no clock, no allocation.
 //!
-//! Model: `spec/follow/Follow.tla`. Laws: `spec/follow/DESIGN.md` (F1 to F9). Each rule below
-//! names its law. The lease, the claims, and the answers are `src/core/inbox.zig`'s.
+//! Model: `specs/009-follow/tla/Follow.tla`. Laws: `specs/009-follow/README.md` (F1 to F9). Each
+//! rule below names its law. The lease, the claims, and the answers are `src/core/inbox.zig`'s.
 //!
 //! The host keeps two scopes in the device's store: the pending list, which it writes before it
 //! shows an input and rewrites when one leaves, and the copy of the session's log. After a
@@ -20,7 +20,7 @@
 //!   name a request that a crash loses (F5), and an answer alone would hide the input until the
 //!   row arrives (F4).
 //! - After a restart the device sends an input again even when its message still waits. The
-//!   journal answers the second one with the request it holds (`spec/inbox` X6).
+//!   journal answers the second one with the request it holds (`specs/008-inbox` X6).
 const std = @import("std");
 
 const assert = std.debug.assert;

@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/follow.zig` against `spec/follow/Follow.tla`.
+//! Conformance lab for `src/core/follow.zig` against `specs/009-follow/tla/Follow.tla`.
 //!
 //! Usage: follow_lab <graph.dot> <Cap> <PendCap>
 //!

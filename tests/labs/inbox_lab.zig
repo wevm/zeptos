@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/inbox.zig` against `spec/inbox/Inbox.tla`.
+//! Conformance lab for `src/core/inbox.zig` against `specs/008-inbox/tla/Inbox.tla`.
 //!
 //! Usage: inbox_lab <graph.dot> <Cap>
 //!

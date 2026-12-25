@@ -6,8 +6,8 @@
 //! the stored log, and keeps one slot per step of the open batch in a buffer the engine sizes by
 //! the most calls one batch holds, so its size does not grow with the turn.
 //!
-//! Model: `spec/journal/Journal.tla`. Laws: `spec/journal/DESIGN.md` (J1 to J10). Each rule below
-//! names its law.
+//! Model: `specs/006-journal/tla/Journal.tla`. Laws: `specs/006-journal/README.md` (J1 to J16).
+//! Each rule below names its law.
 //!
 //! A turn is the steps it begins in order, numbered from 0: model calls and tool calls. Steps run
 //! in batches: the tool calls of one batch of `core.tools`, or a step alone, as every model call
@@ -664,7 +664,7 @@ fn begin(state: *State, b: Begin) Plan {
 }
 
 fn refuse(state: *State) Plan {
-    // A refused turn fails (`spec/journal/DESIGN.md`, Decisions).
+    // A refused turn fails (`specs/006-journal/README.md`, Decisions).
     state.phase = .refused;
     return .refuse;
 }

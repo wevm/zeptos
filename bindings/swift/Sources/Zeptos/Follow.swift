@@ -1,4 +1,4 @@
-/// A session shared through a remote store, on one device (`spec/follow`), as
+/// A session shared through a remote store, on one device (`specs/009-follow`), as
 /// `internal/Follow.ts`. Two parts run it:
 ///
 /// - The view runs in each process of the device. It reads the copy of the log, `log/<id>`, and the
@@ -351,11 +351,15 @@
   }
 
   /// Sends an input's message. Without a server to queue it, the append lands only when this
-  /// device read every row before it. Returns false when a retry should wait.
+  /// device read every row before it. A successor may have reported the input as refused already, so
+  /// the device's lease comes first (F7). One that takes the lease after that sends its message past
+  /// `at`, so the append here conflicts, or the server finds that message. Returns false when a
+  /// retry should wait.
   private func send(_ plan: RemoteDevice.Plan) async throws -> Bool {
     let remote = options.remote
     let inbox = follow.inboxScope
     let at = device.inboxLength
+    try await owner.confirm()
     do {
       guard let queue = remote.send else {
         if at == 0 { try await Rows.index(remote, sessionId: options.id) }
@@ -387,6 +391,7 @@
 
   /// Admits an input into the brain on this device. Returns false when a retry should wait.
   private func admit(_ plan: RemoteDevice.Plan) async throws -> Bool {
+    try await owner.confirm()
     guard let brain else { return true }
     do { try await brain.admit(try JSON.parse(plan.text)) } catch {
       let code = (error as? Session.CommandError)?.code

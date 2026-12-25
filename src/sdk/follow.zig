@@ -1,7 +1,7 @@
-//! A session shared through a remote store, on one device (`spec/follow`, F1 to F9). A `Follower`
-//! keeps the device's own copy of the session's log and its pending list, sends the pending
-//! inputs, and opens the session's brain when the device may be it and no other process is. Every
-//! decision is `src/remote/device.zig`'s, which the TypeScript package runs through
+//! A session shared through a remote store, on one device (`specs/009-follow`, F1 to F9). A
+//! `Follower` keeps the device's own copy of the session's log and its pending list, sends the
+//! pending inputs, and opens the session's brain when the device may be it and no other process is.
+//! Every decision is `src/remote/device.zig`'s, which the TypeScript package runs through
 //! `zeptos-remote.wasm`.
 //!
 //! Each process of a device has a `Follower` on the device's store. One of them holds the
@@ -552,9 +552,22 @@ pub const Follower = struct {
         if (shared.wake) |call| call(shared.ctx, f.options.id);
     }
 
+    /// Whether this process still holds the device's lease, before an attempt that may run an
+    /// input. A successor may have reported an input as refused already (F7). One that takes the
+    /// lease after this sends its message past every inbox row this process read, so the append
+    /// here conflicts, or the server finds that message.
+    fn confirm(f: *Follower) Error!bool {
+        f.owner.?.confirm(f.io) catch |err| {
+            try f.lose(err);
+            return false;
+        };
+        return true;
+    }
+
     /// Admits an input on the brain of this device. False when it goes again in a later pass.
     fn admit(f: *Follower, plan: remote.Plan) Error!bool {
         defer f.gpa.free(plan.text);
+        if (!try f.confirm()) return false;
         const brain = f.options.brain.?;
         switch (brain.admit(brain.ctx, plan.text)) {
             .waiting => return false,
@@ -576,6 +589,7 @@ pub const Follower = struct {
         defer arena.deinit();
         const shared = f.options.remote;
         const at = f.device.log.length;
+        if (!try f.confirm()) return false;
         if (shared.send) |call| {
             const command = plan.text["{\"msg\":".len .. plan.text.len - 1];
             const sent = call(shared.ctx, f.options.id, command, at, arena.allocator()) catch |err|

@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/delegate.zig` against `spec/delegate/Delegate.tla`.
+//! Conformance lab for `src/core/delegate.zig` against `specs/012-delegate/tla/Delegate.tla`.
 //!
 //! Usage: delegate_lab <graph.dot>
 //!

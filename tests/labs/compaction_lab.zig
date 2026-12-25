@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/compaction.zig` against `spec/compaction/Compaction.tla`.
+//! Conformance lab for `src/core/compaction.zig` against `specs/005-compaction/tla/Compaction.tla`.
 //!
 //! Usage: compaction_lab <graph.dot> <Limit> <Provider>
 //!

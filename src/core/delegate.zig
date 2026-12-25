@@ -3,10 +3,10 @@
 //! event, `step` answers with a `Plan`, and the host carries it out. Pure: no I/O, no clock,
 //! no allocation.
 //!
-//! Model: `spec/delegate/Delegate.tla`. Laws: `spec/delegate/DESIGN.md` (G1 to G5). Each rule
-//! below names its law. The journal core carries out the intent, result, and interrupted
-//! records (`spec/journal`, J3, J4, J10), and Zembed's `fs.apply` lands the changes all or none
-//! against the base (Zembed `specs/core/009-durability`, D3 and D4, at `120e9579`).
+//! Model: `specs/012-delegate/tla/Delegate.tla`. Laws: `specs/012-delegate/README.md` (G1 to G5).
+//! Each rule below names its law. The journal core carries out the intent, result, and interrupted
+//! records (`specs/006-journal`, J3, J4, J10), and Zembed's `fs.apply` lands the changes all or
+//! none against the base (Zembed `specs/core/009-durability`, D3 and D4, at `120e9579`).
 //!
 //! `src/sdk/sandbox.zig` drives the landing: a delegated answer reaches the sandbox only from a
 //! saved result, so it starts the call at `saved` (`landing`), and `step` decides whether the

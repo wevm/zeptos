@@ -11,7 +11,7 @@
 //! shape, and the `stall`, `cut` and `hold` fixture fields.
 //!
 //! With `--issuer`, zeptos-mock is also an OAuth issuer for subscription logins, as
-//! `spec/login/Login.tla` models one: `POST /v1/oauth/token` redeems
+//! `specs/013-login/tla/Login.tla` models one: `POST /v1/oauth/token` redeems
 //! the newest refresh token once and rotates both tokens, and a provider request must carry the
 //! newest access token as a bearer, or it is answered 401. Generation N holds `access-N` and
 //! `refresh-N`, starting at 1. The record files, numbered in arrival order, are the one ordered

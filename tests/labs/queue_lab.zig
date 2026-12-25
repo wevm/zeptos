@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/queue.zig` against `spec/queue/Queue.tla`.
+//! Conformance lab for `src/core/queue.zig` against `specs/004-queue/tla/Queue.tla`.
 //!
 //! Usage: queue_lab <graph.dot> <Cap> <MaxSteps> <MaxSteers>
 //!
@@ -13,7 +13,7 @@ const std = @import("std");
 const queue = @import("queue");
 const graph = @import("graph");
 
-/// The most requests a config may have (`ASSUME N \in 1..4` in the model).
+/// The most requests a config the lab walks has. The model allows 8.
 const max_n = 4;
 
 /// The model's `state` values, in `States` order.

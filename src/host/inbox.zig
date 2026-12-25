@@ -1,4 +1,4 @@
-//! The native host's session inbox (`spec/inbox`): the files through which any process sends a
+//! The native host's session inbox (`specs/008-inbox`): the files through which any process sends a
 //! session an engine command, and the lease that lets one process at a time act on them. The
 //! decisions are `core.inbox`'s. This file carries them out on the file system.
 //!
