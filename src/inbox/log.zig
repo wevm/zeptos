@@ -6,12 +6,14 @@
 //!
 //! The log is the scope `inbox/<session id>`. A row is one JSON object:
 //!
-//! - `{"lease":OWNER,"until":MS,"host":HOST,"pid":PID,"open":[SEQ,...]}`: OWNER, a random id for
-//!   one process, holds the lease until the wall clock reaches MS, which `0` sets at once. The
-//!   holder writes a row again every third of its term. HOST and PID name the holder's machine
-//!   and process when its host knows them, so a process on the same machine takes over at once
-//!   from a holder that no longer runs (`probe`). `open` lists the messages that wait unclaimed
-//!   when the row lands, so a reader may start at the last lease row (`begin`).
+//! - `{"lease":OWNER,"until":MS,"host":HOST,"pid":PID,"crashes":N,"cut":true,"open":[SEQ,...]}`:
+//!   OWNER, a random id for one process, holds the lease until the wall clock reaches MS, which `0`
+//!   sets at once. The holder writes a row again every third of its term. HOST and PID name the
+//!   holder's machine and process when its host knows them, so a process on the same machine takes
+//!   over at once from a holder that no longer runs (`probe`). `crashes` counts the holders in a row
+//!   before this one that stopped in the middle of the open turn, 0 when absent. `cut` ends a term
+//!   early on purpose, so its holder is not one of them. `open` lists the messages that wait
+//!   unclaimed when the row lands, so a reader may start at the last lease row (`begin`).
 //! - `{"msg":COMMAND}`: a message, an engine command or an `agent` message as `zeptos send` writes
 //!   it (`src/host/inbox.zig`). Its seq is its row's position plus one.
 //! - `{"claim":SEQ}` and `{"withdraw":SEQ}`: the first of the two for one seq decides it (X2).
@@ -78,7 +80,14 @@ pub const Next = union(enum) {
     unowned: enum { unowned, withdrawn, lost },
 };
 
-const Lease = struct { owner: []u8, until: u64, host: []u8, pid: u32 };
+const Lease = struct {
+    owner: []u8,
+    until: u64,
+    host: []u8,
+    pid: u32,
+    crashes: u32,
+    cut: bool,
+};
 
 /// The fields of every row kind. A row is one of them.
 const Row = struct {
@@ -86,6 +95,8 @@ const Row = struct {
     until: ?json.Uint(u64) = null,
     host: ?json.String = null,
     pid: ?json.Uint(u32) = null,
+    crashes: ?json.Uint(u32) = null,
+    cut: ?bool = null,
     open: ?[]const json.Uint(Seq) = null,
     msg: json.Raw = .{},
     claim: ?json.Uint(Seq) = null,
@@ -248,6 +259,8 @@ pub const Log = struct {
             .until = if (r.until) |u| u.value else 0,
             .host = host_copy,
             .pid = if (r.pid) |p| p.value else 0,
+            .crashes = if (r.crashes) |n| n.value else 0,
+            .cut = r.cut orelse false,
         };
     }
 
@@ -319,6 +332,25 @@ pub const Log = struct {
         return n;
     }
 
+    /// How many holders in a row stopped in the middle of the turn this process goes on with.
+    pub fn crashes(self: *const Log) u32 {
+        const l = self.lease orelse return 0;
+        if (std.mem.eql(u8, l.owner, self.me)) return l.crashes;
+        return if (l.until == 0 or l.cut) 0 else l.crashes +| 1;
+    }
+
+    /// This owner is about to store a journal record that starts with `head`. When it is the first
+    /// one of a new turn, the holders that stopped before the turn no longer count. True when the
+    /// lease row still counts them, so the owner writes it again before it stores the record.
+    pub fn storing(self: *Log, head: *const [16]u8) bool {
+        assert(self.state.role == .owning);
+        const intent = head[12] == @backingInt(core.journal.Type.intent);
+        const first = intent and std.mem.readInt(u32, head[8..12], .little) == 0;
+        if (!first or self.crashes() == 0) return false;
+        self.lease.?.crashes = 0;
+        return true;
+    }
+
     /// A lease row for this process until `until`, which the caller frees. `0` releases.
     pub fn leaseRow(self: *const Log, until: u64) error{OutOfMemory}![]u8 {
         var out: std.Io.Writer.Allocating = .init(self.gpa);
@@ -328,6 +360,11 @@ pub const Log = struct {
         w.print(",\"until\":{d}", .{until}) catch return error.OutOfMemory;
         if (self.host.len > 0) try writeString(w, ",\"host\":", self.host);
         if (self.pid != 0) w.print(",\"pid\":{d}", .{self.pid}) catch return error.OutOfMemory;
+        const own = self.lease != null and std.mem.eql(u8, self.lease.?.owner, self.me);
+        const cut = own and until != 0 and until < self.lease.?.until;
+        if (cut) w.writeAll(",\"cut\":true") catch return error.OutOfMemory;
+        const count = if (cut or until == 0) 0 else self.crashes();
+        if (count > 0) w.print(",\"crashes\":{d}", .{count}) catch return error.OutOfMemory;
         w.writeAll(",\"open\":[") catch return error.OutOfMemory;
         var first = true;
         for (self.messages.items) |m| if (m.status == .queued) {

@@ -61,6 +61,8 @@ uint32_t zi_probe(const zi_log *log, uint64_t now);
 uint32_t zi_may_lease(const zi_log *log, uint64_t now, uint32_t dead);
 zi_result *zi_lease_row(const zi_log *log, uint64_t until);
 uint32_t zi_owned(zi_log *log);
+uint32_t zi_crashes(const zi_log *log);
+uint32_t zi_storing(zi_log *log, const uint8_t *head);
 uint64_t zi_next(const zi_log *log);
 zi_result *zi_claim_row(const zi_log *log, uint64_t seq);
 zi_result *zi_claimed(zi_log *log, uint64_t seq);

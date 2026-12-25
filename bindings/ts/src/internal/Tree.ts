@@ -269,6 +269,8 @@ export declare namespace open {
   type Options = {
     /** Waits for the new child's tree row and rejects if the session closed. */
     committed(): Promise<void>
+    /** How many holders of the session's lease stopped in a row, for a child's open turn. */
+    crashes: number
     /** The hand of a host child of the root. Other children inherit their parent's hand. */
     defaultHand: string | undefined
     /** The latest tree row marks the host child as safe to put to sleep. */
@@ -574,7 +576,7 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     // again.
     const { entries, seq, unended } = resume
     if (entries.length || seq) {
-      const status = engine.command({ type: 'resume', entries, seq })
+      const status = engine.command({ type: 'resume', crashes: options.crashes, entries, seq })
       if (status !== 'ok') {
         fail(node, `the host cannot resume the agent's session: ${status}`)
         return undefined

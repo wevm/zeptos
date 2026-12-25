@@ -478,6 +478,12 @@ enum Scenario {
           try await session.yield()
         } else if step["reopen"] != nil {
           await session.dispose()
+          if let crashes = step["crashes"]?.int {
+            let scope = "inbox/\(s["id"]?.string ?? "")"
+            let rows = try await recording.memory.read(scope, 0, 1000)
+            let lease = #"{"lease":"gone","until":1,"crashes":\#(crashes),"open":[]}"#
+            try await recording.memory.append(scope, rows.count, [lease])
+          }
           session = try await open()
         }
       } catch {

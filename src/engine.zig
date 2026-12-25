@@ -1223,6 +1223,9 @@ pub const Engine = struct {
     /// The record count once the cancelling record is stored. Until then the cancel makes no
     /// other record, so the mark is the cancel's own commit point and a store takes it alone.
     cancel_mark: ?u32 = null,
+    /// The turn that the resumed session goes on with stopped its last `max_crashes` holders. It
+    /// takes the outcomes its log holds, as after a cancel (J12), and then fails with `crashes`.
+    crashed_out: bool = false,
     /// The host sent `yield`: the running turn stops at its next safe point, or the engine once
     /// the run ends, and no queued request starts.
     yield_asked: bool = false,
@@ -1501,6 +1504,7 @@ pub const Engine = struct {
             journal: ?bool = null,
             entries: ?[]const S = null,
             restore_queue: ?bool = null,
+            crashes: ?json.Uint(u32) = null,
             seq: ?json.Uint(u64) = null,
             context_window_tokens: ?json.Uint(u64) = null,
             price: ?S = null,
@@ -1727,6 +1731,8 @@ pub const Engine = struct {
                 if (cmd.seq) |s| self.seq = s.value;
                 errdefer self.seq = seq;
                 try self.restore(arena.allocator(), entries);
+                const crashes = if (cmd.crashes) |n| n.value else 0;
+                self.crashed_out = crashes >= max_crashes and self.jlog.len != 0;
                 // The SDK consumes these queue snapshots during open, outside the event log.
                 if (cmd.restore_queue orelse false) {
                     const next = self.seq;
@@ -7099,6 +7105,7 @@ pub const Engine = struct {
             return;
         }
         self.jstate = journal.fold(self.jlog, self.jslots, &self.jnests).state;
+        defer if (self.crashed_out and !self.stopped) self.storeCancel();
         // Only a cell makes nested calls, so only a build with Code Mode recovers them.
         if (comptime !(serves(.codex) or serves(.claude))) return;
         while (true) switch (journal.step(&self.jstate, .recover)) {
@@ -7872,18 +7879,8 @@ pub const Engine = struct {
         // record yet has nothing a restart would resume.
         const journaled = self.journal_on and self.broken == null and self.phase != .queued;
         if (journaled and self.jstate.phase == .running and self.jstate.made > 0) {
-            switch (journal.step(&self.jstate, .cancel)) {
-                .append => |r| {
-                    self.beginStore() catch
-                        return self.storeFailed("out of memory for a journal record");
-                    self.writeCancelled() catch
-                        return self.storeFailed("out of memory for a journal record");
-                    self.sendStore(r);
-                    self.cancel_mark = self.jstate.made;
-                },
-                .none => {},
-                else => unreachable,
-            }
+            self.storeCancel();
+            if (self.stopped) return;
             // A log that goes on with the cancel alone leaves no step to replay, so the turn ends.
             if (self.phase != .selecting and self.logGoesOn(.step)) return self.cancelReplay();
         }
@@ -7910,6 +7907,7 @@ pub const Engine = struct {
             };
             self.sink.op(self.sink.ctx, &header, &.{});
         }
+        if (self.crashed_out) return self.endCrashed();
         self.endRun(
             .{
                 .run_failed = .{
@@ -7920,6 +7918,35 @@ pub const Engine = struct {
             },
             .cancelled,
         );
+    }
+
+    /// Makes the cancelling record of the running turn, unless the turn has one.
+    fn storeCancel(self: *Engine) void {
+        std.debug.assert(self.jstate.phase == .running);
+        std.debug.assert(self.jstate.made > 0);
+        switch (journal.step(&self.jstate, .cancel)) {
+            .append => |r| {
+                self.beginStore() catch
+                    return self.storeFailed("out of memory for a journal record");
+                self.writeCancelled() catch
+                    return self.storeFailed("out of memory for a journal record");
+                self.sendStore(r);
+                self.cancel_mark = self.jstate.made;
+            },
+            .none => {},
+            else => unreachable,
+        }
+    }
+
+    /// Ends the run that stopped its process `max_crashes` times in a row.
+    fn endCrashed(self: *Engine) void {
+        std.debug.assert(self.crashed_out);
+        self.endRun(.{ .run_failed = .{
+            .status = .failed,
+            .model = self.model,
+            .message = crashed_text,
+            .code = "crashes",
+        } }, .failed);
     }
 
     /// Writes the denials of the last batch that no intent holds into the cancelling record, since a
@@ -8109,6 +8136,7 @@ pub const Engine = struct {
         // A resumed turn's stored log is done with.
         self.freeLog();
         self.cancel_mark = null;
+        self.crashed_out = false;
         self.phase = .idle;
         // The run sends nothing more, and the next call writes its request again. The hint keeps
         // the longest request, at most `limits.request_bytes`, a u32. The capacity would compound:
@@ -9310,8 +9338,9 @@ pub const Engine = struct {
             self.gpa.free(meta_copy);
         } else {
             // A finished cancellation can reach the journal before the host logs run.failed.
+            const crashed = @backingInt(StoredEnd.Failure.crashed);
             const cancelled = for (records) |record| {
-                if (record.type == .cancelling) break true;
+                if (record.type == .cancelling) break records[records.len - 1].input != crashed;
             } else false;
             const request: Request = .{
                 .id = id_copy,
@@ -9682,6 +9711,9 @@ pub const max_resume_bytes: u64 = 256 << 20;
 const request_window: u32 = 1024;
 const capped_format = "the turn reached its model call limit ({d})";
 const unreplied_text = "the turn ended before this model call replied";
+/// The holders in a row that a turn may stop before the next one ends it.
+const max_crashes: u32 = 6;
+const crashed_text = "the turn stopped its process 6 times in a row, so it does not run again";
 const lost_text = "the turn failed, and its reason was lost with the process that ran it";
 
 /// A record as the `store` operation carries it, little endian: input u64, step u32, type u8,
@@ -9703,11 +9735,15 @@ const StoredEnd = struct {
         failed = 1,
         /// The turn reached its limit of model calls.
         capped = 2,
+        /// The turn stopped its process `max_crashes` times in a row. Its log holds a cancelling
+        /// record too.
+        crashed = 3,
         _,
 
         fn of(payload: events.Payload) Failure {
             if (payload != .run_failed or payload.run_failed.status != .failed) return .none;
             const code = payload.run_failed.code orelse return .failed;
+            if (std.mem.eql(u8, code, "crashes")) return .crashed;
             return if (std.mem.eql(u8, code, "model_calls")) .capped else .failed;
         }
     };
@@ -9719,7 +9755,7 @@ const StoredEnd = struct {
     /// At the engine's price, in pico-dollars.
     cost: u64 = 0,
     calls: u32 = 0,
-    last: enum { completed, tools, stopped, unreplied, failed, capped } = .unreplied,
+    last: enum { completed, tools, stopped, unreplied, failed, capped, crashed } = .unreplied,
     /// The failure that the last reply gave the turn, if it gave one.
     message: std.ArrayList(u8) = .empty,
     output: std.ArrayList(u8) = .empty,
@@ -9800,6 +9836,10 @@ const StoredEnd = struct {
     }
 
     fn takeFailure(end: *StoredEnd, engine: *Engine, failure: Failure) Error!void {
+        if (failure == .crashed) {
+            end.last = .crashed;
+            return;
+        }
         // Older records do not name a limit that the turn's last tool calls reached.
         const capped = failure == .capped or
             (failure == .none and end.last == .tools and end.calls >= engine.limits.model_calls);
@@ -9865,9 +9905,14 @@ const StoredEnd = struct {
             .message = switch (end.last) {
                 .stopped, .capped => end.message.items,
                 .tools, .unreplied => unreplied_text,
+                .crashed => crashed_text,
                 .completed, .failed => lost_text,
             },
-            .code = if (end.last == .capped) "model_calls" else null,
+            .code = switch (end.last) {
+                .capped => "model_calls",
+                .crashed => "crashes",
+                else => null,
+            },
         } };
     }
 };

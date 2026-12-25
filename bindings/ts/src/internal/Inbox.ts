@@ -40,6 +40,7 @@ type Exports = {
   zi_claim_row(log: number, seq: bigint): number
   zi_claimed(log: number, seq: bigint): number
   zi_close(log: number): void
+  zi_crashes(log: number): number
   zi_existing(log: number, known: number): number
   zi_free(ptr: number, len: number): void
   zi_holder(log: number, now: bigint): number
@@ -60,6 +61,7 @@ type Exports = {
   zi_result_value(result: number): number
   zi_send(log: number, ptr: number, len: number, now: bigint): number
   zi_sent(log: number, expected: number): void
+  zi_storing(log: number, head: number): number
 }
 
 /** How a message ended, as `zeptos send` prints it, or why no process served it. */
@@ -281,6 +283,7 @@ function open(module: Module, options: { sessionId: string; store: Store.Store }
       return take(withBytes(row, (ptr, len) => exports.zi_body(log, seq, ptr, len))).text
     },
     close: () => exports.zi_close(log),
+    crashes: () => exports.zi_crashes(log),
     existing: (known: boolean) => exports.zi_existing(log, known ? 1 : 0) === 1,
     fence: Object.freeze({ owner: me, scope }),
     identify(host: string, pid: number) {
@@ -320,6 +323,16 @@ function open(module: Module, options: { sessionId: string; store: Store.Store }
     send: (command: string, now: number) =>
       take(withBytes(command, (ptr, len) => exports.zi_send(log, ptr, len, BigInt(now)))),
     sent: (expected: number) => exports.zi_sent(log, expected),
+    storing(record: Uint8Array) {
+      // Most sessions count no crash, so most records are not copied.
+      if (exports.zi_crashes(log) === 0) return false
+      const ptr = exports.zi_allocate(16) >>> 0
+      if (ptr === 0) throw outOfMemory()
+      view().set(record.subarray(0, 16), ptr)
+      const stale = exports.zi_storing(log, ptr) === 1
+      exports.zi_free(ptr, 16)
+      return stale
+    },
   }
 }
 
@@ -385,6 +398,8 @@ export type Owner = {
    * is known now and not at the next renewal. Throws {@link LeaseLostError} then.
    */
   confirm(): Promise<void>
+  /** How many holders in a row stopped in the middle of the turn this process goes on with. */
+  readonly crashes: number
   /**
    * Whether a claimed message's request is one the session holds, so it is answered with it (X6).
    */
@@ -419,10 +434,15 @@ export type Owner = {
    * (`specs/009-follow` F9).
    */
   release(options?: { cut: boolean }): Promise<void>
-  /** Calls `landed` for each row of the inbox that lands, while `signal` lets it. */
-  watch(options: { landed: () => void; signal: AbortSignal }): void
   /** The session and its children write through this acquisition's fence, unlike the inbox. */
   readonly store: Store.Store
+  /**
+   * The next `hold` comes before the append of journal record `record`. The first record of a turn
+   * ends the count of the holders that stopped before it.
+   */
+  storing(record: Uint8Array): void
+  /** Calls `landed` for each row of the inbox that lands, while `signal` lets it. */
+  watch(options: { landed: () => void; signal: AbortSignal }): void
 }
 
 /** A moment on both clocks, in ms. */
@@ -540,6 +560,11 @@ export async function acquire(options: {
   /** The answer row that the store did not take. */
   let owed: string | undefined
   let released = false
+  /**
+   * The lease row counts crashes from before the turn that starts, so the next `hold` writes it
+   * again.
+   */
+  let stale = false
 
   // A conflict means another process wrote first, so the lease is read again.
   const taken = await (async () => {
@@ -604,13 +629,14 @@ export async function acquire(options: {
     }
     if (!log.owned()) throw lose()
     renewed = started
+    stale = false
   }
 
   const hold = () => {
     if (lost) throw new LeaseLostError({ sessionId: options.sessionId })
     const started = moment()
     const held = age(renewed)
-    if (held < Math.floor(leaseMs / 3)) return undefined
+    if (held < Math.floor(leaseMs / 3) && !stale) return undefined
     return renew(started)
       .catch((error: unknown) => {
         // A store outage leaves the previous term in force until its margin.
@@ -650,6 +676,7 @@ export async function acquire(options: {
       return claimed
     },
     confirm,
+    crashes: log.crashes(),
     existing: (known) => log.existing(known),
     fence: log.fence,
     hold,
@@ -696,6 +723,9 @@ export async function acquire(options: {
       } finally {
         log.close()
       }
+    },
+    storing(record) {
+      if (!lost && !released && log.storing(record)) stale = true
     },
     store: scoped,
     watch(options) {

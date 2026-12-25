@@ -854,6 +854,7 @@ import Foundation
           await current.ending?.value
           if current.logFailed { throw session.storeFailure ?? ClosedError() }
         }
+        if node == 0 { for record in records { owner?.storing([UInt8](record.prefix(16))) } }
         try await owner?.held()
         try await store.append(
           "journal/\(sessionId)", current.journaled, records.map(base64))
@@ -886,7 +887,7 @@ import Foundation
         }
         session.agents = try AgentTree(
           session, options: options, defaultHand: defaultHand, settings: JSON.object(opening).text,
-          saved: saved, open: open)
+          saved: saved, crashes: owner?.crashes ?? 0, open: open)
       }
       session.engine = try open(0, id, journal.count)
     } catch {
@@ -917,6 +918,7 @@ import Foundation
       ? session.engine.command(
         .object([
           ("type", "resume"), ("entries", .array(journal.map { .string($0) })),
+          ("crashes", .number(Double(owner?.crashes ?? 0))),
           ("restore_queue", .bool(true)), ("seq", .number(Double(state.written))),
         ])) : first
     state.restoring = false

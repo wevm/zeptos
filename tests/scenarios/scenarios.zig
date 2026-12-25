@@ -33,7 +33,7 @@
 //! and TypeScript writes the log behind the running engine, so at other rows the turn runs on in
 //! TypeScript and the log rows differ. Both then resume the request to the same result.
 //! TypeScript appends every row an append finds waiting in one append, so the log scenarios count
-//! rows (`rows`), not appends.
+//! rows (`rows`), not appends. `crashes` beside `reopen` leaves the lease row of a dead holder.
 //!
 //! An `inbox` step sends from another task through `client.inbox().send`, as another process
 //! would, and records the owner's answer. The `inbox/` scopes are left out of the transcript, since
@@ -206,6 +206,9 @@ const Step = struct {
     settings: ?struct { model: []const u8 } = null,
     until: ?struct { event: []const u8, count: u32 = 1 } = null,
     reopen: ?bool = null,
+    /// With `reopen`, how many holders stopped in the open turn before the one that just closed. The
+    /// lease then reads as one that ran out, as after a crash.
+    crashes: ?u32 = null,
     /// `session.yield()`, which stops the session at a safe point and closes it.
     yield: ?bool = null,
     /// `client.inbox().send` to the session from the same client, whose answer the results record.
@@ -1433,9 +1436,22 @@ const Run = struct {
             // The planted failure ended the process before it read its reply, as a crash does.
             if (self.probe) |p| if (p.refused != null)
                 try restartMock(self.client.io, self.client.gpa, self.mock_url);
+            if (s.crashes) |n| try self.leaveCrashed(n);
             self.session = try self.client.session(self.options);
             self.open = true;
         } else return error.EmptyStep;
+    }
+
+    /// Appends the lease row that a holder leaves when its process dies.
+    fn leaveCrashed(self: *Run, crashes: u32) !void {
+        const store = self.client.options.store.?;
+        const scope = try self.arena.print("inbox/{s}", .{self.options.id.?});
+        const rows = try store.read(store.ctx, scope, 0, 1000, self.arena);
+        const row = try self.arena.print(
+            "{{\"lease\":\"gone\",\"until\":1,\"crashes\":{d},\"open\":[]}}",
+            .{crashes},
+        );
+        try store.append(store.ctx, scope, @intCast(rows.len), &.{row});
     }
 };
 

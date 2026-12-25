@@ -941,6 +941,7 @@ export async function create<
         await state.saving
         active(session)
       },
+      crashes: owner?.crashes ?? 0,
       defaultHand,
       // The engine's effort when the session sets none, as the native tree reads it.
       effort: options.effort ?? 'medium',
@@ -1280,6 +1281,7 @@ export async function create<
         // on only once the log holds each end before it, and a finished turn's message.
         if (ending) await ending
         if (logFailed) throw new ClosedError()
+        for (const record of records) owner?.storing(record)
         const before = owner?.hold()
         if (before) await before
         await store.append(`journal/${id}`, journaled, records.map(toBase64))
@@ -1323,6 +1325,7 @@ export async function create<
     status === 'ok' && journal.length > 0
       ? state.engine.command({
           type: 'resume',
+          crashes: owner?.crashes ?? 0,
           entries: journal,
           restore_queue: true,
           seq: written,

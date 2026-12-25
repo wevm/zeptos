@@ -1,16 +1,19 @@
 //! Replay checks of `zeptos serve`: what it refuses with which exit code, a prompt that its brain
 //! answers, the store after a SIGKILL whose last write a crash cut in the middle of a row,
-//! the rows of many devices that write at once, and a turn whose server dies at each of its moments.
+//! the rows of many devices that write at once, a turn whose server dies at each of its moments,
+//! and turns whose commands kill each server that runs them.
 const std = @import("std");
 
 const assert = std.debug.assert;
 
 pub const Paths = struct {
-    zeptos: []const u8,
+    /// The base URL of a mock provider whose first eleven replies kill the server, and then `Done.`.
+    crashing: []const u8,
     /// The mock provider's base URL, whose first reply is `pong`.
     provider: []const u8,
     /// A provider that answers every session with a cell of two commands and then with text.
     storm: []const u8,
+    zeptos: []const u8,
 };
 
 /// Whether every check of `zeptos serve` holds. Prints the first that does not.
@@ -47,6 +50,20 @@ pub fn check(
         std.debug.print("  zeptos serve through crashes: {t}\n", .{err});
         return false;
     };
+    try env.put("ZEPTOS_ANTHROPIC_BASE_URL", init.paths.crashing);
+    const crashing: Run = .{
+        .io = io,
+        .arena = arena,
+        .env = &env,
+        .zeptos = run.zeptos,
+        .home = try std.fs.path.join(arena, &.{ base, "home-crashing" }),
+        .work = work,
+        .orchestration = "direct",
+    };
+    crashLoop(&crashing) catch |err| {
+        std.debug.print("  zeptos serve in a crash loop: {t}\n", .{err});
+        return false;
+    };
     return true;
 }
 
@@ -60,6 +77,8 @@ const Run = struct {
     zeptos: []const u8,
     home: []const u8,
     work: []const u8,
+    /// How the model calls tools.
+    orchestration: []const u8 = "code-mode",
 
     /// Runs `zeptos serve` with `args`, which must be refused with `code` and `message`.
     fn refused(
@@ -91,8 +110,9 @@ const Server = struct {
     fn start(run: *const Run) !Server {
         var child = try std.process.spawn(run.io, .{
             .argv = &.{
-                run.zeptos, "serve",         "--listen", "127.0.0.1:0", "--token", token,
-                "-m",       "custom-claude", "--home",   run.home,      "-C",      run.work,
+                run.zeptos,        "serve",           "--listen", "127.0.0.1:0", "--token", token,
+                "-m",              "custom-claude",   "--home",   run.home,      "-C",      run.work,
+                "--orchestration", run.orchestration,
             },
             .environ_map = run.env,
             .stdin = .ignore,
@@ -113,6 +133,19 @@ const Server = struct {
     fn crash(s: *Server, io: std.Io) !void {
         try std.posix.kill(s.child.id.?, .KILL);
         _ = try s.child.wait(io);
+    }
+
+    /// Waits for a command of the server's turn to kill it, up to 20 seconds.
+    fn dies(s: *Server, io: std.Io) !void {
+        var limit = try io.concurrent(stopLate, .{ io, s.child.id.? });
+        defer limit.cancel(io);
+        const ended = try s.child.wait(io);
+        if (ended != .signal or ended.signal != .KILL) return error.ServerLives;
+    }
+
+    fn stopLate(io: std.Io, id: std.process.Child.Id) void {
+        io.sleep(.fromSeconds(20), .awake) catch return;
+        std.posix.kill(id, .TERM) catch {};
     }
 
     const Answer = struct { status: std.http.Status, body: []const u8 };
@@ -345,6 +378,78 @@ fn finished(server: *const Server, run: *const Run, id: []const u8) ![]const []c
     return error.TimedOut;
 }
 
+/// The first turn's command kills six servers, and the seventh ends the turn without a model call.
+/// The turn queued behind it starts a count of its own: it kills five servers and then completes.
+/// A turn queued behind an end whose lease row a crash kept from its next write runs too.
+fn crashLoop(run: *const Run) !void {
+    var server = try Server.start(run);
+    try queue(&server, run, "r1");
+    try queue(&server, run, "r2");
+    for (0..6 + 5) |_| {
+        try server.dies(run.io);
+        server = try Server.start(run);
+    }
+    errdefer server.child.kill(run.io);
+    try endsOnce(&server, run, .{ .id = "r1", .type = "run.failed", .code = "crashes" });
+    try endsOnce(&server, run, .{ .id = "r2", .type = "run.completed" });
+
+    try server.crash(run.io);
+    // The lease row of a sixth holder that ended the turn and stopped before it wrote the row again.
+    const row = "{\"lease\":\"gone\",\"until\":1,\"crashes\":6,\"open\":[]}";
+    try append(run, "inbox%2F%25%2Fs1.jsonl", try run.arena.print(
+        "{f}\n",
+        .{std.json.fmt(row, .{})},
+    ));
+    server = try Server.start(run);
+    try queue(&server, run, "r3");
+    try endsOnce(&server, run, .{ .id = "r3", .type = "run.completed" });
+    try server.crash(run.io);
+}
+
+/// Queues a prompt of session `s1` under request `id`.
+fn queue(server: *const Server, run: *const Run, id: []const u8) !void {
+    const sent = try server.ask(run, .{
+        .path = "/v1/sessions/s1/send",
+        .body = try run.arena.print(
+            "{{\"type\":\"send\",\"request_id\":\"{s}\",\"text\":\"go on\"}}",
+            .{id},
+        ),
+    });
+    if (sent.status != .ok) return error.SendRefused;
+}
+
+const End = struct { id: []const u8, type: []const u8, code: ?[]const u8 = null };
+
+/// Waits up to 20 seconds for the end of request `want.id`, which must be `want` and the only one.
+fn endsOnce(server: *const Server, run: *const Run, want: End) !void {
+    const Row = struct {
+        request_id: ?[]const u8 = null,
+        type: []const u8 = "",
+        payload: struct { @"error": ?struct { code: ?[]const u8 = null } = null } = .{},
+    };
+    const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+    for (0..1000) |_| {
+        const got = try server.ask(run, .{ .path = log_path });
+        const page = try std.json.parseFromSliceLeaky(Page, run.arena, got.body, .{});
+        if (page.more) return error.LogTooLong;
+        var ends: u32 = 0;
+        for (page.rows) |text| {
+            const row = try std.json.parseFromSliceLeaky(Row, run.arena, text, options);
+            if (!std.mem.eql(u8, row.request_id orelse "", want.id)) continue;
+            const failed = std.mem.eql(u8, row.type, "run.failed");
+            if (!failed and !std.mem.eql(u8, row.type, "run.completed")) continue;
+            ends += 1;
+            if (!std.mem.eql(u8, row.type, want.type)) return error.WrongEnd;
+            const code = if (row.payload.@"error") |e| e.code orelse "" else "";
+            if (!std.mem.eql(u8, code, want.code orelse "")) return error.WrongCode;
+        }
+        if (ends > 1) return error.EndedTwice;
+        if (ends == 1) return;
+        try run.io.sleep(.fromMilliseconds(20), .awake);
+    }
+    return error.TimedOut;
+}
+
 const writers = 8;
 const rounds = 16;
 /// Ends each row, so an append takes long enough for another to meet it halfway.
@@ -441,8 +546,13 @@ fn appendApp(
 /// Writes the start of an append of two rows past the end of a scope's file, as a crash in the
 /// write leaves it: the first row whole, and the second cut.
 fn tear(run: *const Run, name: []const u8) !void {
+    try append(run, name, "\"cut\",\n\"{\\\"cut");
+}
+
+/// Appends `text` to the file `name` of the server's store.
+fn append(run: *const Run, name: []const u8, text: []const u8) !void {
     const path = try std.fs.path.join(run.arena, &.{ run.home, "store", name });
     const file = try std.Io.Dir.cwd().openFile(run.io, path, .{ .mode = .write_only });
     defer file.close(run.io);
-    try file.writePositionalAll(run.io, "\"cut\",\n\"{\\\"cut", try file.length(run.io));
+    try file.writePositionalAll(run.io, text, try file.length(run.io));
 }

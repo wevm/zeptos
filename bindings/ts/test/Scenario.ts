@@ -158,10 +158,15 @@ type ToolSpec = {
   server?: string | undefined
 }
 
-/** One step. Exactly one field is set. */
+/** One step. Exactly one field is set, but for `crashes` beside `reopen`. */
 type Step = {
   cancel?: { requestId?: string | undefined } | undefined
   compact?: true | undefined
+  /**
+   * With `reopen`, how many holders stopped in the open turn before the one that just closed. The
+   * lease then reads as one that ran out, as after a crash.
+   */
+  crashes?: number | undefined
   /** `client.inbox.send` to the session from the same client, whose answer the results record. */
   inbox?:
     | {
@@ -468,6 +473,12 @@ export async function run(scenario: Scenario): Promise<unknown> {
       } else if (step.yield) await session.yield()
       else if (step.reopen) {
         await session.dispose()
+        if (step.crashes !== undefined) {
+          const scope = `inbox/${scenario.session.id}`
+          const { length } = await memory.read(scope, 0, 1000)
+          const lease = { crashes: step.crashes, lease: 'gone', open: [], until: 1 }
+          await memory.append(scope, length, [JSON.stringify(lease)])
+        }
         session = await open()
       } else throw new Error(`empty step in ${scenario.name}`)
     } catch (error) {

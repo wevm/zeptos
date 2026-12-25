@@ -109,12 +109,33 @@ them unless the last one alone is longer.
 - Store calls fail a finite number of times, and the server restarts a finite number of times.
 
 The last one hides a cost. A turn that kills its process on each run starts again with each server,
-and a store that stays away is asked every 2 s for each session. Neither has a limit. Three limits
-are possible, and none is chosen:
+up to [the limit below](#the-limit-of-crashes). A store that stays away is asked every 2 s for each
+session, without a limit. A turn that waits for a provider ends by the [retry limits](../003-retry/README.md).
 
-- **None, as now.** A turn is never given up, and a turn that always fails costs a model call each time.
-- **Back off up to a minute.** The same promise, for a sixtieth of the calls. A turn that would succeed waits longer.
-- **End the turn after $n$ attempts.** The cost is bounded. The journal needs an attempt count, and B4 then ends turns with an error.
+### The limit of crashes
+
+A turn can stop the process that runs it, such as a command that takes all memory. Each of its
+runs may cost a model call. After six holders in a row stopped in one turn, the next one ends the
+turn: `run.failed` with the code `crashes`. That holder replays the journal, sends no model call and
+runs no tool. The [cancelling record](../006-journal/README.md) (J12) makes the end durable, and the
+finished record names the reason. The next queued message then runs.
+
+The lease row holds the count, so several servers on one store share it:
+
+- A holder that finds a lease that ran out adds one to its count. The new lease row carries the sum.
+- A release ends the count. So does a term that its holder ends early on purpose, as a server does on
+  a normal exit.
+- The first record of a new turn ends the count. The holder writes its lease row again before it
+  stores that record, so a crash between a turn's end and the next turn does not count against
+  the next one.
+
+An open turn of a sub-agent ends with the same count, since the root's lease covers its agents. A
+message that stops the process before its turn's first record, such as in a hook, has no
+turn to end. It starts again with each server and costs no model call.
+
+A fixed limit was chosen over two others. No limit costs a model call per crash, forever. A wait
+that grows between runs keeps the promise that a turn is never given up, at a lower cost that still
+has no bound.
 
 ## Laws and invariants
 

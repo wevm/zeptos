@@ -783,9 +783,15 @@ pub fn main(init: std.process.Init) !void {
             if (!ok) failures += 1;
         }
 
-        // `zeptos serve` refuses what it cannot serve, answers a prompt sent over HTTP, and keeps its
-        // rows through a crash that cut its last write.
+        // `zeptos serve` refuses what it cannot serve, answers a prompt sent over HTTP, keeps its
+        // rows through a crash that cut its last write, and ends a turn that killed it six times.
         {
+            var crashing = try Mock.start(
+                io,
+                mock_path,
+                try std.fs.path.join(arena, &.{ fixtures, "zeptos/crash-loop.json" }),
+            );
+            defer crashing.stop(io);
             var mock = try Mock.start(
                 io,
                 mock_path,
@@ -800,7 +806,12 @@ pub fn main(init: std.process.Init) !void {
             const ok = try serve.check(arena, .{
                 .io = io,
                 .environ = init.environ_map,
-                .paths = .{ .zeptos = zeptos_path, .provider = url, .storm = storm_url },
+                .paths = .{
+                    .crashing = try arena.print("http://127.0.0.1:{d}", .{crashing.port}),
+                    .provider = url,
+                    .storm = storm_url,
+                    .zeptos = zeptos_path,
+                },
             });
             std.debug.print(
                 "{s} zeptos serve answers a prompt and keeps its store through a crash\n",

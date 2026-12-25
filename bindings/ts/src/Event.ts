@@ -104,9 +104,9 @@ export type Payloads = {
   'run.failed': {
     /**
      * The failure. `code` types one a host acts on: `model_calls` for a turn past
-     * `limits.modelCalls`.
+     * `limits.modelCalls`, and `crashes` for one that stopped its process 6 times in a row.
      */
-    error: { code?: 'model_calls' | undefined; message: string }
+    error: { code?: 'crashes' | 'model_calls' | undefined; message: string }
     model: string
     status: 'cancelled' | 'failed'
   }

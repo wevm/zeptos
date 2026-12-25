@@ -141,9 +141,10 @@ public struct Event: Sendable, Equatable, Codable {
     }
   }
 
-  /// Why a run failed: its message, and `model_calls` when it reached the model call limit.
+  /// Why a run failed: its message, and `model_calls` when it reached the model call limit,
+  /// or `crashes` when it stopped its process 6 times in a row.
   public struct RunError: Sendable, Equatable {
-    /// `model_calls`, or nil.
+    /// `model_calls`, `crashes`, or nil.
     public let code: String?
     /// The failure's text.
     public let message: String

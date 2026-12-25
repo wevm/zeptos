@@ -76,7 +76,8 @@ pub const Payload = union(enum) {
     /// and the model gave it.
     run_completed: struct { model: []const u8, usage: Usage, output: ?[]const u8 = null },
     /// `code` types a failure a host acts on, such as `model_calls` for a turn past
-    /// `Limits.model_calls`, and is null otherwise.
+    /// `Limits.model_calls` or `crashes` for one that stopped its process 6 times in a row, and is
+    /// null otherwise.
     run_failed: struct {
         model: []const u8,
         status: Status,

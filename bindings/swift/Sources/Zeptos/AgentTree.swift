@@ -22,6 +22,8 @@ import Foundation
   private let effort: String
   private let settings: [UInt8]
   private let open: @ZeptosActor (UInt32, String, Int) throws -> Engine
+  /// How many holders of the session's lease stopped in a row, for a child's open turn.
+  private let crashes: UInt32
   private var savedCount: Int
   private(set) var logs: [UInt32: ChildLog]
   private(set) var admitting = Future<Void>(value: ())
@@ -132,7 +134,7 @@ import Foundation
 
   init(
     _ session: Session, options: Session.CreateOptions, defaultHand: String?, settings: String,
-    saved: Saved,
+    saved: Saved, crashes: UInt32,
     open: @escaping @ZeptosActor (UInt32, String, Int) throws -> Engine
   ) throws {
     self.session = session
@@ -141,6 +143,7 @@ import Foundation
     self.settings = Array(settings.dropLast().utf8)
     maxDrives = options.maxDrives ?? 64
     effort = options.effort ?? "medium"
+    self.crashes = crashes
     savedCount = saved.count
     logs = saved.logs
     hands = saved.hands
@@ -433,7 +436,7 @@ import Foundation
       } else {
         let status = child.command(.object([
           ("type", "resume"), ("entries", .array(entries.map { .string($0) })),
-          ("seq", .number(Double(log.written))),
+          ("crashes", .number(Double(crashes))), ("seq", .number(Double(log.written))),
         ]))
         if status != "ok" {
           throw BaseError("the host cannot resume the agent's session: \(status)")
