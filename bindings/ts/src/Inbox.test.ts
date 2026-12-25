@@ -272,7 +272,8 @@ describe('send', () => {
     const providers = [anthropic({ apiKey: 'fixture', baseUrl: server.url })]
     const owner = Client.create({ providers, store })
     const sender = Client.create({ providers, store: memory })
-    const session = await owner.session.create({ id: 's1', inbox: true, leaseMs: 300 })
+    // A loaded runner stalled for a whole term of 300 ms, which closed the session.
+    const session = await owner.session.create({ id: 's1', inbox: true, leaseMs: 3000 })
 
     park = 'armed'
     const answer = Inbox.send(sender, { prompt: 'ping', requestId: 'in', sessionId: 's1' })
