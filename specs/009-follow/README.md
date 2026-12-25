@@ -118,6 +118,18 @@ A process that takes over starts the core from the stored rows, as after a resta
 read one wall clock, so the [skew](../008-inbox/README.md#lease-timing) $s$ is 0. The whole margin,
 $\lfloor 10{,}000/4 \rfloor = 2{,}500$ ms, covers late work.
 
+A clock step can still let a successor take the lease while the older process runs. The successor
+may then report an input as refused that the older one is about to send. So a process reads the
+device's lease again before each attempt that may run an input:
+
+1. It reads the inbox to position $n$ and plans a send or an admission.
+2. It reads the device's lease. If another process took it, the attempt ends here.
+3. It sends the message past position $n$.
+
+A successor that takes the lease after step 2 appends its own message at $n$ or later. The older
+process's append then conflicts, or the server finds the successor's message and queues no second
+one.
+
 ### The fallback
 
 The server runs a brain for a session that no device runs. Three events start it:
@@ -241,9 +253,10 @@ the model:
 - Appends land late, also after their writer crashed, or land and lose their reply.
 - Pushed rows arrive twice, out of order or never.
 - Processes crash between any two store calls, and two of them may share one device.
+- Two processes of one device both believe that they sync, while the server and the brain refuse a lot.
 - Wall clocks step ahead by up to two terms or back by up to an hour, far past the margin. The clocks are corrected before F1 and F9 are checked.
 
-Seven more planted faults, in the store's fence, the device rows and the follower, each fail it.
+Nine more planted faults, in the store's fence, the device rows and the follower, each fail it.
 
 What the checks leave out:
 

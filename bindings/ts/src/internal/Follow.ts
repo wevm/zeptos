@@ -375,10 +375,13 @@ function sync(
 
   /**
    * Sends an input's message. Without a server to queue it, the append lands only when this device
-   * read every row before it.
+   * read every row before it. A successor may have reported the input as refused already, so the
+   * device's lease comes first (F7). One that takes the lease after that sends its message past
+   * `at`, so the append here conflicts, or the server finds that message.
    */
   async function send(plan: Remote.Plan): Promise<boolean> {
     const at = device.inbox.length()
+    await owner.confirm()
     try {
       if (remote.send) {
         const { msg } = JSON.parse(plan.text) as { msg: Command }
@@ -426,8 +429,11 @@ function sync(
       if (plan.kind === 'send') {
         if (!(await send(plan))) return false
       } else if (plan.kind === 'admit') {
+        await owner.confirm()
+        // The brain may stop meanwhile, which `hold` reports to the device.
+        if (!brain) continue
         try {
-          await brain!.admit(JSON.parse(plan.text) as Command)
+          await brain.admit(JSON.parse(plan.text) as Command)
         } catch (error) {
           const code = (error as { code?: unknown }).code
           if (typeof code !== 'string') return false

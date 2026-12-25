@@ -13,6 +13,18 @@
       "breaks": "fence, a process that stalled past the device's lease still writes its store",
       "find": "        const landed = if (local.append_fenced) |fenced|",
       "replace": "        const landed = if (if (false) local.append_fenced else null) |fenced|"
+    },
+    {
+      "id": "send_unconfirmed",
+      "breaks": "F7, a process sends an input after its successor reported it as refused",
+      "find": "        const at = f.device.log.length;\n        if (!try f.confirm()) return false;",
+      "replace": "        const at = f.device.log.length;"
+    },
+    {
+      "id": "admit_unconfirmed",
+      "breaks": "F7, the brain of a process admits an input after its successor reported it as refused",
+      "find": "        if (!try f.confirm()) return false;\n        const brain = f.options.brain.?;",
+      "replace": "        const brain = f.options.brain.?;"
     }
   ]
 }
