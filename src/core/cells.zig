@@ -3,7 +3,7 @@
 //! reports an event, `step` answers with a `Plan`, and the engine carries out the plan. Pure: no
 //! I/O, no clock, no allocation. The cells are a fixed array of `max_cells` slots.
 //!
-//! Model: `specs/007-cells/tla/Cells.tla`. Laws: `specs/007-cells/README.md` (C1 to C10). Each rule
+//! Model: `specs/007-cells/tla/Cells.tla`. Laws: `specs/007-cells/README.md` (C1 to C11). Each rule
 //! below names its law.
 //!
 //! An `exec` call starts a cell and observes it. The observer gets the cell's result when it ends,

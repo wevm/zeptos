@@ -7,7 +7,7 @@ import Network
 /// `zeptos/login`. The flows are native `zeptos`'s (`src/host/login.zig`), and the file is one login
 /// record, so `zeptos`, TypeScript, and Swift read the same `claude.json` and `chatgpt.json`.
 ///
-/// Refresh follows `specs/013-login` (G1 to G5) as TypeScript does: `plan` refreshes a login past
+/// Refresh follows `specs/013-login` (G1 to G6) as TypeScript does: `plan` refreshes a login past
 /// its deadline, and the lock is the `<name>.node-lock` file created exclusively, which `zeptos`
 /// takes after its own `flock` and TypeScript takes too, so every host excludes the others. A
 /// refresh checks it still owns the lock before it redeems, and writes the temporary file the reply

@@ -532,7 +532,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = sim_host },
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
         }, .tables = &.{} },
-        // Each seed runs real `python3` processes in the hand, about 0.5 s.
+        // Each seed runs real Perl processes in the hand, about 0.5 s.
         .{ .name = "delegate", .seeds = 256, .gate_seeds = 64, .mutate_seeds = 64, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },

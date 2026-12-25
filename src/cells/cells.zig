@@ -1,6 +1,6 @@
 //! The Code Mode cell loop, shared by every place a cell runs: the engine runs it for cells beside
 //! the brain, and a hand runs it for the cells a brain sends it. It composes `core.cells`, the
-//! live cells of a turn (`specs/007-cells`, C1 to C10), with `core.codemode`, the observation text
+//! live cells of a turn (`specs/007-cells`, C1 to C11), with `core.codemode`, the observation text
 //! and the values nested calls return, and talks to its host only through a `Sink`. It sends `cell`
 //! operations to the cell runtime (`src/cell`), nested calls as `tool` operations, timers as
 //! `wait` operations, and cancels, and the host answers each through `answer`. An `exec` or `wait`

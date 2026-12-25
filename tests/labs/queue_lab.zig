@@ -13,7 +13,7 @@ const std = @import("std");
 const queue = @import("queue");
 const graph = @import("graph");
 
-/// The most requests a config may have (`ASSUME N \in 1..4` in the model).
+/// The most requests a config the lab walks has. The model allows 8.
 const max_n = 4;
 
 /// The model's `state` values, in `States` order.

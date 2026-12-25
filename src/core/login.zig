@@ -5,7 +5,7 @@
 //! issuer. Pure: no I/O, no clock, no allocation. The host names each access token by a `Token`
 //! it derives from the token's bytes, and reads the refresh deadline against its own clock.
 //!
-//! Model: `specs/013-login/tla/Login.tla`. Laws: `specs/013-login/README.md` (G1 to G5). Each rule
+//! Model: `specs/013-login/tla/Login.tla`. Laws: `specs/013-login/README.md` (G1 to G6). Each rule
 //! below names its law. After a 401 a process takes the lock and reads the login again. It rotates
 //! only when the saved access token is the rejected one or is past its refresh deadline, and
 //! otherwise adopts it. Either way the request goes once more, and a second 401 fails it.

@@ -94,26 +94,26 @@
 //! - A cancelled or failed turn stores the outcome it has and a finished record, so a resume never
 //!   runs it again.
 //!
-//! Every turn runs `core.compaction` (`specs/005-compaction`, C1 to C15). At the head of each
-//! round, before the turn's first call and after a tool round or a hold that goes on, the core
-//! compares the token estimate with the threshold: the host's `context_window_tokens` and
-//! `auto_compact_token_limit`, or the harness's window for a known Claude model, less 33,000
-//! tokens. When it is due, a summary call goes out first and does not count toward the step
-//! limit. For a known Claude model it asks the API (`compaction: {"type": "summarize"}`), and
-//! otherwise, or after a refusal, the history before the cut followed by `compact.md`. The commit
-//! swaps the summarized segments for one summary message, keeps the current round verbatim after
-//! it, and then the round's call goes out. The events are `model.compaction.started`,
-//! `completed`, and `failed`. A failed or cancelled summary fails the turn with history as it
-//! was. The goldens `claude-*-compact*` record the requests.
+//! Every turn runs `core.compaction` (`specs/005-compaction`, C1 to C4, C7 to C11, and C15 to
+//! C19). At the head of each round, before the turn's first call and after a tool round or a hold
+//! that goes on, the core compares the token estimate with the threshold: the host's
+//! `context_window_tokens` and `auto_compact_token_limit`, or the harness's window for a known
+//! Claude model, less 33,000 tokens. When it is due, a summary call goes out first and does not
+//! count toward the step limit. For a known Claude model it asks the API (`compaction: {"type":
+//! "summarize"}`), and otherwise, or after a refusal, the history before the cut followed by
+//! `compact.md`. The commit swaps the summarized segments for one summary message, keeps the
+//! current round verbatim after it, and then the round's call goes out. The events are
+//! `model.compaction.started`, `completed`, and `failed`. A failed or cancelled summary fails the
+//! turn with history as it was. The goldens `claude-*-compact*` record the requests.
 //! With `journal` set the summary call is a step of kind `compact`, whose input digest covers the
 //! segments before the cut and the cut. Its result holds the cut, the usage, and the summary's
-//! history message, so a resume applies the commit from one record (C5) and a resumed turn
-//! replays a stored summary or asks again for one with no result (C6).
+//! history message, so a resume applies the commit from one record (J5) and a resumed turn
+//! replays a stored summary or asks again for one with no result.
 //!
 //! Compaction:
 //! - A steer read at the boundary that compacts follows the kept round (C11), so no steer is lost.
-//! - Every summary attempt's usage counts toward the run's usage and is sent on `completed`
-//!   (C12). Events carry no durations.
+//! - Every summary attempt's usage counts toward the run's usage and is sent on `completed`.
+//!   Events carry no durations.
 //! - The estimate after a summary counts the new history and the last request's other bytes. A
 //!   reply replaces it before the next check.
 //! - A summary that the API later refuses leaves an earlier `compaction` block in history, and
@@ -692,7 +692,7 @@ const Summarizing = struct {
     in_message: bool = false,
     /// The round the events name: 0 before the turn's first call.
     after: u32,
-    /// Every attempt's usage, so the summary counts as any model call does (C12).
+    /// Every attempt's usage, so the summary counts as any model call does.
     usage: compaction.Usage = .{},
 };
 
@@ -2508,7 +2508,7 @@ pub const Engine = struct {
         self.segment.clearRetainingCapacity();
         self.writeSummary(s) catch return self.fail("out of memory for history", .{});
         if (self.journal_on) {
-            // C5: the step's result holds the cut and the summary message, so one stored record
+            // J5: the step's result holds the cut and the summary message, so one stored record
             // switches history.
             self.beginStore() catch return self.fail("out of memory for a journal record", .{});
             self.writeSummaryResult(
@@ -11952,7 +11952,7 @@ test "a journaled compaction stores one summary step, and every crash in it resu
         try expectSameHistory(unjournaled, engine);
     }
 
-    // C5, C6: a crash after the tool's result, after the summary's intent, after its result, and
+    // J5: a crash after the tool's result, after the summary's intent, after its result, and
     // after the next call's intent and result. Once the summary is stored it replays.
     const fetches = [_]u32{ 2, 2, 1, 1, 0 };
     for (4..9, fetches) |crash_at, expected| {

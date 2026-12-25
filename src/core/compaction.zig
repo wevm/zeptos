@@ -8,7 +8,7 @@
 //! its length, where the current round starts, and whether a summary leads it.
 //!
 //! Model: `specs/005-compaction/tla/Compaction.tla`. Laws: `specs/005-compaction/README.md` (C1 to
-//! C4, C7 to C11, and C15 to C18). Each rule below names its law.
+//! C4, C7 to C11, and C15 to C19). Each rule below names its law.
 //!
 //! The entries of a session, and the journal records of `journal.zig` that carry them: a prompt
 //! and the steers read at a step boundary ride in the payload of the next model step's intent, a

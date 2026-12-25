@@ -32,7 +32,7 @@
 //! Checkpoints: with `checkpoints` set, an append that holds an engine checkpoint record starts
 //! the file again from the last one. It writes `<name>.tmp` with the header and the entries from
 //! that checkpoint on, syncs it, renames it over the journal, and syncs the directory. The
-//! checkpoint holds the session as every earlier record left it (`specs/006-journal` J14), so a
+//! checkpoint holds the session as every earlier record left it (`specs/006-journal` J1), so a
 //! resume reads only the checkpoint and what follows it. The tree's log holds no engine records and
 //! leaves `checkpoints` unset.
 //!

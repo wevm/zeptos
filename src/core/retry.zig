@@ -3,7 +3,7 @@
 //! and the engine carries out the plan. A wait is a host timer, so the core reads no clock. Pure:
 //! no I/O, no clock, no allocation.
 //!
-//! Model: `specs/003-retry/tla/Retry.tla`. Laws: `specs/003-retry/README.md` (R1 to R9). Each rule
+//! Model: `specs/003-retry/tla/Retry.tla`. Laws: `specs/003-retry/README.md` (R1 to R10). Each rule
 //! below names its law.
 //!
 //! `classify` turns an HTTP status with its headers and body, a transport error, or a stream error

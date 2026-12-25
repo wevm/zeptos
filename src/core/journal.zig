@@ -6,7 +6,7 @@
 //! the stored log, and keeps one slot per step of the open batch in a buffer the engine sizes by
 //! the most calls one batch holds, so its size does not grow with the turn.
 //!
-//! Model: `specs/006-journal/tla/Journal.tla`. Laws: `specs/006-journal/README.md` (J1 to J10).
+//! Model: `specs/006-journal/tla/Journal.tla`. Laws: `specs/006-journal/README.md` (J1 to J16).
 //! Each rule below names its law.
 //!
 //! A turn is the steps it begins in order, numbered from 0: model calls and tool calls. Steps run
