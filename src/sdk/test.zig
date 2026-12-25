@@ -5493,8 +5493,10 @@ const Brain = struct {
     url: []const u8,
 
     const Start = struct {
+        authorize: zeptos.server.Authorize = .{ .call = admit },
         brain: bool = true,
         max_connections: u32 = 1024,
+        namespaces: []const []const u8 = &.{},
         path: []const u8 = "",
         plugins: []const zeptos.Plugin = &.{},
         session: ?zeptos.server.Settings = null,
@@ -5513,9 +5515,10 @@ const Brain = struct {
             .store = store,
         });
         b.server = try .init(&b.client, .{
-            .authorize = .{ .call = admit },
+            .authorize = o.authorize,
             .brain = o.brain,
             .max_connections = o.max_connections,
+            .namespaces = o.namespaces,
             .path = o.path,
             .session = o.session,
         });
@@ -5697,6 +5700,9 @@ const Watched = struct {
     together: u32 = 1,
     held: std.atomic.Value(bool) = .init(false),
     go: std.atomic.Value(bool) = .init(false),
+    /// How many lease rows the store refuses first, or reads of the index.
+    refuse: std.atomic.Value(u32) = .init(0),
+    refuse_index: bool = false,
     reads: std.atomic.Value(u32) = .init(0),
     inside: std.atomic.Value(u32) = .init(0),
     most: std.atomic.Value(u32) = .init(0),
@@ -5725,11 +5731,20 @@ const Watched = struct {
         _ = w.most.fetchMax(w.inside.fetchAdd(1, .acq_rel) + 1, .acq_rel);
         defer _ = w.inside.fetchSub(1, .acq_rel);
         const inner = w.memory.store();
+        const leases = std.mem.startsWith(u8, rows[0], "{\"lease\":");
+        if (leases and !w.refuse_index) try w.refused();
         if (w.hold_before) try w.holds(rows);
         try inner.append(inner.ctx, scope, expected, rows);
         if (std.mem.startsWith(u8, scope, "app/"))
             until(&w.most, w.together) catch return error.Unavailable;
         if (!w.hold_before) try w.holds(rows);
+    }
+
+    fn refused(w: *Watched) zeptos.Store.Error!void {
+        const left = w.refuse.load(.acquire);
+        if (left == 0) return;
+        w.refuse.store(left - 1, .release);
+        return error.Unavailable;
     }
 
     fn holds(w: *Watched, rows: []const []const u8) zeptos.Store.Error!void {
@@ -5763,6 +5778,7 @@ const Watched = struct {
     ) zeptos.Store.Error![]const []const u8 {
         const w: *Watched = @ptrCast(@alignCast(ctx.?));
         if (std.mem.startsWith(u8, scope, "app/")) _ = w.reads.fetchAdd(1, .acq_rel);
+        if (w.refuse_index and std.mem.startsWith(u8, scope, "sessions/")) try w.refused();
         const inner = w.memory.store();
         return inner.read(inner.ctx, scope, from, limit, arena);
     }
@@ -5980,6 +5996,73 @@ fn promptAtRelease(release: struct { before: bool }) !void {
         if (last.payload == .run_completed and std.mem.eql(u8, last.request_id, "r2")) break;
         try io.sleep(.fromMilliseconds(10), .awake);
     } else return error.TestTimeout;
+}
+
+test "a server's brain starts again after the store refused its lease" {
+    keepCancels();
+    try promptRuns(.{ .refuse = 2 });
+}
+
+test "a server runs a prompt that landed under a lease it never heard" {
+    keepCancels();
+    try promptRuns(.{ .held_ms = 1500 });
+}
+
+test "a server recalls its namespaces after the store refused the first read" {
+    keepCancels();
+    try promptRuns(.{ .refuse = 2, .recalled = true });
+}
+
+/// A prompt runs with no device and no second message to ask for a brain.
+fn promptRuns(o: struct {
+    /// How many of the brain's calls the store refuses.
+    refuse: u32 = 0,
+    /// Another holder took the lease for this long, and is gone.
+    held_ms: u64 = 0,
+    /// The prompt stood before the server started.
+    recalled: bool = false,
+}) !void {
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var watched: Watched = .init();
+    defer watched.memory.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inner = watched.memory.store();
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    if (o.held_ms > 0) {
+        const now: u64 = @intCast(std.Io.Clock.real.now(io).toMilliseconds());
+        const row = try a.print("{{\"lease\":\"gone\",\"until\":{d},\"open\":[]}}", .{
+            now + o.held_ms,
+        });
+        try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
+    }
+    if (o.recalled) {
+        try inner.append(inner.ctx, "sessions/viem", 0, &.{"{\"session\":\"s1\"}"});
+        const row = try a.print("{{\"msg\":{s}}}", .{prompt});
+        try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
+    }
+    watched.refuse.store(o.refuse, .release);
+    watched.refuse_index = o.recalled;
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "[REDACTED:api-key]", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    const namespaces: []const []const u8 = if (o.recalled) &.{"viem"} else &.{};
+    try brain.start(watched.store(), &providers, .{ .namespaces = namespaces });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    if (!o.recalled) _ = try ana.send.?(ana.ctx, "s1", prompt, 0, a);
+    for (0..1000) |_| {
+        const rows = try inner.read(inner.ctx, "log/viem/s1", 0, 100, a);
+        if (rows.len > 0 and
+            std.mem.indexOf(u8, rows[rows.len - 1], "\"run.completed\"") != null) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+    try testing.expectEqual(0, watched.refuse.load(.acquire));
 }
 
 /// Collects the rows of a followed scope.
