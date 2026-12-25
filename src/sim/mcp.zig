@@ -10,7 +10,8 @@
 //! may write useless lines without end instead of an answer, to its opening or to a call. It
 //! answers each call as its seed says: whole, in pieces, late, twice, after lines of no use,
 //! after an answer to another request, after a request of its own, with an error, without the last
-//! line's break, or never. It may exit before or after an answer, stop reading for a while or for
+//! line's break, or never. A 2025 server over HTTP may forget its session at a call, and answers 404
+//! until the host opens another. A server may exit before or after an answer, stop reading for a while or for
 //! good, or stay when its stdin ends. The host cancels some calls midway.
 //!
 //! Checks, with the laws of `specs/019-mcp/README.md`:
@@ -58,6 +59,7 @@ var totals: struct {
     failed: u64 = 0,
     canceled: u64 = 0,
     withdrawn: u64 = 0,
+    turned_away: u64 = 0,
     unopened: u64 = 0,
 } = .{};
 
@@ -139,6 +141,8 @@ const Call = struct {
     given_up: bool = false,
     /// The pipe had no room for the notice of it.
     full: bool = false,
+    /// How often the server refused it with its session.
+    turned_away: u32 = 0,
 };
 
 const Server = struct {
@@ -163,6 +167,11 @@ const Server = struct {
     /// How often the server heard that each request is over.
     heard: std.AutoHashMapUnmanaged(i64, u32) = .empty,
     session: []const u8 = "",
+    /// The client ended the opening of `session` with its notification.
+    ready: bool = false,
+    /// The sessions the HTTP server opened and forgot.
+    sessions: u32 = 0,
+    forgotten: u32 = 0,
     port: u16 = 0,
 
     const Stage = enum { fresh, refused, initialized, open };
@@ -179,6 +188,8 @@ const World = struct {
     /// Out of 256, how often a call meets a fault, and how often the host cancels one.
     faults: u8,
     cancels: u8,
+    /// Out of 256, how often a 2025 server over HTTP forgets its session at a call.
+    forgets: u8,
     servers: []Server,
     calls: std.ArrayList(*Call) = .empty,
     mcp: ?*host.Mcp = null,
@@ -407,8 +418,13 @@ fn hear(w: *World, s: *Server, message: Value) void {
 fn checkWithdrawn(w: *World, s: *const Server) void {
     var known: u32 = 0;
     for (w.calls.items) |call| {
-        if (call.server != s.index or call.arrived == 0) continue;
+        if (call.server != s.index or call.id == 0) continue;
         const heard = s.heard.get(call.id) orelse 0;
+        // The host gave the call up before it read that the server refused the session.
+        if (call.arrived == 0 and heard <= 1) {
+            known += heard;
+            continue;
+        }
         const closes = s.http and (s.opening == .modern or s.opening == .garbled);
         const want = @intFromBool(call.given_up and !closes);
         known += heard;
@@ -605,16 +621,24 @@ fn respond(w: *World, s: *Server, message: Value, seen: Headers, out: Socket) vo
         return;
     }
     if (std.mem.eql(u8, method, "initialize")) {
-        s.session = w.print("session-{d}", .{w.below(1 << 30)});
+        if (seen.session.len > 0) w.fail("M4: {s} read initialize for a session", .{s.name});
+        s.sessions += 1;
+        s.ready = false;
+        s.session = w.print("session-{d}-{d}", .{ s.sessions, w.below(1 << 30) });
         return json(w, out, .{ .id = id, .session = s.session, .result = w.print(
             "{{\"protocolVersion\":\"2025-11-25\",\"instructions\":\"use {s}\"}}",
             .{s.name},
         ) });
     }
-    if (!modern and !std.mem.eql(u8, seen.session, s.session))
-        w.fail("M4: {s} read {s} for session '{s}'", .{ s.name, method, seen.session });
+    if (std.mem.eql(u8, method, "notifications/cancelled")) hear(w, s, message);
+    const calls = std.mem.eql(u8, method, "tools/call");
+    if (!modern and !knows(w, s, seen.session, calls)) return turnAway(w, message, calls, out);
+    if (std.mem.eql(u8, method, "notifications/initialized")) s.ready = true;
+    if (!modern and !s.ready) w.fail("M4: {s} read {s} before its session was ready", .{
+        s.name,
+        method,
+    });
     if (std.mem.startsWith(u8, method, "notifications/")) {
-        if (std.mem.eql(u8, method, "notifications/cancelled")) hear(w, s, message);
         _ = put(w, out, "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n", true);
         return;
     }
@@ -623,6 +647,38 @@ fn respond(w: *World, s: *Server, message: Value, seen: Headers, out: Socket) vo
     if (modern and !std.mem.startsWith(u8, seen.name, "t/"))
         w.fail("M4: {s} read a call without its Mcp-Name", .{s.name});
     respondCall(w, s, message, id, out);
+}
+
+/// Whether the server still knows the session `named`, which it may forget at a call.
+fn knows(w: *World, s: *Server, named: []const u8, calls: bool) bool {
+    if (!std.mem.startsWith(u8, named, "session-"))
+        w.fail("M4: {s} read a request for session '{s}'", .{ s.name, named });
+    if (!std.mem.eql(u8, named, s.session)) return false;
+    if (!calls or w.rng.random().int(u8) >= w.forgets) return true;
+    w.note("{s} forgets {s}", .{ s.name, s.session });
+    s.session = "";
+    s.forgotten += 1;
+    return false;
+}
+
+/// Refuses a request of a forgotten session, unread.
+fn turnAway(w: *World, message: Value, calls: bool, out: Socket) void {
+    if (calls) {
+        const params = message.object.get("params").?.object;
+        const token = params.get("arguments").?.object.get("token").?.integer;
+        const call = w.calls.items[@intCast(token)];
+        call.turned_away += 1;
+        call.id = message.object.get("id").?.integer;
+        if (call.turned_away > 2) w.fail("M2: call {d} was sent a third time", .{token});
+        totals.turned_away += 1;
+    }
+    const body = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32001,\"message\":" ++
+        "\"Session not found\"}}";
+    _ = put(w, out, w.print(
+        "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\n" ++
+            "content-length: {d}\r\n\r\n{s}",
+        .{ body.len, body },
+    ), true);
 }
 
 fn json(w: *World, out: Socket, options: struct {
@@ -744,7 +800,18 @@ fn run(w: *World) void {
     if (took > stop_ms * w.servers.len + slack_ms) w.fail("M5: the close took {d} ms", .{took});
     checkEnded(w);
     // A stdio server checks its own once its stdin ends.
-    for (w.servers) |*s| if (s.http) checkWithdrawn(w, s);
+    for (w.servers) |*s| if (s.http) {
+        checkWithdrawn(w, s);
+        checkSessions(w, s);
+    };
+}
+
+/// M4: the calls that meet a forgotten session open one between them. A call given up on its way may
+/// leave one unused.
+fn checkSessions(w: *World, s: *const Server) void {
+    var most = s.forgotten + 1;
+    for (w.calls.items) |call| most += @intFromBool(call.given_up);
+    if (s.sessions > most) w.fail("M4: {s} opened {d} sessions", .{ s.name, s.sessions });
 }
 
 /// M4: the host offers each page's tool and the server's instructions.
@@ -851,6 +918,8 @@ fn checkAnswer(w: *World, call: *Call, answer: host.Answer) void {
     if (now - call.started_ms >= w.call_ms) return;
     if (s.http) {
         if (call.fault == .exits_before or call.fault == .garbled) return;
+        // The server forgot the session of the second try too.
+        if (call.turned_away == 2) return;
     } else if (s.ended or w.mcp.?.connections[s.index].transport.stdio.broken) return;
     w.fail("M6: a call failed after {d} ms on a live server: {s}", .{
         now - call.started_ms,
@@ -891,6 +960,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         .call_ms = 200 + random.uintLessThan(u64, 2000),
         .faults = if (random.uintLessThan(u8, 4) == 0) 0 else random.int(u8),
         .cancels = if (random.boolean()) 0 else random.uintAtMost(u8, 100),
+        .forgets = if (random.boolean()) 0 else random.uintAtMost(u8, 120),
         .servers = servers[0..count],
         .trace = trace,
     };
@@ -946,7 +1016,7 @@ pub fn main(init: std.process.Init) !void {
     }
     std.debug.print(
         "mcp sim: {d} seeds from {d}, {d} failures ({d} calls answered, {d} refused, {d} failed, " ++
-            "{d} canceled, {d} withdrawn, {d} worlds unopened)\n",
+            "{d} canceled, {d} withdrawn, {d} turned away, {d} worlds unopened)\n",
         .{
             seeds,
             first,
@@ -956,6 +1026,7 @@ pub fn main(init: std.process.Init) !void {
             totals.failed,
             totals.canceled,
             totals.withdrawn,
+            totals.turned_away,
             totals.unopened,
         },
     );

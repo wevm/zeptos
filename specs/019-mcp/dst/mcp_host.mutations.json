@@ -17,8 +17,8 @@
     {
       "id": "post_sent_again",
       "breaks": "M2: a call that failed is not sent again",
-      "find": "        const answer = try c.post(mcp, arena, body, method, call, if (call == null) null else id);",
-      "replace": "        const answer = c.post(mcp, arena, body, method, call, null) catch\n            try c.post(mcp, arena, body, method, call, if (call == null) null else id);"
+      "find": "        var answer = try c.post(mcp, arena, post_options);",
+      "replace": "        var answer = c.post(mcp, arena, post_options) catch\n            try c.post(mcp, arena, post_options);"
     },
     {
       "id": "line_after_part",
@@ -59,8 +59,8 @@
     {
       "id": "session_forgotten",
       "breaks": "M4: each request names the session its server gave",
-      "find": "            h.session = try mcp.arena.allocator().dupe(u8, header.value);",
-      "replace": "            _ = try mcp.arena.allocator().dupe(u8, header.value);"
+      "find": "        h.session = try mcp.arena.allocator().dupe(u8, named);",
+      "replace": "        _ = h;\n        _ = named;"
     },
     {
       "id": "request_unbounded",
@@ -125,8 +125,8 @@
     {
       "id": "notice_unposted",
       "breaks": "M9: a 2025 server over HTTP hears of a given up call",
-      "find": "        errdefer if (call_id) |id| if (c.era == .legacy)\n            mcp.notices.concurrent(mcp.io, postWithdrawal, .{ c, mcp, id }) catch {};\n",
-      "replace": "        errdefer if (call_id) |id| if (id == 0)\n            mcp.notices.concurrent(mcp.io, postWithdrawal, .{ c, mcp, id }) catch {};\n"
+      "find": "        errdefer if (options.call_id) |id| if (c.era == .legacy) {",
+      "replace": "        errdefer if (options.call_id) |id| if (id == 0) {"
     },
     {
       "id": "notice_unbounded",
@@ -139,6 +139,30 @@
       "breaks": "M8: no notice is on its way once the client closed",
       "find": "        self.notices.await(self.io) catch self.io.recancel();\n",
       "replace": ""
+    },
+    {
+      "id": "session_not_renewed",
+      "breaks": "M6: a call that meets a forgotten session keeps its answer",
+      "find": "        if (answer.status == 404 and c.era == .legacy)",
+      "replace": "        if (answer.status == 1 and c.era == .legacy)"
+    },
+    {
+      "id": "session_renewed_by_each_call",
+      "breaks": "M4: the calls that meet a forgotten session open one between them",
+      "find": "        if (!std.mem.eql(u8, current, forgotten)) return current;\n",
+      "replace": "        if (forgotten.len == 0) return current;\n"
+    },
+    {
+      "id": "renewal_not_announced",
+      "breaks": "M4: a new session's opening ends with its notification",
+      "find": "        try c.postNotice(mcp, arena, body.written(), method, session);\n",
+      "replace": ""
+    },
+    {
+      "id": "body_overwritten",
+      "breaks": "M3: a body sent once more is the same message",
+      "find": "    var writer = try req.sendBodyUnflushed(&buffer);\n    try writer.writer.writeAll(body);\n    try writer.end();\n    try req.connection.?.flush();",
+      "replace": "    _ = &buffer;\n    try req.sendBodyComplete(@constCast(body));"
     }
   ]
 }

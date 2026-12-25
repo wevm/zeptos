@@ -13,7 +13,8 @@ import Foundation
 /// is skipped. A stdio server that ends on `server/discover` is started again, and one silent for
 /// `probeSeconds` keeps its process. Both then open in the 2025 era. A server hears of a call that
 /// its caller gave up from `notifications/cancelled`, or, in the 2026-07-28 era over HTTP, from the
-/// closed response.
+/// closed response. A 2025 server over HTTP that forgot its session gets a new one, and each call it
+/// refused with 404 is sent once more.
 ///
 /// A call sends the input as `JSON.text` writes it, as TypeScript sends `JSON.stringify`, and a
 /// deadline here bounds only the messages that open a server, since the client's
@@ -136,19 +137,30 @@ public enum Mcp {
   /// The method of the notice that a call is over.
   static let withdrawn = "notifications/cancelled"
 
+  /// The ids of one server's requests, which its connection and its channel share.
+  @ZeptosActor final class RequestIds {
+    private var next = 1
+
+    func take() -> Int {
+      defer { next += 1 }
+      return next
+    }
+  }
+
   /// One open server.
   @ZeptosActor final class Connection {
     let name: String
     /// Replaced when a server that ended on discovery is started again.
     var channel: any Channel
     var era: Era = 0
-    var nextId = 1
+    let ids: RequestIds
     var instructions = ""
     var tools: [PageTool] = []
 
-    init(name: String, channel: any Channel) {
+    init(name: String, channel: any Channel, ids: RequestIds) {
       self.name = name
       self.channel = channel
+      self.ids = ids
     }
 
     /// Sends a request in the server's era and returns its response, or nil when the server
@@ -158,8 +170,7 @@ public enum Mcp {
     )
       async throws -> Message?
     {
-      let id = nextId
-      nextId += 1
+      let id = ids.take()
       let params: UInt32 = {
         if call != nil { return 3 }
         if method == "initialize" { return 1 }
@@ -301,7 +312,8 @@ public enum Mcp {
 
   /// Opens `server`: the channel, the handshake with its fallback, and the tool pages.
   @ZeptosActor private static func open(_ server: Server) async throws -> Connection {
-    let connection = Connection(name: server.name, channel: try start(server))
+    let ids = RequestIds()
+    let connection = Connection(name: server.name, channel: try start(server, ids), ids: ids)
     do {
       if let discovered = try await discover(server, connection), let result = discovered.result {
         connection.instructions = try Bridge.instructions(result)
@@ -339,14 +351,16 @@ public enum Mcp {
     }
   }
 
-  @ZeptosActor private static func start(_ server: Server) throws -> any Channel {
+  @ZeptosActor private static func start(_ server: Server, _ ids: RequestIds) throws
+    -> any Channel
+  {
     if let command = server.command, server.url == nil {
       return Stdio(command: command, args: server.args ?? [], env: server.env ?? [:])
     }
     if let url = server.url, server.command == nil {
       let headers = server.headers ?? [:]
       if !headers.allSatisfy({ isHeader($0.key, $0.value) }) { throw ConnectError("invalid-server") }
-      return Http(url: url, headers: headers)
+      return Http(url: url, headers: headers, ids: ids)
     }
     throw ConnectError("invalid-server")
   }
@@ -362,7 +376,7 @@ public enum Mcp {
       if error.reason == "timed-out" { return nil }
       if error.reason != "connect-failed" { throw error }
       connection.channel.close()
-      connection.channel = try start(server)
+      connection.channel = try start(server, connection.ids)
       return nil
     }
   }
@@ -633,15 +647,26 @@ public enum Mcp {
     // The legacy session the server named, which each later request names.
     private var session = ""
     private var era: Era = 0
+    private let ids: RequestIds
+    // The call that replaces a forgotten session.
+    private var renewing: Task<String, Error>?
 
-    init(url: String, headers: [String: String]) {
+    init(url: String, headers: [String: String], ids: RequestIds) {
       self.url = url
       self.headers = headers
+      self.ids = ids
     }
 
-    private func post(body: String, call: Call?, method: String, signal: AbortSignal?)
-      async throws -> (contentType: String, status: Int, text: String)
-    {
+    private struct Posted {
+      let contentType: String
+      let session: String
+      let status: Int
+      let text: String
+    }
+
+    private func post(
+      body: String, call: Call? = nil, method: String, session: String, signal: AbortSignal?
+    ) async throws -> Posted {
       // The era follows the messages: an `initialize` and everything after it are the 2025 era's.
       if method == "initialize" { era = 1 }
       var sent = Headers([("content-type", "application/json")])
@@ -677,44 +702,107 @@ public enum Mcp {
       } catch {
         throw ConnectError(abort.aborted ? "cancelled" : "connect-failed")
       }
-      if let named = response.headers.get("mcp-session-id") { session = named }
-      return (
-        response.headers.get("content-type") ?? "", response.status,
-        String(decoding: bytes, as: UTF8.self)
-      )
+      return Posted(
+        contentType: response.headers.get("content-type") ?? "",
+        session: response.headers.get("mcp-session-id") ?? "", status: response.status,
+        text: String(decoding: bytes, as: UTF8.self))
     }
 
     func close() {}
 
     func notify(_ body: String, method: String, signal: AbortSignal) async throws {
-      _ = try await post(body: body, call: nil, method: method, signal: signal)
+      _ = try await post(body: body, method: method, session: session, signal: signal)
     }
 
     func request(body: String, call: Call?, id: Int, method: String, signal: AbortSignal?)
       async throws -> Message?
     {
-      let answer = try await {
-        do {
-          return try await post(body: body, call: call, method: method, signal: signal)
-        } catch {
-          // A 2026-07-28 server takes the closed response as the cancel. An older one works on.
-          if let call, era == 1 { withdraw(call) }
-          throw error
-        }
-      }()
-      for bytes in Bridge.body(contentType: answer.contentType, body: answer.text) {
-        if let message = Bridge.read(Array(bytes.utf8)), message.id == id { return message }
+      let named = session
+      var answer = try await send(
+        body: body, call: call, method: method, session: named, signal: signal)
+      if answer.status == 404 && era == 1 && !named.isEmpty {
+        let renewed = try await renew(named, signal)
+        answer = try await send(
+          body: body, call: call, method: method, session: renewed, signal: signal)
       }
+      // `initialize` names the session. A late answer of a forgotten one would bring its name back.
+      if named.isEmpty { session = answer.session }
+      if let message = answerTo(id, answer) { return message }
       // A refusal without a JSON-RPC body, such as the legacy server's HTTP 400 to discovery.
       if answer.status >= 400 { return nil }
       throw ConnectError("invalid-message")
     }
 
+    /// Sends a request, and tells the server when the caller gives a call up.
+    private func send(
+      body: String, call: Call?, method: String, session: String, signal: AbortSignal?
+    ) async throws -> Posted {
+      do {
+        return try await post(
+          body: body, call: call, method: method, session: session, signal: signal)
+      } catch {
+        // A 2026-07-28 server takes the closed response as the cancel. An older one works on.
+        if let call, era == 1 { withdraw(call, session) }
+        throw error
+      }
+    }
+
     /// Posts the notice of a given up call, beside the calls that go on.
-    private func withdraw(_ call: Call) {
+    private func withdraw(_ call: Call, _ session: String) {
       Task { @ZeptosActor in
         try? await Mcp.within(Mcp.postNoticeSeconds) { signal in
-          try await self.notify(call.withdrawal, method: Mcp.withdrawn, signal: signal)
+          _ = try await self.post(
+            body: call.withdrawal, method: Mcp.withdrawn, session: session, signal: signal)
+        }
+      }
+    }
+
+    private func answerTo(_ id: Int, _ answer: Posted) -> Message? {
+      for bytes in Bridge.body(contentType: answer.contentType, body: answer.text) {
+        if let message = Bridge.read(Array(bytes.utf8)), message.id == id { return message }
+      }
+      return nil
+    }
+
+    /// Opens a session in place of `forgotten` and returns its name. A call that waited for another
+    /// one's renewal takes that session. The old name stays until the new session is open.
+    private func renew(_ forgotten: String, _ signal: AbortSignal?) async throws -> String {
+      while let running = renewing { try await wait(running, signal) }
+      if session != forgotten { return session }
+      let opening = Task { @ZeptosActor in
+        defer { renewing = nil }
+        let id = ids.take()
+        let body = try Bridge.message(
+          era: 1, id: Int64(id), method: "initialize", params: 1, a: "", b: "")
+        let opened = try await post(
+          body: body, method: "initialize", session: "", signal: signal)
+        if answerTo(id, opened)?.result == nil || opened.session.isEmpty {
+          throw ConnectError("server-refused")
+        }
+        let method = "notifications/initialized"
+        let notice = try Bridge.message(era: 1, id: -1, method: method, params: 0, a: "", b: "")
+        _ = try await post(body: notice, method: method, session: opened.session, signal: signal)
+        session = opened.session
+        return session
+      }
+      renewing = opening
+      return try await opening.value
+    }
+
+    /// Waits for `running` to end, or throws once `signal` aborts.
+    private func wait(_ running: Task<String, Error>, _ signal: AbortSignal?) async throws {
+      if signal?.aborted == true { throw ConnectError("cancelled") }
+      try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        var waiting: CheckedContinuation<Void, Error>? = continuation
+        let token = signal?.onAbort {
+          waiting?.resume(throwing: ConnectError("cancelled"))
+          waiting = nil
+        }
+        Task { @ZeptosActor in
+          _ = try? await running.value
+          if let token { signal?.removeListener(token) }
+          waiting?.resume()
+          waiting = nil
         }
       }
     }

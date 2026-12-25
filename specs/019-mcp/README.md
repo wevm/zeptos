@@ -75,6 +75,21 @@ Each request has a connection of its own, and calls run side by side. A pooled c
 handshake, but the server may close it while it is idle. A call on it then fails, and the client
 cannot tell whether the call ran.
 
+### Forgotten sessions
+
+A 2025 server over HTTP may name a session, and may forget it, for example when it restarts. It then
+answers 404 to every request that names it.
+
+```text
+ call ---- 404 ----> initialize ---> notifications/initialized ---> the call again ---> answer
+                         |                                               |
+                         +---- refused: the call fails                   +---- 404: the call fails
+```
+
+A 404 means that the server refused the call unread, so a second try cannot run it twice. Calls that
+meet the 404 together share one new session. The old name stays until the new session is open, so a
+cancel on the way leaves the next call to try again.
+
 ### Deadlines
 
 Each request has one deadline, from its start to its answer. It covers the wait for the calls before
@@ -82,7 +97,8 @@ it, the write and every line that answers nothing. A useless line therefore cann
 
 A tool call has 900 seconds. The CLI reads another time from `ZEPTOS_MCP_CALL_TIMEOUT_MS`, the Zig SDK
 from `Mcp.Options.tool_ms`, and TypeScript and Swift from `deadlines.toolMs`. A request that opens a
-server has 300 seconds, and discovery over stdio has 60. The client never sends a call again.
+server has 300 seconds, and discovery over stdio has 60. The client sends a call again only when
+the server forgot its session.
 
 ### Sizes
 
@@ -113,6 +129,7 @@ Status: pending jxom approval.
 - **M8. No server outlives its client.** Inv `NoneLeft`. Mutation `spec:leave_running`, `code:server_left_running`. Test `sim:mcp`.
 - **M9. A server hears once of each call it read that the client gave up, and of no other.** Inv `Withdrawn`. Mutation `spec:no_notice`, `code:notice_unsent`. Test `sim:mcp`.
 
+A server that answers 404 for a forgotten session has not read the call, so M2 allows one more try.
 M2 holds for the client alone. The model may ask for the same call again once it has read that the
 outcome is unknown.
 
@@ -143,19 +160,21 @@ answer, a second start and a given-up server occur, so no law holds for want of 
 
 The [simulation](../../src/sim/mcp.zig) runs the native host with seeded servers in virtual time. The
 servers run as processes with bounded pipes or listen for HTTP. Bytes arrive in pieces, and each
-answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 27
-[planted bugs](dst): 23 in the host, 3 in the client and 1 in the HTTP connections.
+answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 31
+[planted bugs](dst): 27 in the host, 3 in the client and 1 in the HTTP connections.
 
-Nine scenarios hold faulty servers against each host, which must send equal requests:
+Ten scenarios hold faulty servers against each host, which must send equal requests:
 
 - faults over [stdio](../../tests/fixtures/mcp/faulty-stdio.json) and [HTTP](../../tests/fixtures/mcp/faulty-http.json)
 - useless lines without an answer over [stdio](../../tests/fixtures/mcp/flood-stdio.json) and [HTTP](../../tests/fixtures/mcp/flood-http.json)
 - answers without an end over [stdio](../../tests/fixtures/mcp/endless-stdio.json) and [HTTP](../../tests/fixtures/mcp/endless-http.json)
 - calls given up over [stdio](../../tests/fixtures/mcp/cancelled-stdio.json) and [HTTP](../../tests/fixtures/mcp/cancelled-http.json)
+- [a forgotten session](../../tests/fixtures/mcp/forgotten-http.json) over HTTP
 - [an exit on discovery](../../tests/fixtures/mcp/strict-stdio.json)
 
 The gaps are:
 
+- A new session keeps the tools of the old one, so a server that lists others needs a new client.
 - The model covers stdio. The simulation alone checks HTTP.
 - A server with a full stdout and a client with a long call can wait for each other until the call's deadline.
 - The simulation drives the native host. The TypeScript and Swift hosts run the scenarios.
