@@ -247,7 +247,7 @@ totals of usage and cost.
 - **C17. A recovery compaction asks for the local summary, never the provider's block.** Inv `RecoveryLocal`. Mutation `spec:recovery_asks_provider`, `code:recovery_asks_provider`. Test `scenario:codex-overflow`.
 - **C18. No model call sends a block at history's head that its model cannot read, so a switch compacts first.** Inv `ReadableHead`. Mutation `spec:skip_switch`, `code:skip_switch`, `code:logged_switch_forgotten`. Test `scenario:codex-switch-compaction`, `scenario:codex-switch-restart`.
 - **C19. A local summary outside a switch replaces history only when it is smaller than the messages it replaces. Otherwise an automatic compaction goes on with history whole, and a recovery or manual one fails.** Inv `CommitShrinks`. Mutation `spec:commit_any`, `code:always_shrinks`, and `code:replayed_fallback_commits`. Test `scenario:generic-overflow`.
-- **C20. The results of a reply come right after it, whether the reply was cut off, its turn failed or its turn was cancelled. No other message holds results.** Inv `ResultsFollowCalls`. Mutation `spec:stop_mid_batch`, `code:unrun_calls_unanswered`. Test `scenario:tool-unrun`. Status: pending jxom approval.
+- **C20. The results of a reply come right after it, whether the reply was cut off, its turn failed or its turn was cancelled. No other message holds results.** Inv `ResultsFollowCalls`. Mutation `spec:stop_mid_batch`, `code:unrun_calls_unanswered`. Test `scenario:tool-unrun`.
 
 C15 assumes that every summary call returns and that the store acknowledges every record. The model
 states this as weak fairness of `SummaryOk`, `SummaryNoShrink` and `Land`. The
@@ -349,8 +349,9 @@ zig build traces -Dpackets=compaction -Dtla2tools="$TLA2TOOLS_JAR"
 - [Turns](../001-turn/README.md), [retries](../003-retry/README.md), [prompt queue](../004-queue/README.md) and [journal](../006-journal/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json), and [engine faults](../../tests/traces/mutations.json)
 
-jxom approved the first laws on 2026-11-18, C16 to C19 with the test of C9 on 2026-12-06, and the
-exception in C10 on 2026-12-25. A change to a law reopens its model, its code and its planted bugs.
+jxom approved the first laws on 2026-11-18, C16 to C19 with the test of C9 on 2026-12-06, and C20
+with the exception in C10 on 2026-12-25. A change to a law reopens its model, its code and its
+planted bugs.
 
 ### Prior art
 

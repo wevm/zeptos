@@ -218,7 +218,8 @@ zig build mutate -Dpackets=sim-store -Dtla2tools="$TLA2TOOLS_JAR"
 - [Journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the file](dst/store.mutations.json) and [in the proof](lean/mutations.json)
 
-Status: pending jxom approval.
+jxom approved P1 to P5 on 2026-12-25. A change to a law reopens its model, its code and its planted
+bugs.
 
 ### Prior art
 

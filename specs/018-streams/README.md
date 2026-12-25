@@ -83,8 +83,6 @@ name another tool than the one the engine asked a permit for.
 `S` names the laws of the **streams**. S1 to S3 govern events and S4 to S8 frames. S6 promises
 progress, and the rest are safety laws.
 
-Status: pending jxom approval.
-
 - **S1. The events of a stream depend on its bytes and not on how reads split them, when each fits the limit or exceeds it by more than a read.** Theorem `split_free`. Mutation `proof:forget_line_feed`, `code:settle_mark_early`. Test `sim:streams`.
 - **S2. An event comes out only once a blank line ended it, so a cut stream yields a prefix of the whole stream's events.** Theorem `cut_emits_prefix`. Mutation `proof:dispatch_on_line`, `code:dispatch_on_line`. Test `sim:streams`.
 - **S3. An event within the limit always fits, and longer input is an error, never a shorter event.** Theorem `push_fits`. Mutation `proof:push_off_by_one`, `code:push_drops_overflow`. Test `sim:streams`.
@@ -157,6 +155,9 @@ zig build mutate -Dpackets=sim-streams
 - [Engine](../../src/engine.zig): `onFinished`, `answerUnrun`, `checkArguments`
 - [Retries](../003-retry/README.md), [remote hands](../011-hands/README.md) and [tool calls](../002-tools/README.md)
 - Planted bugs in the proofs ([events](lean/sse.mutations.json), [frames](lean/websocket.mutations.json)) and [in the code](dst)
+
+jxom approved S1 to S8 on 2026-12-25. A change to a law reopens its model, its code and its planted
+bugs.
 
 ### Prior art
 

@@ -221,8 +221,8 @@ R8 constrains transitions. R9 and R10 promise progress.
 - **R8. An ended call stays ended.** Property `EndsAreFinal`. Mutation `spec:retry_after_success`, `code:retry_after_success`. Test `zig:src/core/retry.zig#an ended call stays ended for every event`.
 - **R9. Every call ends.** Property `CallEnds` under weak fairness of the host's timers only. Mutation `spec:lost_timer`, `code:lost_timer`. Test `scenario:rate-limit`.
 - **R10. An attempt ends by the host's attempt deadline however often its stream sends bytes, and a missed deadline counts as a timeout, before the head as after it.** Property `CallEnds`. Mutation `spec:deadline_resets`, `code:head_timeout_uncounted`. Test `scenario:retry-deadline`.
-- **R11. The provider's protocol decides which HTTP errors are transient: the Messages and Responses lanes obey `x-should-retry` first, Chat Completions never reads it, and Responses and Chat Completions end the call on a used-up quota.** Inv `LaneDecides`. Mutation `spec:chat_reads_header`, `spec:retry_quota`, `code:server_verdict_ignored`, `code:responses_quota_retries`, `code:chat_quota_retries`, `code:chat_retries_conflict`. Test `scenario:retry-server-decides`, `scenario:codex-quota`, `scenario:generic-quota`, `scenario:generic-conflict`. Status: pending jxom approval.
-- **R12. A deadline missed inside an error body keeps the kind of its HTTP status and counts as no timeout.** Inv `LateBodyKeepsKind`. Mutation `spec:late_body_stalls`, `code:late_body_stalls`. Test `scenario:retry-error-body-stall`. Status: pending jxom approval.
+- **R11. The provider's protocol decides which HTTP errors are transient: the Messages and Responses lanes obey `x-should-retry` first, Chat Completions never reads it, and Responses and Chat Completions end the call on a used-up quota.** Inv `LaneDecides`. Mutation `spec:chat_reads_header`, `spec:retry_quota`, `code:server_verdict_ignored`, `code:responses_quota_retries`, `code:chat_quota_retries`, `code:chat_retries_conflict`. Test `scenario:retry-server-decides`, `scenario:codex-quota`, `scenario:generic-quota`, `scenario:generic-conflict`.
+- **R12. A deadline missed inside an error body keeps the kind of its HTTP status and counts as no timeout.** Inv `LateBodyKeepsKind`. Mutation `spec:late_body_stalls`, `code:late_body_stalls`. Test `scenario:retry-error-body-stall`.
 
 In R4, each total is the call's whole waiting time $W$ when the wait starts.
 
@@ -349,9 +349,9 @@ zig build mutate -Dpackets=sim-retry
 - [Turns](../001-turn/README.md), [compaction](../005-compaction/README.md) and [journal](../006-journal/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json), and [planted simulation bugs](dst/retry.mutations.json)
 
-jxom approved R1 to R9 on 2026-11-18, R10 and the changes to R3, R4, R7 and R9 on 2026-12-07, and
-the jittered share on 2026-12-08. A change to a law reopens its model, its code and its planted
-bugs.
+jxom approved R1 to R9 on 2026-11-18, R10 and the changes to R3, R4, R7 and R9 on 2026-12-07,
+the jittered share on 2026-12-08, and R11 and R12 on 2026-12-25. A change to a law reopens its
+model, its code and its planted bugs.
 
 ### Prior art
 
