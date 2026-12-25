@@ -169,6 +169,7 @@ const lean_proofs = [_]Proof{
     .{ .name = "queue", .packet = "queue", .dir = "specs/004-queue", .core = "src/core/queue.zig" },
     .{ .name = "compaction", .packet = "compaction", .dir = "specs/005-compaction", .core = "src/core/compaction.zig" },
     .{ .name = "journal", .packet = "journal", .dir = "specs/006-journal", .core = "src/core/journal.zig" },
+    .{ .name = "cells", .packet = "cells", .dir = "specs/007-cells", .core = "src/core/cells.zig" },
     .{ .name = "follow", .packet = "follow", .dir = "specs/009-follow", .core = "src/core/follow.zig" },
     .{ .name = "inbox", .packet = "inbox", .dir = "specs/008-inbox", .core = "src/core/inbox.zig" },
     .{

@@ -1,0 +1,102 @@
+{
+  "about": "Planted bugs in the Lean model of the cells. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/007-cells/lean/Cells.lean",
+  "code": [
+    {
+      "id": "two_operations",
+      "breaks": "C2",
+      "find": "      if x.busy then ({ x with settled := x.settled + 1 }, { slot := i })\n      else ",
+      "replace": "      if x.busy && decide (1 < x.nested) then ({ x with settled := x.settled + 1 }, { slot := i })\n      else "
+    },
+    {
+      "id": "observe_twice",
+      "breaks": "C1",
+      "find": "      if x.observer.isSome then (s, { slot := i, result := .observed, call := some call })\n      else if x.ended then",
+      "replace": "      if x.ended then"
+    },
+    {
+      "id": "take_twice",
+      "breaks": "C3",
+      "find": "        (put s i {}, { slot := i, result := .ended, call := some call, free := true })",
+      "replace": "        (s, { slot := i, result := .ended, call := some call, free := true })"
+    },
+    {
+      "id": "ended_as_running",
+      "breaks": "C4",
+      "find": "  ({ x with observer := none, holding := false },\n    { p with result := .yielded, call := x.observer })",
+      "replace": "  ({ x with observer := none, holding := false, ended := x.holding },\n    { p with result := .yielded, call := x.observer })"
+    },
+    {
+      "id": "drop_ended",
+      "breaks": "C5",
+      "find": "      else (put s i { id := x.id, ended := true }, p)",
+      "replace": "      else (put s i {}, p)"
+    },
+    {
+      "id": "keep_nested",
+      "breaks": "C6",
+      "find": "      else (put s i { id := x.id, ended := true }, p)",
+      "replace": "      else (put s i { id := x.id, ended := true, nested := x.nested }, p)"
+    },
+    {
+      "id": "terminate_keeps_cell",
+      "breaks": "C6",
+      "find": "        (put s i {},\n          { slot := i, stop := true",
+      "replace": "        (put s i { id := x.id },\n          { slot := i, stop := true"
+    },
+    {
+      "id": "end_keeps_ended",
+      "breaks": "C7",
+      "find": "    ({ s with slots := fun _ => {} },",
+      "replace": "    ({ s with slots := fun i => if (s.slots i).ended then s.slots i else {} },"
+    },
+    {
+      "id": "past_the_limit",
+      "breaks": "C8",
+      "find": "  (List.range s.limit).find? fun i => p (s.slots i)",
+      "replace": "  (List.range (s.limit + 1)).find? fun i => p (s.slots i)"
+    },
+    {
+      "id": "no_pump",
+      "breaks": "C9",
+      "find": "        if 0 < x.settled then\n          ({ x with",
+      "replace": "        if 1 < x.settled then\n          ({ x with"
+    },
+    {
+      "id": "forget_timer",
+      "breaks": "C10",
+      "find": "        (put s i { x with observer := some call, timer := true, holding := false },",
+      "replace": "        (put s i { x with observer := some call, holding := false },"
+    },
+    {
+      "id": "hold_again",
+      "breaks": "C10",
+      "find": "    if quiet && !x.holding then",
+      "replace": "    if quiet then"
+    },
+    {
+      "id": "no_line",
+      "breaks": "C11",
+      "find": "      if observed s then (s, { result := .queued, call := some call })\n      else",
+      "replace": "      if observed s && decide (1 < s.limit) then (s, { result := .queued, call := some call })\n      else"
+    },
+    {
+      "id": "line_forgets_cells",
+      "breaks": "C11",
+      "find": "fun x => x.id != 0 && x.observer.isSome",
+      "replace": "fun x => x.id != 0"
+    },
+    {
+      "id": "reuse_id",
+      "breaks": "C3",
+      "find": "{ put s i { id := s.next, observer := some call, busy := true, timer := true } with\n      next := s.next + 1 }",
+      "replace": "{ put s i { id := s.next, observer := some call, busy := true, timer := true } with\n      next := s.next }"
+    },
+    {
+      "id": "thaw_keeps_next",
+      "breaks": "C3",
+      "find": "      ({ put s i { id, busy := true } with next := max s.next (id + 1) },",
+      "replace": "      ({ put s i { id, busy := true } with next := s.next },"
+    }
+  ]
+}

@@ -238,6 +238,17 @@ All 11 planted bugs in the core fail the lab, and 8 also fail the [scenario](../
 that the law names. No host reaches the other three. Both hosts answer an operation within one call, so no
 answer can settle during it, and the engine forgets the id of a cancelled nested call.
 
+[Cells.lean](lean/Cells.lean) proves C1 to C9 for every limit, any number of calls and any order of
+answers. It includes cells that a restart thaws, which the model leaves out.
+
+Of C10 and C11 it proves what the core decides. A timer runs for each observed cell, and its second firing
+at the latest answers the observer (`fires_answer`). An `exec` waits only while such a timer runs
+(`line_waits_for_timer`). Fairness and the order of the line stay with the model.
+
+The [differential lab](../../tests/labs/cells_model_lab.zig) gives 60,122 cases to the Lean copy of `step`
+and to the core, and requires equal plans and states. All 11 bugs of the core fail it, and 16 planted
+faults in the proof each break it.
+
 The model leaves out texts, durations, output limits, stored values and fuel. Scenarios such as `codex-cells`
 compare the texts on every binding. The model also has no clock, so the bound on $W$ follows from the
 derivation above and not from TLC.
@@ -252,6 +263,9 @@ zig build spec lab -Dpackets=cells -Dfull -Dtla2tools="$TLA2TOOLS_JAR"
 # Run each planted bug against the scenario its law names.
 zig build mutants -Dpackets=cells
 
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=cells -Dlean="$LEAN"
+
 # Run the scenario that fills the line.
 zig build scenarios -Dscenario=claude-cells-queue
 ```
@@ -263,7 +277,7 @@ zig build scenarios -Dscenario=claude-cells-queue
 - [Result texts](../../src/core/codemode.zig): `Observation`, `parseSource`, `parseWait`, `max_output_bytes`
 - [Sandbox host](../../src/host/cell.zig): `Cells.Limits`, `Runtime`
 - [Journal](../006-journal/README.md), [turns](../001-turn/README.md) and [tool calls](../002-tools/README.md)
-- [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 
 jxom approved C1 to C10 on 2026-11-22. C11 and the narrower C8 landed on 2026-12-11 under his standing
 approval. A change to a law reopens its model, its code and its planted bugs.
