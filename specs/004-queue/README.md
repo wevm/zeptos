@@ -140,7 +140,7 @@ steers across several processes, and at most 64 in each.
 - **Q2. Requests start in the host's order: the order they were sent, unless the host moved one.** Inv `StartsInOrder`. Mutation `spec:newest_first`, `code:newest_first`. Test `scenario:queue-full`.
 - **Q3. A request id names one request: sending it again queues nothing.** Inv `OneSlotPerId`. Mutation `spec:resend_enqueues`, `code:resend_enqueues`. Test `sim:engine`.
 - **Q4. A prompt reaches the model at most once, as its own request or as a steer.** Inv `PromptReadOnce`. Mutation `spec:steer_and_run`, `code:steer_and_run`. Test `scenario:queue-steer`.
-- **Q5. A steer is not lost while its turn goes on: the turn reads it, it stays pending there, or the turn ended failed or cancelled.** Inv `NoLostSteer`. Mutation `spec:complete_with_pending`, `code:complete_with_pending`. Test `sim:engine`.
+- **Q5. A steer is not lost while its turn goes on: the turn reads it, it stays pending there, or the turn ended failed or cancelled.** Inv `NoLostSteer`. Mutation `spec:complete_with_pending`, `code:complete_with_pending`, `spec:steer_after_close`, and `code:steer_after_close`. Test `sim:engine`, `scenario:queue-closing`.
 - **Q6. A request cancelled while queued stays cancelled and never runs.** Inv `CancelledNeverRuns`. Mutation `spec:run_cancelled`, `code:run_cancelled`. Test `sim:engine`.
 - **Q7. The queue holds at most `limits.queue` requests, and the engine refuses a send past it with `queue-full`. A send with steer that the running turn takes needs no slot.** Inv `QueueBounded`. Mutation `spec:no_cap`, `code:no_cap`, and `code:steer_needs_slot`. Test `scenario:queue-full`.
 - **Q8. Every request sent ends.** Property `EveryRequestEnds` under weak fairness of starting queued work and of the running turn's holds. Mutation `spec:stuck_after_finish`, `code:stuck_after_finish`. Test `scenario:two-turns`.
@@ -181,28 +181,40 @@ refers to. Its request also already reported an end, and it cannot report a seco
 ## Verification
 
 [Queue.tla](tla/Queue.tla) models requests that a host sends, moves, steers and cancels in any order.
-A turn makes a bounded number of calls with tools, and any call may fail. A move in the model swaps
-two neighbors, and a longer move is several swaps.
+A turn makes a bounded number of calls with tools, and any call may fail. A turn that closed may make
+more calls before it ends. A move in the model swaps two neighbors, and a longer move is several
+swaps.
 
 | Config | Requests | Queue | Calls with tools | Steers per turn | Distinct states |
 | --- | --- | --- | --- | --- | --- |
-| `queue` | 3 | 2 | 2 | 1 | 1,834 |
-| `queue-tight` | 3 | 1 | 1 | 1 | 1,471 |
-| `queue-big` | 4 | 4 | 3 | 1 | 58,761 |
-| `queue-wide`, deep | 4 | 3 | 3 | 2 | 68,145 |
-| `queue-deep`, deep | 5 | 5 | 2 | 1 | 1,705,476 |
+| `queue` | 3 | 2 | 2 | 1 | 2,422 |
+| `queue-tight` | 3 | 1 | 1 | 1 | 1,786 |
+| `queue-big` | 4 | 4 | 3 | 1 | 82,965 |
+| `queue-wide`, deep | 4 | 3 | 3 | 2 | 94,821 |
+| `queue-deep`, deep | 5 | 5 | 2 | 1 | 2,255,466 |
 
-TLC finds no violation in any row. Nine planted faults in the model each violate their law. Four
-witnesses show that the model reaches a read steer, a full queue, a turn at its steer cap and a steer
-past a full queue.
+TLC finds no violation in any row. Ten planted faults in the model each violate their law. Five
+witnesses show that the model reaches a read steer, a full queue, a turn at its steer cap, a steer
+past a full queue and a call after the turn closed.
+
+[Queue.lean](lean/Queue.lean) proves the laws for every capacity, every steer cap and any sequence of
+commands. `step_balances` keeps a ledger: a request enters once and leaves once, at every event.
+`ends_once` and `all_end` follow from it. `steers_balance` keeps the same ledger for steers, and
+`fifo` proves the order of starts.
+
+`waits_bounded` proves the bound under [Bounds](#bounds): without a move, a request with $k$ ahead of
+it waits for at most $k$ starts. Twelve planted faults in the proof each break it.
+
+The proof speaks about a Lean copy of `step`. The [differential lab](../../tests/labs/queue_model_lab.zig)
+gives 41,416 event sequences to the copy and to the core, and requires equal plans and states.
 
 The [lab](../../tests/labs/queue_lab.zig) walks the core along every edge of the `queue` and
 `queue-tight` graphs, and of `queue-wide` in the full run. At each state it also sends the events that
 the model does not allow there. Each must return a refusal that changes nothing.
 
-Ten planted faults in the core fail the lab. Nine of them also fail the scenario or simulation that
-their law names. No host reaches the tenth, a start while a turn runs, since the engine asks only
-when it is idle.
+Eleven planted faults in the core fail the lab and the differential lab. Ten of them also fail the
+scenario or simulation that their law names. No host reaches the eleventh, a start while a turn runs,
+since the engine asks only when it is idle.
 
 The [engine simulation](../../src/sim/engine.zig) sends random commands to the real engine and
 crashes it between them. It runs 300 seeds on each change and 1,000 in the full run. The scenarios
@@ -210,7 +222,6 @@ crashes it between them. It runs 300 seeds on each change and 1,000 in the full 
 
 The model leaves these parts out:
 
-- **The closing phase.** The model ends a turn in the step that closes it, so it does not contain the calls after that step.
 - **Prompt text.** Digests, conflicts and edits belong to the engine, and scenarios check them.
 - **The request window.** Every ID of the model stays known.
 - **A crash.** The [journal chapter](../006-journal/README.md) owns the stored order.
@@ -224,6 +235,9 @@ zig build spec lab trace mutate -Dpackets=queue -Dtla2tools="$TLA2TOOLS_JAR"
 # Add the deep rows and the deep lab walk.
 zig build spec lab -Dfull -Dpackets=queue -Dtla2tools="$TLA2TOOLS_JAR"
 
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=queue -Dlean="$LEAN"
+
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=queue
 
@@ -236,7 +250,7 @@ zig build sim -Dsim=engine
 - [Core](../../src/core/queue.zig): `State`, `Event`, `Plan`, `step`, `max_limit`, `default_limit`
 - [Engine](../../src/engine.zig): `Request`, `retire`, `request_window`
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
-- [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 
 jxom approved the laws on 2026-11-18, and Q9 with the slotless steer of Q7 on 2026-12-07. A change to
 a law reopens its model, its code and its planted bugs.

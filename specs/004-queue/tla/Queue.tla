@@ -11,7 +11,9 @@
 (* or cancels queued ones, and cancels the running one. A running turn       *)
 (* makes up to MaxSteps model calls: a reply with tool calls leads to the *)
 (* next call, a reply without them holds the turn (specs/001-turn L6), and a   *)
-(* call may fail. A turn takes at most MaxSteers steers, so a host that   *)
+(* call may fail. A hold with no steer unread closes the turn, which may  *)
+(* still make calls that enforce an output or follow a Stop hook, and     *)
+(* then ends. A turn takes at most MaxSteers steers, so a host that   *)
 (* keeps steering cannot hold a turn open. Bug selects one planted defect,*)
 (* and check.tsv names the law that must catch it.                        *)
 (***************************************************************************)
@@ -21,7 +23,7 @@ CONSTANTS N, Cap, MaxSteps, MaxSteers, Bug
 
 Bugs == {"none", "start_while_running", "newest_first", "resend_enqueues",
          "steer_and_run", "complete_with_pending", "run_cancelled", "no_cap",
-         "stuck_after_finish", "no_steer_cap"}
+         "stuck_after_finish", "no_steer_cap", "steer_after_close"}
 
 ASSUME /\ N \in 1..8 /\ Cap \in 1..N /\ MaxSteps \in 1..4 /\ MaxSteers \in 1..N
        /\ Bug \in Bugs
@@ -40,7 +42,7 @@ VARIABLES
                \* sent, swapped with its neighbour's by a move, 0 before
     clock,     \* the next send's number
     turn,      \* the running request, 0 when none runs
-    accepting, \* the running turn still takes steers
+    accepting, \* the running turn still takes steers. A running turn that does not is closing
     pending,   \* steers the running turn accepted and has not read, in order
     taken,     \* steers the running turn accepted, read or not
     steps,     \* model calls the running turn made
@@ -74,12 +76,17 @@ Send(i) ==
        /\ UNCHANGED <<state, rank, clock, turn, accepting, pending, taken, steps, into, reads,
                       withdrawn, slotless, stuck>>
 
+\* Whether the running turn takes another steer. Planted no_steer_cap ignores the cap, and planted
+\* steer_after_close ignores that the turn is closing.
+Takes == /\ turn # 0
+         /\ accepting \/ Bug = "steer_after_close"
+         /\ taken < MaxSteers \/ Bug = "no_steer_cap"
+
 \* The host sends request i with steer, and a running turn that still takes steers takes it
 \* at once: it needs no queue slot and ends cancelled with steered. A turn that takes no more
 \* steers leaves it to Send, which queues it to run on its own.
 SendSteer(i) ==
-    /\ state[i] = "absent" /\ turn # 0 /\ accepting
-    /\ taken < MaxSteers \/ Bug = "no_steer_cap"
+    /\ state[i] = "absent" /\ Takes
     /\ state' = [state EXCEPT ![i] = "cancelled"]
     /\ rank' = [rank EXCEPT ![i] = clock] /\ clock' = clock + 1
     /\ pending' = Append(pending, i) /\ taken' = taken + 1
@@ -109,10 +116,9 @@ Start ==
 \* The host steers queued request i. A running turn that still takes steers accepts it, and
 \* the request ends cancelled with steered. Otherwise, or once the turn took MaxSteers steers
 \* (Q9), it stays queued (not-running). Planted steer_and_run leaves the steered request in the
-\* queue as well, and planted no_steer_cap ignores the cap.
+\* queue as well.
 Steer(i) ==
-    /\ state[i] = "queued" /\ turn # 0 /\ accepting
-    /\ taken < MaxSteers \/ Bug = "no_steer_cap"
+    /\ state[i] = "queued" /\ Takes
     /\ pending' = Append(pending, i) /\ taken' = taken + 1
     /\ into' = [into EXCEPT ![i] = turn]
     /\ IF Bug = "steer_and_run"
@@ -154,24 +160,37 @@ Finish(outcome) ==
 
 \* A reply with tool calls: the next call reads the pending steers.
 Round ==
-    /\ turn # 0 /\ steps < MaxSteps
+    /\ turn # 0 /\ accepting /\ steps < MaxSteps
     /\ reads' = Read(pending) /\ pending' = <<>> /\ steps' = steps + 1
     /\ UNCHANGED <<state, queue, rank, clock, turn, accepting, taken, into, withdrawn,
                    slotless, stuck>>
 
 \* A reply without tool calls holds the turn. Pending steers send the next call, which
-\* reads them. With none pending the turn stops taking steers and completes, in one step,
+\* reads them. With none pending the turn closes and stops taking steers, in one step,
 \* so a steer either lands before and is read or lands after and stays queued. A turn has no
 \* step limit, so `steps` stops counting at MaxSteps, which bounds only the world's replies
-\* with tool calls. Planted complete_with_pending completes without looking.
+\* with tool calls. Planted complete_with_pending closes without looking.
 Hold ==
-    /\ turn # 0
+    /\ turn # 0 /\ accepting
     /\ IF pending = <<>> \/ Bug = "complete_with_pending"
-       THEN Finish("completed")
+       THEN /\ accepting' = FALSE
+            /\ UNCHANGED <<state, queue, rank, clock, turn, pending, taken, steps, into, reads,
+                           withdrawn, slotless, stuck>>
        ELSE /\ reads' = Read(pending) /\ pending' = <<>>
             /\ steps' = IF steps < MaxSteps THEN steps + 1 ELSE steps
             /\ UNCHANGED <<state, queue, rank, clock, turn, accepting, taken, into, withdrawn,
                            slotless, stuck>>
+
+\* A closing turn makes one more call: it enforces an output, follows a Stop hook, or answers a
+\* tool call of such a call. It reads no steer.
+Extra ==
+    /\ turn # 0 /\ ~accepting /\ steps < MaxSteps
+    /\ steps' = steps + 1
+    /\ UNCHANGED <<state, queue, rank, clock, turn, accepting, pending, taken, into, reads,
+                   withdrawn, slotless, stuck>>
+
+\* A closing turn ends completed.
+End == turn # 0 /\ ~accepting /\ Finish("completed")
 
 \* A model call fails after its retries, or the host cancels the running request.
 Fail   == turn # 0 /\ Finish("failed")
@@ -181,10 +200,11 @@ Cancel == turn # 0 /\ Finish("cancelled")
 Idle == /\ turn = 0 /\ (queue = <<>> \/ stuck) /\ UNCHANGED vars
 
 Next == \/ \E i \in Ids : Send(i) \/ SendSteer(i) \/ Steer(i) \/ MoveUp(i) \/ CancelQueued(i)
-        \/ Start \/ Round \/ Hold \/ Fail \/ Cancel \/ Idle
+        \/ Start \/ Round \/ Hold \/ Extra \/ End \/ Fail \/ Cancel \/ Idle
 
-\* The engine starts queued work, and a running turn keeps replying until it holds.
-Fairness == WF_vars(Start) /\ WF_vars(Hold)
+\* The engine starts queued work, a running turn keeps replying until it holds, and a closing turn
+\* ends.
+Fairness == WF_vars(Start) /\ WF_vars(Hold) /\ WF_vars(End)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
@@ -236,6 +256,8 @@ WitnessSteerRead == ~\E i \in Ids : into[i] # 0 /\ reads[i] = 1
 WitnessQueueFull == Len(queue) < Cap
 \* A steer waits queued while its turn runs, since the turn took MaxSteers steers.
 WitnessSteerCap == ~(turn # 0 /\ accepting /\ taken = MaxSteers /\ queue # <<>>)
+\* A request waits while its running turn closes and makes one more call.
+WitnessExtraCall == ~(turn # 0 /\ ~accepting /\ steps = MaxSteps /\ queue # <<>>)
 \* A send with steer goes into the turn while the queue is full.
 WitnessSteerPastFullQueue == ~slotless
 =============================================================================

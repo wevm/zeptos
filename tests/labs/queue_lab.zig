@@ -96,9 +96,20 @@ const Lab = struct {
             const plan = queue.step(&lab.state, .hold);
             switch (plan) {
                 .read => lab.call(plan),
-                .complete => lab.end(.completed),
+                // The turn closes, and its end comes later.
+                .complete => {},
                 else => return false,
             }
+            return true;
+        }
+        if (std.mem.eql(u8, label, "Extra")) {
+            const plan = queue.step(&lab.state, .next_call);
+            if (plan != .none) return false;
+            lab.call(plan);
+            return true;
+        }
+        if (std.mem.eql(u8, label, "End")) {
+            lab.end(.completed);
             return true;
         }
         if (std.mem.eql(u8, label, "Fail")) {
@@ -202,6 +213,11 @@ fn probe(lab: Lab, n: usize) ?[]const u8 {
         if (!unchanged(s, .next_call, .none)) return "next_call";
         if (!unchanged(s, .hold, .none)) return "hold";
         if (!unchanged(s, .{ .end = .failed }, .none)) return "end";
+    }
+    // Q5: a closing turn reads nothing more, and holding again does not end it.
+    if (s.turn == .closing) {
+        if (!unchanged(s, .next_call, .none)) return "next_call";
+        if (!unchanged(s, .hold, .none)) return "hold";
     }
     for (1..n + 1) |i| {
         const id: queue.Id = @intCast(i);
