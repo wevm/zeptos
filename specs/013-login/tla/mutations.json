@@ -62,7 +62,8 @@
       "replace": "    if (true) return .delete_fail;",
       "check": [
         "sim",
-        "-Dsim=login"
+        "-Dsim=login",
+        "-Dseed=2584"
       ]
     }
   ]
