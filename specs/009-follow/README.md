@@ -197,8 +197,8 @@ The model checks F1 and F9 under weak fairness of every protocol step, with stro
 fairness states that it wins at some point. Submissions and faults carry no assumption.
 
 Both laws also assume that some device opens again, so each closed device restarts in the model.
-With every device closed for good, only the server's timer can finish an open turn. The model omits
-that timer.
+With every device closed for good, only the server's timer can finish an open turn, as S4 of the
+[session server](../020-server/README.md) promises.
 
 ## Alternatives
 
@@ -243,7 +243,33 @@ a paused process is a delay between two steps and needs no action of its own.
 Inputs count all devices together, so each device in `follow-pair` has one. Safety means F2 to F8.
 The last three rows run only with `-Dfull`.
 
-Fifteen planted faults in the model each violate their law. Four witnesses reach the hard paths: a
+[Successor.tla](tla/Successor.tla) gives one device two or three processes that both act on its list,
+as after a clock step. A read, the lease check and the attempt are steps of their own.
+
+| Config | Attempts | Inputs | Processes | Distinct states |
+| --- | --- | --- | --- | --- |
+| `successor` | Messages to a store | 3 | 3 | 204,288 |
+| `successor-server` | Messages through a server | 3 | 3 | 448,337 |
+| `successor-brain` | Admissions beside a successor's messages | 3 | 3 | 229,702 |
+| `successor-late` | Admissions that land after the check | 2 | 2 | 736 |
+
+All four check F2, F3, F5 and F7. Seven planted faults each violate F7, and two witnesses show both
+processes at work. One fault, `successor-mutation-fenceless`, takes `append_fenced` from the device's
+own store. The older process can then still write that list.
+
+[Unanswered.tla](tla/Unanswered.tla) follows one input whose messages get no answer and land at any
+later time, while the device sends again or becomes the brain. `unanswered` checks F5 and F7 over 516
+states with three attempts and two refusals. Three planted faults each violate F7: a device that
+forgets the message once it is the brain, one that forgets it on a resend, and a server that queues
+one attempt twice.
+
+[Follow.lean](lean/Follow.lean) proves the device's side of F3 to F8 for every number of inputs and
+every order of rows: an input leaves only after those before it, a drop needs both facts, a refusal
+needs its cause, and the copy is a prefix of the log. A [differential
+lab](../../tests/labs/follow_model_lab.zig) compares its copy of `step` with the core. Fourteen
+planted faults in the copy each break a proof.
+
+Fifteen planted faults in [Follow.tla](tla/Follow.tla) each violate their law. Four witnesses reach the hard paths: a
 resend answered `existing`, a log row ahead of the journal, a moved brain and a direct admission.
 
 The [lab](../../tests/labs/follow_lab.zig) walks the core along every edge of `follow-lab`,
@@ -265,7 +291,7 @@ Ten more planted faults, in the store's fence, the device rows and the follower,
 
 What the checks leave out:
 
-- **The server's timer** is not in the model, and the simulated fallback starts only on a message or a wake. The host tests cover it.
+- **The server's timer** is not in these models, and the simulated fallback starts only on a message or a wake. The [session server](../020-server/README.md) models it, and the host tests cover it.
 - **Real turns.** A simulated turn is a wait and two rows. The host tests kill a brain during a tool call and cut a device's network.
 - **The TypeScript and Swift loops.** They share the core and the rows, and only their own tests drive their timers and sockets.
 
@@ -275,6 +301,9 @@ zig build spec lab trace mutate -Dpackets=follow -Dtla2tools="$TLA2TOOLS_JAR"
 
 # Run each planted bug of the core against the check its law names.
 zig build mutants -Dpackets=follow
+
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=follow -Dlean="$LEAN"
 
 # Run the simulation, then plant its bugs.
 zig build sim -Dsim=follow

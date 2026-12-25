@@ -1,0 +1,90 @@
+{
+  "about": "Planted bugs in the Lean model of a device. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/009-follow/lean/Follow.lean",
+  "code": [
+    {
+      "id": "send_ahead",
+      "breaks": "F3, a later input leaves first",
+      "find": "def State.oldest (s : State) : Option Entry := s.entries.find? (!·.admitted)",
+      "replace": "def State.oldest (s : State) : Option Entry := s.entries.find? (fun e => !e.admitted && e.sent = none)"
+    },
+    {
+      "id": "send_twice",
+      "breaks": "F3, an input goes again while its message is on its way",
+      "find": "    if e.sent ≠ none then rest s true live cut current\n",
+      "replace": "    if e.sent ≠ none ∧ live then rest s true live cut current\n"
+    },
+    {
+      "id": "drop_on_row",
+      "breaks": "F5",
+      "find": "    | some e => (s.update id ({ · with shown := true }), if e.admitted then .drop id else .none)",
+      "replace": "    | some e => (s.update id ({ · with shown := true }), if e.admitted || e.sent ≠ none then .drop id else .none)"
+    },
+    {
+      "id": "drop_on_answer",
+      "breaks": "F4",
+      "find": "      (s.update e.id ({ · with admitted := true }), if e.shown then .drop e.id else .none)",
+      "replace": "      (s.update e.id ({ · with admitted := true }), .drop e.id)"
+    },
+    {
+      "id": "forget_admitted",
+      "breaks": "F4, an input leaves without the copy",
+      "find": "    | some e => (if e.admitted && e.shown then s.remove id else s, .none)",
+      "replace": "    | some e => (if e.admitted then s.remove id else s, .none)"
+    },
+    {
+      "id": "deny_sent",
+      "breaks": "F7",
+      "find": "    | some e => if !e.fresh then (s, .none) else (s.remove id, .refuse id)",
+      "replace": "    | some _ => (s.remove id, .refuse id)"
+    },
+    {
+      "id": "fresh_after_loss",
+      "breaks": "F7, a lost input counts as never sent",
+      "find": "(if ended then s.update e.id ({ · with sent := none }) else s, .none)",
+      "replace": "(if ended then s.update e.id ({ · with sent := none, fresh := true }) else s, .none)"
+    },
+    {
+      "id": "old_refusal",
+      "breaks": "F7, a refusal of an admitted input ends it",
+      "find": "(fun e => e.sent = some seq && !e.admitted) with\n  | none => (s, .none)",
+      "replace": "(fun e => e.sent = some seq) with\n  | none => (s, .none)"
+    },
+    {
+      "id": "no_cap",
+      "breaks": "F8",
+      "find": "    if s.limit ≤ s.entries.length then (s, .pending_full)",
+      "replace": "    if maxPending ≤ s.entries.length then (s, .pending_full)"
+    },
+    {
+      "id": "copy_past_gap",
+      "breaks": "F6",
+      "find": "    if s.copied < first then (s, .read s.copied)\n    else if",
+      "replace": "    if"
+    },
+    {
+      "id": "copy_held_rows",
+      "breaks": "F6, a repeat joins twice",
+      "find": "then (s, .copy (s.copied - first)) else",
+      "replace": "then (s, .copy 0) else"
+    },
+    {
+      "id": "never_resend",
+      "breaks": "F1",
+      "find": "(if ended then s.update e.id ({ · with sent := none }) else s, .none)",
+      "replace": "(s, .none)"
+    },
+    {
+      "id": "never_rescue",
+      "breaks": "F9",
+      "find": "  else if cut then (s, .wake)\n",
+      "replace": "  else if cut && waits then (s, .wake)\n"
+    },
+    {
+      "id": "forget_sent",
+      "breaks": "F7, a send without an answer, on a device that then becomes the brain",
+      "find": "{ e with fresh := e.fresh && !e.sending, admitting := true }",
+      "replace": "{ e with admitting := true }"
+    }
+  ]
+}
