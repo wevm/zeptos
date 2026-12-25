@@ -266,10 +266,12 @@ fn tree(
         }
         const key = try std.mem.join(arena, " ", m.check);
         if ((try checked.getOrPut(arena, key)).found_existing) continue;
-        if (try build(arena, io, environ, root, zig, m.check) != .pass) {
+        const unpatched = try build(arena, io, environ, root, zig, m.check);
+        if (unpatched.end != .pass) {
+            const tail = unpatched.stderr[unpatched.stderr.len -| (16 << 10)..];
             std.debug.print(
-                "FAIL zig build {s} does not pass on the unpatched {s}\n",
-                .{ key, table.file },
+                "{s}\nFAIL zig build {s} does not pass on the unpatched {s}\n",
+                .{ tail, key, table.file },
             );
             std.process.exit(1);
         }
@@ -316,7 +318,7 @@ fn tree(
         const outcome = try build(arena, io, environ, root, zig, m.check);
         try cwd.writeFile(io, .{ .sub_path = path, .data = original });
         const key = try std.mem.join(arena, " ", m.check);
-        switch (outcome) {
+        switch (outcome.end) {
             .pass => {
                 std.debug.print(
                     "FAIL {s} ({s}): zig build {s} did not catch it\n",
@@ -341,6 +343,12 @@ fn tree(
     if (missed != 0) std.process.exit(1);
 }
 
+/// How a `zig build` ended, and what it wrote to stderr.
+const Built = struct {
+    end: enum { pass, fail, unbuilt },
+    stderr: []const u8,
+};
+
 /// How `zig build <args>` ended in `root`.
 fn build(
     arena: std.mem.Allocator,
@@ -349,7 +357,7 @@ fn build(
     root: []const u8,
     zig: []const u8,
     args: []const []const u8,
-) !enum { pass, fail, unbuilt } {
+) !Built {
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{ zig, "build" });
     try argv.appendSlice(arena, args);
@@ -360,14 +368,16 @@ fn build(
         .stdout_limit = .limited(64 << 20),
         .stderr_limit = .limited(64 << 20),
     });
-    if (result.term.success()) return .pass;
+    if (result.term.success()) return .{ .end = .pass, .stderr = result.stderr };
     // A compile error prints `path:line:col: error:`. A failed check prints its own lines.
     if (std.mem.indexOf(
         u8,
         result.stderr,
         ": error: ",
-    ) != null and std.mem.indexOf(u8, result.stderr, "compile ") != null) return .unbuilt;
-    return .fail;
+    ) != null and std.mem.indexOf(u8, result.stderr, "compile ") != null) {
+        return .{ .end = .unbuilt, .stderr = result.stderr };
+    }
+    return .{ .end = .fail, .stderr = result.stderr };
 }
 
 /// How the check ended for `file`.
