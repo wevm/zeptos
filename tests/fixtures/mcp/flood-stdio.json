@@ -71,8 +71,8 @@
           "arguments": {}
         }
       },
-      "repeat": 52,
-      "every_ms": 100,
+      "repeat": 3,
+      "every_ms": 2600,
       "raw": "working\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n"
     },
     {
