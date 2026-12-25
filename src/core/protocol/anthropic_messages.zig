@@ -78,7 +78,8 @@ pub const Reducer = struct {
     pub fn accept(self: *Reducer, name: []const u8, data: []const u8) Error!Output {
         _ = name; // The JSON `type` field is authoritative; the SSE name repeats it.
         if (self.phase == .done or self.phase == .failed) return error.StreamClosed;
-        if (self.phase == .streaming) if (plainTextDelta(data)) |out| return out;
+        if (self.phase == .streaming) if (plainTextDelta(data)) |out|
+            return if (self.skipped == out.text.index) .none else out;
         var fba: std.heap.FixedBufferAllocator = .init(self.scratch);
         const event = json.parse(Event, fba.allocator(), data) catch |err| return switch (err) {
             error.OutOfMemory => error.ScratchTooSmall,

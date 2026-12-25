@@ -336,6 +336,13 @@ const Server = struct {
         });
 
         if (s.mode == .replay and s.takeUnread()) {
+            s.mutex.lockUncancelable(s.io);
+            const n = s.received;
+            s.received += 1;
+            s.mutex.unlock(s.io);
+            // The record tells a test that the head arrived, so the body is on its way.
+            if (s.record) |dir|
+                try s.writeRecord(c, dir, n, ms, method, path, headers.items, "", &.{}, null);
             // A read here would make room for the rest of the body. `stop` ends the wait.
             while (true) try s.io.sleep(.fromSeconds(60), .awake);
         }

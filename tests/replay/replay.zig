@@ -726,6 +726,19 @@ pub fn main(init: std.process.Init) !void {
             if (!ok) failures += 1;
         }
 
+        // Two fragments that leave no room for the header of a third kept the hand reading forever.
+        {
+            const ok = if (handFragments(arena, io, init.environ_map, zeptos_path)) |_| true else |err| blk: {
+                std.debug.print("  fragments: {t}\n", .{err});
+                break :blk false;
+            };
+            std.debug.print(
+                "{s} zeptos hand closes a connection whose fragments fill its buffer\n",
+                .{if (ok) "ok  " else "FAIL"},
+            );
+            if (!ok) failures += 1;
+        }
+
         // `zeptos serve` refuses what it cannot serve, answers a prompt sent over HTTP, and keeps its
         // rows through a crash that cut its last write.
         {
@@ -5851,6 +5864,66 @@ fn handProbes(
         };
     }
     return ok;
+}
+
+/// Sends `zeptos hand --listen` a message in fragments that leave 6 bytes of its frame buffer, then
+/// a header of 14, and requires the hand to close the connection within 10 s.
+fn handFragments(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    zeptos: []const u8,
+) !void {
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ zeptos, "hand", "--listen", "127.0.0.1:0", "--name", "h1", "--token", "t" },
+        .environ_map = environ,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .pipe,
+    });
+    defer child.kill(io);
+    var line_buffer: [1024]u8 = undefined;
+    var errors = child.stderr.?.reader(io, &line_buffer);
+    const line = try errors.interface.takeDelimiterExclusive('\n');
+    const marker = "listening on 127.0.0.1:";
+    const at = (std.mem.indexOf(u8, line, marker) orelse return error.NoAddress) + marker.len;
+    const end = std.mem.indexOfScalarPos(u8, line, at, ' ') orelse line.len;
+    const port = try std.fmt.parseInt(u16, line[at..end], 10);
+
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var out_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &out_buffer);
+    const w = &writer.interface;
+    try w.writeAll("GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer t\r\n" ++
+        "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n" ++
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+    try w.flush();
+    var in_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &in_buffer);
+    const status = try reader.interface.takeDelimiterInclusive('\n');
+    if (std.mem.indexOf(u8, status, " 101 ") == null) return error.NoUpgrade;
+
+    // A masked fragment has a header of 14 bytes, and the reader's buffer holds 1 MiB.
+    const first = try arena.alloc(u8, (1 << 20) - 14);
+    @memset(first, 'x');
+    var length: [8]u8 = undefined;
+    std.mem.writeInt(u64, &length, first.len, .big);
+    const key: [4]u8 = @splat(0);
+    try w.writeAll("\x01\xff" ++ &length ++ &key);
+    try w.writeAll(first);
+    try w.writeAll("\x00\x88" ++ &key ++ "xxxxxxxx");
+    try w.writeAll("\x80\xff" ++ &length ++ &key);
+    try w.flush();
+
+    const started: std.Io.Timestamp = .now(io, .awake);
+    var watchdog = try io.concurrent(Watchdog.run, .{ io, child.id.? });
+    defer watchdog.cancel(io) catch {};
+    _ = reader.interface.discardRemaining() catch |err| switch (err) {
+        error.ReadFailed => {},
+    };
+    if (started.untilNow(io, .awake).toMilliseconds() >= 9_000) return error.HandKeptReading;
 }
 
 fn handProbe(

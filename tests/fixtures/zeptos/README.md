@@ -213,3 +213,4 @@ The `generic-` scripts derive from the chunk shapes fx's `Reducer` reads (`src/g
 - `tool-unrun.json` and `generic-tool-unrun.json`: a complete `weather` call in a reply that ends with `max_tokens` or `length`, then `Done.`.
 - `agents-child-window.json`: `agents-spawn.json` with an agent on `acme-claude-small` whose first reply reports 90,000 input tokens, then a summary for the request that asks for one. Built with `.amp/in/orb-backup/child_window_fixture.py`.
 - `hook-restart.json`: one Messages reply with the Bash calls `echo one` and `echo two`, then `Done.` four times.
+- `codex-unknown-items.json`: a Responses event and two items of types no client knows, whose fields have other shapes than the known ones, then a `weather` call, then `Done.`.
