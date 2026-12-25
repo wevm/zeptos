@@ -5226,8 +5226,11 @@ pub const Engine = struct {
         switch (verdict) {
             .ran => |at| if (at != no_intent and self.jpayloads[at].len > 0) {
                 const stored = self.jpayloads[at];
-                const input = stored[self.callHead(index) .. stored.len - 1];
+                const end = std.mem.indexOfScalar(u8, stored, 0) orelse stored.len;
+                const input = stored[self.callHead(index) .. end - 1];
                 hook.input = self.gpa.dupe(u8, input) catch
+                    return self.fail("out of memory for a hook answer", .{});
+                if (end < stored.len) hook.parts.appendSlice(self.gpa, stored[end + 1 ..]) catch
                     return self.fail("out of memory for a hook answer", .{});
             },
             // The next model step's stored history holds the reason the model read.
@@ -7914,14 +7917,22 @@ pub const Engine = struct {
                     ) catch return self.storeFailed("out of memory for a journal record");
                     self.mark = @intCast(self.history.items.len);
                 } else if (self.phase == .tools) {
-                    // The input a PreToolUse hook replaced is nowhere else, and a resume runs no
-                    // hook again for a call that began.
+                    // The input a PreToolUse hook replaced and the context it added are nowhere
+                    // else, and a resume runs no hook again for a call that began. JSON holds no
+                    // NUL, so one ends the call.
                     const index = self.callOfStep(r.step);
-                    if (self.call_hooks[index].input != null) {
+                    const hook = &self.call_hooks[index];
+                    if (hook.input != null or hook.parts.items.len > 0) {
                         self.writeCall(self.reply.calls.items[index]) catch
                             return self.storeFailed("out of memory for a journal record");
                         self.store_buf.appendSlice(self.gpa, self.segment.items) catch
                             return self.storeFailed("out of memory for a journal record");
+                        if (hook.parts.items.len > 0) {
+                            self.store_buf.append(self.gpa, 0) catch
+                                return self.storeFailed("out of memory for a journal record");
+                            self.store_buf.appendSlice(self.gpa, hook.parts.items) catch
+                                return self.storeFailed("out of memory for a journal record");
+                        }
                     }
                 }
                 self.sendStore(r);
