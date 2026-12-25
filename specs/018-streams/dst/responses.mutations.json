@@ -1,0 +1,42 @@
+{
+  "about": "Planted bugs in src/core/protocol/openai_responses.zig that src/sim/streams.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/streams_check.sh to fail.",
+  "file": "src/core/protocol/openai_responses.zig",
+  "code": [
+    {
+      "id": "unknown_item_fails",
+      "breaks": "a later item type fails no reply",
+      "find": "            else => self.unread(data),",
+      "replace": "            else => error.InvalidEvent,"
+    },
+    {
+      "id": "late_text_lost",
+      "breaks": "text that comes only with its finished item is kept",
+      "find": "if (parts.len == 1) break :text value(parts[0].text) orelse \"\";",
+      "replace": "if (parts.len == 1) break :text \"\";"
+    },
+    {
+      "id": "late_text_doubled",
+      "breaks": "streamed text is not taken twice",
+      "find": "                if (open.streamed) return .{ .item_done = .{ .index = open.index, .rest = \"\" } };\n",
+      "replace": ""
+    },
+    {
+      "id": "late_arguments_lost",
+      "breaks": "arguments that come only with their finished item are kept",
+      "find": ".function_call => value(item.arguments) orelse \"\",",
+      "replace": ".function_call => \"\","
+    },
+    {
+      "id": "incomplete_completes",
+      "breaks": "a reply cut at its token limit runs no call",
+      "find": "                    .length\n",
+      "replace": "                    if (self.calls > 0) .tool_calls else .length\n"
+    },
+    {
+      "id": "unknown_event_fails",
+      "breaks": "a later item type fails no reply",
+      "find": "orelse return .none;\n        if (kind != .@\"response.output_item.added\"",
+      "replace": "orelse return error.InvalidEvent;\n        if (kind != .@\"response.output_item.added\""
+    }
+  ]
+}

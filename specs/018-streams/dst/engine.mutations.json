@@ -1,0 +1,48 @@
+{
+  "about": "Planted bugs in src/engine.zig that src/sim/streams.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/streams_check.sh to fail.",
+  "file": "src/engine.zig",
+  "code": [
+    {
+      "id": "unrun_call_unanswered",
+      "breaks": "a call that a cut reply never ran has a result in history",
+      "find": "        if (calls > 0 and reason != .tool_calls) self.answerUnrun() catch\n            return self.fail(\"out of memory for history\", .{});\n",
+      "replace": ""
+    },
+    {
+      "id": "malformed_arguments_sent",
+      "breaks": "no host gets arguments that are not JSON",
+      "find": "            call.malformed = !try std.json.validate(self.gpa, input.items);",
+      "replace": "            call.malformed = false;"
+    },
+    {
+      "id": "malformed_input_runs",
+      "breaks": "no call runs with another input than the model wrote",
+      "find": "        if (reason == .tool_calls) for (self.reply.calls.items) |call| if (call.malformed)",
+      "replace": "        if (false) for (self.reply.calls.items) |call| if (call.malformed)"
+    },
+    {
+      "id": "retry_keeps_partial_reply",
+      "breaks": "a retried reply holds nothing of the cut one (S2)",
+      "find": "        self.reply.reset();\n        self.reply.drop_blank",
+      "replace": "        self.reply.drop_blank"
+    },
+    {
+      "id": "retry_keeps_partial_frame",
+      "breaks": "a retried stream starts with an empty frame buffer (S2)",
+      "find": "        self.framer = .init(self.frame_buffer);\n        self.reducer",
+      "replace": "        if (self.attempt.attempt <= 1) self.framer = .init(self.frame_buffer);\n        self.reducer"
+    },
+    {
+      "id": "cut_completes",
+      "breaks": "a stream without its last event is retried, not taken (S2)",
+      "find": "if (bytes.len == 0) return if (self.on(.codex))",
+      "replace": "if (bytes.len == 0 and !self.reply.empty()) return self.onFinished(if (self.reply.calls.items.len > 0) .tool_calls else .stop, \"end\", .{});\n                if (bytes.len == 0) return if (self.on(.codex))"
+    },
+    {
+      "id": "shared_id_kept",
+      "breaks": "no two calls of history share an id",
+      "find": "            if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)))",
+      "replace": "            if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)) and i > self.reply.calls.items.len)"
+    }
+  ]
+}

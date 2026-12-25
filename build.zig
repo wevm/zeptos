@@ -216,6 +216,28 @@ const lean_proofs = [_]Proof{
         // The table in `tla` plants bugs in the engine, which the proof of the merge cannot show.
         .core_bugs = "lean/core.mutations.json",
     },
+    .{
+        .name = "sse",
+        .packet = "streams",
+        .dir = "specs/018-streams",
+        .core = "src/core/sse.zig",
+        .bugs = "lean/sse.mutations.json",
+        .core_bugs = "dst/sse.mutations.json",
+    },
+    .{
+        .name = "websocket",
+        .packet = "streams",
+        .dir = "specs/018-streams",
+        .core = "src/core/websocket.zig",
+        .bugs = "lean/websocket.mutations.json",
+        .core_bugs = "dst/websocket.mutations.json",
+    },
+};
+
+/// Chapters whose laws only Lean proves, with no TLA+ model. `trace` checks each law against its
+/// theorem, the planted bugs of its proofs and cores, and its test.
+const proved = [_]struct { name: []const u8, dir: []const u8, proofs: []const []const u8 }{
+    .{ .name = "streams", .dir = "specs/018-streams", .proofs = &.{ "sse", "websocket" } },
 };
 
 /// Packets without a lab, since their model came before their core or a script carries it out. `spec`
@@ -629,6 +651,24 @@ pub fn build(b: *std.Build) void {
         }
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
+    for (proved) |chapter| {
+        if (!selected(only_packets, chapter.name)) continue;
+        const trace_run = parallel(b.addRunArtifact(trace_exe));
+        trace_run.setCwd(b.path("."));
+        trace_run.addArgs(&.{ chapter.dir, "--proof" });
+        trace_run.addArgs(chapter.proofs);
+        trace.dependOn(&trace_run.step);
+        for (chapter.proofs) |name| {
+            const tree_run = b.addRunArtifact(mutate_exe);
+            tree_run.setCwd(b.path("."));
+            tree_run.addArgs(&.{ b.fmt("{s}/dst/{s}.mutations.json", .{ chapter.dir, name }), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
+            tree_run.has_side_effects = true;
+            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
+            last_tree_run = tree_run;
+            mutants.dependOn(&tree_run.step);
+        }
+    }
+
     for (models) |model| {
         if (!selected(only_packets, model.name)) continue;
         const dir = b.fmt("{s}/tla", .{model.dir});
@@ -680,6 +720,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
         .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/conversation.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"src/sim/voice"} },
         .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
+        // Each seed serves about 11 streams, once a byte at a time.
+        .{ .name = "streams", .seeds = 3000, .gate_seeds = 100, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract } }, .tables = &.{ "specs/018-streams/dst/messages", "specs/018-streams/dst/responses", "specs/018-streams/dst/reply", "specs/018-streams/dst/engine" } },
         .{ .name = "sandbox", .seeds = 64, .gate_seeds = 64, .mutate_seeds = 16, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },

@@ -114,7 +114,7 @@ jobs:
           - { os: ubuntu-24.04, platform: Linux }
           - { os: macos-15, platform: macOS }
           - { group: 1, sims: 'files,hands,sandbox,store,voice,tree' }
-          - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow' }
+          - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow,streams' }
     timeout-minutes: 20
 
     steps:
@@ -192,6 +192,8 @@ jobs:
           - { name: store 3, args: store 10000 2/5 }
           - { name: store 4, args: store 10000 3/5 }
           - { name: store 5, args: store 10000 4/5 }
+          - { name: streams 1, args: streams 30000 0/2 }
+          - { name: streams 2, args: streams 30000 1/2 }
           - { name: tree 1, args: tree 100000 0/3 }
           - { name: tree 2, args: tree 100000 1/3 }
           - { name: tree 3, args: tree 100000 2/3 }
@@ -366,6 +368,8 @@ jobs:
           - { name: hands 2, packet: hands, shard: 1/4 }
           - { name: hands 3, packet: hands, shard: 2/4 }
           - { name: hands 4, packet: hands, shard: 3/4 }
+          - { name: streams 1, packet: streams, shard: 0/2 }
+          - { name: streams 2, packet: streams, shard: 1/2 }
           - { name: turn 1, packet: turn, shard: 0/5 }
           - { name: turn 2, packet: turn, shard: 1/5 }
           - { name: turn 3, packet: turn, shard: 2/5 }

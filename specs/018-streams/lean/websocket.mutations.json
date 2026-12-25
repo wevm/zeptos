@@ -1,0 +1,66 @@
+{
+  "about": "Planted bugs in the Lean model of the WebSocket reader and writer. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/018-streams/lean/Websocket.lean",
+  "code": [
+    {
+      "id": "wait_for_header",
+      "breaks": "S6",
+      "find": "    if w < 2 + extra b1 then .error .MessageTooLong\n    else if t.length < extra b1 then .ok none",
+      "replace": "    if t.length < extra b1 then .ok none"
+    },
+    {
+      "id": "wait_for_payload",
+      "breaks": "S6",
+      "find": "      if w - (2 + extra b1) < len then .error .MessageTooLong\n      else if body.length < len",
+      "replace": "      if w < len then .error .MessageTooLong\n      else if body.length < len"
+    },
+    {
+      "id": "decide_on_part",
+      "breaks": "S5",
+      "find": "      else if body.length < len then .ok none",
+      "replace": "      else if body.length + 1 < len then .ok none"
+    },
+    {
+      "id": "length_little_end",
+      "breaks": "S4",
+      "find": "| count + 1, n => bytesOf count (n / 256) ++ [n % 256]",
+      "replace": "| count + 1, n => n % 256 :: bytesOf count (n / 256)"
+    },
+    {
+      "id": "short_length_126",
+      "breaks": "S4",
+      "find": "  if n < 126 then (bit + n, [])",
+      "replace": "  if n < 127 then (bit + n, [])"
+    },
+    {
+      "id": "mask_without_turn",
+      "breaks": "S4",
+      "find": "  | (a, b, c, d), x :: xs => (x ^^^ a) :: mask (b, c, d, a) xs",
+      "replace": "  | (a, b, c, d), x :: xs => (x ^^^ a) :: mask (x, b, c, d) xs"
+    },
+    {
+      "id": "fragment_forgets",
+      "breaks": "S5",
+      "find": "  let payload := m.payload ++ f.payload\n",
+      "replace": "  let payload := f.payload\n"
+    },
+    {
+      "id": "utf8_restarts",
+      "breaks": "S5",
+      "find": "(if m.text then utf m.utf f.payload else some [])",
+      "replace": "(if m.text then utf [] f.payload else some [])"
+    },
+    {
+      "id": "text_cut_short",
+      "breaks": "S7",
+      "find": "    else if st ≠ [] then r.failed .InvalidUtf8",
+      "replace": "    else if False then r.failed .InvalidUtf8"
+    },
+    {
+      "id": "read_after_close",
+      "breaks": "S8",
+      "find": "  if r.conn = .closedByPeer ∨ r.conn = .acknowledged then r.failed .ReceivedAfterClosing\n  else if",
+      "replace": "  if r.conn = .closedByPeer then r.failed .ReceivedAfterClosing\n  else if"
+    }
+  ]
+}
