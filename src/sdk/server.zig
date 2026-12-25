@@ -467,6 +467,8 @@ pub const Server = struct {
         };
         if (known.until > wall(s.io)) return false;
         const waits = known.asked > known.count;
+        // A lease that ended without a release leaves a turn open, which `watch` finds (F9).
+        if (known.until != 0 and !waits) return false;
         const name = entry.key_ptr.*;
         s.leases.removeByPtr(entry.key_ptr);
         s.gpa.free(name);

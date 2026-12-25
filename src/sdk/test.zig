@@ -6475,6 +6475,49 @@ test "a shared session's turn ends on the server once the device that ran it dis
     try testing.expectEqualStrings(finished.result.?.ok.message, read.result.?.ok.message);
 }
 
+test "a shared session's turn ends on the server once the device that ran it closes the session" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/tool.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{ .plugins = &.{weather.plugin()} });
+    defer brain.stop();
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    {
+        var stuck: Stuck = .{};
+        var mac: Device = undefined;
+        try mac.start(brain.url, local.store(), .{
+            .providers = &providers,
+            .plugins = &.{stuck.plugin()},
+        });
+        defer mac.stop();
+        const session = try mac.client.share(.{ .id = "s1" });
+        defer session.deinit();
+        try untilState(session, .leading, true);
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        try stuck.untilStarted();
+    }
+    // The lease ended with the turn open, and no device is left to ask for a brain.
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    for (0..1000) |_| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const page = try ana.history(arena.allocator(), .{ .session_id = "s1" });
+        const last = page.events[page.events.len - 1];
+        if (last.payload == .run_completed) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+}
+
 test "a server stops while its brain waits to retry a model call" {
     keepCancels();
     // The first answer is a 429 that asks for 61 s.
