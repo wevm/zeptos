@@ -7116,6 +7116,38 @@ test "a store server ends a silent connection while its store never answers" {
     try brain.untilConnections(0);
 }
 
+test "a store server ends a stream that nobody reads" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false, .head_ms = 50 });
+    defer brain.stop();
+    const long = try testing.allocator.alloc(u8, 512 << 10);
+    defer testing.allocator.free(long);
+    @memset(long, 'x');
+    var streams: [2]std.Io.net.Stream = undefined;
+    for (&streams, [_][]const u8{ "GET /v1/follow?scope=app/a", "GET /v1/channel/app/typing" }) |*s, get| {
+        s.* = try Raw.open(&brain);
+        try Raw.send(s.*, get, "", 0);
+    }
+    defer for (streams) |s| s.close(io);
+    try brain.untilStreams(2);
+    {
+        var remote = brain.remote(asUser("ana/viem"));
+        defer remote.deinit();
+        const store = remote.store();
+        const channel = remote.channel();
+        // More than the sockets hold, so the server's writes wait for a reader.
+        for (0..48) |i| {
+            try store.append(store.ctx, "app/a", @intCast(i), &.{long});
+            channel.publish(channel.ctx, "app/typing", long);
+        }
+    }
+    // An event may take its poll, a ping's wait, and five times `head_ms`, 16.25 s here.
+    brain.untilConnections(0) catch try brain.untilConnections(0);
+}
+
 test "a store server keeps an open stream past the time of a request" {
     keepCancels();
     var memory: zeptos.store.Memory = .init(testing.allocator);
