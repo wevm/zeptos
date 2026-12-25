@@ -1,0 +1,271 @@
+# Changelog
+
+## 0.0.19
+
+### Features
+
+- Ran a reply's read-only calls together (#88).
+
+  ```ts
+  tool({
+    description: 'Returns the weather in a city.',
+    effect: 'none', // only reads, so two calls of one reply run at once
+    input: z.object({ city: z.string() }),
+    name: 'weather',
+    run: () => 'Sunny, 21 °C',
+  })
+  ```
+
+## 0.0.18
+
+### Fixes
+
+- Sent a text for a tool error that has none (#87).
+- Kept a PreToolUse hook's context through a restart (#86).
+- Looked for a resumed call's verdict in its own reply only (#85).
+- Recovered each scope of the serve store before its rows are read (#78).
+- Reported a command whose reply a hand lost as unknown, not as never run (#77).
+
+## 0.0.17
+
+### Fixes
+
+- Reported the end of a turn that a crash kept out of the event log (#81).
+
+## 0.0.16
+
+### Fixes
+
+- Asked for a logged summary as the first process did (#76).
+
+## 0.0.15
+
+### Fixes
+
+- Left out cell output that a provider refuses (#73).
+- Applied a patch whose hunks hold only context lines (#72).
+- Refused an attachment whose base64 has stray last bits (#71).
+- Left the text of an unknown content block out of a reply (#70).
+- Kept a shared login that a woken process no longer owns (#69).
+- Answered a claimed message after the store failed a call (#68).
+- Kept a session open when a slow read follows its lease's renewal (#67).
+
+## 0.0.14
+
+### Features
+
+- Updated the provider index (#50).
+
+- Added terminal prompts to `--permission-mode ask` (#18).
+
+  ```sh
+  zeptos exec --permission-mode ask 'Fix the failing test'
+  ```
+
+### Fixes
+
+- Left the codex rules out of a harness switch and bound the names of imports (#64).
+- Refused a damaged checkpoint that starts a journal (#53).
+- Ran startup hooks again when a crash lost their context (#52).
+
+## 0.0.13
+
+### Features
+
+- Added loading of AGENTS.md, CLAUDE.md, and skills (#17).
+
+  ```ts
+  const client = Client.create({
+    plugins: [workspace({ root: '.', rules: true })],
+    providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+  })
+  ```
+
+### Fixes
+
+- Ran run_on_hand again after a call was killed while git wrote a ref (#54).
+- Stopped a brain that the server started again when the server closes (#60).
+- Kept a tool's result when a cancel ends its PostToolUse hooks (#59).
+- Repeated the compaction a resumed turn's log holds (#58).
+- Ended a turn cancelled during a resume with the results its log holds (#57).
+- Asked SessionStart hooks again after a cancel ended their run (#56).
+- Took a call's stored verdict on resume instead of asking again (#55).
+
+## 0.0.12
+
+### Features
+
+- Sent the effort option to Chat Completions models (#40).
+
+  ```ts
+  const session = await client.session.create({
+    effort: 'high',
+    model: 'openai/gpt-oss-120b',
+    provider: 'groq',
+  })
+  ```
+
+- Saved a provider's key with zeptos login and added providers in providers.json (#39).
+
+  ```sh
+  # Save Groq's key, then run a request on it
+  zeptos login groq
+  zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
+  ```
+
+- Added an index of over 300 model providers and Provider.define (#28).
+
+  ```ts
+  import { groq } from 'zeptos/providers'
+
+  const client = Client.create({ providers: [groq({ apiKey })] })
+  const session = await client.session.create({
+    model: 'openai/gpt-oss-120b',
+    provider: 'groq',
+  })
+  ```
+
+- Ran Chat Completions models from 21 hosts and sent each its own reasoning back (#10).
+
+  ```ts
+  // DeepSeek gets its own reasoning back in each tool round.
+  const client = Client.create({
+    providers: [openaiCompatible({ apiKey, baseUrl: 'https://api.deepseek.com' })],
+  })
+  const session = await client.session.create({ harness: 'generic', model: 'deepseek-reasoner' })
+  ```
+
+### Fixes
+
+- Kept a prompt whose send had no answer when its device turns brain (#48).
+- Stopped a session's command when the store stays silent past its lease (#47).
+- Answered a Responses call whose arguments are not JSON (#46).
+- Skipped unknown events, blocks and items of any shape in model streams (#44).
+
+## 0.0.11
+
+### Fixes
+
+- Kept a faulty model reply out of history (#43).
+- Numbered a session's cells on after a reopen (#42).
+
+## 0.0.10
+
+### Fixes
+
+- Ran waiting run_on_hand calls one at a time after a killed one (#24).
+
+## 0.0.9
+
+### Fixes
+
+- Kept a turn open that ends while a restart replays it (#38).
+- Ran delegated commands after a cell deletes or moves a seeded file (#37).
+- Opened an MCP server that sends no instructions (#36).
+- Closed the connection of a request cut off inside its body (#33).
+- Ended a stream that opens while the app revokes its caller (#31).
+- Started a server's brain again after one that could not take the lease (#30).
+- Ran a turn on the server after its device closes (#29).
+- Closed a session whose task is canceled (#27).
+- Reported a delegated command's reply over 1 MiB as an error (#23).
+- Refused to share a session on a store without appendFenced (#26).
+- Answered every tool call of a reply that was cut off (#25).
+- Refused a WebSocket frame header that the held fragments leave no room for (#22).
+- Replayed a stored outcome that a later step's nested record precedes (#21).
+- Counted an enforcement message and a blocked stop again on resume (#16).
+
+## 0.0.8
+
+- Fixed a shared session that ran an input after its own brain refused the message another process of the device sent for it.
+
+- Fixed a shared session that ran an input it had reported as refused, when a second process of the device took over during a clock step or a sleep.
+
+## 0.0.7
+
+- Changed the `generic` harness's prompt and tool texts, which `openaiCompatible()` and `ollama()` send, to name zeptos where they named fx.
+
+- Added `zeptos-mock` and the recorded Claude Code sessions to the Zig package, so a consumer's tests can build and run them.
+
+- Renamed the `zc` command to `zeptos`, with its release assets (`zeptos-<arch>-<os>`), its Zig build artifacts, and its `ZC_` environment variables, which still apply when their `ZEPTOS_` names are unset. Sessions and logins stay in `~/.zeptos`, and `tools/install.sh` links an earlier `zc` to `zeptos`.
+
+  ```diff
+  - ZC_ANTHROPIC_API_KEY=… zc exec 'Fix the failing test'
+  + ZEPTOS_ANTHROPIC_API_KEY=… zeptos exec 'Fix the failing test'
+  - ssh HOST zc hand --stdio
+  + ssh HOST zeptos hand --stdio
+  - b.installArtifact(zeptos.artifact("zc"));
+  + b.installArtifact(zeptos.artifact("zeptos"));
+  ```
+
+## 0.0.6
+
+- Fixed the Zig host's sign-in, which lost a cancel that arrived while the browser opened.
+
+## 0.0.5
+
+- Added `wss://` addresses, host names, `headers`, and `caFile` to `hand()`, and the header `x-zeptos-hand-token` to hand servers.
+
+## 0.0.4
+
+- Added `workspace` and `idleMs` to `hand()`, which start a hand with the first tool call that needs it and let it go after a turn.
+
+- Cut the wait of `inbox.send` for an owner's answer from at least 100 ms to a few milliseconds.
+
+- Fixed a Zig server on macOS that crashed in a Debug build, or lost a connection in a release build, when a late cancel signal interrupted a connect.
+
+- Fixed a prompt that waited 30 s when it landed as the server's brain released the session.
+
+- Added `description` to `hand()`, which lets the model run heavy commands on that hand with the files of the session's workspace.
+
+- Added `max_connections` to the Zig `Server` and `--max-connections` to `zc serve`.
+
+- Improved `zc serve` and the Zig `Server`, which now write different sessions side by side and wake only a session's own readers.
+
+- Added `zeptos.Heap`, an allocator for Zig programs with many more threads than processors.
+
+- Added `store.Postgres` to the Zig SDK, on the same tables as `Store.postgres`.
+
+## 0.0.3
+
+- Sent `tool.call` and `tool.result` for each call a Code Mode cell makes, with its `exec` call's id as `parentCallId`, unless `nestedEvents` is `false`.
+
+## 0.0.2
+
+- Added `relay` in `zeptos/channels`, which carries live text and presence between devices through a store server.
+
+- Added `eagerCalls`, which sends a model call while its journal record is still being saved.
+
+- Added `hand({ connect })`, which takes a WebSocket the host opened, such as one to a container or a machine that dialed in.
+
+- Changed calls to one hand to run side by side in place of one at a time.
+
+- Added `meta` on `session.send` and `client.inbox.send`, a JSON object that `input.accepted` returns and the model never reads.
+
+- Fixed a resent prompt that was answered `existing` and never ran, when its first owner stopped after the event log named the request and before the journal held it.
+
+- Added the `server()` plugin, which serves a store through a web-standard `fetch` handler and runs a session when no device does, with `loopback` and `socket` in `zeptos/transports`.
+
+- Added shared sessions, which keep one session in sync on every device: `remote` and `channel` on `Client.create`, `Store.remote`, `session.pending()`, `client.session.list()`, and `client.follow` for an app's own logs.
+
+- Fixed `zc exec` and Zig sessions with an inbox, which answered no prompt or cancel from another process while the model sent nothing.
+
+- Added `zc serve`, the store server and its brain as a command.
+
+## 0.0.1
+
+- Gave Code Mode cells a sandbox with files under `/workspace`, a shell, and Python, and sent each command the sandbox cannot run to the workspace or a hand over a copy of its files, whose changes land back all or none.
+
+- Moved Code Mode cells to the brain with Zembed 0.38.1, exposed `operationId` and `fence` to actions, bound recovery to the workspace and `resourceId`, committed queue changes before acknowledgment, restored request and cell results without advancing replay on Zig session open, and prevented repeated hand calls after reply eviction.
+
+- Added `sandbox({ files })`, which starts each session's sandbox with files under `/workspace`, and declared the sandbox's tools in Code Mode's `exec` without a workspace.
+
+- Moved Code Mode's limits to a new `sandbox()` plugin that takes a Zembed image, gave each session its own sandbox, and made `codeMode()` and `sandbox()` default plugins.
+
+  ```diff
+  - codeMode({ interruptChecks, memoryBytes, module })
+  + codeMode(), sandbox({ image, interruptChecks, memoryBytes, module })
+  - import cell from 'zembed/zembed-core.wasm'
+  + import cell from 'zembed/zembed-core-py.wasm'
+  ```
+
+- Updated Code Mode to Zembed 0.22.0, so a cell that waits with no pending call and a resumed cell's stored values now work, and `audio()` and `notify()` no longer fail a cell.
