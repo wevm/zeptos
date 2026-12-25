@@ -325,7 +325,8 @@
     // The calls of a reply that was cut off have results: +402 bytes (2026-12-25, unrun calls).
     // A turn that ends while a restart replays it writes no finished record: +304 bytes (2026-12-25,
     // replayed ends).
-    .wasm_bytes = 676_178,
+    // A reopened session numbers its cells on from its history: +648 bytes (2026-12-25, cell ids).
+    .wasm_bytes = 676_826,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -776,7 +777,8 @@
     // Replayed holds add 1,264 bytes, as wasm_bytes above.
     // Results for unrun calls add 338 bytes, as wasm_bytes above.
     // Replayed ends add 308 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 416_593,
+    // Cell ids after a reopen add 648 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 417_241,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -845,7 +847,8 @@
     // Nested events add 4,241 bytes, as wasm_bytes above.
     // Results for unrun calls add 214 bytes, as wasm_bytes above.
     // Replayed ends add 303 bytes, as wasm_bytes above.
-    .wasm_openai_bytes = 493_559,
+    // Cell ids after a reopen add 648 bytes, as wasm_bytes above.
+    .wasm_openai_bytes = 494_207,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).

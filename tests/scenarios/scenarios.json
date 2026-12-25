@@ -9100,6 +9100,41 @@
     ]
   },
   {
+    "name": "cell-ids-reopen",
+    "note": "Turn 1 ends while its cell 1 runs. After a reopen, turn 2 starts a cell, which is cell 2, so a wait on cell 1 never reads another cell. The first cell prints a running status with the largest id, which no later id follows.",
+    "fixture": "zeptos/cell-ids.json",
+    "provider": "openai",
+    "codeMode": true,
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "yield-cell",
     "note": "The session yields while an exec cell runs on after its yield. The turn does not stop while the cell lives, stops before the third call once a wait took the cell's end, and a session created on the same store finishes (J11).",
     "fixture": "zeptos/codex-cell-wait.json",
