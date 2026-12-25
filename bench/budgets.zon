@@ -386,7 +386,8 @@
     // A thawed nested call's comparison without `base`: 33 bytes (the brain's
     // sandbox).
     // Reports of ended nested calls add 193 bytes (nested events).
-    .hand_server_wasm_bytes = 198_659,
+    // The bound on a reply's length adds 2 bytes (long replies).
+    .hand_server_wasm_bytes = 198_661,
     // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
     // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
     // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read

@@ -679,7 +679,7 @@ enum Scenario {
     "Chunk ID: ", "Wall time: ", "Wall time ", "running for ", "duration_ms\":",
     "duration_ms\\\":", "wall_us\":", "wall_us\\\":", "(ID: ", "/tasks/", "<task-id>",
     "/tmp/zeptos-", "\"seed\":", "\"started_at\":", "\"now\":", "\"clock\":", "\"chunk_id\":\"",
-    "\"wall_time_seconds\":",
+    "\"wall_time_seconds\":", "time\\\":1", "remote frame of ",
   ]
   static let facts = ["OS Version: ", "operating_system: ", "Platform: ", "<timezone>"]
 
