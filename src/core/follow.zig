@@ -218,13 +218,14 @@ fn next(state: *State, now: @FieldType(Event, "next")) Plan {
     const at = oldest(state);
     if (at) |i| if (state.entries[i].sent == null) {
         const id = state.entries[i].id;
+        // F7: an append before this step had no answer, so it may still land, also once this
+        // device became the brain.
+        if (state.entries[i].sending) state.entries[i].fresh = false;
         if (state.holding) {
             state.entries[i].admitting = true;
             return .{ .admit = id };
         }
         if (now.unclaimed < now.limit) {
-            // The append before this one had no answer, so it may still land.
-            if (state.entries[i].sending) state.entries[i].fresh = false;
             state.entries[i].sending = true;
             return .{ .send = id };
         }
