@@ -2641,6 +2641,51 @@ test "a session opened again on its store resumes, and a tool call a crash cut o
     );
 }
 
+test "a turn that ends while a restart replays its stored steps leaves a log the next one reads" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(work);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var mock: Mock = try .start("zeptos/spare/bash-echo.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+
+    // The first process stops during the second model call. The second allows one model call, so
+    // the turn fails at its second step, which the log already holds. The third continues it.
+    for ([_]u32{ 500, 1, 500 }, 0..) |model_calls, process| {
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .limits = .{ .model_calls = model_calls },
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .id = "s1",
+            .model = "custom-claude",
+            .orchestration = .direct,
+        });
+        defer session.deinit();
+        switch (process) {
+            0 => {
+                _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+                var ran = false;
+                while (try session.next()) |event| switch (event.payload) {
+                    .tool_result => ran = true,
+                    .assistant_delta => if (ran) break,
+                    else => {},
+                };
+                try testing.expect(ran);
+            },
+            1 => while (try session.next()) |event| {
+                if (event.payload == .tool_result) return error.TestToolRanAgain;
+            },
+            else => try testing.expectEqual(.completed, (try session.wait("r1")).status),
+        }
+    }
+}
+
 test "a session past its deadline yields before its next call, and one opened again sends it once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
