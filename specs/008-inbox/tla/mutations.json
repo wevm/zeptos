@@ -1,0 +1,77 @@
+{
+  "about": "Planted bugs in src/core/inbox.zig, one per law of specs/008-inbox/README.md. Each must be caught by the lab, and by the integration check in its `check` unless `unreachable` says why no host reaches it. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/core/inbox.zig",
+  "code": [
+    {
+      "id": "ignore_lease",
+      "breaks": "X1",
+      "find": "            if (!lease.acquired) return .none;\n            const was = state.role;\n",
+      "replace": "            const was = state.role;\n            if (!lease.acquired and was == .idle) return .none;\n",
+      "check": [
+        "sim",
+        "-Dsim=inbox"
+      ]
+    },
+    {
+      "id": "stop_ignored",
+      "breaks": "X1",
+      "find": "        .stopped => {\n            if (state.role != .owning) return .none;\n",
+      "replace": "        .stopped => {\n            if (state.role != .done) return .none;\n",
+      "unreachable": "the SDK owner also reads the newest lease row's owner in `owned` (src/inbox/log.zig), and the store's compare-and-set refuses a stale owner's journal append, so no host acts on the core's role after a takeover. `zig build mutants -Dpackets=inbox` ran `sim -Dsim=inbox_log` on it and missed it, and the lab catches it"
+    },
+    {
+      "id": "withdraw_claimed",
+      "breaks": "X2",
+      "find": "            if (lease.mine == .claimed) {",
+      "replace": "            if (false) {",
+      "check": [
+        "sim",
+        "-Dsim=inbox"
+      ]
+    },
+    {
+      "id": "newest_first",
+      "breaks": "X3",
+      "find": "oldest = @min(oldest, s);",
+      "replace": "oldest = @max(oldest, s);",
+      "check": [
+        "sim",
+        "-Dsim=inbox"
+      ]
+    },
+    {
+      "id": "release_busy",
+      "breaks": "X4",
+      "find": "!state.served or state.lost or state.active != 0 or quiet.unclaimed != 0",
+      "replace": "!state.served or state.lost or quiet.unclaimed != 0",
+      "unreachable": "both hosts answer each claim before they claim the next and before they ask to release (serve and release in src/host/inbox.zig, quiet in src/inbox/log.zig), so no claim is active when the core decides a release"
+    },
+    {
+      "id": "never_acquire",
+      "breaks": "X5",
+      "find": "            return .try_lease;",
+      "replace": "            return .none;",
+      "unreachable": "both hosts drop the plan for a poll and read the lease themselves (poll in src/host/inbox.zig, send in src/inbox/log.zig), so the core's try_lease decides nothing"
+    },
+    {
+      "id": "admit_again",
+      "breaks": "X6",
+      "find": "return if (handle.known) .existing else .admit;",
+      "replace": "return .admit;",
+      "check": [
+        "scenarios",
+        "-Dscenario=inbox-existing"
+      ]
+    },
+    {
+      "id": "no_cap",
+      "breaks": "X7",
+      "find": "            if (held.unclaimed >= state.limit) {",
+      "replace": "            if (held.unclaimed >= std.math.maxInt(u32)) {",
+      "check": [
+        "sim",
+        "-Dsim=inbox"
+      ]
+    }
+  ]
+}

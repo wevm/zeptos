@@ -1,6 +1,6 @@
 //! One device's side of a session it shares through a remote store: the rows of its pending list
-//! and of the session's inbox, over the decisions of `core.follow` (`spec/follow`, F1 to F9). The
-//! host reads rows into it, asks for the next step, and carries out the plan on its stores.
+//! and of the session's inbox, over the decisions of `core.follow` (`specs/009-follow`, F1 to F9).
+//! The host reads rows into it, asks for the next step, and carries out the plan on its stores.
 //!
 //! The pending list is the scope `pending/<session>` of the device's own store. A row is one JSON
 //! object:

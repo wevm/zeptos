@@ -37,7 +37,7 @@
 //!   `std.http`.
 //!
 //! A retried request carries no `x-stainless-retry-count`, jxom's decision in
-//! `spec/retry/DESIGN.md`.
+//! `specs/003-retry/README.md`.
 //!
 //! Prompts go through `core.queue`: a send while a request runs waits as `queued` and starts when
 //! the requests before it end, a resend of a known id queues nothing, `steer` moves a queued
@@ -94,26 +94,26 @@
 //! - A cancelled or failed turn stores the outcome it has and a finished record, so a resume never
 //!   runs it again.
 //!
-//! Every turn runs `core.compaction` (`spec/compaction`, C1 to C15). At the head of each round,
-//! before the turn's first call and after a tool round or a hold that goes on, the core compares
-//! the token estimate with the threshold: the host's `context_window_tokens` and
-//! `auto_compact_token_limit`, or the harness's window for a known Claude model, less 33,000
-//! tokens. When it is due, a summary call goes out first and does not count toward the step
-//! limit. For a known Claude model it asks the API (`compaction: {"type": "summarize"}`), and
-//! otherwise, or after a refusal, the history before the cut followed by `compact.md`. The commit
-//! swaps the summarized segments for one summary message, keeps the current round verbatim after
-//! it, and then the round's call goes out. The events are `model.compaction.started`,
-//! `completed`, and `failed`. A failed or cancelled summary fails the turn with history as it
-//! was. The goldens `claude-*-compact*` record the requests.
+//! Every turn runs `core.compaction` (`specs/005-compaction`, C1 to C4, C7 to C11, and C15 to
+//! C19). At the head of each round, before the turn's first call and after a tool round or a hold
+//! that goes on, the core compares the token estimate with the threshold: the host's
+//! `context_window_tokens` and `auto_compact_token_limit`, or the harness's window for a known
+//! Claude model, less 33,000 tokens. When it is due, a summary call goes out first and does not
+//! count toward the step limit. For a known Claude model it asks the API (`compaction: {"type":
+//! "summarize"}`), and otherwise, or after a refusal, the history before the cut followed by
+//! `compact.md`. The commit swaps the summarized segments for one summary message, keeps the
+//! current round verbatim after it, and then the round's call goes out. The events are
+//! `model.compaction.started`, `completed`, and `failed`. A failed or cancelled summary fails the
+//! turn with history as it was. The goldens `claude-*-compact*` record the requests.
 //! With `journal` set the summary call is a step of kind `compact`, whose input digest covers the
 //! segments before the cut and the cut. Its result holds the cut, the usage, and the summary's
-//! history message, so a resume applies the commit from one record (C5) and a resumed turn
-//! replays a stored summary or asks again for one with no result (C6).
+//! history message, so a resume applies the commit from one record (J5) and a resumed turn
+//! replays a stored summary or asks again for one with no result.
 //!
 //! Compaction:
 //! - A steer read at the boundary that compacts follows the kept round (C11), so no steer is lost.
-//! - Every summary attempt's usage counts toward the run's usage and is sent on `completed`
-//!   (C12). Events carry no durations.
+//! - Every summary attempt's usage counts toward the run's usage and is sent on `completed`.
+//!   Events carry no durations.
 //! - The estimate after a summary counts the new history and the last request's other bytes. A
 //!   reply replaces it before the next check.
 //! - A summary that the API later refuses leaves an earlier `compaction` block in history, and
@@ -340,10 +340,10 @@ pub const Limits = extern struct {
     /// 30,000 characters per call, so 64 calls fit.
     result_bytes: u32 = 8 << 20,
     /// The most requests waiting behind the running one, from 1 to 64. A send past it is
-    /// refused with `QueueFull` (`spec/queue` Q7, jxom's default of 16).
+    /// refused with `QueueFull` (`specs/004-queue` Q7, jxom's default of 16).
     queue: u32 = queue.default_limit,
     /// The most model calls in one turn, from 1. The call past it fails the turn with
-    /// `run.failed` whose `error.code` is `model_calls` (`spec/turn` L4).
+    /// `run.failed` whose `error.code` is `model_calls` (`specs/001-turn` L4).
     model_calls: u32 = turn.default_calls,
 };
 
@@ -692,7 +692,7 @@ const Summarizing = struct {
     in_message: bool = false,
     /// The round the events name: 0 before the turn's first call.
     after: u32,
-    /// Every attempt's usage, so the summary counts as any model call does (C12).
+    /// Every attempt's usage, so the summary counts as any model call does.
     usage: compaction.Usage = .{},
 };
 
@@ -886,10 +886,10 @@ pub const Engine = struct {
     plan: bool = false,
     parallel_tools: bool = false,
     /// The session may have children (`max_depth` above 0 in `settings`), so the claude or codex
-    /// harness offers the agent tree tools and the host serves them (`spec/tree`).
+    /// harness offers the agent tree tools and the host serves them (`specs/010-tree`).
     agents: bool = false,
     /// `relative_addressing` in `settings`: the agent tools take `"parent"` and a `relation`
-    /// filter (`spec/tree/DESIGN.md`, D-7).
+    /// filter (`specs/010-tree/README.md`, D-7).
     relative_addressing: bool = false,
     /// `orchestration` in `settings`: `code-mode` gives the codex harness the Code Mode
     /// catalog, `exec` and `wait`, and `direct` the direct catalog.
@@ -1005,7 +1005,8 @@ pub const Engine = struct {
     call_index: u32 = 0,
     /// The attempts of the current model call. The turn sees the call fail only when they end.
     attempt: retry.State = .{ .tools_off = false, .index = 0 },
-    /// The session's retry jitter seed, which the host draws from its entropy (`spec/retry` R3).
+    /// The session's retry jitter seed, which the host draws from its entropy (`specs/003-retry`
+    /// R3).
     retry_seed: u32 = 0,
     /// With `journal`: a model call goes out beside its intent instead of after it.
     eager_calls: bool = false,
@@ -1852,7 +1853,7 @@ pub const Engine = struct {
     }
 
     /// Whether the session holds request `id`, live or restored from the journal. An inbox owner
-    /// answers a message that names one with the request it holds (`spec/inbox` X6).
+    /// answers a message that names one with the request it holds (`specs/008-inbox` X6).
     pub fn knows(self: *const Engine, id: []const u8) bool {
         return self.findRequest(id) != null;
     }
@@ -1903,8 +1904,8 @@ pub const Engine = struct {
         self.storeRequest(known);
         self.preemptCells();
         // A hold that waits for background work ends at once, so the steer goes into the next
-        // call rather than waiting for the work (`spec/queue`: a hold ends early when any steer
-        // waits). The host stops waiting, and `release` drops its late answer.
+        // call rather than waiting for the work (`specs/004-queue`: a hold ends early when any
+        // steer waits). The host stops waiting, and `release` drops its late answer.
         if (self.phase == .holding and self.waiting != 0) {
             const header: OpHeader = .{
                 .id = self.nextId(),
@@ -2093,7 +2094,8 @@ pub const Engine = struct {
 
     /// A trace build's record of one compaction step: the event, the plan, and the history the
     /// engine holds once it carried the plan out. `traceSync` updates that length where the
-    /// engine appends after the step. `spec/compaction/TraceCompaction.tla` reads the records.
+    /// engine appends after the step. `specs/005-compaction/tla/TraceCompaction.tla` reads the
+    /// records.
     fn traceCompaction(self: *Engine, event: compaction.Event, plan: compaction.Plan) void {
         comptime std.debug.assert(tracing);
         const n: u64 = switch (event) {
@@ -2163,7 +2165,7 @@ pub const Engine = struct {
     }
 
     /// A trace build's record of one turn step: the event and the core's state after it.
-    /// `spec/turn/TraceTurn.tla` reads the records.
+    /// `specs/001-turn/tla/TraceTurn.tla` reads the records.
     fn traceTurn(self: *Engine, event: turn.Event) void {
         comptime std.debug.assert(tracing);
         // The event's argument: a reply's calls, or whether a hold answer has notices, a stop
@@ -2506,7 +2508,7 @@ pub const Engine = struct {
         self.segment.clearRetainingCapacity();
         self.writeSummary(s) catch return self.fail("out of memory for history", .{});
         if (self.journal_on) {
-            // C5: the step's result holds the cut and the summary message, so one stored record
+            // J5: the step's result holds the cut and the summary message, so one stored record
             // switches history.
             self.beginStore() catch return self.fail("out of memory for a journal record", .{});
             self.writeSummaryResult(
@@ -4762,7 +4764,7 @@ pub const Engine = struct {
             return self.onHeld(true, self.pendingSteers());
         }
         // Q5: the queue core looks at the pending steers and closes acceptance in one
-        // step. Steers continue the turn as a notice does (`spec/queue`, Decisions).
+        // step. Steers continue the turn as a notice does (`specs/004-queue`, Decisions).
         switch (queue.step(&self.inbox, .hold)) {
             // The turn closed acceptance at an earlier hold, before its enforcement call.
             .complete, .none => self.onHeld(false, &.{}),
@@ -7628,8 +7630,8 @@ pub const Engine = struct {
         while (reader.at < reader.bytes.len) try self.appendSegment(try reader.field());
         // The intent holds these segments, so a later record must not store them again.
         self.mark = @intCast(self.history.items.len);
-        // A resume is the engine's (spec/compaction): the stored segments replace this process's
-        // after `mark`, and the round's head before it stays, so only the length moves.
+        // A resume is the engine's (specs/005-compaction): the stored segments replace this
+        // process's after `mark`, and the round's head before it stays, so only the length moves.
         self.cstate.len = @intCast(self.history.items.len);
         if (tracing) self.trace_log.print(
             self.gpa,
@@ -9458,7 +9460,7 @@ test "the run fails with the last attempt's text once the attempts run out" {
     const failures: [12]Attempt = @splat(.{ .status = 500, .body = server_error_body });
     try host.serveAttempts(engine, &failures, true);
 
-    // The waits after attempts 1 to 10 of call 0, by hand from `spec/retry`: the backoff
+    // The waits after attempts 1 to 10 of call 0, by hand from `specs/003-retry`: the backoff
     // 500 ms * 2^(n-1), capped at 32 s, times (100 + 17n mod 26) / 100.
     var delays: [128]u8 = undefined;
     try testing.expectEqualStrings(
@@ -11950,7 +11952,7 @@ test "a journaled compaction stores one summary step, and every crash in it resu
         try expectSameHistory(unjournaled, engine);
     }
 
-    // C5, C6: a crash after the tool's result, after the summary's intent, after its result, and
+    // J5: a crash after the tool's result, after the summary's intent, after its result, and
     // after the next call's intent and result. Once the summary is stored it replays.
     const fetches = [_]u32{ 2, 2, 1, 1, 0 };
     for (4..9, fetches) |crash_at, expected| {
@@ -13048,7 +13050,7 @@ test "codex failures retry by Codex CLI's Responses classes and texts, and known
         "{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"insufficient_quota\"}" ++
         "}}\n\n";
     // Codex CLI's Responses retry classes and error texts, by hand. The waits are the Claude
-    // step's (`spec/retry`): a 429 before the stream opened is patient, max(585, 600,000 / 2^9
+    // step's (`specs/003-retry`): a 429 before the stream opened is patient, max(585, 600,000 / 2^9
     // = 1,171 jittered by 117%) = 1,370 ms, and every other wait is the first backoff.
     const cases = [_]struct {
         attempts: []const Attempt,

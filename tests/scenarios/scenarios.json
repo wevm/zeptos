@@ -1016,7 +1016,7 @@
   },
   {
     "name": "structured-output",
-    "note": "a reply without StructuredOutput gets one enforcement message, an invalid call gets the schema's errors, and a valid call ends the turn with its input as the output (spec/turn L7)",
+    "note": "a reply without StructuredOutput gets one enforcement message, an invalid call gets the schema's errors, and a valid call ends the turn with its input as the output (specs/001-turn L7)",
     "fixture": "anthropic/structured-output.json",
     "session": {
       "id": "s",
@@ -1052,7 +1052,7 @@
   },
   {
     "name": "structured-output-enforce",
-    "note": "a turn that ignores the enforcement message completes without an output after its second call (spec/turn L8)",
+    "note": "a turn that ignores the enforcement message completes without an output after its second call (specs/001-turn L8)",
     "fixture": "anthropic/structured-output-enforce.json",
     "session": {
       "id": "s",
@@ -9010,7 +9010,7 @@
   },
   {
     "name": "checkpoint-resume",
-    "note": "A 20,000-byte prompt makes the journal checkpoint after its turn, and a session created on the same store resumes from the checkpoint alone: the next request carries the same history (J17).",
+    "note": "A 20,000-byte prompt makes the journal checkpoint after its turn, and a session created on the same store resumes from the checkpoint alone: the next request carries the same history (J1).",
     "fixture": "anthropic/two-turns.json",
     "session": {
       "id": "s",
@@ -9042,7 +9042,7 @@
   },
   {
     "name": "checkpoint-queue",
-    "note": "Two prompts queue behind a running one whose 20,000-byte prompt makes the journal checkpoint after its turn, with both still waiting. A session created on the same store reads them from the checkpoint and runs them in send order (J16, J17).",
+    "note": "Two prompts queue behind a running one whose 20,000-byte prompt makes the journal checkpoint after its turn, with both still waiting. A session created on the same store reads them from the checkpoint and runs them in send order (J1, J16).",
     "fixture": "zeptos/queue-full.json",
     "workspace": {
       "README.md": "# demo\n"

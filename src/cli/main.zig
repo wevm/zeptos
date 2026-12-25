@@ -13,10 +13,10 @@
 //! runs PROMPT. A saved session ends with `zeptos: session <id>` on stderr.
 //!
 //! `--deadline MS` asks the turn to yield once MS ms passed since `zeptos` started: it stops at the
-//! safe point the SDKs' yield stops at (`spec/journal` J11), `zeptos: yielded <request id>` goes to
-//! stderr, and `zeptos` exits 3. `zeptos exec --resume ID` without a prompt continues the open turn, its
-//! text on stdout. The TypeScript `deadline` and the Zig SDK's `deadline_ms` take a time, where
-//! `--deadline` takes a span, since a command line starts within its host's time limit.
+//! safe point the SDKs' yield stops at (`specs/006-journal` J11), `zeptos: yielded <request id>`
+//! goes to stderr, and `zeptos` exits 3. `zeptos exec --resume ID` without a prompt continues the
+//! open turn, its text on stdout. The TypeScript `deadline` and the Zig SDK's `deadline_ms` take a
+//! time, where `--deadline` takes a span, since a command line starts within its host's time limit.
 //! SIGTERM asks for the same yield, as a container platform sends it before its kill. The handler
 //! resets, so a second SIGTERM ends `zeptos` at once. A run that cannot yield keeps the default
 //! action: an ephemeral run or an agent tree.
@@ -53,7 +53,8 @@
 //!   runs Code Mode, each with cells of its own, and reaches the agent tools from its cells.
 //!   With a hand too, those cells run beside `zeptos` and every agent's other calls go to the hand.
 //!   `--orchestration direct` serves both harnesses.
-//! - `--relative-addressing` offers the agent tools' relative forms (`spec/tree/DESIGN.md`, D-7).
+//! - `--relative-addressing` offers the agent tools' relative forms (`specs/010-tree/README.md`,
+//!   D-7).
 //! - The replay applies whether or not stdout is a terminal.
 const std = @import("std");
 const core = @import("core");
@@ -1069,7 +1070,7 @@ fn exec(
             return false;
         };
     };
-    // `spec/inbox`: one process at a time runs a saved session, and others send it commands.
+    // `specs/008-inbox`: one process at a time runs a saved session, and others send it commands.
     var inbox: ?host_mod.inbox.Inbox = if (sessions) |d| host_mod.inbox.Inbox.open(
         gpa,
         init.io,
@@ -1318,7 +1319,7 @@ fn exec(
         std.posix.sigaction(.TERM, &action, null);
         host.queue.yield_signal = &term_signal;
     }
-    // `spec/tree`: the model starts agents, each a session of its own beside this one. A saved
+    // `specs/010-tree`: the model starts agents, each a session of its own beside this one. A saved
     // session keeps the tree's log beside its journal.
     var tree_rows: std.ArrayList([]u8) = .empty;
     defer {

@@ -3,8 +3,8 @@
 //! a `Plan`, and the engine carries out the plan. Pure: no I/O, no clock, no allocation. The
 //! queue and the unread steers are fixed arrays of `max_limit` slots.
 //!
-//! Model: `spec/queue/Queue.tla`. Laws: `spec/queue/DESIGN.md` (Q1 to Q9). Each rule below names
-//! its law.
+//! Model: `specs/004-queue/tla/Queue.tla`. Laws: `specs/004-queue/README.md` (Q1 to Q9). Each rule
+//! below names its law.
 //!
 //! A request is an `Id` the engine assigns and never reuses in a session. The engine keeps each
 //! request's text and digest, so it decides that a sent id is known, and whether its prompt
@@ -31,7 +31,7 @@ pub const Id = u32;
 
 /// The largest `limits.queue`, which sizes both arrays.
 pub const max_limit = 64;
-/// `limits.queue` when the host sets none (`spec/queue/DESIGN.md`, Decisions).
+/// `limits.queue` when the host sets none (`specs/004-queue/README.md`, Decisions).
 pub const default_limit = 16;
 
 comptime {

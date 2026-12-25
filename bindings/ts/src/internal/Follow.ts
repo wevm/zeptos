@@ -1,5 +1,5 @@
 /**
- * A session shared through a remote store, on one device (`spec/follow`). Two parts run it:
+ * A session shared through a remote store, on one device (`specs/009-follow`). Two parts run it:
  *
  * - **The view** runs in each process of the device. It reads the copy of the log, `log/<id>`,
  *   and the pending list, `pending/<id>`, from the device's own store, and reports what they hold.

@@ -251,7 +251,7 @@ jobs:
           - { name: 'Models · compaction cells', args: 'spec lab -Dpackets=compaction,cells' }
           - { name: 'Models · tree hands', args: 'spec lab -Dpackets=tree,hands' }
           - { name: 'Models · follow', args: 'spec lab -Dpackets=follow' }
-          - { name: 'Models · inbox login', args: 'spec lab -Dpackets=inbox,login' }
+          - { name: 'Models · inbox login delegate', args: 'spec lab -Dpackets=inbox,login,delegate' }
           - { name: 'Models · queue tools turn', args: 'spec lab -Dpackets=queue,tools,turn' }
           - { name: 'Mutations · journal 1', args: 'mutate -Dpackets=journal -Dmutate-shard=0/6' }
           - { name: 'Mutations · journal 2', args: 'mutate -Dpackets=journal -Dmutate-shard=1/6' }
@@ -273,8 +273,8 @@ jobs:
           - { name: 'Mutations · cells queue 2', args: 'mutate -Dpackets=cells,queue -Dmutate-shard=1/2' }
           - { name: 'Mutations · inbox hands 1', args: 'mutate -Dpackets=inbox,hands -Dmutate-shard=0/2' }
           - { name: 'Mutations · inbox hands 2', args: 'mutate -Dpackets=inbox,hands -Dmutate-shard=1/2' }
-          - { name: 'Mutations · login tools 1', args: 'mutate -Dpackets=login,tools -Dmutate-shard=0/2' }
-          - { name: 'Mutations · login tools 2', args: 'mutate -Dpackets=login,tools -Dmutate-shard=1/2' }
+          - { name: 'Mutations · login tools delegate 1', args: 'mutate -Dpackets=login,tools,delegate -Dmutate-shard=0/2' }
+          - { name: 'Mutations · login tools delegate 2', args: 'mutate -Dpackets=login,tools,delegate -Dmutate-shard=1/2' }
           - { name: 'Mutations · sim engine 1', args: 'mutate -Dpackets=sim-engine -Dmutate-shard=0/2' }
           - { name: 'Mutations · sim engine 2', args: 'mutate -Dpackets=sim-engine -Dmutate-shard=1/2' }
           - { name: 'Mutations · sim voice 1', args: 'mutate -Dpackets=sim-voice -Dmutate-shard=0/3' }

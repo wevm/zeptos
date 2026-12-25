@@ -6,10 +6,10 @@
 //! completions. Pure: no I/O, no clock, no allocation. The node table is the caller's buffer, and
 //! ids index it.
 //!
-//! Model: `spec/tree/Tree.tla`. Laws: `spec/tree/DESIGN.md` (E1 to E6). Each rule below names its
-//! law.
+//! Model: `specs/010-tree/tla/Tree.tla`. Laws: `specs/010-tree/README.md` (E1 to E6). Each rule
+//! below names its law.
 //!
-//! Design choices (`spec/tree/DESIGN.md`, D-2 to D-6 and Decisions):
+//! Design choices (`specs/010-tree/README.md`, D-2 to D-6 and Decisions):
 //! - The root is node 0 and takes messages (D-2).
 //! - Every parent receives its children's completions (D-3).
 //! - A child's budget is reserved from its parent's at spawn and returns when it closes (D-5).
@@ -35,7 +35,7 @@ pub const host: Id = none - 1;
 /// A message's place in its target's inbox, assigned by the host in send order.
 pub const Seq = u64;
 
-/// `limits.unread` when the host sets none (`spec/tree/DESIGN.md`, Decisions).
+/// `limits.unread` when the host sets none (`specs/010-tree/README.md`, Decisions).
 pub const default_unread = 64;
 /// `limits.max_concurrent` when the host sets none: zeptos's own, the 16 calls a native host runs
 /// at once (`max_running` in `src/host/drive.zig`), so one depth holds no more open agents than a
@@ -94,7 +94,7 @@ pub const Rule = struct {
     max_down: u8 = std.math.maxInt(u8),
 };
 
-/// The host's policy over kinship (`Policy.allows(action, up, down)`, `spec/tree/DESIGN.md`,
+/// The host's policy over kinship (`Policy.allows(action, up, down)`, `specs/010-tree/README.md`,
 /// amended E4). The default allows only strict ancestors, `up = 0`.
 pub const Policy = struct {
     delegate: Rule = .{},

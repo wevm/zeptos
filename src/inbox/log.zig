@@ -1,5 +1,5 @@
-//! A session's inbox and lease as rows of one log in a store (`spec/inbox`), for the Zig SDK and
-//! the TypeScript package, whose stores have two operations: `append` with the length the
+//! A session's inbox and lease as rows of one log in a store (`specs/008-inbox`), for the Zig SDK
+//! and the TypeScript package, whose stores have two operations: `append` with the length the
 //! writer expects, and `read`. This module reads the rows and writes them, and `core.inbox`
 //! makes every decision. Each host carries out the store operations: it reads new rows into
 //! `ingest`, and after an append succeeds it ingests the rows it appended.
@@ -19,8 +19,8 @@
 //!
 //! Differences from the native host, which holds an exclusive `flock` on files:
 //! - The lease ends at its deadline, not with its process. An owner that stalls past it may lose
-//!   the lease to another process (`Expire` and `Takeover` in `spec/inbox/Inbox.tla`). Every
-//!   append names the log's length, so a lease row another process wrote makes the stalled
+//!   the lease to another process (`Expire` and `Takeover` in `specs/008-inbox/tla/Inbox.tla`).
+//!   Every append names the log's length, so a lease row another process wrote makes the stalled
 //!   owner's next append conflict, and the owner then reads that row and stops (`taken`). So a
 //!   stalled owner can claim nothing after another took the lease, and the session's journal
 //!   fences its records the same way (X1).

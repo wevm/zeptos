@@ -1,9 +1,9 @@
-//! Traceability for one packet: every law in `DESIGN.md` names an invariant or property that
+//! Traceability for one packet: every law in `README.md` names an invariant or property that
 //! the TLA+ spec defines, a spec mutation config, a code mutation in `mutations.json`, and a test
 //! that exists in the named Zig file. Every invariant and property in the design config is
 //! cited by some law.
 //!
-//! Usage: trace <spec dir> [--model]
+//! Usage: trace <chapter dir> [--model]
 //!
 //! `--model` checks a packet written before its core: each law names its invariant and its spec
 //! mutation, and the code mutation, the test, and `mutations.json` land with the core.
@@ -26,7 +26,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     const model_only = args.len == 3 and std.mem.eql(u8, args[2], "--model");
     if (args.len != 2 and !model_only) {
-        std.debug.print("usage: trace <spec dir> [--model]\n", .{});
+        std.debug.print("usage: trace <chapter dir> [--model]\n", .{});
         std.process.exit(2);
     }
     const dir = args[1];
@@ -41,9 +41,10 @@ pub fn main(init: std.process.Init) !void {
             );
         }
     }.f;
-    const design = try read(arena, io, dir, "DESIGN.md");
-    const mutations = if (model_only) "" else try read(arena, io, dir, "mutations.json");
-    const check = try read(arena, io, dir, "check.tsv");
+    const design = try read(arena, io, dir, "README.md");
+    const model = try std.fs.path.join(arena, &.{ dir, "tla" });
+    const mutations = if (model_only) "" else try read(arena, io, model, "mutations.json");
+    const check = try read(arena, io, model, "check.tsv");
     // The model: the spec named in check.tsv's first row.
     const spec_name = blk: {
         var lines = std.mem.splitScalar(u8, check, '\n');
@@ -54,7 +55,7 @@ pub fn main(init: std.process.Init) !void {
         }
         return error.EmptyCheckTable;
     };
-    const tla = try read(arena, io, dir, try arena.print("{s}.tla", .{spec_name}));
+    const tla = try read(arena, io, model, try arena.print("{s}.tla", .{spec_name}));
 
     var problems: usize = 0;
     var laws: usize = 0;
@@ -194,13 +195,13 @@ pub fn main(init: std.process.Init) !void {
             );
         }
     }
-    if (laws == 0) problems += say("DESIGN.md", "has no laws", "");
+    if (laws == 0) problems += say("README.md", "has no laws", "");
 
     // Every invariant and property the design config checks is cited by a law, or is TypeOK.
     const design_cfg = try read(
         arena,
         io,
-        dir,
+        model,
         try arena.print(
             "{s}.cfg",
             .{std.ascii.lowerString(try arena.alloc(u8, spec_name.len), spec_name)},

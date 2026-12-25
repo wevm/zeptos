@@ -17,8 +17,8 @@
  * status 2, so the engine classifies the failure (`src/core/retry.zig`). An HTTP-date
  * `retry-after` reaches the engine as `retry-after-ms`, since the engine reads no clock. Each
  * attempt of a model call ends by `deadlines.attemptMs`, however often its stream sends bytes
- * (`spec/retry` R10). A throttled answer with a Retry-After holds the provider's later requests
- * in `limiter`, which the sessions of one provider share.
+ * (`specs/003-retry` R10). A throttled answer with a Retry-After holds the provider's later
+ * requests in `limiter`, which the sessions of one provider share.
  *
  * At most `maxRunning` tool calls run at once, as `max_running` in `src/host/drive.zig`, and a
  * batch's later calls start as earlier ones end. A tool call past `deadlines.toolMs` is aborted
@@ -29,8 +29,8 @@
  * is answered in order once it settles, as `src/host/drive.zig` batches them for one sync.
  *
  * A `cell` goes to the host's `cells`, which runs it at once (`Cell.ts`), and a `cancel` of it
- * drops the cell. Each report gets `now`, the clock `wait` answers carry (`spec/cells`). A cell's
- * nested calls are `tool` operations, which run as any other.
+ * drops the cell. Each report gets `now`, the clock `wait` answers carry (`specs/007-cells`). A
+ * cell's nested calls are `tool` operations, which run as any other.
  * @module
  */
 import * as Errors from '../Errors.js'

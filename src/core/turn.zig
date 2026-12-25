@@ -1,9 +1,9 @@
 //! One request's agent loop. The engine reports an event, `step` answers with a `Plan`, and the
 //! engine carries out the plan. Pure: no I/O, no clock, no allocation.
 //!
-//! Model: `spec/turn/Turn.tla`. Laws: `spec/turn/DESIGN.md`. Each rule below names its law.
-//! Retries of a failed model call belong to `core.retry`: `model_failed` here means the call
-//! has given up. The loop sends, waits for every tool call, sends again, and ends on a reply
+//! Model: `specs/001-turn/tla/Turn.tla`. Laws: `specs/001-turn/README.md`. Each rule below names
+//! its law. Retries of a failed model call belong to `core.retry`: `model_failed` here means the
+//! call has given up. The loop sends, waits for every tool call, sends again, and ends on a reply
 //! with no tool calls or on cancel. A reply with no tool calls first holds the turn: the host
 //! answers whether it has background notices to report, and a notice sends the next call
 //! instead of finishing. A turn that asks for structured output holds once a tool call reports a

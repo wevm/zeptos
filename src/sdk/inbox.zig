@@ -1,5 +1,5 @@
-//! A session's inbox across processes that share a store (`spec/inbox`), as `zeptos send` reaches
-//! the process that runs a saved session. A session opened with `inbox` holds the session's
+//! A session's inbox across processes that share a store (`specs/008-inbox`), as `zeptos send`
+//! reaches the process that runs a saved session. A session opened with `inbox` holds the session's
 //! lease in the store, renews it while `next` or `wait` run, and runs each message `send` queues
 //! as a command of its engine. `send` from any process queues a prompt for that session and
 //! returns the owner's answer, or reports that no process holds the lease, so the caller opens
@@ -576,7 +576,7 @@ pub const Owner = struct {
 
     /// Releases the lease when nothing waits and every claim is answered (X4). Otherwise the
     /// lease ends at its deadline, and a sender then withdraws its message. With `cut`, the lease
-    /// ends at once but does not read as released, since a turn is open (`spec/follow` F9).
+    /// ends at once but does not read as released, since a turn is open (`specs/009-follow` F9).
     pub fn release(self: *Owner, io: std.Io, options: struct { cut: bool = false }) void {
         if (self.lost) return;
         readNew(&self.log, self.store, self.scope) catch return;

@@ -214,7 +214,7 @@ import Zeptos
     #expect(try String(contentsOfFile: "\(home)/claude.json", encoding: .utf8) == saved)
     #expect(try FileManager.default.contentsOfDirectory(atPath: home) == ["claude.json"])
     // No process holds refresh-2, so the next refresh redeems the spent refresh-1, which no
-    // client can recover from (spec/login, G3).
+    // client can recover from (specs/013-login, G3).
     #expect(await Self.code { try await login.plan() } == "signed-out")
     #expect(try login.read() == nil)
     #expect(mock.refused.contains { $0.contains("the refresh token is not the newest") })

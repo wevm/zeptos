@@ -11,8 +11,8 @@
 //!
 //! Four deadlines bound an attempt of a model call: 30 s to connect, 600 s from sending the body
 //! to the response head, 300 s between two reads of the body, and 1,800 s for the whole attempt,
-//! however often the stream sends bytes (`spec/retry` R10). A missed connect deadline fails the
-//! fetch as a transport error a retry may fix. A missed head or attempt deadline fails it as a
+//! however often the stream sends bytes (`specs/003-retry` R10). A missed connect deadline fails
+//! the fetch as a transport error a retry may fix. A missed head or attempt deadline fails it as a
 //! timeout, and a missed read or attempt deadline after the head reports a timed-out stream.
 //! An HTTP-date `retry-after` reaches the engine as `retry-after-ms` from the wall clock, since
 //! the engine reads no clock. The connect and the head run beside a timer, and the loser is
@@ -114,7 +114,7 @@ pub const Limiter = struct {
     /// The awake-clock time in ns before which no request goes out, 0 for none.
     until_ns: i96 = 0,
 
-    /// The longest hold, the 60 s ceiling of a plain wait (`spec/retry` R4).
+    /// The longest hold, the 60 s ceiling of a plain wait (`specs/003-retry` R4).
     pub const max_hold_ms: u64 = 60_000;
 
     /// Holds later requests for `ms` milliseconds from now, unless an earlier hold lasts longer.

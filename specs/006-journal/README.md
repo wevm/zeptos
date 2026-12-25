@@ -1,0 +1,477 @@
+# 006. Journal
+
+**A journal is the append-only record of a session.
+It stores the intent of each step before the step acts, so a restart repeats no tool call.**
+
+## Motivation
+
+A turn is a chain of effects outside the process. A model call costs money, and a tool call may
+delete a file or push a branch. The process can die between any two instructions, and then its memory
+is gone while the effects remain.
+
+A restart must continue the turn without a second run of a command that already ran. It cannot ask the
+command, since a shell command carries no key that identifies an earlier run. It must decide from the
+disk alone, although a crash can leave the last write half done.
+
+Durable storage costs a sync per write, and a turn can hold hundreds of steps. The journal needs the
+fewest syncs that still order each effect after the record that announces it.
+
+## Design
+
+### Records
+
+A turn runs as a sequence of **steps**, numbered from 0. A step is one model call or one tool call. The
+[core](../../src/core/journal.zig) makes **records** about steps, and the host stores them in order. A
+record is **stored** once the host acknowledges it, which the native host does after a sync.
+
+Three records carry most of the design. An **intent** states that a step is about to act. An
+**outcome** states how it ended: a `result`, or `interrupted` for a call that a crash cut off. A
+`finished` record ends the turn.
+
+Each record starts with a 16-byte head, little endian:
+
+```text
+ 0                8         12     13     14       16
+ +----------------+---------+------+------+--------+---------------------+
+ | input digest   | step    | type | kind | offset | payload             |
+ | u64            | u32     | u8   | u8   | u16    | length set by entry |
+ +----------------+---------+------+------+--------+---------------------+
+   hash of what     order     what   which  place in   the reply, the tool
+   the step reads   in turn   it is  effect its batch  result, the prompt
+```
+
+| Type | Record | Payload |
+| --- | --- | --- |
+| 0 | `intent` | For a model call, the new history. Step 0 adds the request key and the prompt. Empty for a tool call. |
+| 1 | `result` | The reply, or a status byte and the tool's text |
+| 2 | `interrupted` | Empty |
+| 3 | `finished` | The last history of the turn |
+| 4 | Request | A request that was steered, dequeued or queued |
+| 5 | `cancelling` | Empty |
+| 6 | Checkpoint | The state of the session, with the format version in the `kind` byte |
+| 7 | Cell values | Triples of hand, key and JSON value from a script |
+
+The kinds are `model` 0, `external` tool 1, `safe` tool 2, summary call 3 and nested call 4. Types 4, 6
+and 7 never reach the core. The [engine](../../src/engine.zig) writes and reads them around it.
+
+### Intent before effect
+
+A step passes through three phases. It **waits** until the store holds its intent and every record
+made before it. It then **acts**. It is **done** once its outcome exists.
+
+```mermaid
+stateDiagram-v2
+    [*] --> waiting: no record, append the intent
+    [*] --> acting: model intent alone, send again
+    [*] --> done: stored outcome, replay it
+    [*] --> done: tool intent alone, append interrupted
+    [*] --> refused: record for other input
+    waiting --> acting: intent stored
+    acting --> done: append the result
+    done --> [*]
+    refused --> [*]
+```
+
+The entry arrows are the whole recovery rule. After a restart the turn begins again at step 0, and the
+log answers each step that it holds. New work starts at a step without a record or at a model call
+without a reply.
+
+A crash falls into one of three windows, and the log shows which:
+
+```text
+ step   begins      intent stored    acts      returns    result stored
+          |               |            |          |             |
+ ---------+---------------+------------+----------+-------------+------->
+          |<-- window 1 ->|<-------- window 2 ----------------->|<- 3 --
+
+ log      no record        intent alone                          intent,
+ holds                                                           result
+
+ restart  runs the step    tool call: interrupted, never rerun   replays
+          for the first    model call: sent again                the
+          time                                                   result
+```
+
+Window 2 is the hard one. The log looks the same whether the command never started, half finished or
+succeeded. The core therefore reports the call as interrupted, and the model reads this text:
+
+```text
+The host crashed while this tool call ran, so its outcome is unknown. Check
+what it did before you run it again.
+```
+
+The rule covers a tool that the [tools chapter](../002-tools/README.md) marks as safe, such as a file read.
+
+A model call changes nothing outside the provider, so the engine sends it again. The provider may bill
+it twice.
+
+### Input digests
+
+Each step hashes its input into the digest of its records. A restart that presents another input for a
+stored step refuses the turn, which fails with `the journal recorded step N of this turn for other
+input`. The session then stops its journal. A model call without a reply is the exception, since the
+engine sends it again in any case.
+
+### Batches
+
+A **batch** is a run of tool calls that may overlap. A model call is a batch alone. The steps of a batch
+begin in call order and act together, and their results arrive in any order.
+
+The next batch begins once every step of this one has an outcome. Each call that a crash cut off needs an
+`interrupted` record of its own.
+
+The offset in the record head is the step's place in its batch. A restart must form the same
+batches as the first run, and a step stored at another offset refuses the turn.
+
+### The cost of an append
+
+One append is one write and one sync, and it can carry several records. Let a turn make $m$ model calls
+and $t$ tool calls, one after the other. Each step waits for its own intent, and the finished record
+follows the last outcome. The number of appends $a$ obeys
+
+$$
+a \ge m + t + 1 .
+$$
+
+The results add nothing. A direct result shares the append of the next intent, since nothing acts between
+them. The native host uses one append more, since the turn [holds](../001-turn/README.md#the-hold)
+between its last reply and its finished record.
+
+A batch of $n$ calls needs one append for all its intents. Before each sync, the native host also collects
+answers that are ready, up to 1,024, so parallel scripts share syncs.
+
+### The native file
+
+The [native host](../../src/host/journal.zig) keeps one file per session,
+`<home>/sessions/<id>.journal`. The home is `--home` or `$HOME/.zeptos`. Each append writes one
+**frame**:
+
+```text
+ +-------------------+------------------+------------------+----
+ | "zeptosJ" 0x01    | frame, append 1  | frame, append 2  | ...
+ | 8 bytes           |                  |                  |
+ +-------------------+------------------+------------------+----
+                      |
+                      v
+   0            4              8               12
+   +------------+--------------+---------------+------------------------+
+   | payload    | CRC-32 of    | CRC-32 of     | entries: u32 length,   |
+   | length u32 | payload      | bytes 0 to 8  | then one record, again |
+   +------------+--------------+---------------+------------------------+
+```
+
+A frame with entries of lengths $e_1, \dots, e_k$ takes $12 + \sum_i (4 + e_i)$ bytes. The intent of one
+tool call takes $12 + 4 + 16 = 32$.
+
+On macOS the sync adds `F_FULLFSYNC`, since `fsync` alone leaves data in the drive's cache. A new
+or renamed file also syncs its directory. The file has no lock, since the
+[inbox](../008-inbox/README.md) decides which process owns a session.
+
+A file without the 8-byte header is version 0, which framed each record alone. The host rewrites it at
+open. A later version is refused with `Unsupported`.
+
+### Torn tails and corruption
+
+Every append syncs before the next one starts, so a crash can damage only the last frame. The drive may
+keep any subset of its pages. The host therefore reads a bad frame by what follows it:
+
+- **No valid frame follows.** The frame is a **torn tail**, an append without an acknowledgement. The
+  host drops it, truncates the file and syncs.
+- **A valid frame follows.** An acknowledged append is damaged. The host refuses the file with
+  `Corrupt`.
+
+`zeptos exec --resume ID --salvage` keeps the frames before the damage. It first copies the whole file
+to `<name>.corrupt`.
+
+The rule has one blind spot. A flipped bit in the last acknowledged append looks like a torn tail, and
+the host drops that append.
+
+### Checkpoints
+
+A log that only grows makes every resume slower. Between turns the engine may store a **checkpoint**: the
+history, the request table, the cell values and the compaction state. A resume reads the last checkpoint
+and the records after it.
+
+The engine waits until the records since the last checkpoint outweigh the state. Let $s_i$ be
+the size of checkpoint $i$ and $b_i$ the bytes appended before it since the previous one. The rule is
+$b_i \ge \max(s_i, 16\ \text{KiB})$, so over a session
+
+$$
+\sum_i s_i \le \sum_i b_i ,
+$$
+
+and all writes together stay within about twice the records. One case checkpoints early: a request that
+leaves the window of 1,024 remembered ids.
+
+The native host writes the checkpoint to `<name>.tmp`, syncs it, renames it over the journal and
+syncs the directory. A crash leaves the old file or the new one.
+
+The checkpoint carries its own format version. The engine writes the oldest version that can hold the
+state, up to 4, and refuses a later one with `unsupported`.
+
+### Nested calls
+
+A [cell](../007-cells/README.md) is a script that a tool call starts and that calls tools itself. Each
+**nested call** has an intent and an outcome of its own. It names the step that started its cell. It
+belongs to no batch, since a cell may run on while later steps run.
+
+A nested result must reach the store before the cell reads it, since the script can act on it without
+a model call between them. A serial script with $c$ nested calls therefore adds at least $2c$ appends.
+
+The same barrier holds before the engine runs a hook on the result or acknowledges it to a
+[remote hand](../011-hands/README.md).
+
+The engine holds 32 slots for nested calls. A later call waits for a free slot. If its cell ends first, the
+call never began and leaves no record.
+
+### The thaw
+
+A restart does not run a script again from its first line against live tools. It **thaws** the cell and
+answers the calls that the log holds:
+
+- **Snapshot.** The first nested intent after each wait carries the cell's state: a `ZC01` envelope
+  with a count of outputs and a Zembed checkpoint. It also carries output that no call read.
+- **Replay.** If the snapshot is missing or does not thaw, the cell starts from its stored source, seed
+  and time. The stored answers then bring it to the same point.
+
+The log answers each call whose intent it holds, in the order it stored the results. Calls without an
+outcome come last and fail with the crash text. A call that the log does not hold is a new nested call.
+
+Recovery matches the step, the cell, the call id, the name, the input and the operation id, since a
+provider may reuse a call id. A cell does not thaw if a stored result already took its end.
+
+One turn may store 32 MiB of this data. The engine drops a snapshot first. If the rest does not fit, the
+nested call never runs. A snapshot past 8 MiB is not stored.
+
+The tool call that observed the cell ends interrupted. After the crash text, it reads `Its cell resumed
+from its last snapshot and runs on as exec cell N: read it with wait.` Every nested call follows, with up
+to 2,000 bytes of its result. If no cell thawed, a later `wait` reads `exec cell N was lost when the host
+restarted, and it does not run again`.
+
+### Several turns
+
+A session is one log. A request that arrives while a turn runs stores a **queued** record at once. A turn
+reports its end only after its finished record is stored, and then the next turn begins.
+
+A restart splits the log at its finished records. Finished turns end from the log, the first open turn
+resumes and the queued requests follow. The order is that of each request's last record, so a move or
+an edit in the [queue](../004-queue/README.md) stores every waiting request again.
+
+A steered or withdrawn request also stores a record before its sender reads a result. A restart
+therefore never runs a request that already ended.
+
+### Cancel and yield
+
+A **cancel** decides how the turn ends, and a crash must not undo that decision. The `cancelling` record
+goes out ahead of everything else. The calls then stop, and each open step receives an outcome without
+new work. A restart that finds the record ends the turn cancelled.
+
+A **yield** stops the process and leaves the turn open for a later one. It waits for a **safe point**,
+where a model call may go out and all of these hold:
+
+- This process already received a reply, so each yield moves the turn on.
+- The store holds every record.
+- No other step, live cell, steer or notice is open.
+
+A yield stores nothing, since a restart from that point continues the turn anyway.
+
+The command line yields on `--deadline MS` or SIGTERM and exits with code 3. The engine refuses a yield
+with `InvalidCommand` without a journal, with an agent tree or with cells that run on a hand.
+
+### Eager model calls
+
+A store across a network can take longer to answer than a disk. With `eager_calls` (`eagerCalls` in
+TypeScript and Swift) a model call goes out beside its intent. A crash may then send and bill
+that call twice. A tool call still waits.
+
+The option is off by default and on for [shared sessions](../009-follow/README.md). The engine ignores it
+while a yield is pending.
+
+### Hosts and stores
+
+The command line uses the file. The Zig, TypeScript and Swift packages write to a store that the
+application supplies, under the scope `journal/<id>`. Each append states how many rows it expects, and
+the store refuses it if the count differs. That comparison is the fence between two owners.
+
+The Zig host runs a cell to its next wait before it takes another operation. TypeScript and Swift answer
+operations concurrently, so they order them by the engine's sequence number. A cell, hook or tool then
+answers only after every earlier store lands.
+
+In every host a failed append stops the engine without a reported end. The next open resumes the turn.
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Journal file at open | 256 MiB | `TooLarge` |
+| Records after the last checkpoint | 256 MiB | `limit_exceeded` |
+| Calls in one batch | `tool_calls` | `limit_exceeded`, so a host can resume with a higher limit |
+| Nested calls at once | 32 | The next one waits |
+| Replay data per turn | 32 MiB | Snapshot dropped, then the call stops |
+
+## Laws and invariants
+
+`J` names the laws of the **journal**. J1 constrains transitions, and J8 and J16 promise progress. The
+rest are invariants, some over the history of the session. Several laws name more than one planted bug,
+since a law can fail along separate paths.
+
+- **J1. The store only grows: a record once stored is never changed or removed. A checkpoint is the one exception: it holds the state of every finished turn before it, and the host may then drop those turns.** Property `AppendOnly`. Mutation `spec:truncate_on_resume`, `code:truncate_on_resume`. Test `scenario:store-fails-resume`.
+- **J2. The store holds records in the order the core made them.** Inv `InOrder`. Mutation `spec:land_out_of_order`, `code:accept_out_of_order`. Test `zig:src/core/journal.zig#a log out of order is refused`.
+- **J3. A tool call, external or safe, top-level or nested in a cell, runs only after the store holds its intent.** Inv `IntentBeforeEffect`. Mutation `spec:safe_without_intent`, `code:safe_without_intent`, and `spec:act_before_intent`, `code:act_before_intent`, and `spec:eager_tool`, `code:eager_tool`, and `spec:nested_without_intent`, `code:nested_without_intent`. Test `scenario:tool-ask-none`.
+- **J4. A tool call, external or safe, top-level or nested, runs at most once across every crash and takeover, and one a crash cut off ends interrupted.** Inv `ToolAtMostOnce`. Mutation `spec:rerun_external`, `code:rerun_external`, and `spec:nested_no_interrupt`, `code:nested_no_interrupt`, and `spec:takeover_running` with the SDK fence's mutations in `specs/008-inbox/dst/inbox_log_owner.mutations.json`. Test `scenario:store-fails-log-resume`.
+- **J5. The core replays a step whose outcome the store holds, never runs it again, so a stored reply reaches the turn without another model call.** Inv `StoredOutcomeReplayed`. Mutation `spec:rerun_completed`, `code:rerun_completed`. Test `scenario:journal-fails-parallel`.
+- **J6. The core replays a record only for the input it records, and other input refuses the turn. A model call with no reply is the exception: the engine sends it again with the new input.** Inv `ChangedStepRefused`. Mutation `spec:replay_changed_input`, `code:replay_changed_input`. Test `lab:journal`.
+- **J7. A turn has one finished record, the last one.** Inv `FinishedIsLast`. Mutation `spec:finish_twice`, `code:finish_twice`. Test `lab:journal`.
+- **J8. Every turn ends, finished or refused, whatever crashes it meets.** Property `TurnEnds` under weak fairness of the store, the running process, and restarts. Mutation `spec:resume_stuck`, `code:resume_stuck`. Test `scenario:store-fails-log-resume`.
+- **J9. A batch's steps begin in call order, and a step after a batch begins only when every step of the batch has an outcome. A cell's nested calls belong to no batch, and hold back no step, only the finished record.** Inv `BatchInOrder`. Mutation `spec:interrupt_once`, `code:interrupt_once`, and `spec:next_batch_early`, `code:next_batch_early`. Test `scenario:journal-fails-parallel`.
+- **J10. A cell a crash cut off thaws from the snapshot its latest stored nested intent carries, or replays its stored start with its stored answers when that snapshot is missing or does not thaw, and never repeats a nested call: its calls without an outcome end interrupted before any step of the restarted turn, and the log answers each call whose intent it holds. So the call that observed the cell names every nested call's outcome.** Inv `CellNotRerun`. Mutation `spec:rerun_cell`, `code:rerun_cell`, and `spec:nested_late`, `code:nested_late`, and `code:thaw_reruns_stored`, `code:thaw_cut_call_returns`, `code:no_thaw`, `code:no_replay`, and `code:thaw_taken_cell`. Test `scenario:journal-fails-cell-resume-4`.
+- **J11. A yield cuts nothing: without a crash, every step runs at most once and no call ends interrupted, whatever yields come between.** Inv `YieldCutsNothing`. Mutation `spec:yield_unsafe`, `code:yield_unsafe`. Test `scenario:yield-cell`.
+- **J12. No step acts after the turn's cancel, in this process or after a restart, and a restart that finds the cancelling record ends the turn.** Inv `CancelHolds`. Mutation `spec:resume_after_cancel`, `code:resume_after_cancel`. Test `scenario:cancel-store-fails`.
+- **J13. A process yields only after a model call of its own replied, so each yield moves the turn on.** Inv `YieldMovesOn`. Mutation `spec:yield_first`, `code:yield_first`. Test `scenario:yield-resume`.
+- **J14. A turn writes its finished record only once every step with an intent has its outcome.** Inv `OutcomeBeforeFinish`. Mutation `spec:outcome_before_finish`, `code:finish_open`. Test `lab:journal`.
+- **J15. Each turn reports its end once: the next turn begins only after the finished record of the turn before is stored.** Inv `TurnsInOrder`. Mutation `spec:next_turn_early`, `code:next_turn_early`. Test `scenario:two-turns`.
+- **J16. A request whose queued record the store holds runs as a turn, whatever crashes follow.** Property `QueuedRuns`. Mutation `spec:forget_queued`, `code:forget_queued`, and `code:replay_blocked`. Test `scenario:queue-restart`.
+
+J8 and J16 assume weak fairness: an action that stays possible eventually happens. The store
+acknowledges records, and a running process begins, acts, observes its cell and finishes. A crashed process
+restarts. The model bounds the number of crashes, so neither law covers a process that crashes forever.
+
+J1's exception covers the native file, which drops the turns before a checkpoint. J4 covers a takeover
+by a second owner only outside a tool call. The owner renews its lease during a call, as the
+[inbox chapter](../008-inbox/README.md) specifies.
+
+## Alternatives
+
+**Store results without intents.** Half the records disappear. A restart then cannot separate a command that
+never ran from one that ran without a stored result. It must repeat both or trust neither.
+
+**Save the whole session after each step.** Each save costs the size of the history, so a turn of $n$
+steps writes $O(n^2)$ bytes. The log appends only what is new, and a checkpoint folds it between turns.
+
+**Replay every cell from its source.** The fallback works this way and needs no snapshot. Its cost grows
+with everything the script computed. A snapshot bounds the work to the part after the last wait.
+
+**Frame each record alone.** Version 0 did. A torn append could then return some of its records
+without the others. One frame makes an append whole or absent.
+
+### Decisions
+
+jxom decided these rules on 2026-11-18.
+
+**Interrupt safe tools after a crash.** A repeated read is often harmless, but an application supplies its
+own tools and the engine cannot verify the label. One rule for every tool also keeps the law short.
+
+**Let a direct result ride with the next write.** An immediate sync per result would double the cost of
+a serial tool call. A crash before that write loses the result, and the call reads interrupted. A
+nested result is the exception, as [above](#nested-calls).
+
+**Fail a turn whose input changed.** A fresh start without the log could run its tool calls again. A failed
+turn leaves the choice to the user.
+
+**Run a batch in parallel.** One step at a time needs a simpler model and makes a batch as slow as the sum
+of its calls. The batch model costs an offset per record and J9.
+
+## Verification
+
+[Journal.tla](tla/Journal.tla) models a session, its store and a process that may crash between any two
+actions. A crash loses every record that is not stored. A takeover by another owner has the same effect.
+
+Most configs run a turn of four steps: a model call, an external and a safe tool in one batch, and a
+closing model call.
+
+| Config | Bounds | Distinct states |
+| --- | --- | --- |
+| `journal` | 2 crashes, same input | 2,461 |
+| `journal-drift` | 1 crash, any input after it | 4,593 |
+| `journal-wide` | 2 crashes, any input after each | 64,077 |
+| `journal-deep` | 3 crashes, any input after each | 350,016 |
+| `journal-cells` | 2 nested calls, 2 crashes | 1,113,683 |
+| `journal-cells-lab` | 2 nested calls, 1 crash | 283,767 |
+| `journal-batch-final` | Last batch of 3 tools, 2 crashes | 9,000 |
+| `journal-turns` | 3 requests of 2 steps, 2 crashes | 66,032 |
+| `journal-cancel` | 1 cancel, 2 crashes | 8,115 |
+| `journal-cancel-big` | 1 cancel, 3 crashes | 21,058 |
+| `journal-cancel-cells` | 1 cancel, 1 nested call, 1 crash | 37,368 |
+| `journal-yield` | 2 yields, 1 nested call, no crash | 1,743 |
+| `journal-eager` | 1 cancel, 1 yield, 2 crashes, eager calls | 11,896 |
+
+No config violates a law. `journal-eager` leaves out J11 to J13, and it has one turn and no cell.
+
+The verdict table has 48 rows: 12 of these configs, 23 planted faults and 13 witnesses. A witness is a
+state that TLC must reach, so a config cannot pass because nothing happens in it. `journal-cells-lab` has
+no row and serves only the lab.
+
+### Core and engine
+
+The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edge of eight graphs, plus
+1,000 random walks each. It also offers events that the model forbids, such as a log with two records
+swapped, and requires a refusal.
+
+The [bug table](tla/mutations.json) holds 34 planted bugs: 20 in the core and 14 in the engine. The lab or a
+unit test catches each core bug. A scenario or simulation catches 25 of the 34. No host reaches the
+other nine, and the table states why for each.
+
+The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen
+the session and compare every later request. Every binding must produce the same transcript.
+
+### File and drive
+
+The [store simulation](../../src/sim/store.zig) runs the real file code on a model of a drive. A power loss
+keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
+power losses, crashes, checkpoints and flipped bits.
+
+The gate runs 100 seeds and the full run 200. All ten [planted bugs](dst/store.mutations.json) fail it,
+such as a missing directory sync.
+
+The [sandbox simulation](../../src/sim/sandbox.zig) kills two brains in a row inside one script. Its 64
+seeds cover the 16 pairs of cuts around two nested calls and the 4 choices of usable snapshots.
+
+### What the model leaves out
+
+- **Files.** The simulations and the `checkpoint-*` scenarios check checkpoints, frames and salvage.
+- **Engine features.** The model has no hooks, compaction or steers.
+- **Time.** A modeled act is instant, so a crash inside a command appears as a crash right after it.
+- **The nested barrier.** The modeled cell goes on before its nested result is stored, and the engine waits. The sandbox simulation and the cell scenarios check that barrier.
+- **Append groups.** The model stores one record at a time and hosts store groups, which hides three of the nine unreachable bugs.
+- **The drive.** No check covers a drive that confirms a sync and then loses the data.
+
+```sh
+# Model-check the chapter, walk its lab and plant its bugs.
+zig build spec lab trace mutate -Dpackets=journal -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Add the deep configs.
+zig build spec lab -Dpackets=journal -Dfull -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Run each planted bug against the scenario or simulation its law names.
+zig build mutants -Dpackets=journal
+
+# Simulate the file and the twice-crashed cell, then plant the file's bugs.
+zig build sim -Dsim=store,sandbox
+zig build mutate -Dpackets=sim-store -Dtla2tools="$TLA2TOOLS_JAR"
+```
+
+## References
+
+- [Core](../../src/core/journal.zig): `Record`, `State`, `Event`, `Plan`, `fold`, `step`
+- [Native file](../../src/host/journal.zig): `Journal.open`, `Journal.append`, `Store`
+- [Engine](../../src/engine.zig): `openJournal`, `restoreTurns`, `lostCellText`, `crash_text`
+- [Turns](../001-turn/README.md), [tool calls](../002-tools/README.md), [prompt queue](../004-queue/README.md), [compaction](../005-compaction/README.md), [cells](../007-cells/README.md) and [session inbox](../008-inbox/README.md)
+- [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [planted file bugs](dst/store.mutations.json)
+
+jxom approved J1 to J9 on 2026-11-18, J10 and the nested calls on 2026-11-22, and J11 to J13 on 2026-12-06.
+J14 to J16 and the takeover in J4 followed on 2026-12-07, the thaw on 2026-12-10 and the replay on
+2026-12-16.
+
+A change to a law reopens its model, its code and its planted bugs.
+
+### Prior art
+
+- [SQLite's WAL format](https://sqlite.org/walformat.html) ends recovery at the first frame with an invalid checksum. The journal adds a look past that frame, so damage in the middle is an error.
+- [PostgreSQL's WAL configuration](https://www.postgresql.org/docs/current/wal-configuration.html) describes group commit, where one flush serves several transactions. Parallel intents and ready answers share a sync for the same reason.
+- [Pillai et al., All File Systems Are Not Created Equal](https://www.usenix.org/conference/osdi14/technical-sessions/presentation/pillai) shows that applications depend on write orders that file systems do not promise. The store simulation therefore drops pages one by one.
+- [RFC 9110, section 9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html) advises against automatic retries of non-idempotent methods unless the client can detect that the first attempt had no effect. An interrupted tool call follows that rule.
+- [Temporal's workflow definition](https://docs.temporal.io/workflow-definition) requires deterministic code so that history can replay it. The fallback replay of a cell stores the seed and the time for that reason.
+
+### Research
+
+[An intent record separates a call that never ran from one with an unknown outcome](research/README.md)
+
+[Specs](../README.md)

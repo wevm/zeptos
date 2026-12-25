@@ -1,4 +1,4 @@
-//! Conformance lab for `src/core/login.zig` against `spec/login/Login.tla`.
+//! Conformance lab for `src/core/login.zig` against `specs/013-login/tla/Login.tla`.
 //!
 //! Usage: login_lab <graph.dot>
 //!

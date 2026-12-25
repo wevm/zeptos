@@ -84,7 +84,7 @@ pub const Client = struct {
         /// The bounds of each session's engine.
         limits: Limits = .{},
         /// The seed of each session's retry jitter. Null draws one from entropy for each session,
-        /// so sessions that fail together retry apart (`spec/retry` R3).
+        /// so sessions that fail together retry apart (`specs/003-retry` R3).
         retry_seed: ?u32 = null,
         /// The environment Bash commands start from, sanitized, and where the
         /// harness reads `SHELL`. Pass `std.process.Init.environ_map`. Null inherits this

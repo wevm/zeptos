@@ -14,16 +14,16 @@
 //! Each seed runs one of two brains:
 //! - **Client.** The real brain, `Hand` in `src/host/hand.zig`: `Hand.dial`, then `Hand.request`
 //!   for each call, from one to four callers at once, which decides each move with `core.hands`
-//!   (`spec/hands`) and dials again after a drop. A crashed brain's calls in flight end
-//!   interrupted, as `spec/journal` reads them, and the next brain goes on with the calls not yet
-//!   sent, as a resumed session does. A second brain may dial the same hand while the first runs.
-//!   Half of these brains hold a lazy hand (`Hand.lazy`), which dials with its first call and
+//!   (`specs/011-hands`) and dials again after a drop. A crashed brain's calls in flight end
+//!   interrupted, as `specs/006-journal` reads them, and the next brain goes on with the calls not
+//!   yet sent, as a resumed session does. A second brain may dial the same hand while the first
+//!   runs. Half of these brains hold a lazy hand (`Hand.lazy`), which dials with its first call and
 //!   parks while the callers pause between calls.
 //! - **Frames.** A brain that writes `request`, `ack`, `resume`, and `CancelCall` frames with
 //!   `core.hands`, as a journaled drive loop would: it records a call as sent before it writes the
-//!   request (`spec/hands`, H2), and a new brain resumes each call it sent and has no outcome for,
-//!   or sends its request again under the same id. It never restarts the hand, since it keeps no
-//!   runtime to compare.
+//!   request (`specs/011-hands`, H2), and a new brain resumes each call it sent and has no outcome
+//!   for, or sends its request again under the same id. It never restarts the hand, since it keeps
+//!   no runtime to compare.
 //!
 //! Everything runs on the sim's `std.Io` (`src/sim/io.zig`), so the tasks interleave by seed.
 //! Cells run in a Zembed sandbox, which the sim does not link, so no cell or callback runs here.

@@ -1,4 +1,4 @@
-//! Kill the brain once at each boundary of a delegated command (`spec/delegate`, G1 to G5). A
+//! Kill the brain once at each boundary of a delegated command (`specs/012-delegate`, G1 to G5). A
 //! Code Mode cell writes files in the brain's Zembed sandbox, sends `perl step.pl` to the hand
 //! through `sh.command`, edits a file of its base while the hand works, and reports the outcome
 //! and its files. The hand runs the command on real programs over a scratch tree and returns the

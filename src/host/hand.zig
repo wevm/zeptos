@@ -23,8 +23,8 @@
 //! longer one drops the connection. One 40 s deadline covers TLS, the upgrade, and the catalog,
 //! and the name lookup and the TCP connect before them are bounded by the system.
 //!
-//! `core.hands` (`spec/hands`, H1 to H6 and H9) decides each move of a request. Requests to a hand
-//! whose catalog says `resumable` set `resumable`. An ack frees the reply on the hand.
+//! `core.hands` (`specs/011-hands`, H1 to H6 and H9) decides each move of a request. Requests to a
+//! hand whose catalog says `resumable` set `resumable`. An ack frees the reply on the hand.
 //! A socket that drops is dialed again every 500 ms for at most 30 s, and the
 //! request is resumed there: the hand sends the reply it kept, answers when a running call ends,
 //! or answers that it never received the request. A hand with another `runtime_id` restarted and
@@ -32,8 +32,8 @@
 //! The brain refuses a catalog without `runtime_id`, since a restarted hand would read as the
 //! same runtime and its NOT_RECEIVED would commit a call that ran as not dispatched (H3).
 //!
-//! The ledger lives in memory, and the session's journal is the durable record (`spec/hands`, H4
-//! and H5 as restated on 2026-12-06). The engine journals a call's intent before it emits the
+//! The ledger lives in memory, and the session's journal is the durable record (`specs/011-hands`,
+//! H4 and H5 as restated on 2026-12-06). The engine journals a call's intent before it emits the
 //! tool operation (J3), so a request reaches the hand only after that. The brain acks journaled
 //! nested replies after the append, and other replies once read. A brain that dies without a
 //! durable outcome never runs the call again (J4). Each new brain draws its first id

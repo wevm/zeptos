@@ -17,8 +17,9 @@
  * went out is never sent again. The brain refuses a catalog without `runtime_id`.
  *
  * The brain runs cells locally. It acks a nested reply after the journal append and a direct
- * reply on receipt. A crash with only an intent leaves the outcome unknown (`spec/hands`, H5,
- * and `spec/journal`, J4). A stdio hand ends with its pipes, so a drop leaves the call unknown.
+ * reply on receipt. A crash with only an intent leaves the outcome unknown (`specs/011-hands`, H5,
+ * and `specs/006-journal`, J4). A stdio hand ends with its pipes, so a drop leaves the call
+ * unknown.
  * @module
  */
 import * as Errors from '../Errors.js'

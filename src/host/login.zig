@@ -3,8 +3,8 @@
 //! `zeptos` process of one user. The file is the login record: `version` 1, `access_token`,
 //! `refresh_token`, and `expires_at_ms`.
 //!
-//! After the provider answers 401, `Login.recover` runs `src/core/login.zig` (`spec/login`, G1 to
-//! G6): it takes an exclusive `flock` on `<name>.lock` and then the `node-lock` file that
+//! After the provider answers 401, `Login.recover` runs `src/core/login.zig` (`specs/013-login`, G1
+//! to G6): it takes an exclusive `flock` on `<name>.lock` and then the `node-lock` file that
 //! `zeptos/login` takes, so Node processes are excluded too (`takeLock`), waiting at most
 //! `lock_wait_ms` for both, reads the file again, and either adopts the access token another
 //! process saved or redeems the refresh token at the issuer and saves what it returns. Before it
@@ -18,7 +18,7 @@
 //! `platform.claude.com/v1/oauth/token`. An issuer that answers 400 or 401 refused the refresh
 //! token, and the login is read again and deleted only when it still holds that token (G4). Any
 //! other failure keeps it. A save that fails after the issuer answered still resends with the new
-//! tokens, which then live only in this process (`spec/login/DESIGN.md`, What no client can
+//! tokens, which then live only in this process (`specs/013-login/README.md`, What no client can
 //! close).
 //!
 //! A ChatGPT refresh is a request to `auth.openai.com/oauth/token` that reads the answer as
@@ -573,7 +573,7 @@ fn claim(arena: std.mem.Allocator, token: []const u8, comptime T: type) ?T {
 /// in hex, and its holder deletes it only while it holds them. Each is polled with `Backoff`
 /// until another process lets go, both within one `lock_wait_ms`. A `node-lock` whose stamp is
 /// older than `stale_ms` belongs to a process that died or stopped holding it, and `breakStale`
-/// removes it, as Node does (`spec/login/DESIGN.md`, The lock file).
+/// removes it, as Node does (`specs/013-login/README.md`, The lock file).
 const Lock = struct {
     file: std.Io.File,
     dir: std.Io.Dir,

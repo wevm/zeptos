@@ -1,0 +1,30 @@
+{
+  "about": "Planted bugs in src/remote/device.zig, the rows of a device over the core, that src/sim/follow.zig must catch. The bugs in src/core/follow.zig are in specs/009-follow/tla/mutations.json. tools/mutate.zig applies one at a time to a copy and requires src/sim/follow_check.sh to fail.",
+  "file": "src/remote/device.zig",
+  "code": [
+    {
+      "id": "no_limit",
+      "breaks": "F8, a device keeps inputs past its limit",
+      "find": "        if (d.inputs.items.len >= d.state.limit) return null;\n        // The input joins the list once its row is read back, so the core only answers here.\n        var state = d.state;\n",
+      "replace": "        var state = d.state;\n        state.limit = follow.max_pending;\n"
+    },
+    {
+      "id": "tried_unread",
+      "breaks": "F7, a process that takes over reads an input that was sent as never sent",
+      "find": "            if (!d.started) d.rebuild();\n",
+      "replace": ""
+    },
+    {
+      "id": "first_attempt_unmarked",
+      "breaks": "F7, the device's store never learns that an input is on its way",
+      "find": "        if (first) |id| return .{",
+      "replace": "        if (first) |id| if (false) return .{"
+    },
+    {
+      "id": "claimer_forgotten",
+      "breaks": "F1, a claim whose lease passed on never counts as lost",
+      "find": "ended = !live or !std.mem.eql(u8, by, d.log.lease.?.owner);",
+      "replace": "ended = by.len == 0 and live;"
+    }
+  ]
+}

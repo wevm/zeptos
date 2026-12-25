@@ -3,8 +3,8 @@
 //! and the engine carries out the plan. A wait is a host timer, so the core reads no clock. Pure:
 //! no I/O, no clock, no allocation.
 //!
-//! Model: `spec/retry/Retry.tla`. Laws: `spec/retry/DESIGN.md` (R1 to R9). Each rule below names
-//! its law.
+//! Model: `specs/003-retry/tla/Retry.tla`. Laws: `specs/003-retry/README.md` (R1 to R10). Each rule
+//! below names its law.
 //!
 //! `classify` turns an HTTP status with its headers and body, a transport error, or a stream error
 //! into the `Failure` that `step` reads, so the engine never decides retry policy itself.
@@ -18,14 +18,14 @@
 //!   fail together do not retry together. A server's Retry-After and a patient share get the same
 //!   jitter above them, never below, and a plain wait's jitter stops at the 60 s ceiling.
 //! - A timeout counts toward R7 whether the response head or the stream timed out, so two
-//!   attempt deadlines end a call (`spec/retry` R7, R10).
+//!   attempt deadlines end a call (`specs/003-retry` R7, R10).
 //! - A JSON body that needs more than `json_scratch_bytes` of unescaped strings reads as not JSON.
 //! - Server tools, message threads, hedging, and parked calls are not served, so they have no
 //!   branches here.
 //!
 //! The codex harness's failures are classified by the Responses rules below into the same kinds,
 //! and `step` plans their attempts:
-//! - `step` keeps the Claude loop's budget, backoff, and patience, the only ones `spec/retry`
+//! - `step` keeps the Claude loop's budget, backoff, and patience, the only ones `specs/003-retry`
 //!   models, so the codex lane retries as the Claude lane does.
 //! - An error event's own `retry_after` seconds and its `headers` are not read, so its wait is
 //!   the backoff.

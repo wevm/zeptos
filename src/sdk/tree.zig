@@ -1,5 +1,5 @@
-//! A snapshot of a session's agent tree, with kinship (`spec/tree`, the tree section of the spec):
-//! every node and its parent at one moment, and the queries derived from `parent` alone. The
+//! A snapshot of a session's agent tree, with kinship (`specs/010-tree`, the tree section of the
+//! spec): every node and its parent at one moment, and the queries derived from `parent` alone. The
 //! TypeScript package's `session.tree()` returns the same nodes, with `Tree.relation` and
 //! `Tree.relatives` as module functions.
 const std = @import("std");
@@ -39,7 +39,7 @@ pub const Tree = struct {
     /// (2, 2).
     pub const Relation = struct { up: u8, down: u8 };
 
-    /// The host's policy over kinship: a `Rule` per management action (`spec/tree/DESIGN.md`,
+    /// The host's policy over kinship: a `Rule` per management action (`specs/010-tree/README.md`,
     /// amended E4).
     pub const Policy = core.tree.Policy;
     /// Callers at most `max_up` steps up to the common ancestor and between 1 and `max_down`

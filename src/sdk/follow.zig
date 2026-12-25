@@ -1,7 +1,7 @@
-//! A session shared through a remote store, on one device (`spec/follow`, F1 to F9). A `Follower`
-//! keeps the device's own copy of the session's log and its pending list, sends the pending
-//! inputs, and opens the session's brain when the device may be it and no other process is. Every
-//! decision is `src/remote/device.zig`'s, which the TypeScript package runs through
+//! A session shared through a remote store, on one device (`specs/009-follow`, F1 to F9). A
+//! `Follower` keeps the device's own copy of the session's log and its pending list, sends the
+//! pending inputs, and opens the session's brain when the device may be it and no other process is.
+//! Every decision is `src/remote/device.zig`'s, which the TypeScript package runs through
 //! `zeptos-remote.wasm`.
 //!
 //! Each process of a device has a `Follower` on the device's store. One of them holds the

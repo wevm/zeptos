@@ -1,6 +1,6 @@
 #!/bin/sh
 # The check a planted bug in src/core/hands.zig must fail: the lab. The integration check each bug
-# must also fail is its `check` in spec/hands/mutations.json.
+# must also fail is its `check` in specs/011-hands/tla/mutations.json.
 # tools/mutate.zig sets ZEPTOS_MUTANT to the patched copy. Without it the real file is checked. The
 # copy sits beside src/core/json.zig, which it imports.
 # Thin wrapper (AGENTS.md): no logic of its own. Args: <zig>, then <graph.dot> for each of the

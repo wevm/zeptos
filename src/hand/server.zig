@@ -8,7 +8,7 @@
 //! reply is sent again for a repeated request or a `resume`, past 256 kept replies or 16 MiB the
 //! oldest is dropped and its id answers that its outcome is unknown without running again, an id
 //! the hand never saw answers `NOT_RECEIVED`, and no id the hand may have run does (H3). The
-//! model keeps every reply, so the bound is this file's own (`spec/hands/DESIGN.md`). The
+//! model keeps every reply, so the bound is this file's own (`specs/011-hands/README.md`). The
 //! session operations answer
 //! `{"Ok":null}`, `Capabilities` answers `{"capabilities":[]}`, and `HostInfo` answers with its
 //! text. With `cells`, `Execute` and `Wait` run a brain's Code Mode calls in `cells.zig`, and on a

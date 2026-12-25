@@ -1101,7 +1101,7 @@ pub fn writeAgentNested(out: *json.Out, relative: bool) json.Error!void {
     }
 }
 
-/// With relative addressing (`spec/tree/DESIGN.md`, D-7), only coordination messages accept
+/// With relative addressing (`specs/010-tree/README.md`, D-7), only coordination messages accept
 /// `agent_id: "parent"`, and `list_agents` takes a `relation` filter. Each splice
 /// replaces one match in the schema as it is written, so the binary holds only the new bytes.
 const Splice = struct { at: u32, len: u32, new: []const u8 };

@@ -5,9 +5,10 @@ import Zembed
 /// Code Mode cells in a Zembed sandbox, as `internal/Cell.ts` runs them on `zembed`. Each
 /// operation (`OpKind.cell` in `src/engine.zig`) starts a cell or settles a call, runs the cell
 /// until it waits or ends, and returns its status and report. The engine times the cell with the
-/// host's clock (`spec/cells`). A start or resolve with `"snapshot":true` adds a waiting cell's
-/// snapshot after its report and a newline, as base64, and `{"id":...,"thaw":"<base64>"}` opens a
-/// cell from one. `src/sdk/sandbox.zig` and `Cell.ts` write the same reports, byte for byte.
+/// host's clock (`specs/007-cells`). A start or resolve with `"snapshot":true` adds a waiting
+/// cell's snapshot after its report and a newline, as base64, and `{"id":...,"thaw":"<base64>"}`
+/// opens a cell from one. `src/sdk/sandbox.zig` and `Cell.ts` write the same reports, byte for
+/// byte.
 enum CellModule {
   /// The sandbox's files, image, and the limits of each cell, from the `sandbox()` plugin.
   struct Limits {

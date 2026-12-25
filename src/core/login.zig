@@ -5,12 +5,12 @@
 //! issuer. Pure: no I/O, no clock, no allocation. The host names each access token by a `Token`
 //! it derives from the token's bytes, and reads the refresh deadline against its own clock.
 //!
-//! Model: `spec/login/Login.tla`. Laws: `spec/login/DESIGN.md` (G1 to G5). Each rule below names
-//! its law. After a 401 a process takes the lock and reads the login again. It rotates only when
-//! the saved access token is the rejected one or is past its refresh deadline, and otherwise
-//! adopts it. Either way the request goes once more, and a second 401 fails it.
+//! Model: `specs/013-login/tla/Login.tla`. Laws: `specs/013-login/README.md` (G1 to G6). Each rule
+//! below names its law. After a 401 a process takes the lock and reads the login again. It rotates
+//! only when the saved access token is the rejected one or is past its refresh deadline, and
+//! otherwise adopts it. Either way the request goes once more, and a second 401 fails it.
 //!
-//! One rule serves the Claude and ChatGPT lanes (`spec/login/DESIGN.md`, Decisions).
+//! One rule serves the Claude and ChatGPT lanes (`specs/013-login/README.md`, Decisions).
 //!
 //! A process checks that the lock still names it before it redeems (G6), since a waiter breaks
 //! a stale lock file. A refusal reads
