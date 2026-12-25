@@ -138,7 +138,7 @@ const command =
     \\lock=$(cat .git/zeptos/lock)
     \\echo "$k" >>"$L.runs"
     \\cp a.txt "$L.saw.$k"
-    \\echo "$k" >shared.txt; rm gone.txt
+    \\echo "$k" >shared.txt; rm -f gone.txt
     \\sleep 0.0$((RANDOM % 9))
     \\if rmdir "$L.long" 2>/dev/null; then
     \\  for _ in {1..20}; do [ "$(cat .git/zeptos/lock)" = "$lock" ] || break; sleep 0.05; done
@@ -146,6 +146,8 @@ const command =
     \\[ "$(cat .git/zeptos/lock)" = "$lock" ] || echo "call $k lost its lock" >>"$L.overlap"
     \\echo "$k" >"out-$k.txt"; echo theirs >user.txt
     \\: >"$L.holder"
+    \\[ "$k" != 8 ] || printf 'é%.0s' $(seq 20000)
+    \\[ "$k" = 8 ] || printf 'a\377'
     \\echo "printed by $k"
 ;
 
@@ -393,6 +395,9 @@ fn check(c: *const Caller, arena: std.mem.Allocator) !void {
     if (c.edited and !std.mem.eql(u8, user, "mine\n")) return error.UserEditLost;
     if (c.is_error) return;
     if (runs != 1) return error.SuccessWithoutRun;
+    // The command printed a byte that is not UTF-8 before its line.
+    const printed = try arena.print("a?printed by {d}", .{c.name});
+    if (std.mem.indexOf(u8, c.text, printed) == null) return error.WrongOutput;
     if (!std.mem.eql(u8, landed orelse "", line)) return error.NotLanded;
     const shared = try w.read(arena, &.{ here, "shared.txt" }) orelse "";
     if (!std.mem.eql(u8, shared, line)) return error.NotLanded;
@@ -412,6 +417,12 @@ fn checkAfter(w: World, arena: std.mem.Allocator, seed: u64) !void {
         return error.Blocked;
     }
     if (try countRuns(w, arena, 8) != 1) return error.Blocked;
+    // It printed 40,013 bytes, 40,000 of them characters of two bytes. The last 30,000 start inside
+    // a character, whose second byte goes too, uncounted.
+    if (std.mem.indexOf(u8, last.text, "[10013 earlier bytes not shown]\né") == null)
+        return error.WrongOutput;
+    if (std.mem.indexOf(u8, last.text, "éprinted by 8") == null) return error.WrongOutput;
+    if (!std.unicode.utf8ValidateSlice(last.text)) return error.WrongOutput;
     try w.write(arena, &.{"there/own.txt"}, "own\n");
     var refused: Caller = .{ .world = w, .index = 1, .name = 9, .seed = seed +% 1, .calm = true };
     try refused.run(arena);
