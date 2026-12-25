@@ -39,7 +39,8 @@ stateDiagram-v2
 ```
 
 The end of the turn closes a cell from any state. Ids count up through the session, so an id never
-names two cells.
+names two cells. A process that opens the session again goes on after the highest id the history says
+runs on.
 
 | Call | State of the cell | Result |
 | --- | --- | --- |
