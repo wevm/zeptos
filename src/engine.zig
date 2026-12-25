@@ -7260,8 +7260,9 @@ pub const Engine = struct {
         // A session that resumes without Code Mode routes no cell answers, and a hand's cells
         // store no snapshots.
         if (!self.code_mode or self.hand_cells) return;
-        // J12: a cancelled turn runs nothing more, so its cells stay lost.
-        if (self.jstate.cancelling) return;
+        // J12: a turn that is cancelled, or that crashed too often, runs nothing more, so its cells
+        // stay lost.
+        if (self.jstate.cancelling or self.crashed_out) return;
         for (self.jlog, self.jpayloads, 0..) |r, payload, i| {
             if (r.kind != .nested or r.type != .intent) continue;
             // The turn's stored snapshots, outputs, and replays count toward its budget, so a

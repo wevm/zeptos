@@ -3870,6 +3870,44 @@
     ]
   },
   {
+    "name": "crashes-end-cell",
+    "note": "crashes-end for a turn cut in a Code Mode cell that a snapshot could resume. The session ends the turn without a run of the cell.",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 4,
+      "times": 1
+    },
+    "fixture": "zeptos/spare/codex-cell-reuse.json",
+    "provider": "openai",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true,
+        "crashes": 5
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "crashes-below",
     "note": "A fifth holder in a row stopped in the open turn, so the next one still runs the turn on.",
     "storeFails": {
