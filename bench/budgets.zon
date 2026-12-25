@@ -220,7 +220,9 @@
     // +5,760, plus 1 KiB (2026-12-24, private hand addresses).
     // Rules and skills (`src/workspace/rules.zig`): 15,934,928 bytes on an orb, +38,016, plus 1 KiB
     // (2026-12-25, rules and skills).
-    .zeptos_bytes = 15_935_952,
+    // `--permission-mode ask` on a terminal: 15,941,328 bytes on an orb, +6,400, plus 1 KiB
+    // (2026-12-25, ask on the terminal).
+    .zeptos_bytes = 15_942_352,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -552,7 +554,8 @@
     // Sessions side by side: over the budget by 11,136 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
     // Rules and skills, as zeptos_bytes above.
-    .zeptos_anthropic_bytes = 15_215_440,
+    // Asking on the terminal, as zeptos_bytes above.
+    .zeptos_anthropic_bytes = 15_221_840,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -695,7 +698,8 @@
     // Sessions side by side: over the budget by 10,240 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
     // Rules and skills, as zeptos_bytes above.
-    .zeptos_openai_bytes = 15_457_616,
+    // Asking on the terminal, as zeptos_bytes above.
+    .zeptos_openai_bytes = 15_464_400,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -935,7 +939,8 @@
     // The wait for a silent model adds 6,016 bytes, as zeptos_bytes above.
     // The nested events option and event fields add 6,528 bytes. The events are compiled out.
     // Rules and skills, as zeptos_bytes above.
-    .zeptos_chat_bytes = 1_852_240,
+    // Asking on the terminal, as zeptos_bytes above.
+    .zeptos_chat_bytes = 1_860_176,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.

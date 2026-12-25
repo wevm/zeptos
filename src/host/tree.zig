@@ -92,6 +92,8 @@ pub const Config = struct {
     /// an open engine opens cells of its own at its first cell and drops them when its engine
     /// closes. Null when the settings ask for no Code Mode.
     cells: ?CellLimits = null,
+    /// Asks about the children's gated calls. Null denies them.
+    permit: ?drive.Permit = null,
     /// Receives every event of every child's engine, from the child's drive thread and without
     /// the tree's lock, so it must be safe to call from several threads at once. The root's
     /// events go to its own sink.
@@ -799,6 +801,7 @@ pub const Tree = struct {
         if (live.ws.codex) live.ws.model = model;
         live.host.queue.agent = .{ .tree = t, .id = id };
         live.host.queue.hand_context.session_id = &live.host.session;
+        live.host.queue.permit = t.config.permit;
         if (t.config.hand) |h| {
             live.host.queue.hand = h.hand;
             live.host.queue.hand_context = h.context.*;

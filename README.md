@@ -1667,6 +1667,8 @@ zeptos exec \
   'Why is the header broken?'
 ```
 
+With `--permission-mode ask`, `zeptos` asks on the terminal before each tool call that changes something. `y` allows the call, `a` allows the tool for the rest of the run, and any other answer denies it. Without a terminal, as in CI, every such call is denied.
+
 `--trajectory FILE` writes the session as an ATIF trajectory, `--provider NAME` routes `-m` through the providers, and `--resume ID` continues a saved session:
 
 ```sh
