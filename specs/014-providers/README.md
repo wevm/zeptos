@@ -60,12 +60,13 @@ model may change at any time, since the next request takes it.
 Each reply enters the history with a **tag**, a 64-bit hash of the pair that wrote it. The parts only
 that pair may read sit between marks in the stored reply.
 
-A request for the pair $p$ copies those parts from every reply whose tag equals the tag of $p$, byte
-for byte, and leaves them out of the others. The text and the tool calls of every reply always go
-out. The journal stores the tag and the parts, so a resumed session decides as the first one did.
+A request for the pair $p$ copies those parts from every reply whose tag equals the tag of $p$, with
+the values the vendor sent, and leaves them out of the others. The text and the tool calls of every
+reply always go out. The journal stores the tag and the parts, so a resumed session decides as the
+first one did.
 
-No vendor needs a flag. A vendor that returns nothing beyond text gets nothing back, and a vendor
-that invents a field for its signature receives that field again.
+No vendor needs a flag. A vendor that returns nothing beyond text gets nothing back. The reducer
+knows the places where vendors put reasoning and signatures, and it drops a field it does not know.
 
 ### Cut replies
 
@@ -156,9 +157,9 @@ planted bugs.
 ### Prior art
 
 - [Chat Completions streaming](https://platform.openai.com/docs/api-reference/chat-streaming) defines `finish_reason` and `[DONE]`, which V4 separates.
-- [Gemini thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures) require each signature back in the part it came in, which is why an echo keeps its place and its bytes.
+- [Gemini thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures) require each signature back in the part it came in, which is why an echo keeps its place and its value.
 - [DeepSeek reasoning](https://api-docs.deepseek.com/guides/thinking_mode) is one vendor whose tool rounds need `reasoning_content` back.
 
 ### Research
 
-- [139 recorded replies show why no vendor table is needed](research/README.md)
+- [Reasoning formats across providers](research/README.md)
