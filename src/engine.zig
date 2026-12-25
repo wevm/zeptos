@@ -5187,13 +5187,15 @@ pub const Engine = struct {
     /// `Verdict.ran` of a call without an intent.
     const no_intent = std.math.maxInt(u32);
 
-    /// The index in the resumed log of the intent call `index` began with, or null.
+    /// The index in the resumed log of the intent call `index` began with, or null. Earlier steps
+    /// belong to earlier replies, whose calls can have the same id.
     fn intentOf(self: *Engine, index: u16) error{OutOfMemory}!?u32 {
         try self.writeCall(self.reply.calls.items[index]);
         const digest = std.hash.Fnv1a_64.hash(self.segment.items);
         const head = self.segment.items[0..self.callHead(index)];
         for (self.jlog, self.jpayloads, 0..) |r, stored, i| {
             if (r.type != .intent or r.kind == .nested or r.kind.call()) continue;
+            if (r.step < self.jstate.step) continue;
             const mine = if (stored.len > 0) std.mem.startsWith(u8, stored, head) else r.input == digest;
             if (mine) return @intCast(i);
         }
