@@ -2,7 +2,7 @@
  * Sends one prompt to a vendor of `zeptos/providers`, or to one `Provider.define` adds as data.
  * The model picks its harness and its context window.
  *
- * Usage: `pnpm example examples/vendors.ts groq|acme MODEL PROMPT`
+ * Usage: `pnpm example examples/vendors.ts [groq|acme MODEL [PROMPT]]`
  * @module
  */
 // A vendor from the index, and one the index does not list.
@@ -23,8 +23,9 @@ const client = Client.create({
 })
 const session = await client.session.create({ model: 'openai/gpt-oss-120b', provider: 'groq' })
 
-const [name = 'groq', model = 'acme-large', prompt = 'ping'] = process.argv.slice(2)
-const chosen = name === 'acme' ? await client.session.create({ model, provider: 'acme' }) : session
+// The arguments run another model in its place.
+const [provider, model, prompt = 'ping'] = process.argv.slice(2)
+const chosen = provider && model ? await client.session.create({ model, provider }) : session
 
 const finished = await chosen.wait(await chosen.send({ prompt }))
 if (finished.result?.ok) process.stdout.write(`${finished.result.ok.message}\n`)

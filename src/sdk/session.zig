@@ -2218,7 +2218,7 @@ pub const Session = struct {
             return self.command(.{
                 .type = "switch",
                 .model = model,
-                .context_window_tokens = self.windowOf(provider, target),
+                .context_window_tokens = self.windowOf(target),
             });
         };
         const model = options.model orelse return error.InvalidCommand;
@@ -2236,6 +2236,7 @@ pub const Session = struct {
         if (options.provider != null or (provider.definition != null and harness != self.harness)) {
             if (self.engine.phase != .idle) return error.Busy;
             net = .init(self.gpa, self.io, target.net);
+            net.?.session = self.id;
             net.?.deadlines = self.client.options.deadlines;
             net.?.limiter = provider.limiter orelse &self.client.limiters[at];
             plan = provider.plan != null;
@@ -2254,7 +2255,7 @@ pub const Session = struct {
             .model = model,
             .harness = @tagName(harness),
             .provider = options.provider,
-            .context_window_tokens = self.windowOf(provider, target),
+            .context_window_tokens = self.windowOf(target),
         });
         // A login shapes each request, so the engine learns whether the new provider has one.
         if (plan != self.plan) try self.command(.{ .type = "settings", .plan = plan });
@@ -2288,10 +2289,10 @@ pub const Session = struct {
         };
     }
 
-    /// The window a switch names: none for one the caller set or a provider that knows no windows,
-    /// and 0 for a model whose window the provider does not know.
-    fn windowOf(self: *const Session, provider: *const Provider, target: Target) ?u32 {
-        if (self.window_set or provider.definition == null) return null;
+    /// The window a switch names: none when the caller set one, which every model keeps, and 0 for
+    /// a model whose window the provider does not know, which drops the last model's.
+    fn windowOf(self: *const Session, target: Target) ?u32 {
+        if (self.window_set) return null;
         return target.context_window;
     }
 

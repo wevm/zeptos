@@ -3749,9 +3749,13 @@ pub const Engine = struct {
         const old_model = self.model;
         self.harness = harness;
         self.model = model_copy;
+        // The transcript below must fit the new model's window.
+        const old_window = self.window_tokens;
+        if (window orelse self.next_window) |n| self.window_tokens = if (n == 0) null else n;
         errdefer {
             self.harness = old_harness;
             self.model = old_model;
+            self.window_tokens = old_window;
         }
         if (self.code_mode) try self.checkNested();
         if (self.on(.generic)) try self.sizeChat();
@@ -3771,7 +3775,6 @@ pub const Engine = struct {
         self.next_model = null;
         if (self.next_provider) |next| self.gpa.free(next);
         self.next_provider = null;
-        if (window orelse self.next_window) |n| self.window_tokens = if (n == 0) null else n;
         self.next_window = null;
         // History kept in place names no new model, so the next claude prompt does.
         self.model_switched = segment == null and self.prompts > 0;
