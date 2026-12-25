@@ -1,0 +1,53 @@
+{
+  "transport": "stdio",
+  "exchanges": [
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "supportedVersions": [
+            "2026-07-28"
+          ],
+          "capabilities": {
+            "tools": {}
+          },
+          "serverInfo": {
+            "name": "quiet",
+            "version": "1"
+          }
+        }
+      }
+    },
+    {
+      "era": "modern",
+      "request": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+      },
+      "response": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "tools": [
+            {
+              "name": "echo",
+              "description": "Repeats a message.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {}
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

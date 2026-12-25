@@ -3383,10 +3383,39 @@ fn providerKeys(
             .stdout = "1\n",
             .stderr = "zeptos: login groq reads one line of stdin, the key\n",
         },
+        // `openai` signs in to ChatGPT without `--key`.
+        .{
+            .command = "echo key-3 | $ZEPTOS login openai --key && cat $HOME/.zeptos/keys/openai",
+            .stdout = "saved the key of OpenAI in " ++ base ++ "/.zeptos/keys/openai\nkey-3",
+        },
+        .{
+            .command = "$ZEPTOS logout --key openai && ls $HOME/.zeptos/keys",
+            .stdout = "deleted the key of openai\n",
+        },
+        .{
+            .command = "$ZEPTOS login --key; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: --key needs a provider that zeptos providers lists\n",
+        },
+        // Eight saves at once leave one of the keys whole, and nothing beside it.
+        .{
+            .command = "for i in 1 2 3 4 5 6 7 8; do printf \"%0$((i * 900))d\" $i | " ++
+                "$ZEPTOS login groq >/dev/null & done; wait; ls $HOME/.zeptos/keys; " ++
+                "expr $(wc -c <$HOME/.zeptos/keys/groq) % 900; " ++
+                "tail -c 2 $HOME/.zeptos/keys/groq | head -c 1",
+            .stdout = "groq\n0\n0",
+        },
         .{
             .command = "$ZEPTOS login ollama; echo $?",
             .stdout = "1\n",
             .stderr = "zeptos: ollama takes no key\n",
+        },
+        .{
+            .command = "echo '{\"acme\":{\"baseUrl\":\"http://x\",\"models\":{\"m\":{\"protocol\":" ++
+                "\"anthropic-messages\"}}}}' >$HOME/.zeptos/providers.json; " ++
+                "$ZEPTOS exec --provider acme -m m ping; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: acme has no endpoint for anthropic-messages, the protocol of m\n",
         },
         .{
             .command = "echo '{\"a/b\":{\"baseUrl\":\"http://x\"}}' >$HOME/.zeptos/providers.json; " ++

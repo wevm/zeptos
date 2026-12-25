@@ -214,6 +214,8 @@ const acme = Provider.define({
   models: {
     'acme-chat': { contextWindow: 200_000 },
     'acme-claude': { protocol: 'anthropic-messages' },
+    'acme-claude-long': { contextWindow: 1_000_000, protocol: 'anthropic-messages' },
+    'acme-claude-small': { contextWindow: 100_000, protocol: 'anthropic-messages' },
     'acme-gpt': { protocol: 'openai-responses' },
     'acme-long': { contextWindow: 1_000_000 },
   },

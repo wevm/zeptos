@@ -679,7 +679,7 @@ pub const Net = struct {
                 .extra_headers = headers[0..count],
                 .redirect_behavior = .unhandled,
             } }) orelse return error.ConnectTimedOut) catch |err| return self.failed(err);
-            errdefer h.request.deinit();
+            errdefer dialer.abandon(&h.request);
             boundUnacked(h.request.connection.?.stream_reader.stream.socket.handle);
             h.request.transfer_encoding = .{
                 .content_length = if (chatgpt) zstdLen(body.len) else body.len,

@@ -362,11 +362,6 @@ import Foundation
     }
     var routed = options
     routed.harness = target.harness
-    if (options.compaction ?? client.options.compaction)?.windowTokens == nil,
-      let window = target.contextWindow
-    {
-      routed.compaction = Compaction(windowTokens: window)
-    }
     return (routed, target)
   }
 
@@ -867,9 +862,12 @@ import Foundation
       throw error
     }
 
+    let window = session.windowOf?(session.model) ?? 0
     let first = session.engine.command(
       .object(
         opening + [
+          // Each agent takes the window of its own model.
+          ("context_window_tokens", window > 0 ? .number(Double(window)) : nil),
           ("default_hand", defaultHand.map { .string($0) }),
           ("session_id", .string(id)), ("journal", .bool(true)),
           // Only the root session runs the client's hooks.

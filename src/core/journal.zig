@@ -385,7 +385,19 @@ pub fn mayBegin(state: *const State, joins: bool) bool {
 /// J7: whether the turn may write its finished record now: every step has its outcome, and so
 /// does every nested call. Nested calls do not hold back the next batch (J9).
 pub fn mayFinish(state: *const State) bool {
-    return mayBegin(state, false) and open(state.nests) == 0;
+    return mayBegin(state, false) and open(state.nests) == 0 and replayed(state);
+}
+
+/// Whether the turn began every step its stored log holds. Until then it cannot finish: the log
+/// goes past the step a finished record would name, so no restart could read it (J7, J14).
+pub fn replayed(state: *const State) bool {
+    // A batch's intents follow each other, so the last intent names the last step.
+    var i = state.log.len;
+    while (i > 0) : (i -= 1) {
+        const r = state.log[i - 1];
+        if (r.type == .intent and r.kind != .nested) return r.step < state.step;
+    }
+    return true;
 }
 
 /// Whether a cell started by step `k` may make a nested call now, and the free nest slot it
@@ -393,6 +405,8 @@ pub fn mayFinish(state: *const State) bool {
 pub fn mayNest(state: *const State, k: u32) ?u16 {
     if (state.phase != .running or state.stage != .steps or state.cut > 0 or
         k >= state.step) return null;
+    // J12: no nested call begins after the cancel, as in a cell that thawed under one.
+    if (state.cancelling) return null;
     for (state.nests, 0..) |n, i| if (n.phase == .done) return @intCast(i);
     return null;
 }
