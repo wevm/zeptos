@@ -116,12 +116,12 @@ starts again, up to 5 times.
 
 `O` is this chapter's prefix. O1 and O3 to O6 are state invariants, and O2 promises progress.
 
-- **O1. One call at a time holds the workspace there.** Inv `OneHolder`. Mutation `spec:take_away`, `code:skip_recheck`. Test `sim:offload`. Status: pending jxom approval
-- **O2. Every call that lives gets the workspace and ends, whichever calls died before it.** Property `Served`. Mutation `spec:stop_at_heir`, `code:wait_for_dead`. Test `sim:offload`. Status: pending jxom approval
-- **O3. A workspace that a dead call left half written takes the next call.** Inv `NotBlocked`. Mutation `spec:skip_mark`, `code:skip_mark`. Test `sim:offload`. Status: pending jxom approval
-- **O4. A command runs at most once, on exactly the files that its call copied.** Inv `RightFiles`. Mutation `spec:skip_write`, `code:skip_write`. Test `sim:offload`. Status: pending jxom approval
-- **O5. A call refuses a workspace with changes of its own and keeps them.** Inv `OwnKept`. Mutation `spec:skip_check`, `code:skip_check`. Test `sim:offload`. Status: pending jxom approval
-- **O6. A path that changed here while the command ran keeps its version, and every other change of the command lands.** Inv `Landed`. Mutation `spec:land_over`, `code:land_over`. Test `sim:offload`. Status: pending jxom approval
+- **O1. One call at a time holds the workspace there.** Inv `OneHolder`. Mutation `spec:take_away`, `code:skip_recheck`. Test `sim:offload`.
+- **O2. Every call that lives gets the workspace and ends, whichever calls died before it.** Property `Served`. Mutation `spec:stop_at_heir`, `code:wait_for_dead`. Test `sim:offload`.
+- **O3. A workspace that a dead call left half written takes the next call.** Inv `NotBlocked`. Mutation `spec:skip_mark`, `code:skip_mark`. Test `sim:offload`.
+- **O4. A command runs at most once, on exactly the files that its call copied.** Inv `RightFiles`. Mutation `spec:skip_write`, `code:skip_write`. Test `sim:offload`.
+- **O5. A call refuses a workspace with changes of its own and keeps them.** Inv `OwnKept`. Mutation `spec:skip_check`, `code:skip_check`. Test `sim:offload`.
+- **O6. A path that changed here while the command ran keeps its version, and every other change of the command lands.** Inv `Landed`. Mutation `spec:land_over`, `code:land_over`. Test `sim:offload`.
 
 O2 assumes that the host runs each waiting call and that kills stop. It also assumes that each command
 ends, since nothing here bounds its run time.
@@ -195,6 +195,9 @@ zig build mutate -Dpackets=sim-offload -Dtla2tools="$TLA2TOOLS_JAR"
 - [Steps](../../src/core/offload.sh): `lock`, `dead`, `snapshot`, `run`, `land`
 - [Delegated commands](../012-delegate/README.md) and [remote hands](../011-hands/README.md) carry each step
 - [Model verdicts](tla/check.tsv) and [planted bugs](dst/offload.mutations.json)
+
+jxom approved O1 to O6 on 2026-12-25. A change to a law reopens its model, its code and its planted
+bugs.
 
 ### Prior art
 

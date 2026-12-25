@@ -181,7 +181,7 @@ its own laws. G1 to G4 and G6 are state invariants. G5 promises progress.
 - **G3. The hand's changes are in the sandbox exactly when the cell read success, and a conflict leaves none of them.** Inv `Whole`. Mutation `spec:partial`, `code:settle_conflict_ok`. Test `sim:delegate`.
 - **G4. The cell's edit after the base survives every landing.** Inv `NewerKept`. Mutation `spec:rebase`, `code:rebase_at_land`. Test `sim:delegate`.
 - **G5. Every delegated call ends: the cell reads its outcome, whichever checkpoint a restart thaws.** Property `Settles` under weak fairness of the brain and the hand. Mutation `spec:stall_thaw`, `code:compare_base`. Test `sim:delegate`.
-- **G6. A path that the command left alone reads after the landing as it did in the base, and one that the command removed never shows the mount's file again.** Inv `BaseKept`. Mutation `spec:show_seed`, `code:forget_deletions`. Test `scenario:codex-cell-seeded`. Status: pending jxom approval
+- **G6. A path that the command left alone reads after the landing as it did in the base, and one that the command removed never shows the mount's file again.** Inv `BaseKept`. Mutation `spec:show_seed`, `code:forget_deletions`. Test `scenario:codex-cell-seeded`.
 
 In G3, success means that the changes landed, whatever the exit code.
 
@@ -285,7 +285,7 @@ zig build sim -Dsim=delegate -Dseed=14
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the code](tla/mutations.json) and [in the proofs](lean/mutations.json)
 
-jxom approved G1 to G5 on 2026-12-22. G6 waits for approval.
+jxom approved G1 to G5 on 2026-12-22, and G6 on 2026-12-25.
 A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art

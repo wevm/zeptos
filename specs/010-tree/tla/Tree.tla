@@ -221,7 +221,7 @@ Close(c, t) ==
                    to, msg, lastRead, clock, next, made, badMsg, spends, crashes>>
 
 \* The host stops the lowest closing node whose children are all closed: its unread messages
-\* are dropped and their senders told, and its spending returns to its parent with the rest of its grant. Planted parent_first stops the lowest
+\* are dropped, and its spending returns to its parent with the rest of its grant. Planted parent_first stops the lowest
 \* closing node, and keep_unread keeps its messages.
 Stop(i) ==
     /\ LET ready == {j \in Nodes : st[j] = "closing" /\ (OpenChildren(j) = {} \/ Bug = "parent_first")}
@@ -274,7 +274,8 @@ TreeShape == \A i \in Nodes \ {1} : st[i] # "absent" =>
 IdsFresh == \A i \in Nodes : made[i] <= 1
 Structure == TreeShape /\ IdsFresh
 
-\* E2. Delivery: a node holds at most Cap unread messages, and reads them in send order.
+\* E2. Delivery: a node holds at most Cap unread messages, and reads them in send order. An urgent
+\* message, which a host reads at once, is not modeled.
 UnreadBounded == \A t \in Nodes : Cardinality(Queue(t)) <= Cap
 ReadInOrder == \A t \in Nodes : \A s \in Queue(t) : s > lastRead[t]
 Delivery == UnreadBounded /\ ReadInOrder

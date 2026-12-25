@@ -276,7 +276,7 @@ pub const Plan = union(enum) {
     close,
     /// Stop this node's session.
     stop: Id,
-    /// The node is closed, and this many unread messages were dropped: tell their senders.
+    /// The node is closed, and this many unread messages were dropped.
     dropped: u32,
 };
 
@@ -433,7 +433,7 @@ pub fn step(state: *State, event: Event) Plan {
             const node = state.get(id) orelse return .{ .refused = .unknown };
             if (node.status != .closing or node.live != 0) return .{ .refused = .busy };
             node.status = .closed;
-            // E5: a closed node holds no unread message. Its senders are told.
+            // E5: a closed node holds no unread message.
             const dropped = node.unread;
             node.unread = 0;
             // E6: the spending returns to the parent with the rest of the grant.

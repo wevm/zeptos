@@ -165,7 +165,8 @@ stop 1      .      closed        .          .          .
 ```
 
 No agent outlives its parent, since a node with an open child is never the next to stop. Each pass
-closes one node, so the table's size bounds the passes. A stopped node drops its unread mail.
+closes one node, so the table's size bounds the passes. A stopped node drops its unread mail, and no
+host tells the senders.
 
 ### Budgets
 
@@ -264,11 +265,11 @@ Code cites these choices by ID.
 transition that manages or messages a node. E3 joins an invariant, at most one delivery, with progress.
 
 - **E1. Structure, across restores: a node's parent and depth never change, and depth is the parent's plus one and at most `max_depth`. No cycle exists, and no id repeats.** Inv `Structure`. Mutation `spec:ignore_depth`, `code:ignore_depth`. Test `sim:tree`.
-- **E2. Delivery: a target admits a message at most once, in its sender's order, and reads it, refuses it, or drops it on close. A refusal or drop notifies the sender, and a node holds at most `limits.unread` unread messages, refusing a send past it.** Inv `Delivery`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:tree`.
+- **E2. Delivery: a target admits a message at most once and reads its deferred messages in the order they were sent. An urgent message to a running node joins the turn ahead of them. A refusal reaches the sender, and a message that a close drops is dropped without a notice. A node holds at most `limits.unread` unread messages, refusing a send past it.** Inv `Delivery`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:tree`.
 - **E3. Completion: each finished revision of a node reaches its parent exactly once, across restores of either.** Inv `CompletionOnce`, and Property `CompletionArrives` under weak fairness of delivering, confirming, recovering, and stopping. Mutation `spec:admit_again`, `code:admit_again`. Test `sim:tree`.
 - **E4. Authority: only the host, or a node the policy allows per action at relation `(up, down)` to the target with `down >= 1`, interrupts, closes, delegates, or sets a budget. Every message goes to a started node that is not closing, and the default policy allows only `up = 0`, a strict ancestor.** Inv `Authority`. Mutation `spec:any_caller`, `code:any_caller`. Test `scenario:agents-list`.
 - **E5. Close: closing a node closes its descendants first. A closed node holds no unread message and receives no child.** Inv `CloseOrder`. Mutation `spec:parent_first`, `code:parent_first`. Test `sim:tree`.
-- **E6. Budget: a node's own spending plus the grants it holds for its open children never exceeds its own grant. A closed child's unspent grant returns to its parent.** Inv `Budgeted`. Mutation `spec:overspend`, `code:overspend`. Test `lab:tree`.
+- **E6. Budget: a node's own spending plus the grants it holds for its open children never exceeds its own grant. A closed child's unspent grant returns to its parent. The law binds the core alone: every host grants a child 0 and meters no spending.** Inv `Budgeted`. Mutation `spec:overspend`, `code:overspend`. Test `lab:tree`.
 
 `CompletionArrives` assumes that the host keeps delivering, confirming, recovering and stopping. It
 excuses a parent that closes. E3 counts admissions into the parent's journal. A revision that a later
@@ -350,8 +351,7 @@ Unit tests compare `relation` with explicit ancestor lists on all 874 trees of u
 
 The model and the hosts differ in these places:
 
-- **Dropped messages.** E2 promises the sender a notice. The hosts report a refusal, but they drop unread mail at a close without a notice.
-- **Order.** E2 promises the sender's order. An urgent message overtakes the deferred ones, as its purpose requires.
+- **Urgent messages.** The model reads every message in the order it was sent. A host reads an urgent one at once.
 - **Absent from the model.** It has no interrupt, delegate, budget change, capacity per depth, parking or named recipient. The Lean proof has all of them but the named recipient.
 - **Conversations.** An agent in a conversation cannot call `close_agent`, since the core counts it as not running.
 
@@ -379,7 +379,8 @@ zig build mutate -Dpackets=sim-tree
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json), [in the proof](lean/mutations.json) and [in the mail code](dst/tree.mutations.json)
 
 jxom approved the laws, the policy and the amended E4 on 2026-11-19, D-2, D-8 and D-9 on 2026-11-22,
-and D-10 on 2026-11-23. A change to a law reopens its model, its code and its planted bugs.
+D-10 on 2026-11-23, and the narrower E2 and E6 on 2026-12-25. A change to a law reopens its model,
+its code and its planted bugs.
 
 ### Prior art
 
