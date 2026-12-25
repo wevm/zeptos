@@ -14,8 +14,8 @@
 //! finished one, or a step of the next batch while a step of this one has no outcome. Each must
 //! be refused. Where a model step may act, a copy of the module must yield exactly when the
 //! model has a `Yield` edge, and a begin after a cancel must never plan a run. The model's
-//! `Cancel`, `Abandon`, and `Yield` map to the module's `cancel`, `result`, and `yield`, and a
-//! yield ends the process as a crash does, with every record stored. A mismatch prints the path
+//! `Cancel`, `Abandon`, `Fail`, and `Yield` map to the module's `cancel`, `result`, `skip`, and
+//! `yield`, and a yield ends the process as a crash does, with every record stored. A mismatch prints the path
 //! and exits 1.
 //! Same mechanism as `queue_lab.zig`.
 const std = @import("std");
@@ -28,9 +28,8 @@ const turn_kinds = [_]journal.Kind{ .model, .external, .safe, .model };
 /// The model's `Joins(k)`: step k shares the batch of step k - 1.
 const turn_joins = [_]bool{ false, false, true, false };
 const s = turn_kinds.len;
-/// The model's `Nested` in the configs with a cell, and its `CellStep`, numbered from 0.
+/// The model's largest `Nested`.
 const max_nests = 2;
-const cell_step = 1;
 /// The most records one turn makes: an intent and an outcome per step and per nested call, the
 /// cancelling record, and the finished record.
 const max_records = 2 * s + 2 * max_nests + 2;
@@ -66,6 +65,8 @@ const Lab = struct {
     eager: bool = false,
     /// The model's `Nested`, read from the graph.
     nested: usize = 0,
+    /// The model's `CellStep`, numbered from 0.
+    cell_step: u32 = 0,
     /// The nest slot of each nested call this process began, which the model numbers from 1, as
     /// long as the call has no outcome. The core numbers it from 0, as its ordinal.
     slot_of: [max_nests]?u16 = @splat(null),
@@ -94,8 +95,12 @@ const Lab = struct {
     changed: bool = false,
     crashes: u32 = 0,
 
-    fn init(lab: *Lab, options: struct { eager: bool, nested: usize }) void {
-        lab.* = .{ .eager = options.eager, .nested = options.nested };
+    fn init(lab: *Lab, options: struct { eager: bool, nested: usize, cell_step: u32 }) void {
+        lab.* = .{
+            .eager = options.eager,
+            .nested = options.nested,
+            .cell_step = options.cell_step,
+        };
         lab.state = .{
             .slots = &lab.slots,
             .nests = lab.nests[0..options.nested],
@@ -207,7 +212,7 @@ const Lab = struct {
                     r.type == .interrupted)) lab.rerun[k] = true;
             }
             lab.may_run[k] = false;
-            if (k == cell_step and lab.nested > 0) {
+            if (k == lab.cell_step and lab.nested > 0) {
                 // The step started its cell, and its result comes when the cell yields or ends.
                 lab.cell = true;
                 lab.watching = true;
@@ -221,7 +226,7 @@ const Lab = struct {
         if (std.mem.eql(u8, label, "Observe")) {
             if (!lab.watching) return false;
             lab.watching = false;
-            const plan = journal.step(&lab.state, .{ .result = cell_step });
+            const plan = journal.step(&lab.state, .{ .result = lab.cell_step });
             if (plan != .append) return false;
             lab.made.append(plan.append);
             return true;
@@ -232,11 +237,11 @@ const Lab = struct {
             const n = lab.nestChanged(from, to, "wait", "act") orelse return false;
             if (!lab.cell and !lab.resumed) return false;
             if (hasIntent(lab.made.slice(), n)) return false;
-            const slot = journal.mayNest(&lab.state, cell_step) orelse return false;
+            const slot = journal.mayNest(&lab.state, lab.cell_step) orelse return false;
             lab.slot_of[n] = slot;
             const plan = journal.step(
                 &lab.state,
-                .{ .nest = .{ .slot = slot, .step = cell_step } },
+                .{ .nest = .{ .slot = slot, .step = lab.cell_step } },
             );
             if (plan != .append) return false;
             lab.made.append(plan.append);
@@ -284,7 +289,7 @@ const Lab = struct {
                 const was = graph.element(from.get("sp"), k);
                 if (!std.mem.eql(u8, was, now) and std.mem.eql(u8, now, "done")) break k;
             } else return false;
-            if (k == cell_step) lab.watching = false;
+            if (k == lab.cell_step) lab.watching = false;
             lab.may_run[k] = false;
             const plan = journal.step(&lab.state, .{ .result = @intCast(k) });
             if (plan != .append) return false;
@@ -308,6 +313,20 @@ const Lab = struct {
             lab.may_nest = @splat(false);
             lab.may_end = false;
             return true;
+        }
+        if (std.mem.eql(u8, label, "Fail")) {
+            lab.may_run = @splat(false);
+            lab.may_nest = @splat(false);
+            // The log holds a later model call, so the process leaves the turn to the next one.
+            if (!to.boolean("alive")) {
+                if (journal.replayed(&lab.state) or journal.mayFinish(&lab.state)) return false;
+                lab.alive = false;
+                lab.may_end = false;
+                lab.crashes += 1;
+                return true;
+            }
+            const plan = journal.step(&lab.state, .skip);
+            return plan == .none and journal.replayed(&lab.state);
         }
         // A takeover stops this process as a crash does: the store refuses what it had not stored.
         if (std.mem.eql(u8, label, "Crash") or std.mem.eql(u8, label, "Takeover")) {
@@ -396,14 +415,16 @@ fn refines(lab: *const Lab, node: graph.Node) ?[]const u8 {
     if (st.made != lab.made.len or st.stored != lab.store.len) return "counts";
     if (st.replied != node.boolean("replied")) return "replied";
     const running = st.phase == .running;
-    // J12: after a cancel no step acts, and the engine abandons a step a plan let act.
-    const acts = running and !st.cancelling;
+    // J12: after a cancel no step acts, and the engine abandons a step a plan let act. A failed run
+    // does the same.
+    const failed = std.mem.indexOf(u8, node.get("stop"), "fail") != null;
+    const acts = running and !st.cancelling and !failed;
     for (0..s) |k| {
         const model = graph.element(node.get("sp"), k);
         const phase: []const u8 =
             if (k < st.batch) "done" else if (k >= st.step) "wait" else switch (st.slots[k - st.batch].phase) {
                 .wait => "act",
-                .act => if (k == cell_step and lab.watching) "watch" else "act",
+                .act => if (k == lab.cell_step and lab.watching) "watch" else "act",
                 .done => "done",
             };
         if (!std.mem.eql(u8, phase, model)) return "sp";
@@ -443,8 +464,12 @@ fn refines(lab: *const Lab, node: graph.Node) ?[]const u8 {
         for (0..next) |j| {
             if (!std.mem.eql(u8, graph.element(node.get("sp"), j), "done")) break false;
         } else true);
-    // After a cancel the engine, not `mayBegin`, holds back the steps (J12).
-    if (st.cancelling) return null;
+    // After a cancel the engine, not `mayBegin`, holds back the steps (J12). The turn finishes
+    // only once this process began every step the log holds (J14).
+    if (st.cancelling or failed) {
+        const early = running and st.stage == .steps and !lastBegun(lab);
+        return if (early and journal.mayFinish(&st)) "finish early" else null;
+    }
     if (next < s and journal.mayBegin(&st, turn_joins[next]) != model_begin) return "begin";
     // The model's `Finish` guard, once every step began: every step is done and no nested call
     // acts.
@@ -455,6 +480,15 @@ fn refines(lab: *const Lab, node: graph.Node) ?[]const u8 {
     } else true;
     if (next == s and journal.mayFinish(&st) != model_finish) return "finish";
     return null;
+}
+
+/// Whether this process began every step the log it opened holds a record of.
+fn lastBegun(lab: *const Lab) bool {
+    for (lab.opened.slice()) |r| {
+        if (r.kind == .nested or r.type == .cancelling) continue;
+        if (r.type != .finished and r.step >= lab.state.step) return false;
+    }
+    return true;
 }
 
 /// A live process never holds a nested call a crash cut off: `Resume` ends each at once.
@@ -559,6 +593,8 @@ fn probe(lab: *const Lab) ?[]const u8 {
         for (store, 0..) |r, i| {
             if (r.type != .intent) continue;
             for (store[i + 1 ..]) |later| {
+                // A cancelling record is no outcome, though its step may be this one's.
+                if (later.type == .cancelling) continue;
                 if (later.kind == .nested and r.kind == .nested and later.input == r.input) break;
                 if (later.kind != .nested and r.kind != .nested and later.step == r.step) break;
             } else continue;
@@ -677,13 +713,14 @@ fn probeYield(lab: *const Lab, g: graph.Graph, node: usize, max_yields: u32) ?[]
 
 const Failure = error{Mismatch};
 
-const Walk = struct { eager: bool, max_yields: u32 };
+const Walk = struct { eager: bool, max_yields: u32, cell_step: u32 };
 
 fn replay(g: graph.Graph, path: []const usize, walk: Walk) Failure!void {
     var lab: Lab = undefined;
     lab.init(.{
         .eager = walk.eager,
         .nested = graph.tupleLen(g.nodes[g.initials[0]].get("ns")),
+        .cell_step = walk.cell_step,
     });
     if (refines(&lab, g.nodes[g.initials[0]])) |field| return report(g, path, 0, field, &lab);
     for (path, 1..) |e, i| {
@@ -765,11 +802,22 @@ pub fn main(init: std.process.Init) !void {
     var max_yields: u32 = 0;
     for (g.nodes) |n| max_yields = @max(max_yields, n.int("yields"));
 
+    // Only the step that starts the cell watches it.
+    const cell_step: u32 = for (g.nodes) |n| {
+        const phases = n.get("sp");
+        const at = for (0..s) |k| {
+            if (std.mem.eql(u8, graph.element(phases, k), "watch")) break k;
+        } else continue;
+        break @intCast(at);
+    } else 0;
+
     // Only an eager model call acts with no record stored.
     const eager = for (g.nodes) |n| {
         const acts = std.mem.eql(u8, graph.element(n.get("sp"), 0), "act");
         if (acts and tupleInt(n.get("bar"), 0) == 0) break true;
     } else false;
+
+    const walk: Walk = .{ .eager = eager, .max_yields = max_yields, .cell_step = cell_step };
 
     // Every edge, by the shortest path to its source.
     var walked: usize = 0;
@@ -777,8 +825,7 @@ pub fn main(init: std.process.Init) !void {
     for (g.edges, 0..) |edge, e| {
         try pathInto(g, &path, arena, edge.from);
         try path.append(arena, e);
-        replay(g, path.items, .{ .eager = eager, .max_yields = max_yields }) catch
-            std.process.exit(1);
+        replay(g, path.items, walk) catch std.process.exit(1);
         walked += 1;
     }
 
@@ -805,8 +852,7 @@ pub fn main(init: std.process.Init) !void {
             try path.append(arena, chosen);
             at = g.edges[chosen].to;
         }
-        replay(g, path.items, .{ .eager = eager, .max_yields = max_yields }) catch
-            std.process.exit(1);
+        replay(g, path.items, walk) catch std.process.exit(1);
     }
     std.debug.print(
         "conformance: {d} states, {d} edges walked, {d} random walks of up to 60 steps\n",

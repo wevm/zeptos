@@ -34,8 +34,15 @@ pub const Model = struct {
         const cwd = std.Io.Dir.cwd();
         try cwd.writeFile(io, .{ .sub_path = path, .data = lines.cases });
         defer cwd.deleteFile(io, path) catch {};
+        // The proofs take most of a long file's time, and `proofs_check.sh` checks them. The
+        // model runs without them.
+        const file = try cwd.readFileAlloc(io, self.file, arena, .limited(16 << 20));
+        const model_len = std.mem.indexOf(u8, file, "\n/-! # Proofs") orelse file.len;
+        const model = try arena.print("/tmp/zeptos-lean-{x}.lean", .{nonce});
+        try cwd.writeFile(io, .{ .sub_path = model, .data = file[0..model_len] });
+        defer cwd.deleteFile(io, model) catch {};
         const result = try std.process.run(arena, io, .{
-            .argv = &.{ self.lean, "--run", self.file, path },
+            .argv = &.{ self.lean, "--run", model, path },
             .stdout_limit = .limited(1 << 30),
         });
         if (!result.term.success()) {
@@ -49,9 +56,9 @@ pub const Model = struct {
         var count: u32 = 0;
         while (cases.next()) |case| {
             const core = expected.next() orelse "";
-            const model = actual.next() orelse "";
-            if (!std.mem.eql(u8, core, model)) {
-                std.debug.print("MISMATCH on {s}\n  core:  {s}\n  model: {s}\n", .{ case, core, model });
+            const answer = actual.next() orelse "";
+            if (!std.mem.eql(u8, core, answer)) {
+                std.debug.print("MISMATCH on {s}\n  core:  {s}\n  model: {s}\n", .{ case, core, answer });
                 std.process.exit(1);
             }
             if (case.len > 0) count += 1;
