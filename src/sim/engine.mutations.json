@@ -147,6 +147,12 @@
       "replace": "        defer self.session_started = true;\n        if (!self.session_started and self.hooked(.session_start))\n            return"
     },
     {
+      "id": "output_ignores_cancel",
+      "breaks": "J12: a turn cancelled while it takes its structured output from its log ends cancelled",
+      "find": "        if (!self.replaying() and self.journaling() and self.jstate.cancelling) return self.cancel();\n",
+      "replace": ""
+    },
+    {
       "id": "yield_drops_send",
       "breaks": "a request sent while a yield waits for its stores survives the restart",
       "find": " and !self.yield_asked) {\n                    // A hand",
