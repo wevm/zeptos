@@ -153,6 +153,12 @@
       "replace": ""
     },
     {
+      "id": "shortened_result_fails",
+      "breaks": "J6: a resumed turn goes on past a result that its hook shortened and whose full text passes the limit",
+      "find": "if (err == error.OutOfMemory or !self.settled()) return self.resultFailed(err);",
+      "replace": "if (true) return self.resultFailed(err);"
+    },
+    {
       "id": "yield_drops_send",
       "breaks": "a request sent while a yield waits for its stores survives the restart",
       "find": " and !self.yield_asked) {\n                    // A hand",

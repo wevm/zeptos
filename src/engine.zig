@@ -5230,6 +5230,13 @@ pub const Engine = struct {
         return if (self.jstate.cancelling) .{ .ran = no_intent } else null;
     }
 
+    /// Whether a result meets no hook. J12: a turn its log says was cancelled waits for none. Neither
+    /// does a replayed result that a later model call sent, since that call's stored history holds
+    /// the hooks' answer.
+    fn settled(self: *const Engine) bool {
+        return self.journaling() and (self.jstate.cancelling or self.laterCall());
+    }
+
     /// Whether the resumed log holds a model call or a summary call after the step that comes next.
     fn laterCall(self: *const Engine) bool {
         for (self.jstate.log) |r| {
@@ -5777,10 +5784,7 @@ pub const Engine = struct {
     /// and then becomes the call's result.
     fn finishCall(self: *Engine, index: u16, ok: bool, bytes: []const u8, how: Finish) void {
         const call = &self.reply.calls.items[index];
-        // J12: a turn its log says was cancelled waits for no hook. Neither does a replayed result
-        // that a later model call sent, since that call's stored history holds the hooks' answer.
-        const waits = self.hooked(.post_tool_use) and
-            !(self.journaling() and (self.jstate.cancelling or self.laterCall()));
+        const waits = self.hooked(.post_tool_use) and !self.settled();
         if (ok and waits and !self.outputTool(self.reply.toolName(call.*))) {
             const hook = &self.call_hooks[index];
             self.writeToolHook(
@@ -5815,8 +5819,14 @@ pub const Engine = struct {
     }
 
     fn takeResult(self: *Engine, index: u16, ok: bool, bytes: []const u8, how: Finish) void {
-        const stored = self.writeResult(index, ok, bytes, how) catch |err|
-            return self.resultFailed(err);
+        const stored = self.writeResult(index, ok, bytes, how) catch |err| blk: {
+            // A PostToolUse hook can have shortened this result, and no hook is asked again. The
+            // later model call's stored history holds what the hook answered, and after a cancel a
+            // result past its limit reads as an empty error, as in `takeHeld`.
+            if (err == error.OutOfMemory or !self.settled()) return self.resultFailed(err);
+            self.reply.calls.items[index].result = .{ .start = 0, .end = 0 };
+            break :blk Stored{ .ok = false, .shown = "" };
+        };
         if (how.emit) self.emitTool(
             self.reply.calls.items[index],
             .result,
