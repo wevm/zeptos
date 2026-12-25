@@ -402,7 +402,7 @@ pub const Queue = struct {
     ) engine.Error!void {
         var batch: std.ArrayList(Pending) = .empty;
         defer {
-            for (batch.items[1..]) |p| p.free(self.gpa);
+            if (batch.items.len > 1) for (batch.items[1..]) |p| p.free(self.gpa);
             batch.deinit(self.gpa);
         }
         try batch.append(self.gpa, first);
@@ -412,7 +412,8 @@ pub const Queue = struct {
                 i += 1;
                 continue;
             }
-            try batch.append(self.gpa, self.items.orderedRemove(i));
+            try batch.ensureUnusedCapacity(self.gpa, 1);
+            batch.appendAssumeCapacity(self.items.orderedRemove(i));
         }
         const failure: ?[]const u8 = if (journal) |j| fail: {
             const payloads = try self.gpa.alloc([]const u8, batch.items.len);

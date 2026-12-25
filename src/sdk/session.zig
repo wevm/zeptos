@@ -3309,7 +3309,8 @@ pub const Session = struct {
                 i += 1;
                 continue;
             }
-            try batch.append(self.gpa, self.ops.orderedRemove(i));
+            try batch.ensureUnusedCapacity(self.gpa, 1);
+            batch.appendAssumeCapacity(self.ops.orderedRemove(i));
         }
         // Each row is the record in base64, as the TypeScript package writes it, so either binding
         // resumes the other's journal.
