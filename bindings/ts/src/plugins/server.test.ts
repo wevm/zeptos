@@ -4,7 +4,7 @@
  * streams.
  * @module
  */
-import { Client, Store } from 'zeptos'
+import { Client, Session, Store } from 'zeptos'
 import { server } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 import { loopback } from 'zeptos/transports'
@@ -379,6 +379,55 @@ describe('server', () => {
     const brain = serve({ namespaces: ['viem'], providers, store })
     await expect.poll(() => completed(store), { timeout: 10_000 }).toBe(true)
     expect(failures()).toBe(1)
+    await brain.dispose()
+  })
+
+  test('leaves a turn that stopped six servers until the next message', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const providers = [anthropic({ apiKey: 'fixture', baseUrl: mock.url })]
+    // The rows six holders leave when each stopped without a release: the last one's lease.
+    const last = { lease: 'gone', open: [], restarts: 5, until: 1 }
+    await store.append('sessions/viem', 0, ['{"session":"s1"}'])
+    await store.append('inbox/viem/s1', 0, [JSON.stringify(last)])
+    const brain = Client.create({
+      plugins: [server({ authorize, namespaces: ['viem'] })],
+      providers,
+      store,
+    })
+    const failures: unknown[] = []
+    brain.on('error', (failure) => failures.push(failure.error))
+    await expect
+      .poll(() => failures)
+      .toStrictEqual([new Session.CrashLoopError({ sessionId: 's1' })])
+    expect(await store.read('inbox/viem/s1', 1, 10)).toStrictEqual([])
+
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    await expect.poll(() => completed(store), { timeout: 10_000 }).toBe(true)
+    const [lease] = (await store.read('inbox/viem/s1', 2, 1)).map((row) => JSON.parse(row))
+    expect(lease).not.toHaveProperty('restarts')
+    await brain.dispose()
+  })
+
+  test('counts a holder that stopped without a release, and runs on until the sixth', async () => {
+    const store = Store.memory()
+    const last = { lease: 'gone', open: [], restarts: 4, until: 1 }
+    await store.append('sessions/viem', 0, ['{"session":"s1"}'])
+    await store.append('inbox/viem/s1', 0, [JSON.stringify(last)])
+    const providers = [anthropic({ apiKey: 'fixture' })]
+    const brain = serve({ namespaces: ['viem'], providers, store })
+    const leases = async () =>
+      (await store.read('inbox/viem/s1', 1, 10)).map((row) => {
+        const { restarts, until } = JSON.parse(row) as { restarts?: number; until: number }
+        return { released: until === 0, restarts }
+      })
+    // Nothing was left to run, so the brain releases, and the count ends with it.
+    await expect.poll(leases, { timeout: 10_000 }).toStrictEqual([
+      { released: false, restarts: 5 },
+      { released: true, restarts: undefined },
+    ])
     await brain.dispose()
   })
 

@@ -119,7 +119,12 @@ const Host = struct {
     }
 
     fn fail(err: zeptos.server.Failure) void {
-        std.debug.print("zeptos: {t}\n", .{err});
+        if (err != error.CrashLoop) return std.debug.print("zeptos: {t}\n", .{err});
+        std.debug.print(
+            "zeptos: a session stopped its server six times in a row, so it waits for its next " ++
+                "message\n",
+            .{},
+        );
     }
 };
 

@@ -6,11 +6,13 @@
 //!
 //! The log is the scope `inbox/<session id>`. A row is one JSON object:
 //!
-//! - `{"lease":OWNER,"until":MS,"host":HOST,"pid":PID,"open":[SEQ,...]}`: OWNER, a random id for
-//!   one process, holds the lease until the wall clock reaches MS, which `0` sets at once. The
+//! - `{"lease":OWNER,"until":MS,"host":HOST,"pid":PID,"restarts":N,"open":[SEQ,...]}`: OWNER, a
+//!   random id for one process, holds the lease until the wall clock reaches MS, which `0` sets at once. The
 //!   holder writes a row again every third of its term. HOST and PID name the holder's machine
 //!   and process when its host knows them, so a process on the same machine takes over at once
-//!   from a holder that no longer runs (`probe`). `open` lists the messages that wait unclaimed
+//!   from a holder that no longer runs (`probe`). `restarts` counts the holders in a row before
+//!   this one that stopped without a release, 0 when absent. `open` lists the messages that wait
+//!   unclaimed
 //!   when the row lands, so a reader may start at the last lease row (`begin`).
 //! - `{"msg":COMMAND}`: a message, an engine command or an `agent` message as `zeptos send` writes
 //!   it (`src/host/inbox.zig`). Its seq is its row's position plus one.
@@ -74,7 +76,11 @@ pub const Next = union(enum) {
     unowned: enum { unowned, withdrawn, lost },
 };
 
-const Lease = struct { owner: []u8, until: u64, host: []u8, pid: u32 };
+/// How many times in a row a server restarts a session whose holder stopped without a release. A
+/// session that crashes its server each time then waits for its next message.
+pub const max_restarts = 5;
+
+const Lease = struct { owner: []u8, until: u64, host: []u8, pid: u32, restarts: u32 };
 
 /// The fields of every row kind. A row is one of them.
 const Row = struct {
@@ -82,6 +88,7 @@ const Row = struct {
     until: ?json.Uint(u64) = null,
     host: ?json.String = null,
     pid: ?json.Uint(u32) = null,
+    restarts: ?json.Uint(u32) = null,
     open: ?[]const json.Uint(Seq) = null,
     msg: json.Raw = .{},
     claim: ?json.Uint(Seq) = null,
@@ -196,6 +203,10 @@ pub const Log = struct {
             // X2: the first claim or withdraw of a message decides it.
             if (m.status != .queued) return;
             m.status = if (r.claim != null) .claimed else .withdrawn;
+            // Another input is a new start, so the holders before it no longer count.
+            if (r.claim != null) if (self.lease) |*l| {
+                l.restarts = 0;
+            };
             if (m.command) |c| if (m.status == .withdrawn) {
                 self.gpa.free(c);
                 m.command = null;
@@ -237,6 +248,7 @@ pub const Log = struct {
             .until = if (r.until) |u| u.value else 0,
             .host = host_copy,
             .pid = if (r.pid) |p| p.value else 0,
+            .restarts = if (r.restarts) |n| n.value else 0,
         };
     }
 
@@ -301,6 +313,22 @@ pub const Log = struct {
         return n;
     }
 
+    /// The `restarts` of this process's next lease row, which ends at `until`. A row that ends the
+    /// term early is a holder that stopped on purpose, not one that crashed.
+    fn restarts(self: *const Log, until: u64) u32 {
+        const l = self.lease orelse return 0;
+        if (std.mem.eql(u8, l.owner, self.me)) return if (until < l.until) 0 else l.restarts;
+        return if (l.until == 0 or self.unclaimed() > 0) 0 else l.restarts +| 1;
+    }
+
+    /// Whether the session's last holders stopped without a release `max_restarts` times after the
+    /// first, with no other input since. A server starts no holder for it.
+    pub fn looping(self: *const Log) bool {
+        const l = self.lease orelse return false;
+        if (l.until == 0 or self.unclaimed() > 0) return false;
+        return l.restarts >= max_restarts;
+    }
+
     /// A lease row for this process until `until`, which the caller frees. `0` releases.
     pub fn leaseRow(self: *const Log, until: u64) error{OutOfMemory}![]u8 {
         var out: std.Io.Writer.Allocating = .init(self.gpa);
@@ -310,6 +338,8 @@ pub const Log = struct {
         w.print(",\"until\":{d}", .{until}) catch return error.OutOfMemory;
         if (self.host.len > 0) try writeString(w, ",\"host\":", self.host);
         if (self.pid != 0) w.print(",\"pid\":{d}", .{self.pid}) catch return error.OutOfMemory;
+        const count = self.restarts(until);
+        if (count > 0) w.print(",\"restarts\":{d}", .{count}) catch return error.OutOfMemory;
         w.writeAll(",\"open\":[") catch return error.OutOfMemory;
         var first = true;
         for (self.messages.items) |m| if (m.status == .queued) {

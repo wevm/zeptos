@@ -67,6 +67,7 @@ type Exports = {
   zr_rows(device: number, from: number, count: number): number
   zr_start(device: number): void
   zr_show(device: number, ptr: number, len: number): number
+  zr_looping(device: number): number
   zr_unclaimed(device: number): number
 }
 
@@ -203,6 +204,8 @@ export function device(module: Module, options: { pending: number }) {
       begin: (position: number) => exports.zr_inbox_begin(handle, position),
       ingest: (row: string) => ingest(row, exports.zr_inbox),
       length: () => exports.zr_inbox_length(handle),
+      /** Whether the session stopped each of its last holders, with no message since. */
+      looping: () => exports.zr_looping(handle) === 1,
       /** The messages that wait unclaimed. */
       unclaimed: () => exports.zr_unclaimed(handle),
     },

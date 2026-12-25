@@ -121,7 +121,7 @@ pub const Settings = struct {
 /// An error that reached no caller.
 pub const Failure = Client.InitError || Session.OpenError || Session.Error || inbox.Error ||
     Store.Error || std.Io.ConcurrentError || std.Io.Writer.Error ||
-    std.Io.Reader.Error || http.Server.Request.ExpectContinueError;
+    std.Io.Reader.Error || http.Server.Request.ExpectContinueError || error{CrashLoop};
 
 pub const Options = struct {
     authorize: Authorize,
@@ -136,7 +136,9 @@ pub const Options = struct {
     /// The namespaces whose sessions a server that crashed or restarted left in the middle, which
     /// it runs on as it starts. Without them, a session waits for a device or its next input.
     namespaces: []const []const u8 = &.{},
-    /// Hears an error that reached no caller, such as a brain that could not open.
+    /// Hears an error that reached no caller, such as a brain that could not open. `CrashLoop`
+    /// names a session that stopped its server six times in a row without another input. It
+    /// waits for its next message.
     fail: ?*const fn (err: Failure) void = null,
 };
 
@@ -434,6 +436,34 @@ pub const Server = struct {
         }
     }
 
+    /// Whether another process still runs a session that stopped each of its last holders. It keeps
+    /// its deadline. `error.CrashLoop` once that holder stopped too.
+    fn looping(s: *Server, space: Space, id: []const u8) !bool {
+        var log: inbox_log.Log = try .init(s.gpa, "server", inbox_limit);
+        defer log.deinit();
+        var machine: [192]u8 = undefined;
+        const me = inbox.identity(s.io, &machine);
+        try log.identify(me.host, me.pid);
+        try space.readInbox(&log, id);
+        if (!log.looping()) return false;
+        const now = wall(s.io);
+        const dead = if (log.probe(now)) |pid| !inbox.alive(pid) else log.holder(now) == .free;
+        if (!dead) return try s.recallOne(space, id);
+        // The lease of a process that is gone holds back no message.
+        s.forget(try space.key(s.gpa, id));
+        return error.CrashLoop;
+    }
+
+    /// Drops the deadline of a session's lease, and frees `key`.
+    fn forget(s: *Server, key: Key) void {
+        defer s.gpa.free(key);
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const known = s.leases.fetchRemove(key) orelse return;
+        assert(std.mem.eql(u8, known.key, key));
+        s.gpa.free(known.key);
+    }
+
     /// Keeps the deadline of a session's last lease. True when the session is not at rest: a brain
     /// takes the lease at once when its process on this machine is gone, and else at the deadline.
     fn recallOne(s: *Server, space: Space, id: []const u8) !bool {
@@ -668,7 +698,7 @@ pub const Server = struct {
             // A brain may fail before it took the lease, so no deadline would start another.
             s.brain(tasks, key) catch |err| {
                 s.report(err);
-                s.later(key) catch |full| s.report(full);
+                if (err != error.CrashLoop) s.later(key) catch |full| s.report(full);
             };
             if (!s.again(key)) return;
         }
@@ -680,6 +710,7 @@ pub const Server = struct {
         const at = std.mem.indexOfScalar(u8, key, 0).?;
         const id = key[at + 1 ..];
         const space: Space = .{ .server = s, .namespace = key[0..at] };
+        if (try s.looping(space, id)) return;
         var view: View = .{ .space = space, .tasks = tasks };
         var client = try s.client.fork(view.store());
         defer client.deinit();

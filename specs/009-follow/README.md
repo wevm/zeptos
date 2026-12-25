@@ -151,6 +151,15 @@ The third event finishes a turn with every device closed. The Zig server checks 
 ms. With equal clocks and term $T$, the fallback starts within $T + 250 + 250$ ms of the last
 renewal, 30.5 s by default.
 
+A turn can stop the process that runs it, such as a command that takes all memory. The event above
+would then start it again on each new server, and each start pays for a model call. The lease row
+therefore counts the holders in a row that stopped without a release. After the sixth, no server
+starts a brain, and the client's `error` event or `zeptos serve`'s standard error says so. The next
+message starts the count again, and so does a release.
+
+The count lives in the [inbox's log](../../src/inbox/log.zig), so it holds for several servers on one
+store. A server that ends its term early, as it does on a normal exit, does not count.
+
 Swift has devices and no server. A server requires a store with `append_fenced`.
 
 ### Clocks and side effects

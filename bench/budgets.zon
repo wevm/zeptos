@@ -247,7 +247,9 @@
     // `--permission-mode ask` on a terminal: about 8 KB (2026-12-25, ask on the terminal).
     // Whether a lost end was a failure, and the model that ran it: 16,423,760 bytes on an orb, plus
     // 1 KiB (2026-12-25, stored end).
-    .zeptos_bytes = 16_424_784,
+    // The restart limit of `zeptos serve`: an orb measured up to 7,248 bytes, and the row grows by
+    // 8 KiB (2026-12-25, restart limit).
+    .zeptos_bytes = 16_432_976,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -643,7 +645,8 @@
     // The recovery of a `zeptos serve` scope: CI measured 15,670,096 bytes without the 4,608 above,
     // so 15,674,704 with them, and the row keeps 1 KiB over that (2026-12-25, serve store).
     // A lost end's failure, as zeptos_bytes above: 15,676,240 bytes on an orb, plus 1 KiB.
-    .zeptos_anthropic_bytes = 15_677_264,
+    // The restart limit, as zeptos_bytes above.
+    .zeptos_anthropic_bytes = 15_685_456,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -805,7 +808,8 @@
     // Rules and skills, as zeptos_bytes above.
     // Asking on the terminal, as zeptos_bytes above.
     // A lost end's failure, as zeptos_bytes above: 15,919,568 bytes on an orb, plus 1 KiB.
-    .zeptos_openai_bytes = 15_920_592,
+    // The restart limit, as zeptos_bytes above.
+    .zeptos_openai_bytes = 15_928_784,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

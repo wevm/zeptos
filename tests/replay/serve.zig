@@ -1,14 +1,16 @@
 //! Replay checks of `zeptos serve`: what it refuses with which exit code, a prompt that its brain
-//! answers, the store after a SIGKILL whose last write a crash cut in the middle of a row, and
-//! the rows of many devices that write at once.
+//! answers, the store after a SIGKILL whose last write a crash cut in the middle of a row, the
+//! rows of many devices that write at once, and a turn whose command kills each server that runs it.
 const std = @import("std");
 
 const assert = std.debug.assert;
 
 pub const Paths = struct {
-    zeptos: []const u8,
+    /// The base URL of a mock provider whose first six replies kill the server, and then `Done.`.
+    crashing: []const u8,
     /// The mock provider's base URL, whose first reply is `pong`.
     provider: []const u8,
+    zeptos: []const u8,
 };
 
 /// Whether every check of `zeptos serve` holds. Prints the first that does not.
@@ -38,6 +40,19 @@ pub fn check(
     };
     turn(&run) catch |err| {
         std.debug.print("  zeptos serve: {t}\n", .{err});
+        return false;
+    };
+    try env.put("ZEPTOS_ANTHROPIC_BASE_URL", init.paths.crashing);
+    const crashing: Run = .{
+        .io = io,
+        .arena = arena,
+        .env = &env,
+        .zeptos = run.zeptos,
+        .home = try std.fs.path.join(arena, &.{ base, "home-crashing" }),
+        .work = work,
+    };
+    crashLoop(&crashing) catch |err| {
+        std.debug.print("  zeptos serve in a crash loop: {t}\n", .{err});
         return false;
     };
     return true;
@@ -84,8 +99,9 @@ const Server = struct {
     fn start(run: *const Run) !Server {
         var child = try std.process.spawn(run.io, .{
             .argv = &.{
-                run.zeptos, "serve",         "--listen", "127.0.0.1:0", "--token", token,
-                "-m",       "custom-claude", "--home",   run.home,      "-C",      run.work,
+                run.zeptos,        "serve",         "--listen", "127.0.0.1:0", "--token", token,
+                "-m",              "custom-claude", "--home",   run.home,      "-C",      run.work,
+                "--orchestration", "direct",
             },
             .environ_map = run.env,
             .stdin = .ignore,
@@ -200,6 +216,32 @@ fn turn(run: *const Run) !void {
     if (std.mem.indexOf(u8, both.body, "\"abc\"]") == null) return error.RowLost;
     server = try race(run, server);
     try server.crash(run.io);
+}
+
+/// A turn whose command kills its server runs again on the next five servers. The seventh leaves
+/// it alone, until the session's next message.
+fn crashLoop(run: *const Run) !void {
+    var server = try Server.start(run);
+    const send = "/v1/sessions/s1/send";
+    const first = "{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"stop\"}";
+    const sent = try server.ask(run, .{ .path = send, .body = first });
+    if (sent.status != .ok) return error.SendRefused;
+    for (0..6) |_| {
+        errdefer server.child.kill(run.io);
+        const ended = try server.child.wait(run.io);
+        if (ended != .signal) return error.ServerLives;
+        server = try Server.start(run);
+    }
+    defer server.child.kill(run.io);
+    // The mock's next reply ends the turn, so a seventh start would show within this time.
+    try run.io.sleep(.fromMilliseconds(1500), .awake);
+    const left = try server.ask(run, .{ .path = log_path });
+    if (std.mem.indexOf(u8, left.body, "run.completed") != null) return error.StartedAgain;
+
+    const next = "{\"type\":\"send\",\"request_id\":\"r2\",\"text\":\"go on\"}";
+    const again = try server.ask(run, .{ .path = send, .body = next });
+    if (again.status != .ok) return error.SendRefused;
+    _ = try server.logWith(run, "run.completed");
 }
 
 const writers = 8;

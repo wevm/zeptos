@@ -3719,6 +3719,22 @@ export const InvalidOptionError = Pages.InvalidOptionError
 /** The instance thrown for an invalid session option. */
 export type InvalidOptionError = Pages.InvalidOptionError
 
+/**
+ * Emitted by a server's client as an `error` for a session that stopped each of its last six
+ * holders in the middle of a turn. No server runs it until its next message.
+ */
+export class CrashLoopError extends Errors.BaseError {
+  override readonly name = 'Session.CrashLoopError'
+
+  /** The session that waits for a message. */
+  readonly sessionId: string
+
+  constructor(options: { sessionId: string }) {
+    super(`Session "${options.sessionId}" stopped its server six times in a row.`)
+    this.sessionId = options.sessionId
+  }
+}
+
 /** Thrown by {@link create} with `inbox` while another process holds the session's lease. */
 export class LeaseHeldError extends Errors.BaseError {
   override readonly name = 'Session.LeaseHeldError'

@@ -1756,7 +1756,7 @@ zeptos send SESSION 'Also update the changelog'
 zeptos send --steer SESSION 'Run the whole suite before you finish'
 ```
 
-`zeptos serve` keeps the sessions that a user's devices share and runs them while no device does. It listens on loopback, for a TLS proxy or a tunnel in front, and each device names it in `Store.remote({ url })`. Rows live in `~/.zeptos/store`, `--max-connections` bounds the open connections (1,024 by default), and `--no-brain` leaves the turns to the devices:
+`zeptos serve` keeps the sessions that a user's devices share and runs them while no device does. It listens on loopback, for a TLS proxy or a tunnel in front, and each device names it in `Store.remote({ url })`. Rows live in `~/.zeptos/store`, `--max-connections` bounds the open connections (1,024 by default), and `--no-brain` leaves the turns to the devices. A turn that stops the server six times in a row waits for the session's next message:
 
 ```sh
 # Keep and run the sessions of every device, with tools in ./project

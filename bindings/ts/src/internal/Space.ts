@@ -269,8 +269,6 @@ export function create(client: Client.Client, options: create.Options): Space {
 
   /** Starts a brain once a lease reaches `until`, unless a renewal or a release comes first. */
   function watch(sessionId: string, until: number) {
-    const known = leases.get(sessionId)
-    clearTimeout(known?.timer)
     if (until === 0) return forget(sessionId)
     schedule(sessionId, { at: until + expiredMs, until })
   }
@@ -297,6 +295,7 @@ export function create(client: Client.Client, options: create.Options): Space {
 
   function forget(sessionId: string) {
     const known = leases.get(sessionId)
+    clearTimeout(known?.timer)
     leases.delete(sessionId)
     known?.release()
   }
@@ -318,6 +317,11 @@ export function create(client: Client.Client, options: create.Options): Space {
           await serve(sessionId)
         } while (run.again && !ended && (await left(sessionId)))
       } catch (error) {
+        if (error instanceof Session.CrashLoopError) {
+          // A message that landed after the check starts the session again.
+          if (run.again) queueMicrotask(() => wake(sessionId))
+          throw error
+        }
         // The brain may have failed before it took the lease, so no deadline would start another.
         const until = leases.get(sessionId)?.until ?? 0
         schedule(sessionId, { at: Math.max(until + expiredMs, Date.now() + retryMs), until })
@@ -359,6 +363,17 @@ export function create(client: Client.Client, options: create.Options): Space {
 
   /** Runs one session until nothing is left of it. */
   async function serve(sessionId: string) {
+    const queue = await queueOf(sessionId)
+    queue.sending++
+    await catchUp(sessionId, queue).finally(() => queue.sending--)
+    if (queue.inbox.inbox.looping()) {
+      const until = await held(sessionId)
+      // A holder that still runs keeps its deadline.
+      if (until > Date.now()) return watch(sessionId, until)
+      forget(sessionId)
+      throw new Session.CrashLoopError({ sessionId })
+    }
+
     runner ??= Client.fork(client, { channel, store })
     const settings = await options.session?.({ namespace, sessionId })
     try {
@@ -383,10 +398,7 @@ export function create(client: Client.Client, options: create.Options): Space {
       ended = true
       clearTimeout(recalling?.timer)
       recalling?.release()
-      for (const [sessionId, lease] of leases) {
-        clearTimeout(lease.timer)
-        forget(sessionId)
-      }
+      for (const sessionId of leases.keys()) forget(sessionId)
       const works = [...running.values()].map((run) => run.work)
       if (runner) await Client.dispose(runner)
       await Promise.all(works)

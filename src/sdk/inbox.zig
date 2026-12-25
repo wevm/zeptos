@@ -667,7 +667,7 @@ pub fn identity(io: std.Io, buffer: *[192]u8) struct { host: []const u8, pid: u3
 }
 
 /// Whether process `pid` of this machine runs. One that another user runs counts.
-fn alive(pid: u32) bool {
+pub fn alive(pid: u32) bool {
     std.posix.kill(@intCast(pid), @fromBackingInt(0)) catch |err| return err != error.ProcessNotFound;
     return true;
 }

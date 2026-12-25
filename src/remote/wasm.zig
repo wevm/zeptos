@@ -33,6 +33,7 @@
 //! - `zr_may_read(session, scope) -> u32` and `zr_may_append(session, scope, fence) -> u32`:
 //!   `rules.Verdict`.
 //! - `zr_unclaimed(device) -> u32`: the messages that wait in the inbox.
+//! - `zr_looping(device) -> u32`: 1 when the session stopped each of its last holders.
 //! - Result accessors: `zr_result_kind`, `zr_result_id`, `zr_result_value`, `zr_result_ptr`,
 //!   `zr_result_len`, and `zr_result_free`. A plan's kind is `Plan.Kind` in `device.zig`.
 const std = @import("std");
@@ -235,6 +236,10 @@ export fn zr_may_append(
     const scope = bytesOf(scope_ptr, scope_len) orelse return forbidden;
     const fence = bytesOf(fence_ptr, fence_len) orelse return forbidden;
     return @backingInt(rules.mayAppend(session, scope, fence));
+}
+
+export fn zr_looping(device: ?*const Device) u32 {
+    return @intFromBool((device orelse return 0).log.looping());
 }
 
 export fn zr_unclaimed(device: ?*const Device) u32 {
