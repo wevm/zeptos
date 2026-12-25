@@ -73,9 +73,13 @@ pub fn route(
     else
         null;
     var found = definition.route(model, harness) orelse {
-        std.debug.print(
+        // Without a harness the model named the protocol, as an entry of `providers.json` can.
+        if (harness) |h| std.debug.print(
             "zeptos: {s} does not serve {t}, which the {t} harness speaks\n",
-            .{ id, harness.?.protocol(), harness.? },
+            .{ id, h.protocol(), h },
+        ) else std.debug.print(
+            "zeptos: {s} has no endpoint for {t}, the protocol of {s}\n",
+            .{ id, definition.model(model).?.protocol.?, model },
         );
         return null;
     };
@@ -279,19 +283,15 @@ fn write(io: std.Io, cwd: std.Io.Dir, path: []const u8, id: []const u8, key: []c
     try cwd.createDirPath(io, path);
     const dir = try cwd.openDir(io, path, .{});
     defer dir.close(io);
-    var name: [256]u8 = undefined;
-    const temporary = try std.fmt.bufPrint(&name, "{s}.tmp", .{id});
-    {
-        const file = try dir.createFile(
-            io,
-            temporary,
-            .{ .permissions = @fromBackingInt(0o600) },
-        );
-        defer file.close(io);
-        try file.writePositionalAll(io, key, 0);
-        try file.sync(io);
-    }
-    try dir.rename(temporary, dir, id, io);
+    // A name of its own, so two saves at once each write a whole key and the last one stays.
+    var file = try dir.createFileAtomic(io, id, .{
+        .permissions = @fromBackingInt(0o600),
+        .replace = true,
+    });
+    defer file.deinit(io);
+    try file.file.writeStreamingAll(io, key);
+    try file.file.sync(io);
+    try file.replace(io);
 }
 
 /// The providers of `<home>/providers.json`, none without the file, or null after printing why it
