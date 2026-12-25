@@ -720,6 +720,7 @@ test "fuzz: a tool call with any input answers in UTF-8, and one that fails chan
         fuzzEntry(&.{ 2, 8, 1, 9, 13, 11, 1, 18, 37 }),
         fuzzEntry(&.{ 2, 7, 2, 1, 3, 4, 12, 5, 3, 1, 9, 6, 22, 7, 25 }),
         fuzzEntry(&.{ 4, 3, 1, 10, 31, 4, 1, 14, 35, 10, 2, 16, 17, 10, 32, 12, 0 }),
+        fuzzEntry(&.{ 1, 6, 4, 1, 9, 2, 11, 12, 23, 3, 12 }),
         fuzzEntry(&.{ 4, 0, 1, 0, 28, 1, 1, 4, 22, 2, 1, 2, 20, 3, 1, 10, 29 }),
     } });
 }

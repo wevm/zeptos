@@ -7848,6 +7848,18 @@ const refusals = [_]Refusal{
         .stderr = "zeptos: tests/fixtures/schemas/structured-output-pattern.json is not a JSON " ++
             "Schema zeptos can apply\n",
     },
+    // Its `$ref` names a map of properties. The first answer read it as a schema and aborted.
+    .{
+        .argv = &.{
+            "exec",
+            "--ephemeral",
+            "--output-schema",
+            "tests/fixtures/schemas/structured-output-ref.json",
+            "hi",
+        },
+        .stderr = "zeptos: tests/fixtures/schemas/structured-output-ref.json is not a JSON " ++
+            "Schema zeptos can apply\n",
+    },
     .{ .argv = &.{ "exec", "--max-agents", "0", "hi" }, .stdout = "usage: zeptos <command>\n" },
     .{ .argv = &.{ "exec", "--runner-mode", "local", "hi" }, .stdout = "usage: zeptos <command>\n" },
     .{

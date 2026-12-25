@@ -41,8 +41,9 @@ const Allocator = std.mem.Allocator;
 const fs = @import("fs.zig");
 const Fs = fs.Fs;
 const tasks = @import("tasks.zig");
+const workspace = @import("workspace.zig");
 
-pub const Result = @import("workspace.zig").Workspace.Result;
+pub const Result = workspace.Workspace.Result;
 
 /// Runs one call on `files`, with relative paths resolved against `root`, an absolute path.
 /// `input` is the call's arguments as JSON text. A name outside these five tools returns fx's
@@ -90,7 +91,9 @@ pub fn run(
     };
     // Every reply, a failure included, says something.
     assert(reply.text.len != 0);
-    return .{ .text = try gpa.dupe(u8, reply.text), .is_error = reply.is_error };
+    // A reply may quote a file that is not UTF-8, and it goes into JSON.
+    const text = try workspace.lossy(call.arena, reply.text);
+    return .{ .text = try gpa.dupe(u8, text), .is_error = reply.is_error };
 }
 
 const Reply = struct { text: []const u8, is_error: bool = false };

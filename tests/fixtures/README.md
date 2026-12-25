@@ -8,6 +8,7 @@ Hand-written on 2026-12-05 from the Messages event shapes of `hello.json` and `t
 
 - `structured-output.json`: a text reply, then a `StructuredOutput` call whose `population` is a string, then a valid call with `{"city": "Paris", "population": 2100000}`.
 - `structured-output-enforce.json`: a text reply, then another text reply.
+- `structured-output-errors.json`: five `StructuredOutput` calls that break each keyword of the scenario's schema, then a valid one. Written on 2026-12-25. ajv 8.20.0 gave the errors to expect.
 
 ## Schemas in `schemas/`
 
@@ -15,6 +16,7 @@ Hand-written on 2026-12-05 for `zeptos exec --output-schema`. They sit apart fro
 
 - `structured-output.json`: an object of a string `city` and an integer `population`, both required, with no other property.
 - `structured-output-pattern.json`: a schema with `pattern`, which zeptos does not apply.
+- `structured-output-ref.json`: a schema whose `$ref` names its map of properties, which is no schema.
 
 ## Journals in `journal/`
 

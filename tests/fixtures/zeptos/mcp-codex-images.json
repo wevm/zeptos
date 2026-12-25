@@ -1,0 +1,30 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_1\", \"status\": \"in_progress\", \"output\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_0\", \"call_id\": \"call_0\", \"namespace\": \"mcp__shots\", \"name\": \"grab\", \"arguments\": \"{}\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_0\", \"call_id\": \"call_0\", \"namespace\": \"mcp__shots\", \"name\": \"grab\", \"arguments\": \"{}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_1\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 40, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 12, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 52}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"in_progress\", \"output\": []}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_zcDone\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}], \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_zcMcp\", \"status\": \"completed\", \"output\": [], \"usage\": {\"input_tokens\": 40, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 12, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 52}}}\n\n"
+  }
+ }
+]

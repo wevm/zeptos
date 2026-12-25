@@ -138,7 +138,12 @@ const generic_guidance = "<project-instructions-guidance>\nDirect user instructi
 pub fn load(arena: Allocator, files: Fs, options: Options) Allocator.Error!Rules {
     assert(std.mem.startsWith(u8, options.root, "/"));
     assert(options.home.len == 0 or options.home[0] == '/');
-    var reader: Reader = .{ .arena = arena, .files = files, .options = options };
+    var reader: Reader = .{
+        .arena = arena,
+        .files = files,
+        .options = options,
+        .scratch = .init(arena),
+    };
     reader.directories = try ancestors(arena, options.root);
     reader.repository = try reader.gitRoot();
     return switch (options.harness) {
@@ -181,7 +186,10 @@ const Reader = struct {
     repository: ?u32 = null,
     /// The canonical paths read so far, so no file is sent twice.
     seen: std.ArrayList([]const u8) = .empty,
-    /// The bytes still to read of `max_read`.
+    /// What one `@path` name needs until it is an import or not. The paths of 65,536 names in a
+    /// directory 4,000 bytes long took 610 MB before a name reused the memory of the last.
+    scratch: std.heap.ArenaAllocator,
+    /// The bytes still to read of `max_read`, less the paths of the imports.
     left: u32 = max_read,
     /// The names still to read of `max_names`.
     names_left: u32 = max_names,
@@ -639,24 +647,30 @@ fn importsOf(
             // An `@` inside a name starts no other, so the names of a line together fit in it.
             const token = importToken(line[i + 1 ..]);
             span = @intCast(i + 1 + token.len);
-            const name = try importName(r.arena, token);
+            _ = r.scratch.reset(.retain_capacity);
+            const scratch = r.scratch.allocator();
+            const name = try importName(scratch, token);
             if (name.len == 0 or found.items.len >= max_files) continue;
             if (r.names_left == 0) break;
             r.names_left -= 1;
             const target = if (std.mem.startsWith(u8, name, "~/"))
-                if (r.options.home.len == 0) continue else try r.join(
-                    &.{ r.options.home, name[2..] },
+                if (r.options.home.len == 0) continue else try generic.join(
+                    scratch,
+                    r.options.home,
+                    name[2..],
                 )
             else
-                try generic.resolve(r.arena, directory, name);
+                try generic.resolve(scratch, directory, name);
             // The canonical path, so a symlink in a repository names no file outside it.
-            const real = switch (try r.files.realPath(r.arena, target)) {
+            const real = switch (try r.files.realPath(scratch, target)) {
                 .ok => |real| real,
                 .not_found, .failed => continue,
             };
             if (!anywhere and !inside(r.options.root, target)) continue;
             if (!anywhere and !inside(r.options.root, real)) continue;
-            try found.append(r.arena, target);
+            if (target.len > r.left) break;
+            r.left -= @intCast(target.len);
+            try found.append(r.arena, try r.arena.dupe(u8, target));
         }
     }
     assert(found.items.len <= max_files);
@@ -1082,7 +1096,11 @@ const OneFile = struct {
 
 fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
     var buffer: [4096]u8 = undefined;
-    const bytes = buffer[0..smith.slice(&buffer)];
+    try expectLoad(buffer[0..smith.slice(&buffer)]);
+}
+
+/// Loads `bytes` as every file, for each harness.
+fn expectLoad(bytes: []const u8) !void {
     var file: OneFile = .{ .bytes = bytes };
     for (std.enums.values(Harness)) |harness| {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -1103,11 +1121,15 @@ fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
     }
 }
 
-/// The bytes a load of one 4 KiB file may take.
-const max_fuzz_memory = 4 << 20;
+/// The bytes a load of one 4 KiB file may take, which counts as up to `max_files` files. The files
+/// and the paths of their imports take `max_read` at most. The arena keeps old copies of what grew,
+/// and the largest load measured took 1.6 times `max_read`.
+const max_fuzz_memory = 4 * max_read;
 
 test "fuzz: a load keeps plain text, sends UTF-8, and takes bounded memory" {
-    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once.
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once. `deep_imports` stays out
+    // of the corpus, since it takes four times as long to load as the other entries.
+    try expectLoad(&deep_imports);
     try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
         corpusEntry("Read @docs/style.md first.\n\n````\n```\n@none.md\n````\n\n    @none.md\n"),
         corpusEntry("---\npaths:\n  - \"**\"\n---\nWrite short commits.\n<!-- For people. -->\n"),
@@ -1120,6 +1142,11 @@ test "fuzz: a load keeps plain text, sends UTF-8, and takes bounded memory" {
 
 /// 1,365 names in one word, which an earlier version read as 1,365 overlapping paths.
 const many_imports: [4095]u8 = @bitCast(@as([1365][3]u8, @splat("@x_".*)));
+
+/// An import in a directory of 3,000 bytes, then 200 names beside it, whose paths each repeat the
+/// directories of the files above them. They took 50 MB before a name reused the memory of the last.
+const deep_imports: [3603]u8 = ("@" ++ @as([3000]u8, @splat('d')) ++ "/x").* ++
+    @as([600]u8, @bitCast(@as([200][3]u8, @splat(" @y".*))));
 
 /// A corpus entry as `fuzzOne` reads it through `Smith`: the input's length as a little-endian
 /// u32, then the input.

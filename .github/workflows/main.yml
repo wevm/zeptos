@@ -269,8 +269,8 @@ jobs:
 
   # zig build fuzz exits 0 when a fuzz test fails, so the job fails on the failure line it prints
   # and keeps the saved input. The fuzzer runs one process per parser and draws a new seed each time,
-  # so a parser named twice searches different inputs. `sse` runs at a tenth of the others' speed,
-  # so its jobs run fewer inputs. The counts keep each job under 7 minutes.
+  # so a parser named twice searches different inputs. `sse`, `rules`, and `tools` run far
+  # slower than the others, so their jobs run fewer inputs. The counts keep each job under 7 minutes.
   fuzz:
     name: Fuzzing · ${{ matrix.name }}
     runs-on: ubuntu-24.04
@@ -286,11 +286,13 @@ jobs:
           - { name: anthropic_messages openai_responses, parsers: 'anthropic_messages,openai_responses', runs: 5M }
           - { name: remote digest, parsers: 'remote,digest', runs: 2500K }
           - { name: media, parsers: media, runs: 300K }
-          - { name: rules, parsers: rules, runs: 300K }
+          - { name: rules 1, parsers: rules, runs: 150K }
+          - { name: rules 2, parsers: rules, runs: 150K }
           - { name: schema retry websocket, parsers: 'schema,retry,websocket', runs: 2500K }
           - { name: json attachments codemode, parsers: 'json,attachments,codemode', runs: 1M }
           - { name: declaration mcp mcp_result, parsers: 'declaration,mcp,mcp_result', runs: 1M }
-          - { name: apply_patch tools voice net, parsers: 'apply_patch,tools,voice,net', runs: 1M }
+          - { name: apply_patch voice net, parsers: 'apply_patch,voice,net', runs: 1M }
+          - { name: tools, parsers: tools, runs: 500K }
     timeout-minutes: 20
 
     steps:
