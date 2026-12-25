@@ -181,6 +181,12 @@
       "breaks": "a denied call reads its own reason after a cancel and a crash (specs/015-hooks K11)",
       "find": "            if (verdict == .denied) return @intCast(i);\n",
       "replace": "            _ = verdict;\n"
+    },
+    {
+      "id": "summary_starts_with_system",
+      "breaks": "a summary request that drops old messages starts with no system message, which the Messages API refuses",
+      "find": "        while (from < s.cut and std.mem.startsWith(u8, self.history.items[from], system)) from += 1;",
+      "replace": "        std.debug.assert(system.len > 0);"
     }
   ]
 }

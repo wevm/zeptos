@@ -323,7 +323,7 @@ The model leaves these parts out:
 
 - **Tokens.** Each message counts as one. The proof covers the formulas, and scenarios check the estimate that the engine feeds them. The trace check omits C10 and C19 for the same reason.
 - **The window.** The model assumes that the limit fits the window, which the proof shows.
-- **The trimmed summary request.** The scenario `compact-summary-trimmed` covers it.
+- **The trimmed summary request.** The scenarios `compact-summary-trimmed` and `compact-summary-trimmed-hook` cover it.
 - **A crash.** Scenarios that fail a store and resume cover it, such as `compact-auto-resume`.
 - **The quality of a summary.** No check states that the text holds what the model needs.
 

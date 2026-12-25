@@ -2639,13 +2639,17 @@ pub const Engine = struct {
 
     /// The API refused a server summary, so `compact.md` asks for one.
     /// Where the summary request starts once it drops its oldest segment, and the results segment
-    /// after it when that segment is a reply that called tools, or null when nothing is left.
+    /// after it when that segment is a reply that called tools, or null when nothing is left. The
+    /// system message that follows those results goes with them, since the Messages API refuses a
+    /// request that starts with one.
     fn trimmedFrom(self: *const Engine) ?u32 {
         const s = self.summarizing.?;
         std.debug.assert(s.from < s.cut);
         var from = s.from + 1;
         // A reply's results are always the segment after it.
         if (from < s.cut and resultsSegment(self.history.items[from])) from += 1;
+        const system = "{\"role\":\"system\"";
+        while (from < s.cut and std.mem.startsWith(u8, self.history.items[from], system)) from += 1;
         return if (from < s.cut) from else null;
     }
 

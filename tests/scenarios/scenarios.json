@@ -7090,6 +7090,47 @@
     ]
   },
   {
+    "name": "compact-summary-trimmed-hook",
+    "note": "compact-summary-trimmed with a hook's text after the first results and a summary request refused twice. The second trim drops the first results with the system message that follows them, since the Messages API refuses a request that starts with a system message.",
+    "fixture": "zeptos/compact-summary-trimmed-hook.json",
+    "hooks": {
+      "PostToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "Checked."
+              }
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "compaction": {
+        "windowTokens": 200000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "codex-compact-remote",
     "note": "The codex harness asks the Responses API for its compaction item past 90% of a 180,000 token window, and the next request sends the session's context, the prompt, the item, and the kept round.",
     "fixture": "zeptos/codex-compact-remote.json",
