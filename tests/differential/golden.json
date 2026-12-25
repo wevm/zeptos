@@ -568,6 +568,17 @@
   {
    "ok": {
     "payload": {
+     "reason": "no secrets",
+     "requestId": "r0"
+    },
+    "requestId": "r",
+    "seq": 1,
+    "type": "input.blocked"
+   }
+  },
+  {
+   "ok": {
+    "payload": {
      "attempt": 1,
      "delayNs": 500000000,
      "error": "500",

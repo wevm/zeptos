@@ -50,6 +50,16 @@ export type Payloads = {
     requestId?: string | undefined
     sessionId: string
   }
+  /**
+   * A `UserPromptSubmit` hook blocked a prompt that was steered into the request. No model reads
+   * it, and the request goes on without it.
+   */
+  'input.blocked': {
+    /** The hook's reason, or empty. */
+    reason: string
+    /** The request the blocked prompt came from. */
+    requestId: string
+  }
   /** A failed attempt of a model call is sent again after `delayNs`. */
   'model.attempt.retrying': {
     /** The attempt that failed, from 1. */
@@ -241,6 +251,7 @@ type WireKey =
   | 'output'
   | 'parent_call_id'
   | 'phase'
+  | 'reason'
   | 'request_id'
   | 'result'
   | 'server_requested_delay'
@@ -397,6 +408,12 @@ export function fromWire(wire: Wire): Event {
           status: 'cancelled',
           ...(payload.steered === undefined ? {} : { steered: payload.steered }),
         },
+        type: wire.type,
+      }
+    case 'input.blocked':
+      return {
+        ...base,
+        payload: { reason: payload.reason, requestId: payload.request_id },
         type: wire.type,
       }
     case 'run.started':

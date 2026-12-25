@@ -65,6 +65,8 @@ enum Differential {
           ("input", .string(input.input)), ("kind", .string(input.kind)),
           ("requestId", input.requestId.map { .string($0) }), ("sessionId", .string(input.sessionId)),
         ])
+      case let .inputBlocked(reason, requestId):
+        return .object([("reason", .string(reason)), ("requestId", .string(requestId))])
       case let .modelAttemptRetrying(r):
         return .object([
           ("attempt", int(r.attempt)), ("delayNs", .number(r.delayNs)), ("error", .string(r.error)),

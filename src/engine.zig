@@ -2247,6 +2247,10 @@ pub const Engine = struct {
     fn onSteerHook(self: *Engine, outcome: hooks.Outcome) void {
         const known = self.asked[self.asked_at];
         if (outcome.decision == .deny) {
+            self.emit(.{ .input_blocked = .{
+                .steer = self.requests.items[known].id,
+                .reason = outcome.reason,
+            } });
             self.asked_len -= 1;
             const rest = self.asked[self.asked_at..self.asked_len];
             @memmove(rest, self.asked[self.asked_at + 1 ..][0..rest.len]);

@@ -20,6 +20,10 @@ public struct Event: Sendable, Equatable, Codable {
     case assistantDelta(Text)
     case assistantMessage(Text)
     case inputAccepted(InputAccepted)
+    /// A `UserPromptSubmit` hook blocked the prompt of `requestId`, which was steered into the
+    /// request. No model reads it, and the request goes on without it. `reason` is the hook's, or
+    /// empty.
+    case inputBlocked(reason: String, requestId: String)
     case modelAttemptRetrying(Retrying)
     case modelCompactionCompleted(afterModelCallIndex: Int, usage: CompactionUsage)
     case modelCompactionFailed(afterModelCallIndex: Int, error: String)
@@ -43,6 +47,7 @@ public struct Event: Sendable, Equatable, Codable {
       case .assistantDelta: "assistant.delta"
       case .assistantMessage: "assistant.message"
       case .inputAccepted: "input.accepted"
+      case .inputBlocked: "input.blocked"
       case .modelAttemptRetrying: "model.attempt.retrying"
       case .modelCompactionCompleted: "model.compaction.completed"
       case .modelCompactionFailed: "model.compaction.failed"
@@ -201,6 +206,8 @@ public struct Event: Sendable, Equatable, Codable {
             },
             input: str("input"), kind: str("kind"), meta: p["meta"],
             requestId: p["request_id"]?.string, sessionId: str("session_id")))
+      case "input.blocked":
+        return .inputBlocked(reason: str("reason"), requestId: str("request_id"))
       case "model.attempt.retrying":
         return .modelAttemptRetrying(
           Retrying(

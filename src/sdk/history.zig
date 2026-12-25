@@ -74,6 +74,7 @@ pub fn mapChild(event: *Event, id: u32) void {
         .input_accepted => |*p| if (p.steer) |steer_id| {
             p.steer = publicId(steer_id);
         },
+        .input_blocked => |*p| p.steer = publicId(p.steer),
         .run_steered => |*p| p.message_id = publicId(p.message_id),
         else => {},
     }

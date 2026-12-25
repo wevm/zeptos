@@ -68,6 +68,8 @@ const World = struct {
     /// The last model call's request.
     request: []const u8 = "",
     broken: ?[]const u8 = null,
+    /// `input.blocked` events that name a steer and the hook's reason.
+    blocked: u32 = 0,
 
     fn onOp(ctx: ?*anyopaque, header: *const Header, payload: []const u8) void {
         const w: *World = @ptrCast(@alignCast(ctx.?));
@@ -89,7 +91,12 @@ const World = struct {
         try w.ops.append(w.arena, .{ .header = header, .payload = copy });
     }
 
-    fn onEmit(_: ?*anyopaque, _: []const u8) void {}
+    fn onEmit(ctx: ?*anyopaque, event: []const u8) void {
+        const w: *World = @ptrCast(@alignCast(ctx.?));
+        if (std.mem.indexOf(u8, event, "\"type\":\"input.blocked\"") == null) return;
+        const reason = std.mem.endsWith(u8, event, "\"reason\":\"BLOCK-REASON\"}}");
+        w.blocked += @intFromBool(reason);
+    }
 
     fn open(w: *World) Failure!void {
         std.debug.assert(w.engine == null);
@@ -273,10 +280,17 @@ fn hook(w: *World, a: Action) Failure!void {
         "\"updatedInput\":{\"command\":\"REWRITTEN\"}"
     else if (is(says, "output"))
         "\"updatedToolOutput\":\"RESULT-OUTPUT\""
-    else if (is(says, "block")) return w.answer(event, 0, try w.arena.print(
-        "[{{\"decision\":\"block\",\"reason\":\"{s}\"}}]",
-        .{if (is(a.name, "Stop")) "STOP-REASON" else "BLOCK-REASON"},
-    )) else try w.arena.print(
+    else if (is(says, "block")) {
+        // The app learns of a blocked steer from its event alone, since the request has ended.
+        const blocked = w.blocked + @intFromBool(is(a.name, "SteerHook"));
+        try w.answer(event, 0, try w.arena.print(
+            "[{{\"decision\":\"block\",\"reason\":\"{s}\"}}]",
+            .{if (is(a.name, "Stop")) "STOP-REASON" else "BLOCK-REASON"},
+        ));
+        if (w.blocked == blocked) return;
+        std.debug.print("{d} input.blocked events, not {d}\n", .{ w.blocked, blocked });
+        return error.Mismatch;
+    } else try w.arena.print(
         "\"permissionDecision\":\"{s}\",\"permissionDecisionReason\":\"DENY-REASON\"",
         .{says},
     );
