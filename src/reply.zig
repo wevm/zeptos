@@ -593,9 +593,13 @@ pub const Reply = struct {
     ) error{OutOfMemory}!void {
         std.debug.assert(echo.field != .none);
         // The Chat Completions reducer emits every call after the text, and a call's input is raw
-        // JSON that could spell a block, so the search ends at the first call.
+        // JSON that could spell a block, as a member of the echo is, so the search ends at the
+        // first call, or at the echo.
         const calls = self.calls.items;
-        const end = if (calls.len > 0) calls[0].id.start else self.content.items.len;
+        const end = if (calls.len > 0)
+            calls[0].id.start
+        else
+            std.mem.lastIndexOfScalar(u8, self.content.items, chat.echo_mark).?;
         const blocks = self.content.items[0..end];
         const block_head = "{\"type\":\"thinking\",\"thinking\":\"";
         const block_tail = "\",\"signature\":\"";

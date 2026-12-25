@@ -9,7 +9,7 @@ import * as Os from 'node:os'
 import * as Path from 'node:path'
 import { Client, type Event, Session, Store } from 'zeptos'
 import { hand, workspace } from 'zeptos/plugins'
-import { anthropic, openai } from 'zeptos/providers'
+import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
 import * as Differential from '../test/Differential.js'
 import * as Replay from '../test/Replay.js'
 import * as Scenario from '../test/Scenario.js'
@@ -74,6 +74,35 @@ describe('create', () => {
     ).rejects.toThrowErrorMatchingInlineSnapshot(
       `[Session.InvalidOptionError: The option \`provider\` names no provider of the client.]`,
     )
+  })
+
+  test('leaves out the reasoning of another `openaiCompatible` server when a session reopens', async () => {
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-reasoning-'))
+    const store = Store.memory()
+    for (const fixture of ['zeptos/generic-reasoning.json', 'zeptos/generic-ping.json']) {
+      const server = await Replay.start({ fixture, record })
+      const client = Client.create({
+        providers: [openaiCompatible({ baseUrl: server.url })],
+        store,
+      })
+      const session = await client.session.create({
+        harness: 'generic',
+        id: 's',
+        model: 'custom-chat',
+      })
+      const finished = await session.wait(await session.send({ prompt: 'ping' }))
+      expect(finished.status).toBe('completed')
+      await client.dispose()
+    }
+
+    // The second server's mock wrote its request over the first one's.
+    const { body } = await Replay.request(record, 0)
+    const { messages } = body as { messages: readonly { role: string }[] }
+    const replies = messages.filter((message) => message.role === 'assistant')
+    expect(replies.map((message) => Object.keys(message).toSorted())).toStrictEqual([
+      ['content', 'role', 'tool_calls'],
+      ['content', 'role'],
+    ])
   })
 
   test('resumes a session from its store, and a tool call a crash cut off reads interrupted', async () => {

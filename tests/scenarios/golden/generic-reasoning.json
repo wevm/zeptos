@@ -201,7 +201,12 @@
      {
       "role": "assistant",
       "content": "Sunny.",
-      "reasoning_content": "Report it."
+      "reasoning_content": "Report it.",
+      "extra_content": {
+       "type": "thinking",
+       "thinking": "never",
+       "signature": ""
+      }
      },
      {
       "role": "user",
