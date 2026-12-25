@@ -353,7 +353,8 @@
     // With the fixes of `main` at f78dc84 (2026-12-25).
     // Skipping unknown events of any shape adds 3,114 bytes, as zeptos_bytes above (2026-12-25,
     // unknown events).
-    .wasm_bytes = 692_824,
+    // Sizes after a merge differ by a few bytes from their sum: +64 bytes (2026-12-25).
+    .wasm_bytes = 692_888,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -587,7 +588,8 @@
     // The provider index adds 356,992 bytes, as zeptos_bytes above.
     // +2,304 bytes, as zeptos_bytes above.
     // +2,304 bytes, as zeptos_bytes above.
-    .zeptos_anthropic_bytes = 15_554_768,
+    // The anthropic family alone grew with zeptos_bytes above, plus 1 KiB (2026-12-25).
+    .zeptos_anthropic_bytes = 15_558_864,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -827,7 +829,8 @@
     // +356 bytes, as wasm_bytes above.
     // Skipping unknown events of any shape adds 2,251 bytes, as zeptos_bytes above (2026-12-25,
     // unknown events).
-    .wasm_anthropic_bytes = 421_656,
+    // +64 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 421_720,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -907,7 +910,8 @@
     // +356 bytes, as wasm_bytes above.
     // Skipping unknown events of any shape adds 1,454 bytes, as zeptos_bytes above (2026-12-25,
     // unknown events).
-    .wasm_openai_bytes = 497_829,
+    // +64 bytes, as wasm_bytes above.
+    .wasm_openai_bytes = 497_893,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1091,7 +1095,8 @@
     // above (2026-12-25, faulty replies).
     // +1,270 bytes, as wasm_bytes above.
     // +352 bytes, as wasm_bytes above.
-    .wasm_chat_bytes = 231_547,
+    // +64 bytes, as wasm_bytes above.
+    .wasm_chat_bytes = 231_611,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032
