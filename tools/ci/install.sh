@@ -36,10 +36,10 @@ done
 [ "$(sum "$dest/zig.tar.xz")" = "$zig_sha" ] || { echo "zig sha256 mismatch" >&2; exit 1; }
 tar -xJf "$dest/zig.tar.xz" -C "$dest"
 # Binaryen comes before the jar, so a jar refused by its sha256 leaves Zig and wasm-opt in place.
-curl -fsSL -o "$dest/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_133/$binaryen_name.tar.gz"
+curl -fsSL --retry 3 --retry-all-errors -o "$dest/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_133/$binaryen_name.tar.gz"
 [ "$(sum "$dest/binaryen.tar.gz")" = "$binaryen_sha" ] || { echo "binaryen sha256 mismatch" >&2; exit 1; }
 tar -xzf "$dest/binaryen.tar.gz" -C "$dest"
-curl -fsSL -o "$dest/tla2tools.jar" https://github.com/wevm/zeptos/releases/download/tla2tools-1.8.0-67f9575c/tla2tools.jar
+curl -fsSL --retry 3 --retry-all-errors -o "$dest/tla2tools.jar" https://github.com/wevm/zeptos/releases/download/tla2tools-1.8.0-67f9575c/tla2tools.jar
 [ "$(sum "$dest/tla2tools.jar")" = "$tla_sha" ] || { echo "tla2tools sha256 mismatch" >&2; exit 1; }
 if [ "${2:-}" = "--lean" ]; then
   [ -n "$lean_name" ] || { echo "no pinned Lean for $(uname -s)-$(uname -m)" >&2; exit 1; }
