@@ -79,16 +79,23 @@ Replayed == E.e = "replayed" /\ Notice /\ Seen(Append(w, 0))
 
 \* Before a replayed step acts, the engine puts back that step's stored history after the
 \* round's head, `mark` segments in, in place of what this process appended. A compaction starts
-\* before its step acts, on the history the first process had, so it finds what it holds.
+\* before its step acts. The notices the first process had read by then come back with the step's
+\* history, and never before the cut, so the call summarizes the same messages. The history that
+\* a failure would leave (C4) is then the restored one. What comes back begins as what this process
+\* appended did, so a prompt stays one, and a later cut can fall before it (C3).
 Restored ==
-    /\ E.e = "restore" /\ ph # "compacting"
+    /\ E.e = "restore"
     /\ \E i \in 0..Len(hist) :
-          /\ Segs(i) = E.mark
-          /\ hist' = SubSeq(hist, 1, i) \o [j \in 1..(E.len - E.mark) |-> "r"]
+          /\ Segs(i) = E.mark /\ (ph = "compacting" => i >= ccut)
+          /\ hist' = SubSeq(hist, 1, i) \o
+                [j \in 1..(E.len - E.mark) |->
+                    IF i + j <= Len(hist) THEN hist[i + j] ELSE "r"]
           /\ w' = SubSeq(w, 1, i) \o [j \in 1..(E.len - E.mark) |-> 1]
     /\ E.clen = E.len
+    /\ pre' = IF ph = "compacting" THEN hist' ELSE pre
     /\ UNCHANGED <<ph, open, steps, fresh, rapid, rounds, recovered, ccut, mode, asking, foreign,
-                   held, pending, unstored, ghost, world>>
+                   held, pending, unstored, run, gap, want, hs, recov, failed, failedby, settled, grew,
+                   world>>
 
 RestoredHead == E.e = "restore" /\ ph = "compacting" /\ E.mark <= E.len /\ Still /\ Seen(w)
 
