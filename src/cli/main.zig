@@ -69,7 +69,7 @@ const Net = host_mod.net.Net;
 const trajectory_mod = host_mod.trajectory;
 const Trajectory = trajectory_mod.Trajectory;
 
-pub const version = "0.0.0";
+pub const version = "0.0.21";
 // Size and memory choices for the shipped binary, measured on 2026-11-18. No alternate signal
 // stack: std reserves it as a 256 KiB thread-local that every thread zeroes at start, so each
 // thread cost 256 KB of RSS. A stack overflow still ends with SIGSEGV, without the handler's
