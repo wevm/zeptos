@@ -208,6 +208,10 @@ const pingMs = 15_000
 /** The most bytes of rows one event or one read holds, unless its first row is longer. */
 const batchBytes = 1 << 20
 
+/** The most channel messages that wait for one reader, and their most bytes. */
+const maxMessages = 1024
+const maxWaitingBytes = 1 << 20
+
 type Stream = {
   caller: string
   close: () => void
@@ -547,17 +551,29 @@ function rowsOf(
   }
 }
 
-/** The messages of a channel topic, of which a slow reader loses the oldest. */
+/**
+ * The messages of a channel topic. A slow reader loses the oldest past {@link maxMessages}, and
+ * past {@link maxWaitingBytes} of UTF-8 while more than one waits, as in `src/sdk/server.zig`.
+ */
 function messagesOf(
   space: Space.Space,
   options: { signal: AbortSignal; topic: string },
 ): () => Promise<string | undefined> {
   const { signal, topic } = options
-  const queue: string[] = []
+  const encoder = new TextEncoder()
+  const queue: { bytes: number; message: string }[] = []
+  let waiting = 0
   let wake = () => {}
+  const take = () => {
+    const oldest = queue.shift()
+    waiting -= oldest?.bytes ?? 0
+    return oldest?.message
+  }
   const stop = space.channel.subscribe(topic, (message) => {
-    if (queue.length >= 1024) queue.shift()
-    queue.push(message)
+    const { length: bytes } = encoder.encode(message)
+    queue.push({ bytes, message })
+    waiting += bytes
+    while (queue.length > maxMessages || (waiting > maxWaitingBytes && queue.length > 1)) take()
     wake()
   })
   signal.addEventListener('abort', () => {
@@ -567,7 +583,7 @@ function messagesOf(
   if (signal.aborted) stop()
   return async () => {
     while (!signal.aborted) {
-      const message = queue.shift()
+      const message = take()
       if (message !== undefined) return JSON.stringify(message)
       await new Promise<void>((resolve) => (wake = resolve))
     }

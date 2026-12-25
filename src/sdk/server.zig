@@ -10,8 +10,8 @@
 //!
 //! Bounds: `Options.max_connections` open connections, each on a thread with one arena,
 //! `Options.head_ms` for a head and five times that for a body or an answer,
-//! `rules.max_append_bytes` for one body, and `max_messages` channel messages for each reader, of
-//! which a slow one loses the oldest.
+//! `rules.max_append_bytes` for one body, and `max_messages` channel messages and
+//! `max_waiting_bytes` of them for each reader, of which a slow one loses the oldest.
 //!
 //! A server with many devices has many more threads than processors, where the allocators of Zig's
 //! standard library spin. `Heap` serves such a program, as `examples/server.zig` shows.
@@ -22,8 +22,7 @@
 //!
 //! Differences from TypeScript: the server listens itself, since Zig has no `fetch` handler that
 //! a host calls, and it serves no `/socket` route, so each stream takes a connection. There the
-//! host's own server bounds the time of a request. A conflict
-//! names no `actual` length, and a reader that fell behind keeps at most `max_waiting_bytes`.
+//! host's own server bounds the time of a request. A conflict names no `actual` length.
 const std = @import("std");
 const inbox_log = @import("inbox");
 const remote = @import("remote");
