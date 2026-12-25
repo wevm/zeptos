@@ -2131,7 +2131,11 @@ pub const Engine = struct {
         var tokens: u64 = 0;
         for (steers) |known| tokens +|= estimateTokens(self.requests.items[known].text);
         switch (self.cstep(
-            .{ .boundary = .{ .steers = @intCast(steers.len), .tokens = tokens } },
+            .{ .boundary = .{
+                .steers = @intCast(steers.len),
+                .tokens = tokens,
+                .logged = self.loggedChoice(),
+            } },
         )) {
             .call => {
                 self.readSteers(steers) catch return self.fail("out of memory for history", .{});
@@ -2145,6 +2149,16 @@ pub const Engine = struct {
             },
             else => unreachable,
         }
+    }
+
+    /// Whether the resumed log holds a model call or a summary call as the turn's next step.
+    fn loggedChoice(self: *const Engine) compaction.Logged {
+        for (self.jstate.log) |r| {
+            if (r.type != .intent or r.step != self.jstate.step or r.kind == .nested) continue;
+            // Any other step here was stored for another turn's input, which `begin` refuses.
+            return if (r.kind == .compact) .compact else .call;
+        }
+        return .none;
     }
 
     /// Tells the compaction core about segments added at a step boundary outside a prompt, a
@@ -4172,9 +4186,11 @@ pub const Engine = struct {
     /// stored prompt holds what their hooks added.
     fn turnHook(self: *Engine) bool {
         if (self.requests.items[self.inbox.running].resumed) return false;
-        const first = !self.session_started;
+        // A cancel can end the run before the SessionStart hooks answer. The next turn asks them
+        // again, so their context is not lost.
+        if (!self.session_started and self.hooked(.session_start))
+            return self.sendTurnHook(.session_start);
         self.session_started = true;
-        if (first and self.hooked(.session_start)) return self.sendTurnHook(.session_start);
         if (self.hooked(.user_prompt_submit)) return self.sendTurnHook(.user_prompt_submit);
         return false;
     }
@@ -4249,6 +4265,7 @@ pub const Engine = struct {
         ) catch return self.fail("out of memory for a hook answer", .{}) else .{};
         switch (self.hooking) {
             .session_start => {
+                self.session_started = true;
                 self.writeContexts(
                     &self.session_context,
                     "SessionStart",
@@ -5225,13 +5242,28 @@ pub const Engine = struct {
         unreachable;
     }
 
-    /// A resumed turn's log holds records of a step not begun yet.
+    /// A resumed turn's log holds records of a step not begun yet, or a cancel before that step.
     fn replaying(self: *const Engine) bool {
-        // A nested call's records name an earlier step, the one that started its cell.
+        return self.logGoesOn(.step_or_cancel);
+    }
+
+    fn logGoesOn(self: *const Engine, by: enum { step, step_or_cancel }) bool {
+        // Batches are stored in order, so only the last one's records can name such a step. They
+        // interleave, since parallel calls end in any order. A cancelling record names the step
+        // that comes next (J12).
+        var last: ?u32 = null;
         var i = self.jstate.log.len;
         while (i > 0) : (i -= 1) {
             const r = self.jstate.log[i - 1];
-            if (r.kind != .nested) return r.step >= self.jstate.step;
+            // A nested call's records name an earlier step, the one that started its cell.
+            if (r.kind == .nested) continue;
+            if (r.type == .cancelling) {
+                if (by == .step_or_cancel and r.step >= self.jstate.step) return true;
+                continue;
+            }
+            if (r.step >= self.jstate.step) return true;
+            if (last != null and last != r.step - r.offset) return false;
+            last = r.step - r.offset;
         }
         return false;
     }
@@ -5603,9 +5635,10 @@ pub const Engine = struct {
     /// and then becomes the call's result.
     fn finishCall(self: *Engine, index: u16, ok: bool, bytes: []const u8, how: Finish) void {
         const call = &self.reply.calls.items[index];
-        // A replayed result that a later model call sent waits for no hook, since that call's
-        // stored history holds the hooks' answer.
-        const waits = self.hooked(.post_tool_use) and !(self.journaling() and self.laterCall());
+        // J12: a turn its log says was cancelled waits for no hook. Neither does a replayed result
+        // that a later model call sent, since that call's stored history holds the hooks' answer.
+        const waits = self.hooked(.post_tool_use) and
+            !(self.journaling() and (self.jstate.cancelling or self.laterCall()));
         if (ok and waits and !self.outputTool(self.reply.toolName(call.*))) {
             const hook = &self.call_hooks[index];
             self.writeToolHook(
@@ -5640,22 +5673,8 @@ pub const Engine = struct {
     }
 
     fn takeResult(self: *Engine, index: u16, ok: bool, bytes: []const u8, how: Finish) void {
-        const stored: Stored = stored: {
-            if (how.raw) {
-                self.reply.setRaw(index, bytes) catch |err| return self.resultFailed(err);
-                break :stored .{ .ok = ok, .shown = bytes };
-            }
-            // A hook's replacement output is the result text, never an MCP envelope.
-            if (how.replaced) {
-                self.setText(index, bytes) catch |err| return self.resultFailed(err);
-                break :stored .{ .ok = ok, .shown = bytes };
-            }
-            break :stored self.storeAnswer(
-                index,
-                ok,
-                bytes,
-            ) catch |err| return self.resultFailed(err);
-        };
+        const stored = self.writeResult(index, ok, bytes, how) catch |err|
+            return self.resultFailed(err);
         if (how.emit) self.emitTool(
             self.reply.calls.items[index],
             .result,
@@ -5665,6 +5684,46 @@ pub const Engine = struct {
         self.carryOut(
             tools.step(&self.tool_reply, .{ .ran = .{ .index = index, .ok = stored.ok } }),
         );
+    }
+
+    fn writeResult(
+        self: *Engine,
+        index: u16,
+        ok: bool,
+        bytes: []const u8,
+        how: Finish,
+    ) reply_mod.Error!Stored {
+        if (how.raw) {
+            try self.reply.setRaw(index, bytes);
+            return .{ .ok = ok, .shown = bytes };
+        }
+        // A hook's replacement output is the result text, never an MCP envelope.
+        if (how.replaced) {
+            try self.setText(index, bytes);
+            return .{ .ok = ok, .shown = bytes };
+        }
+        return self.storeAnswer(index, ok, bytes);
+    }
+
+    /// Takes the result of call `index` as the tool gave it, when the run ends before its
+    /// PostToolUse hooks answer. Returns whether the call was ok.
+    fn takeHeld(self: *Engine, index: u16) bool {
+        const hook = &self.call_hooks[index];
+        std.debug.assert(hook.asking == .post);
+        hook.asking = .none;
+        const held = hook.result.?;
+        hook.result = null;
+        defer self.gpa.free(held);
+        // A result past its limit reads as an empty error.
+        const stored = self.writeResult(index, hook.ok, held, .{ .raw = hook.raw }) catch
+            return false;
+        if (hook.emit) self.emitTool(
+            self.reply.calls.items[index],
+            .result,
+            if (stored.ok) "completed" else "failed",
+            stored.shown,
+        );
+        return stored.ok;
     }
 
     /// The PostToolUse outcome: a replacement output becomes the result, as text.
@@ -5722,8 +5781,14 @@ pub const Engine = struct {
             if (call.outcome == .interrupted) {
                 // A reply holds at most `self.calls.len` calls, which `open` caps at 2^16 - 1.
                 const index: u16 = @intCast(i);
-                // A running call's own answer may have arrived, but cancel made it unknown.
                 self.reply.calls.items[i].result = .{ .start = 0, .end = 0 };
+                // This call ran, and only its PostToolUse hooks had yet to answer.
+                if (self.call_hooks[i].asking == .post) {
+                    self.cancelTool(index);
+                    self.reply.calls.items[i].is_error = !self.takeHeld(index);
+                    continue;
+                }
+                // A running call's own answer may have arrived, but cancel made it unknown.
                 self.reply.setResult(index, interrupted_text) catch {};
                 self.emitTool(self.reply.calls.items[i], .result, "cancelled", interrupted_text);
                 if (self.reply.calls.items[i].op != 0) self.cancelTool(index);
@@ -7339,6 +7404,8 @@ pub const Engine = struct {
                 .none => {},
                 else => unreachable,
             }
+            // A log that goes on with the cancel alone leaves no step to replay, so the turn ends.
+            if (self.phase != .selecting and self.logGoesOn(.step)) return self.cancelReplay();
         }
         _ = self.tstep(.cancel);
         // R5: no attempt of the model call starts after cancel.
@@ -7375,6 +7442,21 @@ pub const Engine = struct {
         );
     }
 
+    /// J12: a cancel during a replay. The cancelling record is made, so the turn takes the outcomes
+    /// its log holds without waiting for a hook, and ends cancelled at its first step without one.
+    fn cancelReplay(self: *Engine) void {
+        std.debug.assert(self.jstate.cancelling);
+        for (0..self.reply.calls.items.len) |i| {
+            if (self.phase != .tools) return;
+            // Only a PostToolUse hook answers during a replay: the log holds every verdict.
+            if (self.call_hooks[i].asking != .post) continue;
+            const index: u16 = @intCast(i);
+            self.call_hooks[i].asking = .none;
+            self.cancelTool(index);
+            self.onPostOutcome(index, .{});
+        }
+    }
+
     /// Reports the run's end. With `journal` set, the step that acts gets the outcome the run
     /// has, the turn gets its finished record, and the end goes out once both are stored (J7).
     fn endRun(self: *Engine, payload: events.Payload, outcome: queue.Outcome) void {
@@ -7382,14 +7464,7 @@ pub const Engine = struct {
         // journal intact for a host with that hand and refuse later turns on this engine.
         if (self.phase == .selecting and self.jlog.len != 0)
             self.broken = "the interrupted turn needs its original hand";
-        // A host can also end a resumed turn while it replays: it cancels during a permit, or
-        // allows fewer model calls. A finished record would then name a step before the last
-        // stored one. The log keeps the turn open instead, and a restart goes on with it, or ends
-        // it cancelled when the cancelling record is stored (J12).
-        if (self.journal_on and self.broken == null and self.jstate.phase == .running and
-            !journal.replayed(&self.jstate))
-            self.broken = "the interrupted turn ended before its stored steps replayed. Open the " ++
-                "session again to go on";
+        self.leaveLog();
         if (comptime serves(.codex) or serves(.claude)) self.endCells();
         self.endCompaction(payload);
         const journaled = self.journal_on and self.broken == null;
@@ -7417,8 +7492,26 @@ pub const Engine = struct {
         // With no turn in the journal, the end record alone carries the run's end.
         if (waited and unrecorded) return;
         // J12: a cancel's outcomes wait for its cancelling record.
-        if (self.cancel_mark) |m| if (self.jstate.stored < m) return;
+        if (self.cancel_mark) |m| {
+            if (self.jstate.stored < m) return;
+            self.cancel_mark = null;
+        }
         self.abandonActing();
+    }
+
+    /// The run ends while the resumed log holds steps it has not begun. A turn that failed in its
+    /// last tool batch gives the batch's other steps their outcomes, and its finished record
+    /// follows them (J7). A failure before a later model call has no history for that call, so the
+    /// log stays as it is, for a process that can replay it, and this engine takes no more turns.
+    fn leaveLog(self: *Engine) void {
+        if (!self.journaling() or journal.replayed(&self.jstate)) return;
+        if (self.laterCall()) {
+            self.broken = "the interrupted turn ended before its stored steps replayed. Open the " ++
+                "session again to go on";
+            return;
+        }
+        const plan = journal.step(&self.jstate, .skip);
+        std.debug.assert(plan == .none);
     }
 
     /// Stores the end record of the running request, which waited and ends before its turn
@@ -7682,6 +7775,9 @@ pub const Engine = struct {
             }
             return self.stopIfDone();
         }
+        // A turn that ended without its finished record, and left its log to another process, took
+        // its journal state with it. Its cancelling record may still have been on its way.
+        if (self.broken != null) return;
         const plan = journal.step(&self.jstate, .stored);
         if (comptime serves(.codex) or serves(.claude)) {
             if (self.receipts.items.len != 0 and self.receipts.items[0].store == id) {
@@ -7950,6 +8046,9 @@ pub const Engine = struct {
                 );
                 s.usage = stored.usage;
                 s.server = stored.server;
+                // The model or the provider may have changed since, and the stored reply is what
+                // the first process asked for (C16, C19).
+                self.cstate.asking = if (stored.server) .provider else .local;
                 self.applySummary(stored.message, stored.writer);
             },
             .interrupted => |index| {

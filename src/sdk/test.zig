@@ -3006,6 +3006,181 @@ test "a turn that ends while a restart replays its stored steps leaves a log the
     }
 }
 
+/// A hook that answers every event with `output` and counts how often it ran.
+const Answering = struct {
+    output: zeptos.hooks.Output,
+    asked: u32 = 0,
+
+    fn run(ctx: ?*anyopaque, _: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
+        const self: *Answering = @ptrCast(@alignCast(ctx.?));
+        self.asked += 1;
+        return self.output;
+    }
+
+    fn matchers(self: *Answering, buffer: *[1]zeptos.hooks.Callback) [1]zeptos.hooks.Matcher {
+        buffer[0] = .{ .ctx = self, .run = run };
+        return .{.{ .hooks = buffer }};
+    }
+};
+
+test "a cancel before the SessionStart hook answers leaves it due for the next prompt" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("anthropic/two-turns.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+            .hook_event_name = "SessionStart",
+            .additional_context = "Session context.",
+        } } };
+        var callbacks: [1]zeptos.hooks.Callback = undefined;
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .hooks = .{ .session_start = &hook.matchers(&callbacks) },
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "one", .request_id = "r1" });
+        _ = try session.cancel(.{});
+        try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        _ = try session.send(.{ .prompt = "two", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    // The only model call is the second prompt's, and it carries the hook's context.
+    const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 0), .{});
+    try testing.expect(std.mem.indexOf(u8, request, "\"two\"") != null);
+    try testing.expect(std.mem.indexOf(u8, request, "Session context.") != null);
+}
+
+/// `store.Memory` that refuses one append to a journal, after `after` of them.
+const RefusesOnce = struct {
+    memory: zeptos.store.Memory,
+    after: u32,
+    appended: u32 = 0,
+
+    fn store(self: *RefusesOnce) zeptos.Store {
+        return .{ .ctx = self, .append = append, .read = read };
+    }
+
+    fn append(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+    ) zeptos.Store.Error!void {
+        const self: *RefusesOnce = @ptrCast(@alignCast(ctx.?));
+        if (std.mem.startsWith(u8, scope, "journal/")) {
+            self.appended += 1;
+            if (self.appended == self.after + 1) return error.Unavailable;
+        }
+        const inner = self.memory.store();
+        return inner.append(inner.ctx, scope, expected, rows);
+    }
+
+    fn read(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        from: u32,
+        limit: u32,
+        arena: std.mem.Allocator,
+    ) zeptos.Store.Error![]const []const u8 {
+        const self: *RefusesOnce = @ptrCast(@alignCast(ctx.?));
+        const inner = self.memory.store();
+        return inner.read(inner.ctx, scope, from, limit, arena);
+    }
+};
+
+/// Runs two Bash calls, `echo one` and `echo two`, until the store refuses the append after
+/// `after`. A second session on the store is cancelled before its first `next`, while it takes the
+/// turn's steps from its log, and answers one more prompt. Returns the tool results that prompt's
+/// request carries, in order.
+fn resultsAfterCancel(arena: std.mem.Allocator, after: u32) ![2][]const u8 {
+    std.debug.assert(after > 0);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+        .hook_event_name = "PostToolUse",
+        .updated_tool_output = "hooked",
+    } } };
+    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = after };
+    defer disk.memory.deinit();
+    {
+        var mock: Mock = try .start("zeptos/hook-restart.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
+            .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
+            .store = disk.store(),
+        });
+        defer client.deinit();
+        const opened: zeptos.Session.Options = .{
+            .id = "s1",
+            .model = "custom-claude",
+            .orchestration = .direct,
+        };
+        {
+            const session = try client.session(opened);
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+            while (session.next() catch null) |_| {}
+        }
+        const session = try client.session(opened);
+        defer session.deinit();
+        _ = try session.cancel(.{});
+        try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        _ = try session.send(.{ .prompt = "go on", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    const last = blk: {
+        var index: u32 = 0;
+        while (recorded(arena, record, index)) |request| : (index += 1) {
+            const text = try std.json.Stringify.valueAlloc(arena, request, .{});
+            if (std.mem.indexOf(u8, text, "\"go on\"") != null) break :blk request;
+        } else |err| return err;
+    };
+    var results: [2][]const u8 = undefined;
+    var found: u32 = 0;
+    for (last.object.get("messages").?.array.items) |message| {
+        const content = message.object.get("content").?;
+        if (content != .array) continue;
+        for (content.array.items) |block| {
+            if (!std.mem.eql(u8, block.object.get("type").?.string, "tool_result")) continue;
+            const text = block.object.get("content").?;
+            if (found == results.len) return error.TestTooManyResults;
+            results[found] = if (text == .string) text.string else try std.json.Stringify
+                .valueAlloc(arena, text, .{});
+            found += 1;
+        }
+    }
+    try testing.expectEqual(results.len, found);
+    return results;
+}
+
+test "a turn cancelled while it takes its results from its log keeps them for the next prompt" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    // The store took both results and refused the next model call.
+    const results = try resultsAfterCancel(arena_state.allocator(), 6);
+    for (results) |result| try testing.expectEqualStrings("hooked", result);
+}
+
+test "a cancel while a PostToolUse hook answers keeps the result the tool gave" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    // The store took the first result and refused the second call, so the hook is asked again.
+    const results = try resultsAfterCancel(arena_state.allocator(), 4);
+    try testing.expectEqualStrings("one", results[0]);
+    try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
+}
+
 test "a session past its deadline yields before its next call, and one opened again sends it once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

@@ -64,6 +64,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `compact-twice.json`: a Bash `seq 1 400` whose reply reports 170 input tokens, a summary, then `Done.` twice. With a 33,100 token window the threshold is 100 tokens, which the kept round alone passes after the commit. Built the same way.
 - `compact-batch.json`: one reply with two Bash calls at 170,000 input tokens, the first slower, a summary, then `Done.` twice. It covers a compaction due in a batch with parallel tools. Built the same way.
 - `spare/compact-auto.json`: `compact-auto.json` with its last exchange four more times, for the `journal-fails-auto-*` scenarios. zeptos-mock answers in order, so a resumed turn that sends a request again reads the next reply, which can be the summary. Built the same way.
+- `spare/codex-compact-fallback.json`: `codex-compact-fallback.json` with its last exchange twice more, for `journal-fails-fallback`.
 - `retry-attempts.json`: three copies of the 500 of `retry-500.json`, then `Done.` twice, so a call with tools off fails after its third attempt. Built with `.amp/in/orb-backup/gen_retry.py`.
 - `retry-long-wait.json`: the 429 of `retry-429.json` with `retry-after-ms: 61000`, then `Done.` twice. Built the same way.
 - `retry-cancel.json`: the 429 with `retry-after-ms: 5000`, then `Done.` twice, for a cancel during the wait. Built the same way.
