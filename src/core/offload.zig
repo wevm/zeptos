@@ -19,8 +19,9 @@
 //! changes of its own refuses the call, and nothing runs. Calls to one workspace wait for each
 //! other there.
 //!
-//! The steps of a call run one after another and no state outlives the call, so it has no proof
-//! packet. `tests/scenarios` runs it over real clones (`hand-offload`).
+//! Laws: `specs/017-offload/README.md` (O1 to O6). `Lock.tla` models the lock of the workspace there
+//! and `Offload.tla` the steps that a cut call can leave half done. `src/sim/offload.zig` runs the
+//! script over real clones and kills it, and `tests/scenarios` runs whole calls (`hand-offload`).
 const std = @import("std");
 const json = @import("json.zig");
 const assert = std.debug.assert;

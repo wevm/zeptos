@@ -156,6 +156,19 @@ function tap(channel: Channel.Channel, heard: string[]): Channel.Channel {
   }
 }
 
+/** Appends `row` where `scope` ends, and returns its position plus one. */
+async function append(store: Store.Store, scope: string, row: unknown): Promise<number> {
+  for (;;) {
+    const at = (await store.read(scope, 0, 256)).length
+    try {
+      await store.append(scope, at, [JSON.stringify(row)])
+      return at + 1
+    } catch (error) {
+      if (!(error instanceof Store.ConflictError)) throw error
+    }
+  }
+}
+
 const typesOf = (events: readonly Event.Event[]) => events.map((event) => event.type)
 
 describe('create', () => {
@@ -285,6 +298,78 @@ describe('create', () => {
     expect(sends).toHaveLength(6)
     // The other process may have reported the input as refused, so nothing goes out in its term.
     expect(sends[5]).toBeGreaterThanOrEqual(await taken!)
+  })
+
+  test('runs no input that its brain refused for another process of the device', async () => {
+    const at = await cloud({ brain: false, fixture: 'anthropic/two-turns.json' })
+    const store = Store.memory()
+    const lease = 'inbox/pending/s1'
+    let armed = false
+    const local: Store.Store = {
+      ...store,
+      async read(scope, from, limit) {
+        const rows = await store.read(scope, from, limit)
+        if (scope !== lease || !armed) return rows
+        armed = false
+        // The device still holds its lease in `rows`. Another process takes it before they arrive.
+        await append(store, lease, { lease: 'other', open: [], until: Date.now() + 1000 })
+        // Its message for the same input is one that the brain refuses.
+        const inbox = 'inbox/viem/s1'
+        const seq = await append(at.store, inbox, { msg: { request_id: 'r1', type: 'send' } })
+        const answer = JSON.stringify({ answer: seq, text: 'invalid-command' })
+        await expect.poll(() => at.store.read(inbox, 0, 256)).toContain(answer)
+        await append(store, 'pending/s1', { refuse: 1, code: 'invalid-command' })
+        return rows
+      },
+    }
+    const session = await device(at, {
+      name: 'mac',
+      providers: at.providers,
+      store: local,
+    }).session.create({ id: 's1' })
+    // Only the process that runs the session has its tree.
+    await expect
+      .poll(() => {
+        try {
+          return session.tree().nodes.length
+        } catch {
+          return 0
+        }
+      })
+      .toBe(1)
+    armed = true
+    const refused = await session.send({ prompt: 'ping', requestId: 'r1' })
+    expect((await session.wait(refused)).result).toStrictEqual({
+      error: 'invalid-command',
+      status: 'failed',
+    })
+    const next = await session.send({ prompt: 'ping', requestId: 'r2' })
+    expect((await session.wait(next)).status).toBe('completed')
+    expect((await at.store.read('log/viem/s1', 0, 256)).join()).not.toContain('"r1"')
+  })
+
+  test('refuses a store that cannot check a lease as it appends', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    const access = { headers: { authorization: 'mac' }, url: at.http.url }
+    const stores = { remote: Store.remote(access), store: Store.memory() }
+    const reasons: unknown[] = []
+    for (const option of ['remote', 'store'] as const) {
+      const { append, read } = stores[option]
+      const client = Client.create({
+        defaults: [],
+        providers: [],
+        ...stores,
+        [option]: Store.from({ append, read }),
+      })
+      opened.push(() => client.dispose())
+      reasons.push(await client.session.create({ id: 's1' }).catch((error: Error) => error.message))
+    }
+    expect(reasons).toMatchInlineSnapshot(`
+      [
+        "The option \`remote\` needs \`appendFenced\` to share a session.",
+        "The option \`store\` needs \`appendFenced\` to share a session.",
+      ]
+    `)
   })
 
   test('ends an input that the server refuses, and runs the next one', async () => {

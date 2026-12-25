@@ -110,7 +110,8 @@ import Foundation
     public var compaction: Compaction?
     /// When the session yields, in ms since the epoch. @default no deadline
     public var deadline: Date?
-    /// The reasoning effort.
+    /// The reasoning effort, such as `high`. The provider decides which levels a model takes, and
+    /// nil keeps its default.
     public var effort: String?
     /// The default hand id. Required when the client offers multiple named hands.
     public var hand: String?
@@ -303,8 +304,12 @@ import Foundation
   /// The device's side of a shared session, on a client with `remote`. It runs no engine.
   var shared: Shared?
   var hands: Set<String> = []
-  var inbox: (release: (Bool) async -> Void, stop: () async -> Void)?
+  var inbox:
+    (claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void)?
   var known: (requests: Set<String>, steered: Set<String>)?
+  /// The context window of a model on the session's provider, or 0 when it is unknown. Nil when
+  /// the caller set the window or the provider has no definition.
+  var windowOf: ((String) -> Int)?
   var model: String
   var requests = Requests()
   var running: String?
@@ -337,12 +342,38 @@ import Foundation
     namespaces[id] as? Value
   }
 
+  /// `options` with the harness and context window its provider names for its model, and the route
+  /// they come from. A provider without a `route` changes nothing.
+  private static func route(_ client: Client, _ options: CreateOptions) throws
+    -> (CreateOptions, Provider.Route?)
+  {
+    let provider =
+      options.provider == nil
+      ? client.providers.first : client.providers.first { $0.id == options.provider }
+    guard let provider, let route = provider.route else { return (options, nil) }
+    guard let model = options.model else {
+      throw InvalidOptionError(
+        option: "model", reason: "needs to name a model of the `\(provider.id)` provider")
+    }
+    guard let target = route(model, options.harness) else {
+      throw InvalidOptionError(
+        option: "harness",
+        reason: "speaks a protocol that the `\(provider.id)` provider does not serve")
+    }
+    var routed = options
+    routed.harness = target.harness
+    return (routed, target)
+  }
+
   /// Creates a session on `client`, on its own engine. Opening the same id again returns the open
   /// session unless `resourceId` differs. Each plugin's `config` runs once.
-  public static func create(_ client: Client, _ options: CreateOptions = .init()) async throws
+  public static func create(_ client: Client, _ given: CreateOptions = .init()) async throws
     -> Session
   {
-    let id = options.id ?? randomUUID()
+    let id = given.id ?? randomUUID()
+    // An open or shared session keeps its own provider, so only a new one is routed.
+    let routes = client.sessions[id] == nil && client.options.remote == nil
+    let (options, route) = routes ? try Session.route(client, given) : (given, nil)
     func reuse(_ session: Session) throws -> Session {
       guard session.resourceId == options.resourceId else { throw CommandError(code: "unsupported") }
       return session
@@ -350,14 +381,15 @@ import Foundation
     if let open = client.sessions[id] { return try reuse(open) }
     if client.options.remote != nil { return try await share(client, options, id: id) }
 
-    let provider =
+    let chosen =
       options.provider == nil
       ? client.providers.first : client.providers.first { $0.id == options.provider }
-    guard let provider else {
+    guard let chosen else {
       throw options.provider == nil
         ? InvalidOptionError(option: "providers", reason: "needs at least one provider")
         : InvalidOptionError(option: "provider", reason: "names no provider of the client")
     }
+    let provider = route.map { chosen.at($0.baseUrl) } ?? chosen
 
     let leaseMs = options.leaseMs ?? InboxCore.defaultLeaseMs
     // A store the host passed may be shared with other processes, so the session holds its lease.
@@ -371,7 +403,8 @@ import Foundation
       leased
       ? try await InboxCore.acquire(leaseMs: leaseMs, sessionId: id, store: base) : nil
     if leased && owner == nil { throw LeaseHeldError(sessionId: id) }
-    let store = base.scoped(owner?.fence)
+    let scoped = base.scoped(owner?.fence)
+    let store = owner?.bounded(scoped) ?? scoped
     let journal: [String]
     let log: [String]
     do {
@@ -390,22 +423,31 @@ import Foundation
       id: id, client: client, model: options.model ?? "claude-opus-5-5",
       resourceId: options.resourceId, store: store)
     let state = OpenState(journaled: journal.count, written: log.count)
+    if let own = chosen.route, let route,
+      (given.compaction ?? client.options.compaction)?.windowTokens == nil
+    {
+      session.windowOf = { model in own(model, route.harness)?.contextWindow ?? 0 }
+    }
     // An owner answers a message that names a request the journal holds with it (X6).
     if owner != nil { session.known = ([], []) }
 
     // The requests the log ended come back, so a send of one of their ids returns it and `wait`
     // resolves. An open one comes back only when the engine resumes it.
     var logged: [String: String] = [:]
+    // The model that ran each request without an end in the log.
+    var models: [String: String] = [:]
     for row in log {
       let event = Event.fromWire((try? JSON.parse(row)) ?? .object([]))
       if session.starts[event.requestId] == nil { session.starts[event.requestId] = event.seq }
       if case let .assistantMessage(text) = event.payload { logged[event.requestId] = text.text }
+      if case let .runStarted(model) = event.payload { models[event.requestId] = model }
       guard Session.endsRequest(event) else { continue }
       // The log names a request before the journal holds it, so only its end proves the record.
       // The engine names each open request it restores.
       session.known?.requests.insert(event.requestId)
       session.requests[event.requestId] = ended(event, logged[event.requestId])
       logged[event.requestId] = nil
+      models[event.requestId] = nil
     }
 
     let configured: Plugin.Configured
@@ -630,11 +672,25 @@ import Foundation
     var rootCells = codeMode ? try CellModule.open(cellLimits) : nil
     var declared: String?
     if env == nil, let cells = rootCells { declared = try await CellModule.declarations(cells) }
+    // A hand's files may be on another machine, where the workspace plugin does not read.
+    let reads = harness != "plain" && defaultHand == nil
+    let rules: Plugin.Workspace.Rules?
+    do {
+      rules = reads ? try await configured.workspace?.rules?(harness) : nil
+    } catch {
+      // The session never opens, so no later dispose releases its lease.
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw error
+    }
+    func text(_ value: String?) -> JSON? { (value ?? "").isEmpty ? nil : .string(value!) }
     let opening: [(String, JSON?)] =
       [
         ("type", "settings"),
         ("harness", options.harness.map { .string($0) }),
         ("model", options.model.map { .string($0) }),
+        // Decides whose reasoning a request may hold. Every `openaiCompatible` has one id.
+        ("provider", .string("\(provider.id) \(provider.baseUrl)")),
         ("plan", provider.plan ? .bool(true) : nil),
         ("system", options.system.map { .string($0) }),
         ("max_tokens", options.maxTokens.map { .number(Double($0)) }),
@@ -686,6 +742,8 @@ import Foundation
         ("platform", env.map { .string($0.platform) }),
         ("shell", env.map { .string($0.shell) }),
         ("workdir", env.map { .string($0.workdir) }),
+        ("instructions", text(rules?.instructions)),
+        ("skills", text(rules?.skills)),
         // Nothing could run the harness's own tools without a workspace, so it offers none.
         ("harness_tools", env == nil ? .bool(false) : nil),
         ("sandbox_tools", declared.map { .string($0) }),
@@ -695,6 +753,7 @@ import Foundation
       ]
 
     let messages = MessageMap()
+    messages.text = logged
     let stream = configured.stream
     var hookHost: (@ZeptosActor (String, AbortSignal) async -> String)?
     if let hooks {
@@ -779,6 +838,11 @@ import Foundation
         if node != 0 {
           await session.saving.value
           if let failure = session.storeFailure { throw failure }
+        } else {
+          // J15: a checkpoint drops the records that a lost end is read back from, so the journal
+          // goes on only once the log holds each end before it, and a finished turn's message.
+          await current.ending?.value
+          if current.logFailed { throw session.storeFailure ?? ClosedError() }
         }
         try await owner?.held()
         try await store.append(
@@ -823,9 +887,12 @@ import Foundation
       throw error
     }
 
+    let window = session.windowOf?(session.model) ?? 0
     let first = session.engine.command(
       .object(
         opening + [
+          // Each agent takes the window of its own model.
+          ("context_window_tokens", window > 0 ? .number(Double(window)) : nil),
           ("default_hand", defaultHand.map { .string($0) }),
           ("session_id", .string(id)), ("journal", .bool(true)),
           // Only the root session runs the client's hooks.
@@ -842,6 +909,15 @@ import Foundation
           ("restore_queue", .bool(true)), ("seq", .number(Double(state.written))),
         ])) : first
     state.restoring = false
+    if resumed == "ok" {
+      for requestId in state.lost {
+        _ = session.engine.command(
+          .object([
+            ("type", "report"), ("request_id", .string(requestId)),
+            ("model", models[requestId].map { .string($0) }),
+          ]))
+      }
+    }
     if resumed != "ok" {
       session.agents?.close()
       session.agents = nil
@@ -869,6 +945,10 @@ import Foundation
     var written: Int
     var logFailed = false
     var unwritten: [String] = []
+    /// Settles once the log holds the last message or end the engine published.
+    var ending: Future<Void>?
+    /// Requests the journal ended, whose end the log lost with the process.
+    var lost: [String] = []
 
     init(journaled: Int, written: Int) {
       self.journaled = journaled
@@ -885,9 +965,16 @@ import Foundation
     _ json: String, state: OpenState, messages: MessageMap, stream: Plugin.Stream?
   ) {
     let event = Event.fromWire((try? JSON.parse(json)) ?? .object([]))
-    if state.restoring, case .result = event.payload {
+    if state.restoring, Session.endsRequest(event) {
+      // The journal can hold an end that its event outlived. Keep the end the log has.
       if requests[event.requestId]?.result == nil {
-        requests[event.requestId] = Session.ended(event, nil)
+        state.lost.append(event.requestId)
+        if case .result = event.payload {
+          requests[event.requestId] = Session.ended(event, nil)
+        } else {
+          requests[event.requestId] = Request(
+            requestId: event.requestId, result: nil, status: .running)
+        }
       }
       known?.requests.insert(event.requestId)
       return
@@ -912,7 +999,11 @@ import Foundation
       }
     }
     record(json, node: 0, id: id, state: state)
-    if case let .assistantMessage(text) = event.payload { messages.text[event.requestId] = text.text }
+    if Session.endsRequest(event) { state.ending = writing }
+    if case let .assistantMessage(text) = event.payload {
+      state.ending = writing
+      messages.text[event.requestId] = text.text
+    }
     if starts[event.requestId] == nil { starts[event.requestId] = event.seq }
 
     emit(.events, [event])
@@ -1008,7 +1099,7 @@ import Foundation
   /// answered as `zeptos exec` answers it (`src/host/inbox.zig`). Once another process holds the
   /// lease the session disposes (X1).
   private static func serveInbox(_ session: Session, _ owner: InboxCore.Owner) -> (
-    release: (Bool) async -> Void, stop: () async -> Void
+    claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void
   ) {
     let loop = InboxLoop()
     let watching = AbortController()
@@ -1048,6 +1139,7 @@ import Foundation
       serve()
     }
     return (
+      claimed: owner.claimed,
       release: { await owner.release($0) },
       stop: {
         loop.stopped = true
@@ -1491,7 +1583,13 @@ import Foundation
   public static func settings(_ session: Session, _ options: SettingsOptions) async throws {
     let state = try session.leading()
     guard let model = options.model else { return }
-    let status = state.engine.command(.object([("type", "switch"), ("model", .string(model))]))
+    let window = state.windowOf?(model)
+    let status = state.engine.command(
+      .object(
+        [
+          ("type", "switch"), ("context_window_tokens", window.map { .number(Double($0)) }),
+          ("model", .string(model)),
+        ].compactMap { name, value in value.map { (name, $0) } }))
     if status != "ok" { throw CommandError(code: status) }
   }
 

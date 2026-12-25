@@ -84,6 +84,8 @@ pub const Queue = struct {
     model: Model = .{},
     /// A Unix time in ms. Once it passed while a run is open, the loop asks the engine to yield.
     deadline_ms: ?i64 = null,
+    /// Asks about gated calls. Null denies them.
+    permit: ?Permit = null,
     /// The longest an MCP tool call may run before it is stopped and answered as an error.
     mcp_call_ms: u64 = 900_000,
     /// A flag a signal handler sets. Once it reads true while a run is open, the loop asks the
@@ -191,8 +193,8 @@ pub const Queue = struct {
 
     /// Performs queued operations until none are left and no tool call runs. The engine queues
     /// more as it goes. Tool calls run on `workspace`, those of a batch together (module doc).
-    /// Without a workspace every tool call fails. A permit is denied: this loop has no one to
-    /// ask, and `bypass` mode asks for none.
+    /// Without a workspace every tool call fails. Without `permit` a gated call is denied, and
+    /// `bypass` mode gates none.
     pub fn drain(
         self: *Queue,
         e: *engine.Engine,
@@ -292,7 +294,12 @@ pub const Queue = struct {
                     if (self.calls.len == max_running) try self.calls.finishFirst(e, ws, null);
                     try self.calls.start(e, ws, op.header.id, op.payload);
                 },
-                .permit => try e.complete(
+                .permit => if (self.permit) |permit| try self.ask(
+                    e,
+                    permit,
+                    op.header.id,
+                    op.payload,
+                ) else try e.complete(
                     op.header.id,
                     1,
                     "zeptos runs without a terminal to ask for permission, so this call was denied. " ++
@@ -432,6 +439,48 @@ pub const Queue = struct {
         );
     }
 
+    /// Answers permit operation `id` with what `permit` decides. It runs beside the loop, which
+    /// serves the inbox, the lease, and the agent's mail every `tick_ms` while a person thinks, so
+    /// a cancel ends the question.
+    fn ask(
+        self: *Queue,
+        e: *engine.Engine,
+        permit: Permit,
+        id: u64,
+        payload: []const u8,
+    ) engine.Error!void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const call = parseCall(arena.allocator(), payload) catch
+            return e.complete(id, 1, "The tool call was not valid JSON.");
+        std.debug.assert(call.name.len > 0);
+        const U = union(enum) { done: bool, tick: std.Io.Cancelable!void };
+        var buffer: [2]U = undefined;
+        var select: std.Io.Select(U) = .init(permit.io, &buffer);
+        select.concurrent(.done, Permit.answer, .{ permit, call }) catch
+            return e.complete(id, 1, "zeptos has no thread to ask on, so this call was denied.");
+        defer select.cancelDiscard();
+        while (true) {
+            const tick: std.Io.Duration = .fromMilliseconds(tick_ms);
+            select.concurrent(.tick, std.Io.sleep, .{ permit.io, tick, .awake }) catch {};
+            // A cancelation of the wait leaves the question unanswered and is passed on.
+            const first = select.await() catch return permit.io.recancel();
+            if (first == .done) {
+                const text = if (first.done) "" else "The user denied this tool call.";
+                return e.complete(id, @intFromBool(!first.done), text);
+            }
+            // A cancel, a steer, or a yield reaches the engine during the question, also from the
+            // agent that started this one.
+            try self.checkYield(e, permit.io);
+            if (self.inbox) |inbox| _ = try serve(inbox, e, false);
+            if (agents_served) if (self.agent) |agent| {
+                _ = try agent.serve(e);
+            };
+            _ = e.poll();
+            if (cancelled(self.items.items[self.head..], id)) return;
+        }
+    }
+
     /// Answers tool operation `id` when it calls one of `mcp`'s tools, and returns whether it
     /// did. The call runs beside the loop, which serves the inbox every `tick_ms` meanwhile, so a
     /// cancel stops the wait. Past `mcp_call_ms` the host cannot confirm what the server did.
@@ -500,6 +549,18 @@ pub const Queue = struct {
                 return true;
             }
         }
+    }
+};
+
+/// Asks a person whether each call that `ask` mode gates may run.
+pub const Permit = struct {
+    io: std.Io,
+    ctx: *anyopaque,
+    /// Agent threads call it too, so it must be safe to call from several threads at once.
+    call: *const fn (ctx: *anyopaque, call: Call) bool,
+
+    fn answer(permit: Permit, call: Call) bool {
+        return permit.call(permit.ctx, call);
     }
 };
 

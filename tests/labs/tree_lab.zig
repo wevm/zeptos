@@ -38,7 +38,7 @@ const Lab = struct {
     state: tree.State = undefined,
     n: usize,
     flight: [max_n]Flight = @splat(.none),
-    known: [max_n]bool = @splat(false),
+    known: [max_n]u32 = @splat(0),
     admits: [max_n]u32 = @splat(0),
     to: [max_msgs]u32 = @splat(0),
     msg: [max_msgs]Msg = @splat(.unsent),
@@ -119,24 +119,27 @@ const Lab = struct {
         if (prefixed(label, "Finish(")) {
             if (!std.meta.eql(
                 tree.step(&lab.state, .{ .finish = .{ .node = a, .outcome = .completed } }),
-                tree.Plan{ .route = 1 },
+                tree.Plan{ .route = lab.state.nodes[a].revision },
             )) return false;
-            lab.flight[a] = .route;
+            if (lab.flight[a] != .delivered) lab.flight[a] = .route;
             return true;
         }
         if (prefixed(label, "Deliver(")) {
-            switch (tree.step(&lab.state, .{ .deliver = .{ .node = a, .known = lab.known[a] } })) {
+            switch (tree.step(&lab.state, .{ .deliver = .{ .node = a, .known = lab.known[a] == lab.state.nodes[a].revision } })) {
                 .admit => lab.admits[a] += 1,
                 .existing => {},
                 else => return false,
             }
-            lab.known[a] = true;
+            lab.known[a] = lab.state.nodes[a].revision;
             lab.flight[a] = .delivered;
             return true;
         }
         if (prefixed(label, "Confirm(")) {
-            lab.flight[a] = .none;
-            return tree.step(&lab.state, .{ .routed = a }) == .none;
+            lab.flight[a] = if (lab.known[a] < lab.state.nodes[a].revision) .route else .none;
+            return tree.step(
+                &lab.state,
+                .{ .routed = .{ .node = a, .revision = lab.known[a] } },
+            ) == .none;
         }
         if (std.mem.eql(u8, label, "Crash")) {
             lab.flight = @splat(.none);
@@ -244,11 +247,7 @@ fn refines(lab: Lab, node: graph.Node) ?[]const u8 {
             @tagName(lab.flight[i]),
             graph.element(node.get("flight"), i),
         )) return "flight";
-        if (lab.known[i] != std.mem.eql(
-            u8,
-            graph.element(node.get("known"), i),
-            "TRUE",
-        )) return "known";
+        if (lab.known[i] != tupleInt(node.get("known"), i)) return "known";
         if (lab.admits[i] != tupleInt(node.get("admits"), i)) return "admits";
         if (lab.last_read[i] != tupleInt(node.get("lastRead"), i)) return "lastRead";
         if (lab.made[i] != tupleInt(node.get("made"), i)) return "made";

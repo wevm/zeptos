@@ -16,9 +16,9 @@
 //! has the same length on both sides. Both pin `SHELL`, `TMPDIR`, and `TZ` (see `main`). Six
 //! normalizations apply to
 //! every string, the same on both sides, since each names a machine fact: the workspace's root
-//! directory reads `<root>`, today's date reads `<date>`, a command's time and a chunk or task
-//! id read `<n>` (`markers`), the kernel version, platform, and zone read `<fact>` (`facts`), a
-//! random UUID reads `<uuid>`, and an agent's random session id reads `<hex>` in its scopes,
+//! directory reads `<root>`, today's date reads `<date>`, a command's time, the time a landing gives
+//! a file, a chunk or task id and the size of a reply too long to send read `<n>` (`markers`), the
+//! kernel version, platform, and zone read `<fact>` (`facts`), a random UUID reads `<uuid>`, and an agent's random session id reads `<hex>` in its scopes,
 //! node, input, request metadata and spawn result, and on the codex harness everywhere in its own
 //! requests and scopes, whose item ids, cache key, and client metadata name it. A journal field that holds a cell's snapshot
 //! reads `<snapshot>`, since native
@@ -44,6 +44,33 @@
 //! reviewed like code: it records zeptos's own behavior, and the TypeScript side checks it.
 const std = @import("std");
 const zeptos = @import("zeptos");
+
+/// The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
+/// and Messages at a path of its own.
+const acme = zeptos.Provider.define(.{
+    .id = "acme",
+    .base_url = "https://api.acme.example/v1",
+    .endpoints = &.{
+        .{ .protocol = .@"anthropic-messages", .base_url = "https://api.acme.example/anthropic" },
+        .{ .protocol = .@"openai-responses", .base_url = "https://api.acme.example/v1" },
+    },
+    .models = &.{
+        .{ .id = "acme-chat", .context_window = 200_000 },
+        .{ .id = "acme-claude", .protocol = .@"anthropic-messages" },
+        .{
+            .id = "acme-claude-long",
+            .context_window = 1_000_000,
+            .protocol = .@"anthropic-messages",
+        },
+        .{
+            .id = "acme-claude-small",
+            .context_window = 100_000,
+            .protocol = .@"anthropic-messages",
+        },
+        .{ .id = "acme-gpt", .protocol = .@"openai-responses" },
+        .{ .id = "acme-long", .context_window = 1_000_000 },
+    },
+});
 
 const Scenario = struct {
     name: []const u8,
@@ -108,6 +135,8 @@ const Scenario = struct {
         rows: bool = false,
     } = null,
     workspace: ?std.json.ArrayHashMap([]const u8) = null,
+    /// The workspace plugin's `rules`, with the workspace's `home` directory as the user's `HOME`.
+    rules: bool = false,
     /// The `hand` plugin on a native `zeptos hand` named `h1` whose workspace is the root, over its
     /// stdin and stdout (`stdio`), where it runs cells, or a WebSocket to `zeptos hand --listen`
     /// (`listen`). The hand serves the workspace, so `workspace` then only writes the root's files.
@@ -537,7 +566,7 @@ fn run(
     gpa: std.mem.Allocator,
     io: std.Io,
     arena: std.mem.Allocator,
-    environ: *const std.process.Environ.Map,
+    shared: *const std.process.Environ.Map,
     zeptos_mock: []const u8,
     tests: []const u8,
     zeptos_bin: []const u8,
@@ -558,6 +587,10 @@ fn run(
     try cwd.createDirPath(io, root_dir);
     defer cwd.deleteTree(io, base) catch {};
     const root = try cwd.realPathFileAlloc(io, root_dir, arena);
+    var own = try shared.clone(arena);
+    _ = own.swapRemove("CODEX_HOME");
+    if (scenario.rules) try own.put("HOME", try std.fs.path.join(arena, &.{ root, "home" }));
+    const environ = &own;
     if (scenario.workspace) |files| for (files.map.keys(), files.map.values()) |name, content| {
         const path = try std.fs.path.join(arena, &.{ root, name });
         try cwd.createDirPath(io, std.fs.path.dirname(path).?);
@@ -582,6 +615,8 @@ fn run(
         zeptos.providers.openai(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "openaiCompatible"))
         zeptos.providers.openaiCompatible(.{ .api_key = key, .base_url = mock.url })
+    else if (std.mem.eql(u8, scenario.provider, "acme"))
+        acme(.{ .api_key = key, .base_url = try arena.print("{s}/v1", .{mock.url}) })
     else
         return error.UnknownProvider;
 
@@ -605,7 +640,7 @@ fn run(
     // A hand serves the workspace itself, so the root's files reach it through the hand.
     if (scenario.workspace != null and scenario.hand == null) try plugins.append(
         arena,
-        zeptos.plugins.workspace(.{ .root = root }),
+        zeptos.plugins.workspace(.{ .root = root, .rules = scenario.rules }),
     );
     if (scenario.codeMode) {
         var options: zeptos.plugin.Sandbox = .{};
@@ -746,7 +781,7 @@ fn run(
         .harness = if (scenario.session.harness) |h| std.meta.stringToEnum(
             zeptos.Session.Harness,
             h,
-        ) orelse return error.UnknownHarness else .claude,
+        ) orelse return error.UnknownHarness else null,
         .system = scenario.session.system,
         .max_tokens = scenario.session.maxTokens,
         .effort = if (scenario.session.effort) |e| std.meta.stringToEnum(
@@ -789,7 +824,12 @@ fn run(
         // A step the session refuses reads as its error's name, as TypeScript's
         // `Session.ClosedError` reads `Closed`.
         run_state.step(step) catch |err| switch (err) {
-            error.Closed, error.RequestNotFound, error.CompactionFailed, error.QueueFull => {
+            error.Closed,
+            error.CompactionFailed,
+            error.InvalidCommand,
+            error.QueueFull,
+            error.RequestNotFound,
+            => {
                 var o: std.json.ObjectMap = .empty;
                 try o.put(arena, "error", .{ .string = @errorName(err) });
                 try results.append(.{ .object = o });
@@ -1325,6 +1365,10 @@ const markers = [_][]const u8{
     "\"clock\":",
     "\"chunk_id\":\"",
     "\"wall_time_seconds\":",
+    // A file time in nanoseconds, which a delegated command's landing sets. An older one is 0.
+    "time\\\":1",
+    // A reply holds its request id, a random number of 15 or 16 digits.
+    "remote frame of ",
 };
 
 /// Text that names a fact of the machine the bindings run on: after each, the run up to a line

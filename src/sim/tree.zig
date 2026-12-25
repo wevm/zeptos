@@ -32,6 +32,11 @@
 //! - **Delivery (E2) and authority (E4).** A message the table admits by id found its target
 //!   started, not closing, and under `unread`, which each world draws from 1 to 3, and no node
 //!   holds more unread messages than that.
+//! - **Management authority (E4).** A close, an interrupt, or a delegate message goes through
+//!   exactly when the target hangs below a node that the policy lets the caller act for, found by
+//!   walking the parents, not by the relation the table computes.
+//! - **Concurrency.** At most 16 nodes of one depth are open and hold a place. One seed in five is
+//!   wide: a shallow tree of up to 24 nodes whose agents mostly spawn, so a depth fills.
 //! - **No child of a closing node (E5).** A spawn the table admits found its caller started and
 //!   not closing, in its own turn or in a conversation with the host (D-10), which the world's
 //!   host messages start.
@@ -55,7 +60,9 @@ const Usage = semantics.Usage;
 const assert = std.debug.assert;
 
 /// The most nodes a world holds, the root included.
-const max_nodes = 12;
+const max_nodes = 24;
+/// The open nodes one depth may hold, `limits.max_concurrent` when a host sets none.
+const max_concurrent = 16;
 /// Tool calls in a world before it drains.
 const call_budget = 80;
 /// Nested actions inside one stop before the sim calls it hung.
@@ -122,6 +129,10 @@ const World = struct {
     rng: std.Random.DefaultPrng,
     seed: u64,
     config: semantics.Config,
+    /// Spawns outnumber the other calls, so one depth fills.
+    wide: bool = false,
+    /// The steps up a caller may take to a node it acts for: 0 without a kin policy.
+    max_up: u8 = 0,
     table: Table = undefined,
     sessions: [max_nodes]Session = @splat(.{}),
     /// The tree's log, every row in order.
@@ -641,11 +652,11 @@ const World = struct {
             submit_result,
         };
         const weights = [_]u32{
-            if (n < w.config.max_nodes) 4 else 1,
+            if (n >= w.config.max_nodes) 1 else if (w.wide) 30 else 4,
             3,
             1,
             1,
-            2,
+            if (w.wide) 1 else 2,
             if (id == 0) 0 else 4,
         };
         var total: u32 = 0;
@@ -655,6 +666,13 @@ const World = struct {
             if (roll < x) break @fromBackingInt(@intCast(i));
             roll -= x;
         } else unreachable;
+        const purpose = ([_][]const u8{
+            "delegate",
+            "coordinate",
+            "finding",
+            "question",
+            "reply",
+        })[r.uintLessThan(u64, 5)];
         const input: []const u8 = switch (tool) {
             .spawn_agent => switch (r.uintLessThan(u8, 20)) {
                 0 => "{\"prompt\":\"t\",\"budget_usd\":1}",
@@ -669,13 +687,7 @@ const World = struct {
                     4,
                 ) == 0) "\"parent\"" else try arena.print("{d}", .{other}),
                 if (r.boolean()) "urgent" else "deferred",
-                ([_][]const u8{
-                    "delegate",
-                    "coordinate",
-                    "finding",
-                    "question",
-                    "reply",
-                })[r.uintLessThan(u64, 5)],
+                purpose,
             }),
             .list_agents => "{\"include_completed\":true}",
             .interrupt_agent => try arena.print("{{\"agent_id\":{d}}}", .{other}),
@@ -692,6 +704,13 @@ const World = struct {
         // table admits must find started, open, and under its cap.
         const addressed: ?core.tree.Node = if (tool == .send_agent_message and other < n and
             std.mem.indexOf(u8, input, "\"parent\"") == null) w.table.nodes[other] else null;
+        // E4: whether the policy lets the caller manage the target, when this call would.
+        const managed: ?bool = switch (tool) {
+            .close_agent, .interrupt_agent => w.manages(id, other),
+            .send_agent_message => if (addressed != null and id != 0 and
+                std.mem.eql(u8, purpose, "delegate")) w.manages(id, other) else null,
+            else => null,
+        };
         // E5: a node closing or closed receives no child, from its own turn or from the host.
         const spawner = w.table.nodes[id];
         var freeze: Freeze = .{};
@@ -719,6 +738,7 @@ const World = struct {
                         answer.text[0..@min(answer.text.len, 160)],
                     },
                 );
+                if (managed) |may| w.checkManaged(id, other, may, answer.err, answer.text);
                 if (addressed) |t| if (!answer.err) w.checkAdmitted(other, t);
                 if (tool == .spawn_agent and !answer.err) switch (spawner.status) {
                     .pending, .closing, .closed => w.fail(
@@ -730,11 +750,49 @@ const World = struct {
                 try w.afterAnswer(id);
             },
             .interrupt => |target| {
+                w.checkManaged(id, target, managed.?, false, "");
                 s.phase = .interrupt;
                 s.target = target;
                 w.note("{d} blocks in interrupt_agent on {d}", .{ id, target });
             },
         }
+    }
+
+    /// Whether the policy lets `caller` manage `target`: the lowest node at or above `caller` with
+    /// `target` at or below it is at most `max_up` steps up, and is not `target` itself. Null for a
+    /// target that does not exist or is the caller, which the table refuses before it asks.
+    fn manages(w: *const World, caller: Id, target: Id) ?bool {
+        assert(caller < w.count());
+        if (target >= w.count() or target == caller) return null;
+        var above: [max_nodes]bool = @splat(false);
+        var at = target;
+        for (0..max_nodes) |_| {
+            above[at] = true;
+            if (at == 0) break;
+            at = w.table.nodes[at].parent;
+        }
+        assert(above[0]);
+        at = caller;
+        var up: u8 = 0;
+        while (!above[at]) : (up += 1) at = w.table.nodes[at].parent;
+        return at != target and up <= w.max_up;
+    }
+
+    /// The answer to a call that manages `target` follows `may` (E4): no call goes through without
+    /// authority, and none with it is refused for lack of it.
+    fn checkManaged(w: *World, id: Id, target: Id, may: bool, err: bool, text: []const u8) void {
+        assert(id < w.count());
+        assert(id != target);
+        if (!may and !err) return w.fail(
+            "agent {d} managed agent {d} without authority (E4)",
+            .{ id, target },
+        );
+        const denied = std.mem.indexOf(u8, text, "only the agent's ancestors") != null or
+            std.mem.indexOf(u8, text, "only a manager") != null;
+        if (may and err and denied) w.fail(
+            "agent {d} was denied its authority over agent {d} (E4)",
+            .{ id, target },
+        );
     }
 
     /// A message to `to` was admitted, and `before` is the node as the call found it: started and
@@ -884,6 +942,7 @@ const World = struct {
         const n = w.count();
         assert(w.failure == null);
         var live: [max_nodes]u32 = @splat(0);
+        var places: [4]u32 = @splat(0);
         for (1..n) |i| {
             const node = w.table.nodes[i];
             if (node.parent >= i) return w.fail(
@@ -896,6 +955,8 @@ const World = struct {
                 .{ i, node.depth, node.parent },
             );
             if (node.status != .closed) live[node.parent] += 1;
+            const open_node = node.status != .closing and node.status != .closed;
+            if (open_node and !node.parked) places[node.depth] += 1;
             if (node.unread > w.config.unread) return w.fail(
                 "node {d} holds {d} unread messages, past its cap of {d} (E2)",
                 .{ i, node.unread, w.config.unread },
@@ -907,6 +968,11 @@ const World = struct {
                     .{ i, usage.turns, w.table.agents[i].usage.turns },
                 );
         }
+        for (places, 0..) |held, depth| if (held > max_concurrent) return w.fail(
+            "{d} agents hold places at depth {d}, past {d}",
+            .{ held, depth, max_concurrent },
+        );
+        full = @max(full, places[1], places[2]);
         for (0..n) |i| if (w.table.nodes[i].live != live[i]) return w.fail(
             "node {d} counts {d} live children, not {d}",
             .{ i, w.table.nodes[i].live, live[i] },
@@ -990,6 +1056,8 @@ const Trace = struct {
 /// Runs one seed. Returns the failure, or null.
 /// Seeds that ended as skipped (`World.skipped`).
 var skips: u64 = 0;
+/// The most places one depth held in any seed, which the summary reports.
+var full: u32 = 0;
 
 fn runSeed(seed: u64, trace: bool, quiet: bool) ?[]const u8 {
     var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
@@ -1001,12 +1069,15 @@ fn runSeed(seed: u64, trace: bool, quiet: bool) ?[]const u8 {
     };
     w.trace.all = trace;
     const r = w.rand();
-    const kin: core.tree.Rule = .{ .max_up = if (r.uintLessThan(u8, 3) == 0) 2 else 0 };
+    w.wide = seed % 5 == 0;
+    w.max_up = if (r.uintLessThan(u8, 3) == 0) 1 + r.uintLessThan(u8, 2) else 0;
+    const kin: core.tree.Rule = .{ .max_up = w.max_up };
     w.config = .{
-        .max_depth = 1 + r.uintLessThan(u8, 3),
-        .max_nodes = 6 + r.uintLessThan(u32, max_nodes - 6 + 1),
+        .max_depth = 1 + r.uintLessThan(u8, if (w.wide) 2 else 3),
+        .max_nodes = if (w.wide) 18 + r.uintLessThan(u32, max_nodes - 18 + 1) else 6 +
+            r.uintLessThan(u32, 7),
         .relative_addressing = r.boolean(),
-        .policy = .{ .interrupt = kin, .close = kin },
+        .policy = .{ .delegate = kin, .interrupt = kin, .close = kin },
         // A cap a world reaches, where the hosts' 64 is out of its reach.
         .unread = 1 + r.uintLessThan(u32, 3),
     };
@@ -1052,8 +1123,9 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     std.debug.print(
-        "tree sim: {d} seeds from {d}, {d} failures, {d} skipped\n",
-        .{ seeds, first, failures, skips },
+        "tree sim: {d} seeds from {d}, {d} failures, {d} skipped, {d} places held at one " ++
+            "depth\n",
+        .{ seeds, first, failures, skips, full },
     );
     if (failures != 0) std.process.exit(1);
 }

@@ -9,10 +9,12 @@ Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by th
 | [ping.zig](./ping.zig) | One session and one prompt, with the answer streamed to stdout: the README's Zig usage | [ping.ts](../bindings/ts/examples/ping.ts) |
 | [basic.zig](./basic.zig) | A coding agent with the workspace plugin. It takes `-m MODEL PROMPT` and prints the answer, as `zeptos exec` does | [basic.ts](../bindings/ts/examples/basic.ts) |
 | [providers.zig](./providers.zig) | `anthropic`, `openai`, `openaiCompatible`, `ollama`, and `from`, each with its harness, and the `plain` harness | [providers.ts](../bindings/ts/examples/providers.ts) |
+| [vendors.zig](./vendors.zig) | A vendor of `zeptos.providers`, and one `Provider.define` adds as data | [vendors.ts](../bindings/ts/examples/vendors.ts) |
 | [tools.zig](./tools.zig) | A host tool, and a permit in `ask` mode | [tools.ts](../bindings/ts/examples/tools.ts) |
 | [plugin.zig](./plugin.zig) | A plugin of the host's own, with a tool and state behind its `run` context | [plugin.ts](../bindings/ts/examples/plugin.ts) |
 | [stream.zig](./stream.zig) | Deltas live with seq 0, with the stream plugin and its tool input | [stream.ts](../bindings/ts/examples/stream.ts) |
 | [background.zig](./background.zig) | Bash commands in the background and their notices | [background.ts](../bindings/ts/examples/background.ts) |
+| [rules.zig](./rules.zig) | A session that reads a repository's `AGENTS.md`, `CLAUDE.md`, and skills | [rules.ts](../bindings/ts/examples/rules.ts) |
 | [parallel.zig](./parallel.zig) | A reply's tool calls run together with `parallel_tools` | [parallel.ts](../bindings/ts/examples/parallel.ts) |
 | [retries.zig](./retries.zig) | A failed model call sent again after a wait | [retries.ts](../bindings/ts/examples/retries.ts) |
 | [attachments.zig](./attachments.zig) | A PNG or a PDF sent with a prompt, and its digest in `input.accepted` | [attachments.ts](../bindings/ts/examples/attachments.ts) |

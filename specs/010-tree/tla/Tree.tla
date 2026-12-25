@@ -13,25 +13,27 @@
 (* two loses the confirmation, the restored tree routes again, and the    *)
 (* parent's journal answers the known key.                                *)
 (*                                                                         *)
-(* Host is the caller N + 1. Each child finishes at most once, children   *)
+(* Host is the caller N + 1. Children                                     *)
 (* get grants from Grants, at most MaxSpend units are spent and MaxMsgs   *)
 (* messages sent in all. Kin is the host policy's max_up for closing: a   *)
 (* caller manages a target at most Kin steps up from it to their common   *)
 (* ancestor and at least one step down, and 0 is the default rule, a      *)
-(* strict ancestor. Bug selects one planted defect, and check.tsv names   *)
+(* strict ancestor. A child that reads a message after it finished runs    *)
+(* again and finishes up to MaxRev revisions, so a second revision can     *)
+(* overtake the route of the first. Bug selects one planted defect, and check.tsv names   *)
 (* the law that must catch it.                                            *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS N, MaxDepth, Cap, Budget, Grants, MaxSpend, MaxMsgs, MaxCrash, Kin, Bug
+CONSTANTS N, MaxDepth, Cap, Budget, Grants, MaxSpend, MaxMsgs, MaxCrash, MaxRev, Kin, Bug
 
 Bugs == {"none", "ignore_depth", "reuse_id", "no_cap", "newest_first", "admit_again",
          "no_recover", "any_caller", "message_closing", "parent_first", "keep_unread",
-         "overspend", "host_spawn_closed"}
+         "overspend", "host_spawn_closed", "confirm_latest"}
 
 ASSUME /\ N \in 2..5 /\ MaxDepth \in 1..3 /\ Cap \in 1..3 /\ Budget \in 1..4
        /\ Grants \subseteq 1..Budget /\ MaxSpend \in 0..4 /\ MaxMsgs \in 0..3
-       /\ MaxCrash \in 0..2 /\ Kin \in 0..3 /\ Bug \in Bugs
+       /\ MaxCrash \in 0..2 /\ MaxRev \in 1..3 /\ Kin \in 0..3 /\ Bug \in Bugs
 
 Nodes == 1..N
 None == 0
@@ -50,11 +52,11 @@ VARIABLES
     grant,    \* [Nodes -> Nat] each node's budget
     spent,    \* [Nodes -> Nat] its own spending, with its closed descendants'
     held,     \* [Nodes -> Nat] the grants of its children that are not closed
-    rev,      \* [Nodes -> 0..1] finished revisions
-    routed,   \* [Nodes -> 0..1] revisions whose route the tree confirmed
+    rev,      \* [Nodes -> 0..MaxRev] finished revisions
+    routed,   \* [Nodes -> 0..MaxRev] the last revision whose route the tree confirmed
     flight,   \* [Nodes -> {"none", "route", "delivered"}] the route the host carries
-    known,    \* [Nodes -> BOOLEAN] the parent's journal holds the node's completion key
-    admits,   \* [Nodes -> Nat] how often the parent admitted the completion (history)
+    known,    \* [Nodes -> 0..MaxRev] the last revision whose key the parent's journal holds
+    admits,   \* [Nodes -> Nat] how often the parent admitted a completion (history)
     to,       \* [Msgs -> 0..N] each message's target, None before it is sent
     msg,      \* [Msgs -> MsgStates]
     lastRead, \* [Nodes -> 0..MaxMsgs] the newest message each node read
@@ -96,7 +98,7 @@ Init == /\ st = [i \in Nodes |-> IF i = 1 THEN "running" ELSE "absent"]
         /\ grant = [i \in Nodes |-> IF i = 1 THEN Budget ELSE 0]
         /\ spent = [i \in Nodes |-> 0] /\ held = [i \in Nodes |-> 0]
         /\ rev = [i \in Nodes |-> 0] /\ routed = [i \in Nodes |-> 0]
-        /\ flight = [i \in Nodes |-> "none"] /\ known = [i \in Nodes |-> FALSE]
+        /\ flight = [i \in Nodes |-> "none"] /\ known = [i \in Nodes |-> 0]
         /\ admits = [i \in Nodes |-> 0]
         /\ to = [s \in Msgs |-> None] /\ msg = [s \in Msgs |-> "unsent"]
         /\ lastRead = [i \in Nodes |-> 0] /\ clock = 1 /\ next = 2
@@ -163,12 +165,13 @@ Read(t) ==
     /\ UNCHANGED <<parent, depth, grant, spent, held, rev, routed, flight, known, admits,
                    to, clock, next, made, badAuth, badMsg, spends, crashes, sideClose>>
 
-\* A running child finishes its first revision, and the host carries its route to the parent,
-\* which takes it as mail: steered into a running turn, or starting one.
+\* A running child finishes a revision, and the host carries its route to the parent,
+\* which takes it as mail: steered into a running turn, or starting one. A route already delivered
+\* is confirmed first.
 Finish(i) ==
-    /\ i # 1 /\ st[i] = "running" /\ rev[i] = 0
-    /\ st' = [st EXCEPT ![i] = "completed"] /\ rev' = [rev EXCEPT ![i] = 1]
-    /\ flight' = [flight EXCEPT ![i] = "route"]
+    /\ i # 1 /\ st[i] = "running" /\ rev[i] < MaxRev
+    /\ st' = [st EXCEPT ![i] = "completed"] /\ rev' = [rev EXCEPT ![i] = rev[i] + 1]
+    /\ flight' = [flight EXCEPT ![i] = IF flight[i] = "delivered" THEN "delivered" ELSE "route"]
     /\ UNCHANGED <<parent, depth, grant, spent, held, routed, known, admits, to, msg, lastRead,
                    clock, next, made, badAuth, badMsg, spends, crashes, sideClose>>
 
@@ -176,15 +179,17 @@ Finish(i) ==
 \* answers a key it holds instead of admitting it again. Planted admit_again ignores the key.
 Deliver(i) ==
     /\ flight[i] = "route" /\ st[parent[i]] \in Open
-    /\ admits' = IF known[i] /\ Bug # "admit_again" THEN admits ELSE [admits EXCEPT ![i] = admits[i] + 1]
-    /\ known' = [known EXCEPT ![i] = TRUE] /\ flight' = [flight EXCEPT ![i] = "delivered"]
+    /\ admits' = IF known[i] = rev[i] /\ Bug # "admit_again" THEN admits ELSE [admits EXCEPT ![i] = admits[i] + 1]
+    /\ known' = [known EXCEPT ![i] = rev[i]] /\ flight' = [flight EXCEPT ![i] = "delivered"]
     /\ UNCHANGED <<st, parent, depth, grant, spent, held, rev, routed, to, msg, lastRead,
                    clock, next, made, badAuth, badMsg, spends, crashes, sideClose>>
 
-\* The host confirms the delivered route in the tree.
+\* The host confirms the revision it delivered. A newer one keeps its own route. Planted
+\* confirm_latest confirms whatever the node finished since.
 Confirm(i) ==
     /\ flight[i] = "delivered"
-    /\ routed' = [routed EXCEPT ![i] = rev[i]] /\ flight' = [flight EXCEPT ![i] = "none"]
+    /\ routed' = [routed EXCEPT ![i] = IF Bug = "confirm_latest" THEN rev[i] ELSE known[i]]
+    /\ flight' = [flight EXCEPT ![i] = IF routed'[i] < rev[i] THEN "route" ELSE "none"]
     /\ UNCHANGED <<st, parent, depth, grant, spent, held, rev, known, admits, to, msg,
                    lastRead, clock, next, made, badAuth, badMsg, spends, crashes, sideClose>>
 
@@ -216,7 +221,7 @@ Close(c, t) ==
                    to, msg, lastRead, clock, next, made, badMsg, spends, crashes>>
 
 \* The host stops the lowest closing node whose children are all closed: its unread messages
-\* are dropped and their senders told, and its spending returns to its parent with the rest of its grant. Planted parent_first stops the lowest
+\* are dropped, and its spending returns to its parent with the rest of its grant. Planted parent_first stops the lowest
 \* closing node, and keep_unread keeps its messages.
 Stop(i) ==
     /\ LET ready == {j \in Nodes : st[j] = "closing" /\ (OpenChildren(j) = {} \/ Bug = "parent_first")}
@@ -255,8 +260,8 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK == /\ sideClose \in BOOLEAN
           /\ st \in [Nodes -> Statuses] /\ parent \in [Nodes -> 0..N] /\ depth \in [Nodes -> Nat]
           /\ grant \in [Nodes -> Nat] /\ spent \in [Nodes -> Nat] /\ held \in [Nodes -> Nat]
-          /\ rev \in [Nodes -> 0..1] /\ routed \in [Nodes -> 0..1]
-          /\ flight \in [Nodes -> {"none", "route", "delivered"}] /\ known \in [Nodes -> BOOLEAN]
+          /\ rev \in [Nodes -> 0..MaxRev] /\ routed \in [Nodes -> 0..MaxRev]
+          /\ flight \in [Nodes -> {"none", "route", "delivered"}] /\ known \in [Nodes -> 0..MaxRev]
           /\ admits \in [Nodes -> Nat]
           /\ to \in [Msgs -> 0..N] /\ msg \in [Msgs -> MsgStates] /\ lastRead \in [Nodes -> 0..MaxMsgs]
           /\ clock \in 1..(MaxMsgs + 1) /\ next \in 2..(N + 1) /\ made \in [Nodes -> Nat]
@@ -269,14 +274,16 @@ TreeShape == \A i \in Nodes \ {1} : st[i] # "absent" =>
 IdsFresh == \A i \in Nodes : made[i] <= 1
 Structure == TreeShape /\ IdsFresh
 
-\* E2. Delivery: a node holds at most Cap unread messages, and reads them in send order.
+\* E2. Delivery: a node holds at most Cap unread messages, and reads them in send order. An urgent
+\* message, which a host reads at once, is not modeled.
 UnreadBounded == \A t \in Nodes : Cardinality(Queue(t)) <= Cap
 ReadInOrder == \A t \in Nodes : \A s \in Queue(t) : s > lastRead[t]
 Delivery == UnreadBounded /\ ReadInOrder
 
-\* E3. Completion: a finished revision is admitted by the parent at most once, and reaches it
-\* unless the parent closes.
-CompletionOnce == \A i \in Nodes : admits[i] <= 1
+\* E3. Completion: a finished revision is admitted by the parent at most once, is confirmed only
+\* once the parent holds it, and reaches the parent unless the parent closes. A revision that a later
+\* one replaced on its way arrives as the later one.
+CompletionOnce == \A i \in Nodes : admits[i] <= known[i] /\ routed[i] <= known[i]
 CompletionArrives == \A i \in Nodes \ {1} :
     (rev[i] > routed[i]) ~> (routed[i] = rev[i] \/ st[parent[i]] \in {"closing", "closed"})
 
@@ -301,7 +308,9 @@ Budgeted == WithinBudget /\ HeldIsOpenGrants
 \* A stop drops an unread message.
 WitnessDropped == ~\E s \in Msgs : msg[s] = "dropped"
 \* A route is carried again after a crash, to a parent whose journal holds its key.
-WitnessResent == ~\E i \in Nodes : known[i] /\ flight[i] = "route"
+WitnessResent == ~\E i \in Nodes : rev[i] > 0 /\ known[i] = rev[i] /\ flight[i] = "route"
 \* Under a policy past the default, a node closes a node that is not its descendant.
 WitnessSideClose == ~sideClose
+\* A node finishes again while the parent still holds only its earlier revision.
+WitnessOvertaken == ~\E i \in Nodes : known[i] > 0 /\ known[i] < rev[i] /\ flight[i] = "route"
 =============================================================================

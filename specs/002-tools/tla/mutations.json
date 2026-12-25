@@ -15,11 +15,21 @@
     {
       "id": "unsafe_joins_batch",
       "breaks": "T2",
-      "find": "    const end: u16 = if (reply.parallel) @intCast(reply.calls.len) else begin + 1;",
-      "replace": "    const end: u16 = if (reply.parallel) @intCast(reply.calls.len) else if (begin + 1 < reply.calls.len and !reply.calls[begin + 1].gated) begin + 2 else begin + 1;",
+      "find": "    const end = if (reply.parallel) count else begin + @max(1, safeRun(reply.calls[begin..]));",
+      "replace": "    const run = begin + @max(1, safeRun(reply.calls[begin..]));\n    const joins = run < count and !reply.calls[run].gated;\n    const end = if (reply.parallel) count else if (joins) run + 1 else run;",
       "check": [
         "scenarios",
-        "-Dscenario=generic-tools"
+        "-Dscenario=read-batches"
+      ]
+    },
+    {
+      "id": "safe_batch_starts_unsafe",
+      "breaks": "T2",
+      "find": "    const end = if (reply.parallel) count else begin + @max(1, safeRun(reply.calls[begin..]));",
+      "replace": "    const next = if (begin + 1 < count) safeRun(reply.calls[begin + 1 ..]) else 0;\n    const end = if (reply.parallel) count else begin + 1 + next;",
+      "check": [
+        "scenarios",
+        "-Dscenario=read-batches"
       ]
     },
     {
@@ -38,6 +48,13 @@
       "find": "            // T4: a duplicate or late report changes nothing.\n            if (call.phase != .running) return .{};",
       "replace": "            // T4: a duplicate or late report changes nothing.\n            if (call.phase == .done and (call.outcome == .ok or call.outcome == .failed)) {\n                call.phase = .running;\n                call.outcome = .none;\n                return .{ .run = r.index };\n            }\n            if (call.phase != .running) return .{};",
       "unreachable": "the engine clears a call's op id on its first answer and drops an answer for a call that is done, two guards in series ahead of this one. The engine sim sends a duplicate answer to 1 in 20 tool calls, and with both engine guards removed by hand it still passes, because this guard holds, listed for jxom"
+    },
+    {
+      "id": "permit_answered_twice",
+      "breaks": "T3",
+      "find": "            // T4: an answer for a call that is not waiting for one changes nothing.\n            if (call.phase != .permitting) return .{};",
+      "replace": "            // T4: an answer for a call that is not waiting for one changes nothing.\n            if (call.phase != .permitting and call.phase != .running) return .{};",
+      "unreachable": "the engine clears a call's op id on its first answer, so a second permit answer matches no call. The engine sim answers permits twice"
     },
     {
       "id": "start_after_cancel",

@@ -5,7 +5,7 @@
 //! Walks the real module along every edge of TLC's state graph (the shortest path from the
 //! nearest initial state to the edge's source, then the edge) and along seeded random walks, and
 //! after each step compares the module's state with the model's through `refines`. The graph has
-//! one initial state per `parallel` and `gated` choice, and each walk builds its reply
+//! one initial state per `parallel`, `gated` and `safe` choice, and each walk builds its reply
 //! from the initial state it starts at. A mismatch prints the path and exits 1. Same mechanism as
 //! `turn_lab.zig`.
 const std = @import("std");
@@ -34,6 +34,7 @@ const Lab = struct {
         lab.* = .{ .calls = undefined, .reply = undefined };
         for (lab.calls[0..n], 0..) |*call, i| call.* = .{
             .gated = isTrue(graph.element(node.get("gated"), i)),
+            .safe = isTrue(graph.element(node.get("safe"), i)),
         };
         lab.reply = .init(lab.calls[0..n], node.boolean("parallel"));
     }
@@ -95,6 +96,7 @@ fn args(label: []const u8, name: []const u8) ?[]const u8 {
 /// The event the module sees for one model action, or null for a world-only action. `Late(i)`
 /// is a second run report for a call that is already done, which the module must ignore. Its
 /// `ok` is the opposite of the outcome the call has, so a module that overwrites it shows.
+/// `LatePermit(i)` is a second permit answer, the opposite of the first.
 fn eventFor(label: []const u8, from: graph.Node) ?tools.Event {
     if (std.mem.eql(u8, label, "Start")) return .start;
     if (std.mem.eql(u8, label, "Cancel")) return .cancel;
@@ -116,6 +118,11 @@ fn eventFor(label: []const u8, from: graph.Node) ?tools.Event {
             ',',
         ) orelse std.debug.panic("bad label {s}", .{label});
         return .{ .ran = .{ .index = callIndex(a[0..comma]), .ok = isTrue(a[comma + 1 ..]) } };
+    }
+    if (args(label, "LatePermit")) |a| {
+        const index = callIndex(a);
+        const denied = std.mem.eql(u8, graph.element(from.get("outcome"), index), "denied");
+        return .{ .permitted = .{ .index = index, .allowed = denied } };
     }
     if (args(label, "Late")) |a| {
         const index = callIndex(a);
@@ -187,8 +194,8 @@ fn report(
 ) Failure {
     const init = g.nodes[start];
     std.debug.print(
-        "MISMATCH on {s} after {d} steps from parallel={s} gated={s}:",
-        .{ field, at, init.get("parallel"), init.get("gated") },
+        "MISMATCH on {s} after {d} steps from parallel={s} gated={s} safe={s}:",
+        .{ field, at, init.get("parallel"), init.get("gated"), init.get("safe") },
     );
     for (path[0..at]) |e| std.debug.print(" {s}", .{g.edges[e].label});
     std.debug.print("\n  module:", .{});

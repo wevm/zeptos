@@ -907,7 +907,7 @@ import Testing
     let cut: Relay.Cut
     let dispatched: Bool
     var testDescription: String {
-      "\(cut.from) frame \(cut.frame)\(cut.half ? " halfway" : "")"
+      "\(cut.from) frame \(cut.frame) after \(cut.bytes) bytes"
     }
   }
 
@@ -916,11 +916,11 @@ import Testing
   @Test(
     .timeLimit(.minutes(1)),
     arguments: [
-      CutCase(cut: .init(frame: 1, from: "brain", half: false), dispatched: false),
-      CutCase(cut: .init(frame: 1, from: "brain", half: true), dispatched: false),
-      CutCase(cut: .init(frame: 1, from: "hand", half: false), dispatched: true),
-      CutCase(cut: .init(frame: 1, from: "hand", half: true), dispatched: true),
-      CutCase(cut: .init(frame: 2, from: "brain", half: false), dispatched: true),
+      CutCase(cut: .init(frame: 1, from: "brain"), dispatched: false),
+      CutCase(cut: .init(bytes: 100, frame: 1, from: "brain"), dispatched: false),
+      CutCase(cut: .init(frame: 1, from: "hand"), dispatched: true),
+      CutCase(cut: .init(bytes: 100, frame: 1, from: "hand"), dispatched: true),
+      CutCase(cut: .init(frame: 2, from: "brain"), dispatched: true),
     ])
   @ZeptosActor func aLinkCutEndsTheCallAsZcExecDoes(_ cut: CutCase) async throws {
     // One brain through the cut, with the call's run count.
@@ -928,7 +928,7 @@ import Testing
       var runs = ""
       let requests = try await Self.run(fixture: "zeptos/codex-exec-drop.json") { run in
         let listener = try HandServers.nativeHand(run.handDir)
-        let relay = try Relay(target: Self.port(listener.url), cut: cut.cut)
+        let relay = try Relay(target: Self.port(listener.url), cuts: [cut.cut])
         defer {
           relay.close()
           listener.process.terminate()
@@ -945,6 +945,42 @@ import Testing
     #expect(zeptosRun.count > 2 && zeptosRun[1].contains(cut.dispatched ? "done\\n" : "so it did not run"))
   }
 
+  @Test(.timeLimit(.minutes(2)))
+  @ZeptosActor func aLinkCutInsideAnyPartOfAFrameTwiceInARowRunsACallAtMostOnce() async throws {
+    // A frame starts with two bytes, two of its length and, from the brain, four of its mask.
+    let inside = [1, 2, 3, 4, 7, 8, 9, -1]
+    let request = { Relay.Cut(bytes: $0, frame: 1, from: "brain") }
+    let reply = { Relay.Cut(bytes: $0, frame: 1, from: "hand") }
+    let sent = request(.max)
+    var cases: [(cuts: [Relay.Cut], ran: Bool)] = []
+    cases += inside.map { ([request($0)], false) }
+    cases += inside.map { ([reply($0)], true) }
+    cases += [([sent], true), ([reply(.max)], true)]
+    // The second connection ends in its catalog, in the `resume`, or in the reply to it.
+    cases += [([sent, .init(bytes: 1000, frame: 0, from: "hand")], true)]
+    cases += [0, 1, -1, .max].map { ([sent, request($0)], true) }
+    cases += [0, 1, -1].map { ([sent, reply($0)], true) }
+    // Neither connection brought the hand the whole request, which goes out only once.
+    cases += [([request(-1), request(0)], false)]
+
+    for (cuts, ran) in cases {
+      var runs = ""
+      let requests = try await Self.run(fixture: "zeptos/codex-exec-drop.json") { run in
+        let listener = try HandServers.nativeHand(run.handDir)
+        let relay = try Relay(target: Self.port(listener.url), cuts: cuts)
+        defer {
+          relay.close()
+          listener.process.terminate()
+        }
+        try await Self.swiftBrain(relay.url, run)
+        runs = Self.read("\(run.handDir)/runs")
+      }
+      #expect(runs == (ran ? "run\n" : ""), "\(cuts)")
+      #expect(
+        requests.count > 1 && requests[1].contains(ran ? "done\\n" : "so it did not run"), "\(cuts)")
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func aBrainThatDialsTheHandAfterAnotherLostAnAckReadsItsOwnCallsReply()
     async throws
@@ -956,7 +992,7 @@ import Testing
       let listener = try HandServers.nativeHand(handDir)
       // The brain's frames are the opening `ack`, the request, and the reply's `ack`.
       let relay = try Relay(
-        target: Self.port(listener.url), cut: .init(frame: 2, from: "brain", half: false))
+        target: Self.port(listener.url), cuts: [.init(frame: 2, from: "brain")])
       defer {
         relay.close()
         listener.process.terminate()
@@ -1132,28 +1168,30 @@ final class HandPeer: @unchecked Sendable {
 
 /// A TCP proxy to a hand's port, as a network between brain and hand. `dropOnce` ends every
 /// connection once a file exists, as a network that drops would, and may move later connections
-/// to another port. `cut` ends the first connection at one WebSocket frame: frame `cut.frame`
-/// from `cut.from`, counted from 0 after the upgrade, of which it forwards none, or the first
-/// half with `half`. Later connections pass every frame.
+/// to another port. `cuts` ends connection `n` at `cuts[n]`: frame `frame` from `from`, counted from
+/// 0 after the upgrade, of which `bytes` still pass. A negative count leaves that many bytes out.
+/// Later connections pass every frame.
 final class Relay: @unchecked Sendable {
   struct Cut: Sendable {
+    var bytes = 0
     let frame: Int
     let from: String
-    let half: Bool
+
+    /// How many bytes of a frame of `size` bytes pass.
+    func passing(_ size: Int) -> Int { bytes < 0 ? size + bytes : min(size, bytes) }
   }
 
   let url: String
   private let listener: Int32
-  private let cut: Cut?
+  private var cuts: [Cut]
   private let lock = NSLock()
   private var target: Int
   private var open: Set<Int32> = []
-  private var first = true
   private var closed = false
 
-  init(target: Int, cut: Cut? = nil) throws {
+  init(target: Int, cuts: [Cut] = []) throws {
     self.target = target
-    self.cut = cut
+    self.cuts = cuts
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     var address = Relay.address(0)
     let bound = withUnsafePointer(to: &address) {
@@ -1204,8 +1242,7 @@ final class Relay: @unchecked Sendable {
       guard client >= 0 else { continue }
       lock.lock()
       let port = target
-      let cutting = first ? cut : nil
-      first = false
+      let cutting = cuts.isEmpty ? nil : cuts.removeFirst()
       lock.unlock()
       let up = socket(AF_INET, SOCK_STREAM, 0)
       var address = Relay.address(port)
@@ -1273,7 +1310,7 @@ final class Relay: @unchecked Sendable {
       }
       while let size = Relay.frameSize(input) {
         if index == cut.frame {
-          if cut.half { Relay.send(to, input[0..<(size >> 1)]) }
+          Relay.send(to, input[0..<cut.passing(size)])
           return
         }
         index += 1

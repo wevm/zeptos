@@ -1,0 +1,66 @@
+{
+  "about": "Planted bugs in the Lean model of a delegated command. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/012-delegate/lean/Delegate.lean",
+  "code": [
+    {
+      "id": "resend_after_crash",
+      "breaks": "G1",
+      "find": "  | .intent => ({ phase := .unknown, outcome := .unknown, stored := .interrupted }, .interrupt)",
+      "replace": "  | .intent => ({ phase := .based, outcome := .none, stored := .intent }, .write_base)"
+    },
+    {
+      "id": "reply_answers",
+      "breaks": "G2",
+      "find": "({ s with phase := .ran }, .save)",
+      "replace": "({ s with phase := .saved }, .save)"
+    },
+    {
+      "id": "interrupt_unsaved",
+      "breaks": "G2",
+      "find": "({ phase := .unknown, outcome := .unknown, stored := .interrupted }, .interrupt)",
+      "replace": "({ phase := .unknown, outcome := .unknown, stored := .intent }, .interrupt)"
+    },
+    {
+      "id": "conflict_reads_ok",
+      "breaks": "G3",
+      "find": "let outcome := if committed then Outcome.ok else .conflict",
+      "replace": "let outcome := if committed then Outcome.ok else .ok"
+    },
+    {
+      "id": "partial_landing",
+      "breaks": "G3",
+      "find": "box := { w.box with read := .conflict }",
+      "replace": "box := { w.box with read := .conflict, hand := true }"
+    },
+    {
+      "id": "forget_landing",
+      "breaks": "G3",
+      "find": "    else ({ s with phase := .landed, outcome := settled }, .none)",
+      "replace": "    else ({ s with phase := .saved, outcome := .none }, .answer)"
+    },
+    {
+      "id": "land_old_file",
+      "breaks": "G4",
+      "find": "  else some fun p => if next p = was p then ours p else next p",
+      "replace": "  else some next"
+    },
+    {
+      "id": "ignore_conflict",
+      "breaks": "G4",
+      "find": "  if ∃ p, next p ≠ was p ∧ ours p ≠ was p ∧ ours p ≠ next p then none",
+      "replace": "  if ∃ p, next p ≠ was p ∧ ours p ≠ was p ∧ ours p ≠ next p ∧ ours p = was p then none"
+    },
+    {
+      "id": "stall_saved",
+      "breaks": "G5",
+      "find": "    if settled = .none then ({ s with phase := .saved, outcome := .none }, .answer)",
+      "replace": "    if settled = .none then ({ s with phase := .landed, outcome := .none }, .answer)"
+    },
+    {
+      "id": "stall_answer",
+      "breaks": "G5",
+      "find": "  | .answered => if s.phase = .saved then (s, .apply) else (s, .none)",
+      "replace": "  | .answered => if s.phase = .landed then (s, .apply) else (s, .none)"
+    }
+  ]
+}

@@ -240,7 +240,10 @@ fn run(init: std.process.Init) !bool {
         .{
             .subject = .zeptos,
             .kind = .turn,
-            .argv = &.{ zeptos, "exec", "--ephemeral", "-m", "claude-haiku-5-5", "ping" },
+            // The rows run in the repository, whose own rules would move each number as they grow.
+            .argv = &.{
+                zeptos, "exec", "--ephemeral", "--no-rules", "-m", "claude-haiku-5-5", "ping",
+            },
             .env = zeptos_env_ptr,
         },
     );
@@ -275,6 +278,7 @@ fn run(init: std.process.Init) !bool {
                     "--orchestration",
                     "direct",
                     "--ephemeral",
+                    "--no-rules",
                     "-m",
                     "claude-haiku-5-5",
                     "read LICENSE-MIT until told to stop",
@@ -335,6 +339,7 @@ fn run(init: std.process.Init) !bool {
             zeptos,
             "exec",
             "--ephemeral",
+            "--no-rules",
             "--harness",
             "codex",
             "-m",
@@ -510,6 +515,7 @@ fn run(init: std.process.Init) !bool {
                 zeptos,
                 "exec",
                 "--ephemeral",
+                "--no-rules",
                 "-m",
                 "claude-haiku-5-5",
                 "--max-depth",
@@ -934,7 +940,9 @@ fn resumeRow(
     const home = "/tmp/zeptos-bench-resume";
     std.Io.Dir.cwd().deleteTree(io, home) catch {};
     try std.Io.Dir.cwd().createDirPath(io, home);
-    const exec: []const []const u8 = &.{ zeptos, "exec", "--home", home, "-m", "claude-haiku-5-5" };
+    const exec: []const []const u8 = &.{
+        zeptos, "exec", "--home", home, "--no-rules", "-m", "claude-haiku-5-5",
+    };
     // `zeptos exec` names a new session on stderr: `zeptos: session ID`. The runs read into fixed
     // buffers, since a forked child reports its parent's peak RSS as its own.
     var first = try std.process.spawn(io, .{

@@ -144,6 +144,8 @@ pub const Workspace = struct {
     /// Resolved against the current directory when a session opens. With `hand`, the directory
     /// whose facts the harness reports, besides the hand's workspace.
     root: []const u8,
+    /// Whether a session reads the rules and skills of `root` and of the user.
+    rules: bool = false,
     /// The hand that runs the calls in place of `root`, as `zeptos exec --runner-connect` or `--hand`.
     hand: ?Hand = null,
 };

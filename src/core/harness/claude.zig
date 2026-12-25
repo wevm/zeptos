@@ -102,6 +102,12 @@ pub const Options = struct {
     /// UserPromptSubmit hooks' added context, as `session_context`. The first prompt's environment
     /// message holds it before the date.
     prompt_context: []const u8 = "",
+    /// The rules of the user and the repository, and the list of their skills, unescaped. Both are
+    /// the last system blocks of every request, so a summary never drops them and a resumed
+    /// session reads the files again. Claude Code sends the rules as the first user message, and
+    /// a summary there would take them out of history.
+    instructions: []const u8 = "",
+    skills: []const u8 = "",
     /// The host's system prompt, unescaped, in place of Claude Code's captured blocks and their
     /// edits. Empty sends Claude Code's.
     system: []const u8 = "",
@@ -170,8 +176,7 @@ fn effortUpdates(options: Options) bool {
 }
 
 /// Admission facts for a tool name in this catalog, or null for an unknown name. Read-only tools
-/// are effect none, and every other tool is external. No tool is parallel safe, so calls share a
-/// batch only with parallel tools on.
+/// are effect none, so consecutive ones share a batch, and every other tool is external.
 /// gated is false for every tool in headless exec, which bypasses permission prompts.
 pub fn toolInfo(name: []const u8, code_mode: bool) ?ToolInfo {
     // A cell may call any nested tool, and `wait` may stop one, so both are external.
@@ -384,6 +389,10 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         try writeCodeEnvironment(out, options);
         try out.raw("\"}");
     }
+    for ([_][]const u8{ options.instructions, options.skills }) |text| if (text.len != 0) {
+        try out.byte(',');
+        try textBlock(out, text);
+    };
 
     try out.raw("],\"messages\":[");
     const messages_start: u32 = @intCast(out.len);
@@ -989,6 +998,22 @@ pub fn writeStopFeedback(out: *json.Out, reason: []const u8) json.Error!void {
     try out.escaped(reason);
     try out.raw(hook_texts.blocking.parts[2]);
     try out.raw("\"}]}");
+}
+
+/// Whether `segment` is the user message that asks a turn for its structured output.
+pub fn isEnforcement(segment: []const u8) bool {
+    // The text holds no character that JSON escapes (`structured_output`).
+    return std.mem.eql(u8, segment, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
+        structured_output.enforce ++ "\"}]}");
+}
+
+/// Whether `segment` is what `writeStopFeedback` wrote for some reason. The system message's label
+/// tells it from another hook's text.
+pub fn isStopFeedback(segment: []const u8) bool {
+    const user = "{\"role\":\"user\",\"content\":\"" ++ hook_texts.feedback.parts[0];
+    const system = "\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"" ++
+        hook_texts.blocking.parts[0] ++ hook_texts.stop_label;
+    return std.mem.startsWith(u8, segment, user) and std.mem.indexOf(u8, segment, system) != null;
 }
 
 fn writeStructuredOutput(out: *json.Out, schema: []const u8) json.Error!void {

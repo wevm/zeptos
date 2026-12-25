@@ -214,6 +214,10 @@ segment, so one record commits it. A restart applies the stored result, or asks 
 It skips the record of a discarded summary. The [journal chapter](../006-journal/README.md) owns that
 replay.
 
+A resumed turn repeats the choice that its log holds at each boundary: a model call or a summary. The
+estimate that made the choice is not stored, and the host may have changed the window since. A stored
+summary also keeps its kind, so the size rule applies to a local one again.
+
 The session emits `model.compaction.started`, `model.compaction.completed` and
 `model.compaction.failed`. The completed event carries the token usage, which also counts toward the
 run. No event carries a duration, since the engine reads no clock. Summary calls do not count toward
@@ -232,19 +236,17 @@ totals of usage and cost.
 - **C2. The request after a compaction contains the summary and every later message, in order.** Inv `SummaryThenLater`. Mutation `spec:drop_kept`, `code:drop_kept`, and `spec:reorder_kept`, `code:reorder_kept`. Test `scenario:compact-auto`.
 - **C3. The cut never separates a tool call from its result: the kept part starts at a user message or the reply whose results it keeps.** Inv `CutKeepsPairs`. Mutation `spec:split_pair`, `code:split_pair`, and `code:count_each_result`. Test `scenario:compact-auto`.
 - **C4. A compaction that fails or ends cancelled leaves every history message unchanged.** Inv `FailureKeepsHistory`. Mutation `spec:replace_before_summary`, `code:replace_before_summary`. Test `scenario:compact-refused`.
-- **C7. A compaction runs at most once per trigger: after one, no automatic compaction starts before the next model reply.** Inv `OncePerTrigger`. Mutation `spec:compact_twice`, `code:compact_twice`. Test `lab:compaction`.
+- **C7. A compaction runs at most once per trigger: after one, no automatic compaction starts before the next model reply.** Inv `OncePerTrigger`. Mutation `spec:compact_twice`, `code:compact_twice`, and `spec:discard_rearms`, `code:discard_not_fresh`. Test `scenario:compact-discard`.
 - **C8. Automatic compactions less than three rounds apart come at most two in a row.** Inv `RapidCompactionsCapped`. Mutation `spec:no_rapid_cap`, `code:no_rapid_cap`. Test `scenario:compact-rapid`.
 - **C9. A turn recovers from a context overflow at most once, and a second overflow fails it.** Inv `RecoveryOnce`. Mutation `spec:recover_twice`, `code:recover_twice`. Test `scenario:codex-overflow-twice`.
-- **C10. No model call goes out with the estimate at or above the threshold unless C7 or C8 holds compaction back. The threshold never exceeds the context window.** Inv `CompactsWhenDue`. Mutation `spec:skip_due`, `code:skip_due`, and `code:reserve_off_by_one`. Test `scenario:compact-due`.
+- **C10. No model call goes out with the estimate at or above the threshold unless C7 or C8 holds compaction back, or nothing but an earlier summary lies before the cut. The threshold never exceeds the context window.** Inv `CompactsWhenDue`. Mutation `spec:skip_due`, `code:skip_due`, and `code:reserve_off_by_one`. Test `scenario:compact-due`.
 - **C11. A steer read at the boundary where a compaction runs reaches the model after the summary.** Inv `SteerSurvivesCompaction`. Mutation `spec:drop_steer`, `code:drop_steer`. Test `scenario:compact-steer`.
 - **C15. Every compaction that starts ends committed, failed, or cancelled.** Property `CompactionEnds` under weak fairness of the summary reply and the store. Mutation `spec:stuck_summarizing`, `code:stuck_summarizing`. Test `scenario:compact-auto`.
 - **C16. A failed provider block falls back to the local summary over the same cut. Only a failed local summary fails the turn.** Inv `FallbackOnFailure`. Mutation `spec:no_fallback`, `code:no_fallback`. Test `scenario:codex-compact-fallback`.
 - **C17. A recovery compaction asks for the local summary, never the provider's block.** Inv `RecoveryLocal`. Mutation `spec:recovery_asks_provider`, `code:recovery_asks_provider`. Test `scenario:codex-overflow`.
-- **C18. No model call sends a block at history's head that its model cannot read, so a switch compacts first.** Inv `ReadableHead`. Mutation `spec:skip_switch`, `code:skip_switch`. Test `scenario:codex-switch-compaction`.
-- **C19. A local summary outside a switch replaces history only when it is smaller than the messages it replaces. Otherwise an automatic compaction goes on with history whole, and a recovery or manual one fails.** Inv `CommitShrinks`. Mutation `spec:commit_any`, `code:always_shrinks`. Test `scenario:generic-overflow`.
-
-C10 also permits a call when nothing except an earlier summary lies before the cut, since no
-compaction starts there. The model's invariant states that exception.
+- **C18. No model call sends a block at history's head that its model cannot read, so a switch compacts first.** Inv `ReadableHead`. Mutation `spec:skip_switch`, `code:skip_switch`, `code:logged_switch_forgotten`. Test `scenario:codex-switch-compaction`, `scenario:codex-switch-restart`.
+- **C19. A local summary outside a switch replaces history only when it is smaller than the messages it replaces. Otherwise an automatic compaction goes on with history whole, and a recovery or manual one fails.** Inv `CommitShrinks`. Mutation `spec:commit_any`, `code:always_shrinks`, and `code:replayed_fallback_commits`. Test `scenario:generic-overflow`.
+- **C20. The results of a reply come right after it, whether the reply was cut off, its turn failed or its turn was cancelled. No other message holds results.** Inv `ResultsFollowCalls`. Mutation `spec:stop_mid_batch`, `code:unrun_calls_unanswered`. Test `scenario:tool-unrun`. Status: pending jxom approval.
 
 C15 assumes that every summary call returns and that the store acknowledges every record. The model
 states this as weak fairness of `SummaryOk`, `SummaryNoShrink` and `Land`. The
@@ -282,30 +284,44 @@ tool calls, refuses requests, steers, adds notices, fails summaries and switches
 
 | Config | Bounds | Distinct states |
 | --- | --- | --- |
-| `compaction` | 5 messages, 2 calls per reply, limit 3, 4 replies, 2 turns | 92,549 |
-| `compaction-tight` | 3 messages, 1 call, limit 3, 3 replies, 2 turns, no options | 273 |
-| `compaction-wide` | 7 messages, 3 calls, limit 3, 2 replies, 2 turns, manual | 417,118 |
-| `compaction-deep`, deep | As `compaction-wide` with 3 turns | 2,441,772 |
+| `compaction` | 5 messages, 2 calls per reply, limit 3, 4 replies, 2 turns | 84,815 |
+| `compaction-tight` | 3 messages, 1 call, limit 3, 3 replies, 2 turns, no options | 234 |
+| `compaction-wide` | 7 messages, 3 calls, limit 3, 2 replies, 2 turns, manual | 370,982 |
+| `compaction-deep`, deep | As `compaction-wide` with 3 turns | 1,947,529 |
 
 All except `compaction-tight` include refusals, blocks, switches, one steer and one notice. TLC finds
-no violation in any row. Fifteen planted faults in the model each violate their law. Eight witnesses
+no violation in any row. Seventeen planted faults in the model each violate their law. Nine witnesses
 show that the model reaches the paths that the laws describe.
 
 The [lab](../../tests/labs/compaction_lab.zig) walks the core along every edge of the first three
-graphs and rebuilds history from its plans. Of 17 planted faults in the core, 16 fail the lab. The
-last one changes the threshold formula, which the lab does not call.
+graphs and rebuilds history from its plans. Of 18 planted faults in the core, 17 fail the lab. The
+last one changes the threshold formula, which the lab does not call. All except one fail a scenario:
+no host starts a compaction inside a batch. Three more faults, in the engine, leave the calls of a
+cut-off reply without results, ask for a logged summary by the wrong settings, and forget the switch
+that a logged summary answered.
 
-Fifteen of the 17, that one included, fail a scenario. No host reaches the other two: a start inside
-a batch, and a second compaction before a reply.
+[Compaction.lean](lean/Compaction.lean) proves C1 to C4, C7 to C11 and C15 to C20 for every history,
+every limit and every run. It also proves bounds that no law states:
+
+- With $n$ replies, a session commits at most $(n + 3) / 2$ automatic compactions, and four replies reach three.
+- Each compaction asks for a summary at most twice, first the provider and then the model.
+- Summaries that never shrink history cost at most one call for each reply.
+- The threshold formulas round once and fit a `u64` for every window that does.
+
+The proof speaks about a Lean copy of `step`, `threshold` and `pack`. The
+[differential lab](../../tests/labs/compaction_model_lab.zig) gives 5,000 seeded sessions, 1,692
+thresholds and every cut of 12 messages to the copy and to the core. It requires equal states and
+plans. Twenty-three planted faults in the copy each break a proof.
 
 [TraceCompaction.tla](tla/TraceCompaction.tla) reads the events that the real engine sent in the
 scenarios and the engine simulation. It accepts a session only if they are a behavior of the model.
-Two planted faults in the engine leave a segment uncounted, and only this check catches them.
+Three planted faults in the engine fail this check. Two leave a segment uncounted, and one changes how
+the core asks for a summary without an event.
 
 The model leaves these parts out:
 
-- **Tokens.** Each message counts as one, so scenarios check the estimate and the threshold formulas. The trace check omits C10 and C19 for the same reason.
-- **The window.** The model assumes that the limit fits the window.
+- **Tokens.** Each message counts as one. The proof covers the formulas, and scenarios check the estimate that the engine feeds them. The trace check omits C10 and C19 for the same reason.
+- **The window.** The model assumes that the limit fits the window, which the proof shows.
 - **The trimmed summary request.** The scenario `compact-summary-trimmed` covers it.
 - **A crash.** Scenarios that fail a store and resume cover it, such as `compact-auto-resume`.
 - **The quality of a summary.** No check states that the text holds what the model needs.
@@ -313,6 +329,9 @@ The model leaves these parts out:
 ```sh
 # Model-check the chapter, walk its lab and plant its bugs.
 zig build spec lab trace mutate -Dpackets=compaction -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=compaction -Dlean="$LEAN"
 
 # Run each planted bug against the scenario its law names.
 zig build mutants -Dpackets=compaction
@@ -327,10 +346,10 @@ zig build traces -Dpackets=compaction -Dtla2tools="$TLA2TOOLS_JAR"
 - [Engine](../../src/engine.zig): `compactThreshold`, `startSummary`, `commitSummary`, `summaryEstimate`, `trimSummary`, `contextOverflow`
 - [Claude harness](../../src/core/harness/claude.zig): `defaultWindow`, `knownModel`. [Codex harness](../../src/core/harness/codex.zig): `compHash`, `keptPromptTokens`
 - [Turns](../001-turn/README.md), [retries](../003-retry/README.md), [prompt queue](../004-queue/README.md) and [journal](../006-journal/README.md)
-- [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [engine faults](../../tests/traces/mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json), and [engine faults](../../tests/traces/mutations.json)
 
-jxom approved the first laws on 2026-11-18, and C16 to C19 with the test of C9 on 2026-12-06. A
-change to a law reopens its model, its code and its planted bugs.
+jxom approved the first laws on 2026-11-18, C16 to C19 with the test of C9 on 2026-12-06, and the
+exception in C10 on 2026-12-25. A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art
 
@@ -342,6 +361,6 @@ change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[A history cut in the wrong unit](research/README.md)
+[Cutting a conversation history for a summary](research/README.md)
 
 [Specs](../README.md)

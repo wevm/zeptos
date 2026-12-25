@@ -1,6 +1,6 @@
 //! Replay checks of `zeptos serve`: what it refuses with which exit code, a prompt that its brain
-//! answers, the store after a SIGKILL whose last write a crash cut in the middle of a row, and
-//! the rows of many devices that write at once.
+//! answers, the store after a SIGKILL whose last write a crash cut in the middle of a row,
+//! the rows of many devices that write at once, and a turn whose server dies at each of its moments.
 const std = @import("std");
 
 const assert = std.debug.assert;
@@ -9,6 +9,8 @@ pub const Paths = struct {
     zeptos: []const u8,
     /// The mock provider's base URL, whose first reply is `pong`.
     provider: []const u8,
+    /// A provider that answers every session with a cell of two commands and then with text.
+    storm: []const u8,
 };
 
 /// Whether every check of `zeptos serve` holds. Prints the first that does not.
@@ -38,6 +40,11 @@ pub fn check(
     };
     turn(&run) catch |err| {
         std.debug.print("  zeptos serve: {t}\n", .{err});
+        return false;
+    };
+    try env.put("ZEPTOS_ANTHROPIC_BASE_URL", init.paths.storm);
+    storm(&run) catch |err| {
+        std.debug.print("  zeptos serve through crashes: {t}\n", .{err});
         return false;
     };
     return true;
@@ -202,6 +209,141 @@ fn turn(run: *const Run) !void {
     try server.crash(run.io);
 }
 
+/// The delays before a crash, each longer than the last, until a turn ends before its first crash.
+const max_storms = 64;
+const storm_step_ms = 25;
+
+/// Kills the server ever later in a turn, and once more as long after its restart. The device
+/// repeats its prompt under one request id, as a device does whose connection broke. The turn must
+/// end once, each command of its cell must run at most once, and the log must keep each row that a
+/// stream sent.
+fn storm(whole: *const Run) !void {
+    const counted = try std.fs.path.join(whole.arena, &.{ whole.work, "runs" });
+    var cuts: u32 = 0;
+    for (0..max_storms) |i| {
+        // A server also recalls every session that its store left open.
+        var own = whole.*;
+        own.home = try own.arena.print("{s}-{d}", .{ whole.home, i });
+        const run = &own;
+        std.Io.Dir.cwd().deleteFile(run.io, counted) catch |err| if (err != error.FileNotFound)
+            return err;
+        const id = try run.arena.print("storm{d}", .{i});
+        var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+        defer arena.deinit();
+        var stream: Run = run.*;
+        // Only the reader uses this arena, since an arena serves one thread.
+        stream.arena = arena.allocator();
+        var sent: std.ArrayList([]const u8) = .empty;
+        var ended = false;
+        for (0..2) |life| {
+            var server = try Server.start(run);
+            var reader = try run.io.concurrent(follow, .{ &server, &stream, id, &sent });
+            var prompt = try run.io.concurrent(send, .{ &server, run, id });
+            try run.io.sleep(.fromMilliseconds(@intCast(i * storm_step_ms)), .awake);
+            const log = try contents(run, id);
+            if (life == 0) ended = std.mem.indexOf(u8, log, "run.completed") != null;
+            try server.crash(run.io);
+            // The crash may have cut either call, and the next start repeats both.
+            prompt.await(run.io) catch {};
+            reader.await(run.io) catch {};
+        }
+        var server = try Server.start(run);
+        defer server.crash(run.io) catch {};
+        try send(&server, run, id);
+        const log = try finished(&server, run, id);
+        const file = std.Io.Dir.cwd().readFileAlloc(run.io, counted, run.arena, .limited(4096));
+        const ran = file catch |err| if (err == error.FileNotFound) "" else return err;
+        const one = std.mem.count(u8, ran, "one");
+        const two = std.mem.count(u8, ran, "two");
+        if (one > 1 or two > 1) return error.RanTwice;
+        cuts += @intFromBool(one == 1 and two == 0);
+        for (sent.items, 0..) |row, at| {
+            if (at >= log.len or !std.mem.eql(u8, row, log[at])) return error.StreamedRowLost;
+        }
+        if (!ended) continue;
+        // The first crash came after the whole turn, and an earlier one between its two commands.
+        if (one != 1 or two != 1 or cuts == 0) return error.CommandLost;
+        return;
+    }
+    return error.NeverEnded;
+}
+
+const Page = struct { more: bool = false, from: u32 = 0, rows: []const []const u8 };
+
+/// Adds the rows of `id`'s log that a stream sends to `sent` until the server dies.
+fn follow(
+    server: *const Server,
+    run: *const Run,
+    id: []const u8,
+    sent: *std.ArrayList([]const u8),
+) !void {
+    const path = "/v1/sessions/{s}/follow?scope=log/{s}&from={d}";
+    const url = "http://127.0.0.1:{d}" ++ path;
+    var client: std.http.Client = .{ .allocator = run.arena, .io = run.io };
+    defer client.deinit();
+    var body: std.Io.Writer.Allocating = .init(run.arena);
+    const over = client.fetch(.{
+        .location = .{ .url = try run.arena.print(url, .{ server.port, id, id, sent.items.len }) },
+        .extra_headers = &.{.{ .name = "authorization", .value = "Bearer " ++ token }},
+        .response_writer = &body.writer,
+    });
+    // Nobody closes the stream but the crash.
+    if (over) |_| return error.FollowRefused else |_| {}
+
+    var rest: []const u8 = body.written();
+    while (std.mem.indexOf(u8, rest, "\n\n")) |end| : (rest = rest[end + 2 ..]) {
+        if (!std.mem.startsWith(u8, rest, "data: ")) continue;
+        const text = rest["data: ".len..end];
+        const page = try std.json.parseFromSliceLeaky(Page, run.arena, text, .{});
+        if (page.from != sent.items.len) return error.StreamSkipped;
+        try sent.appendSlice(run.arena, page.rows);
+    }
+}
+
+/// Queues the prompt of `id` past the inbox's rows, under one request id each time, as a device
+/// does that found no answer to its last message.
+fn send(server: *const Server, whole: *const Run, id: []const u8) !void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    var run = whole.*;
+    run.arena = arena.allocator();
+    const inbox = try run.arena.print("/v1/sessions/{s}/read?scope=inbox/{s}", .{ id, id });
+    const read = try server.ask(&run, .{ .path = inbox });
+    const page = try std.json.parseFromSliceLeaky(Page, run.arena, read.body, .{});
+    const from = page.rows.len;
+    const got = try server.ask(&run, .{
+        .path = try run.arena.print("/v1/sessions/{s}/send?from={d}", .{ id, from }),
+        .body = "{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"ping\"}",
+    });
+    if (got.status != .ok) return error.SendRefused;
+}
+
+/// The bytes of `id`'s log in the server's store, or none before its first row.
+fn contents(run: *const Run, id: []const u8) ![]const u8 {
+    const name = try run.arena.print("log%2F%25%2F{s}.jsonl", .{id});
+    const path = try std.fs.path.join(run.arena, &.{ run.home, "store", name });
+    const all = std.Io.Dir.cwd().readFileAlloc(run.io, path, run.arena, .limited(1 << 20));
+    return all catch |err| if (err == error.FileNotFound) "" else err;
+}
+
+/// The rows of `id`'s log once its turn ended, within 20 seconds. The turn may end only once.
+fn finished(server: *const Server, run: *const Run, id: []const u8) ![]const []const u8 {
+    const path = try run.arena.print("/v1/sessions/{s}/read?scope=log/{s}", .{ id, id });
+    for (0..1000) |_| {
+        const got = try server.ask(run, .{ .path = path });
+        const page = try std.json.parseFromSliceLeaky(Page, run.arena, got.body, .{});
+        if (page.more) return error.LogTooLong;
+        var ends: u32 = 0;
+        for (page.rows) |row| {
+            ends += @intFromBool(std.mem.indexOf(u8, row, "run.completed") != null);
+        }
+        if (ends > 1) return error.EndedTwice;
+        if (ends == 1) return page.rows;
+        try run.io.sleep(.fromMilliseconds(20), .awake);
+    }
+    return error.TimedOut;
+}
+
 const writers = 8;
 const rounds = 16;
 /// Ends each row, so an append takes long enough for another to meet it halfway.
@@ -219,7 +361,6 @@ fn race(run: *const Run, first: Server) !Server {
     try server.crash(run.io);
     server = try Server.start(run);
     errdefer server.child.kill(run.io);
-    const Page = struct { more: bool, rows: []const []const u8 };
     const got = try server.ask(run, .{ .path = "/v1/read?scope=app/shared" });
     const shared = try std.json.parseFromSliceLeaky(Page, run.arena, got.body, .{});
     if (shared.rows.len != rounds) return error.RowsChanged;

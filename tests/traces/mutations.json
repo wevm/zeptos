@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/engine.zig that feed a traced core what its model never does: history the compaction core does not count, as the per-batch unit error did before 290fbe7, and a tool report the turn core never asked for. Each core ignores or survives the wrong event, so the goldens pass. The lab never builds the engine, and the trace build runs without assertions, as zeptos.wasm does, so zig build traces is the check that must catch each one. tools/mutate.zig --tree applies one at a time to a copy of the tree.",
+  "about": "Planted bugs in src/engine.zig that feed a traced core what its model never does: history the compaction core does not count, as the per-batch unit error did before 290fbe7, a tool report the turn core never asked for, and a summary asked another way than the core decided. Each core ignores or survives the wrong event, so the goldens pass. The lab never builds the engine, and the trace build runs without assertions, as zeptos.wasm does, so zig build traces is the check that must catch each one. tools/mutate.zig --tree applies one at a time to a copy of the tree.",
   "file": "src/engine.zig",
   "code": [
     {
@@ -30,6 +30,16 @@
       "check": [
         "traces",
         "-Dpackets=turn"
+      ]
+    },
+    {
+      "id": "asks_without_event",
+      "breaks": "C16",
+      "find": "        if (logged == .compact) self.cstate.provider = self.providerCompacts();\n",
+      "replace": "        if (logged == .compact) self.cstate.provider = self.providerCompacts();\n        if (logged == .compact) self.cstate.asking =\n            if (self.cstate.provider) .provider else .local;\n",
+      "check": [
+        "traces",
+        "-Dpackets=compaction"
       ]
     }
   ]

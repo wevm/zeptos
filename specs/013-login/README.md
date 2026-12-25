@@ -29,12 +29,14 @@ $HOME/.zeptos
                        expires_at_ms, account_id
   claude.json.lock     taken with flock, by native processes only
   claude.node-lock     created exclusively, holds its owner's token
-  claude.json.tmp      reserved before a redemption, renamed over the login
+  claude.json.<token>.tmp   reserved before a redemption, renamed over the login
   chatgpt.json         the same four files for ChatGPT
 ```
 
 A login file has mode 0600 and at most 8,192 bytes. A save writes the temporary file and renames it,
-so a reader finds the old login or the new one, never a part.
+so a reader finds the old login or the new one, never a part. The temporary name holds the lock's
+token, so a holder back from a sleep cannot write into the file of the next holder. The next save
+removes a temporary file older than 10 minutes, which a process that died left.
 
 `expires_at_ms` is the **refresh deadline**. It comes from the issuer's `expires_in`. A ChatGPT token
 without that field takes the expiry inside the token itself, and one with neither has no deadline.
@@ -188,7 +190,7 @@ decision, G3 what the issuer receives, G4 the file and G6 the lock. G5 promises 
 - **G3. The issuer receives a spent refresh token only when no process saved its successor, or from a holder paused past its lease after it checked the lock.** Inv `NoSpentRefresh`. Mutation `spec:decide_outside_lock`, `code:decide_outside_lock`. Test `replay:four zeptos processes share one login through one refresh`.
 - **G4. The saved login disappears only after a sign-out, or after the issuer refused that login's own refresh token.** Inv `SignInOnlyWithCause`. Mutation `spec:delete_on_failure`, `code:delete_on_failure`. Test `replay:zeptos keeps a login whose refresh cannot reach the issuer`.
 - **G5. Every process that is not killed ends with its request answered or failed, after at most one resend.** Property `Settles` under weak fairness of each process's steps. Mutation `spec:resend_forever`, `code:resend_forever`. Test `lab:login`.
-- **G6. Two processes reach the issuer at once only when one of them lost its lock to a waiter after it checked the lock.** Inv `ExclusiveRedeem`. Mutation `spec:no_verify`, `code:ignore_lock_lost`. Test `lab:login`.
+- **G6. Two processes reach the issuer at once only when one of them lost its lock to a waiter after it checked the lock.** Inv `ExclusiveRedeem`. Mutation `spec:no_verify`, `code:ignore_lock_lost`. Test `sim:login`.
 
 G5 assumes weak fairness of each process's steps, so an issuer that never answers lies outside the
 model. The host supplies the assumption with the limit of 20 s on each issuer call.
@@ -223,28 +225,42 @@ kill a process. The issuer revokes the login on the first spent token.
 | `login-wide` | 3 | 3 | 675,619 |
 | `login-deep` | 4 | 2 | 2,038,616 |
 
-The last two run only under `-Dfull`. Eight planted faults in the model each violate their law. Five
+The last two run only under `-Dfull`. All three check G6.
+
+[Break.tla](tla/Break.tla) models the lock file alone, at the grain of its file calls. A waiter reads
+the lock's age, moves the file aside, reads the age of what it moved, and links a fresh one back.
+
+| Config | Waiters | Distinct states |
+| --- | --- | --- |
+| `break-native` | 4 with `flock` | 626 |
+| `break` | 2 without | 105 |
+| `break-mixed` | 3 with, 1 without | 3,220 |
+| `break-frozen` | 2 with, 1 without, and a holder that only sleeps | 36 |
+
+Three planted faults and three witnesses hold it to its purpose. Two rows keep a known gap visible:
+with two waiters from Node or Swift among three, one can move a fresh lock aside while another
+takes the free name, and G6 breaks. `flock` rules that out between native processes.
+
+Eight planted faults in the model each violate their law. Five
 witnesses reach a shared rotation, an adoption and a broken stale lock, and a login that is kept or
 lost through a fault.
 
 The [lab](../../tests/labs/login_lab.zig) walks the core along every edge of `login` and
 `login-wide`. Seven planted bugs in the core fail it. Four of them also fail a replay that runs real
-processes against a mock issuer.
-
-No host check reaches the other three. The host starts each 401 afresh, so the core never receives a
-second one (`resend_forever`). The other two need a holder that loses its lock while it lives
-(`ignore_lock_lost`, `delete_unchecked`).
+processes against a mock issuer, and two fail the simulation. No host check reaches the last,
+`resend_forever`: the host starts each 401 afresh, so the core never receives a second one.
 
 The [simulation](../../src/sim/login.zig) runs the real host code with up to five processes and an
 HTTP issuer. It delays, fails, drops and never sends replies, and it kills processes at any file or
-socket call. A full run takes 500 seeds and the gate 200. It catches [six planted
-bugs](dst/login.mutations.json).
+socket call. It pauses a process at any of these calls for longer than its lease, and one process in
+some seeds takes no `flock`, as Node and Swift do. In a part of those, each holder sleeps until its
+lock goes stale and wakes as the other process breaks it. A full run takes 4,000 seeds and the gate 700.
+It catches [14 planted bugs](dst/login.mutations.json).
 
 These parts have no check, or only a weaker one:
 
-- **Pauses.** No host test pauses a holder past its lease. TLC and the lab alone cover G6.
-- **Four processes.** `login-deep` does not list `ExclusiveRedeem`, so G6 has three processes as its bound.
-- **Two breakers.** No test runs two waiters that break one stale file at once.
+- **Two breakers without `flock`.** The simulation runs at most one, since the known gap above fails with two.
+- **A save after a long pause.** A holder that sleeps between its redemption and its save can write over a newer sign-in, or bring back a login that a sign-out deleted.
 - **The `flock` of a paused holder.** The kernel keeps it, so a native waiter fails after 30 s. Only a Node or Swift process can break that lease, although the model lets any waiter do so.
 - **The issuer.** The model's issuer accepts each token once. Whether a real one tolerates reuse for a while is outside this chapter.
 
@@ -280,6 +296,6 @@ jxom approved G1 to G5 on 2026-11-19, and the restated G3 and G4, G6 and the loc
 
 ### Research
 
-[A lock cannot save the reply that never arrived](research/README.md)
+[Sharing a refresh token between processes](research/README.md)
 
 [Specs](../README.md)

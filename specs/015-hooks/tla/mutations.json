@@ -1,0 +1,196 @@
+{
+  "about": "Planted bugs in src/engine.zig, one or more per law of specs/015-hooks/README.md. Each must be caught by the lab, which drives the engine along the model's graphs, and by the integration check in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/engine.zig",
+  "code": [
+    {
+      "id": "session_every_turn",
+      "breaks": "K1",
+      "find": "        if (!self.session_started and self.hooked(.session_start))\n",
+      "replace": "        if (self.hooked(.session_start))\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-prompt"
+      ]
+    },
+    {
+      "id": "session_hook_lost",
+      "breaks": "K1",
+      "find": "        if (!self.session_started and self.hooked(.session_start))\n",
+      "replace": "        defer self.session_started = true;\n        if (!self.session_started and self.hooked(.session_start))\n",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a cancel before the SessionStart hook answers"
+      ]
+    },
+    {
+      "id": "blocked_prompt_sent",
+      "breaks": "K2",
+      "find": "                if (outcome.decision == .deny) return self.failWith(\n",
+      "replace": "                if (outcome.decision == .ask) return self.failWith(\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-prompt-block"
+      ]
+    },
+    {
+      "id": "prompt_hook_skipped",
+      "breaks": "K2",
+      "find": "                if (self.hooked(.user_prompt_submit)) {\n",
+      "replace": "                if (self.hooked(.user_prompt_submit) and self.prompts > 0) {\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-prompt"
+      ]
+    },
+    {
+      "id": "ask_runs_in_bypass",
+      "breaks": "K3",
+      "find": "            .ask => if (self.permission_mode == .ask) self.dispatch(\n                index,\n                .permit,\n            ) else self.denyCall(\n                index,\n                if (outcome.reason.len > 0) outcome.reason else denied_text,\n            ),\n            .proceed => if (hook.permit)",
+      "replace": "            .ask => self.carryOut(tools.step(\n                &self.tool_reply,\n                .{ .permitted = .{ .index = index, .allowed = true } },\n            )),\n            .proceed => if (hook.permit)",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-pre-ask-bypass"
+      ]
+    },
+    {
+      "id": "verdict_asked_again",
+      "breaks": "K4",
+      "find": "        if (hook.logged != null) return;\n        if (self.preHooked",
+      "replace": "        hook.logged = null;\n        if (self.preHooked",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-restart-4"
+      ]
+    },
+    {
+      "id": "resume_forgets_denial",
+      "breaks": "K4",
+      "find": "            if (try self.intentOf(@intCast(later)) != null) return .denied;\n",
+      "replace": "            if (try self.intentOf(@intCast(later)) != null) return null;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-restart-4"
+      ]
+    },
+    {
+      "id": "post_after_error",
+      "breaks": "K5",
+      "find": "        if (ok and waits and !self.outputTool",
+      "replace": "        if (waits and !self.outputTool",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-post-failed-tool"
+      ]
+    },
+    {
+      "id": "stop_blocks_once",
+      "breaks": "K6",
+      "find": "                const plan = self.tstep(.{ .stopped = outcome.decision == .deny });\n",
+      "replace": "                const plan = self.tstep(.{ .stopped = outcome.decision == .deny and\n                    self.state.continues == 0 });\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-stop-cap"
+      ]
+    },
+    {
+      "id": "failed_hook_denies",
+      "breaks": "K7",
+      "find": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{};\n        switch (self.hooking) {\n",
+      "replace": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{ .decision = .deny };\n        switch (self.hooking) {\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-fails"
+      ]
+    },
+    {
+      "id": "cancel_waits_for_hook",
+      "breaks": "K8",
+      "find": "        if (self.phase == .holding or self.phase == .retrying or self.phase == .hooking or\n            self.phase == .selecting)\n",
+      "replace": "        if (self.phase == .holding or self.phase == .retrying or self.phase == .selecting)\n",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a cancel before the SessionStart hook answers"
+      ]
+    },
+    {
+      "id": "lost_stop_answer",
+      "breaks": "K9",
+      "find": "            .stop => {\n                const plan = self.tstep(.{ .stopped",
+      "replace": "            .stop => {\n                if (status != 0) return;\n                const plan = self.tstep(.{ .stopped",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-fails"
+      ]
+    },
+    {
+      "id": "post_asked_again",
+      "breaks": "K4",
+      "find": "(self.jstate.cancelling or self.laterCall()));",
+      "replace": "self.jstate.cancelling);",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-post-restart"
+      ]
+    },
+    {
+      "id": "held_result_lost",
+      "breaks": "K8",
+      "find": "                    self.reply.calls.items[i].is_error = !self.takeHeld(index);\n                    continue;\n",
+      "replace": "                    self.reply.calls.items[i].is_error = !self.takeHeld(index);\n",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a cancel while a PostToolUse hook answers"
+      ]
+    },
+    {
+      "id": "nested_ask_runs",
+      "breaks": "K3",
+      "find": "            } else self.endNest(\n                index,\n                1,\n                if (outcome.reason.len > 0) outcome.reason else denied_text,\n            ),",
+      "replace": "            } else self.runNestHooked(index),",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-cell-ask-bypass"
+      ]
+    },
+    {
+      "id": "nested_permit_ignored",
+      "breaks": "K3",
+      "find": "            if (status == 0) {\n                self.runNestHooked(index);",
+      "replace": "            if (status != 9) {\n                self.runNestHooked(index);",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a permit refused for a nested call"
+      ]
+    },
+    {
+      "id": "cancelled_replay_ends",
+      "breaks": "K8",
+      "find": "            if (self.phase != .selecting and self.logGoesOn(.step)) return self.cancelReplay();\n",
+      "replace": "",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a turn cancelled while it takes its results"
+      ]
+    },
+    {
+      "id": "verdict_of_earlier_reply",
+      "breaks": "K4",
+      "find": "            if (r.step < self.jstate.step) continue;\n            const mine",
+      "replace": "            const mine",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a resumed turn asks about a call that has the id"
+      ]
+    },
+    {
+      "id": "context_not_stored",
+      "breaks": "K4",
+      "find": "                if (end < stored.len) hook.parts.appendSlice",
+      "replace": "                if (end > stored.len) hook.parts.appendSlice",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-context-restart"
+      ]
+    }
+  ]
+}

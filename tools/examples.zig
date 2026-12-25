@@ -104,6 +104,22 @@ const cases = [_]Case{
         .stdout = "PONG!\n",
     },
     .{
+        .example = "vendors",
+        .args = &.{ "groq", "openai/gpt-oss-120b", "ping" },
+        .fixture = "zeptos/generic-ping.json",
+        .base_env = "ZEPTOS_GROQ_BASE_URL",
+        .base_path = "/openai/v1",
+        .stdout = "pong\n",
+    },
+    .{
+        .example = "vendors",
+        .args = &.{ "acme", "acme-large", "ping" },
+        .fixture = "zeptos/generic-ping.json",
+        .base_env = "ZEPTOS_ACME_BASE_URL",
+        .base_path = "/v1",
+        .stdout = "pong\n",
+    },
+    .{
         .example = "transport",
         .args = &.{"ping"},
         .fixture = "anthropic/hello.json",
@@ -209,6 +225,11 @@ const cases = [_]Case{
     },
     .{
         .example = "effort",
+        .fixture = "anthropic/hello.json",
+        .stdout = "Hello from zeptos.\n",
+    },
+    .{
+        .example = "rules",
         .fixture = "anthropic/hello.json",
         .stdout = "Hello from zeptos.\n",
     },

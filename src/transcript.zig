@@ -45,7 +45,7 @@ pub fn write(
     const arena = arena_state.allocator();
     var entries: std.ArrayList([]const u8) = .empty;
     for (segments) |segment| {
-        const list = try std.mem.concat(arena, u8, &.{ "[", segment, "]" });
+        const list = try core.protocol.openai_chat.segmentList(arena, segment);
         const read = switch (protocol) {
             .messages => readMessages(arena, &entries, list),
             .responses => readResponses(arena, &entries, list),
@@ -208,7 +208,9 @@ fn readResponses(
             if (std.mem.eql(u8, role, "developer") or std.mem.eql(u8, role, "system")) continue;
             const body = try contentText(arena, item.content);
             const user = std.mem.eql(u8, role, "user");
-            if (user and (std.mem.startsWith(u8, body, "<environment_context>") or
+            // The next harness sends its own rules.
+            if (user and (std.mem.startsWith(u8, body, "# AGENTS.md instructions") or
+                std.mem.startsWith(u8, body, "<environment_context>") or
                 std.mem.startsWith(u8, body, "<permissions instructions>"))) continue;
             try add(arena, entries, if (user) "User" else "Assistant", body);
         } else if (std.mem.eql(u8, kind, "function_call")) {

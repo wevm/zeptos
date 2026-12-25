@@ -1,103 +1,143 @@
-# Single admission when two clocks disagree about a lease
+# Session ownership with unreliable clocks
 
-Machine A runs a session under a 30 s lease in a shared database. The user suspends A during a model
-call. The lease ends, and machine B opens the session and continues it. A wakes up, holds a finished
-reply in memory and still believes that it owns the session.
+Several machines can open the same agent session, but only one of them should run it. A lease with
+an end time selects that machine. Clocks differ between machines, and a machine can sleep past the
+end of its lease without noticing.
 
-No clock on A can prevent the next write. A may check the time, pass, and lose the processor before
-the write leaves. The store must refuse it.
+This paper separates what the lease guarantees from what the storage guarantees. The session keeps
+a single history under any clock error. Two machines run tools at the same time only if the clock
+error exceeds a stated margin.
+
+## Introduction
+
+A session is stored in a database that many machines can reach. Its **journal** is a log of
+records, and a machine that holds the log can continue the session. The **owner** is the machine
+that runs it.
+
+A **lease** makes one machine the owner until a **deadline**. The owner renews the lease while it
+runs. If the owner fails, another machine takes the lease once the deadline has passed.
+
+Consider a laptop A that owns a session and goes to sleep during a model call. Machine B takes
+over. A then wakes with a finished reply and still believes that it owns the session. The journal
+holds 7 records when A falls asleep:
 
 ```text
-A owns the lease, stalls past its end, and wakes with a record to append.
-The journal holds 7 rows when A stalls. "@7" names that length.
+A checks only its clock
+  A  check: valid |..... asleep .....|        write -> stored
+  B                  takes the lease, reads 7 records, writes record 8
+  journal: 7 records, then B's, then A's      two histories in one log
 
-Clock check only
-  A  check: valid |..... stalled .....|       write row -> lands
-  B                   takes lease, reads 7 rows, writes row 8
-  journal: 7 rows, B's row 8, A's row 9       two histories in one log
-
-Compare-and-set
-  A  check: valid |..... stalled .....|       append @7 -> refused
-  B                   takes lease, append @7 -> row 8
-  journal: 7 rows, B's row 8                  A reads B's lease and stops
-
-Compare-and-set, A wakes before B writes a journal row
-  A  check: valid |..... stalled .....|  append @7 -> row 8
-  B                   takes lease, reads 7 rows,  append @7 -> refused
-  journal: 7 rows, A's row 8                  one history, B starts over
+A's write names the length of the log
+  A  check: valid |..... asleep .....|        write after 7 -> refused
+  B                  takes the lease, writes after 7 -> record 8
+  journal: 7 records, then B's                one history
 ```
 
-## The clock saves work, and the length keeps the history
+A check of the clock cannot prevent the first case. A machine can always stop between the check and
+the write.
 
-The length check alone keeps one history, but it acts after the model call and the tool call have
-run. The clock alone avoids most double work, but it cannot exclude the stall above.
+## A single history
 
-The third trace shows why one more check exists. B holds the lease and A still wins the row. The
-history stays single, yet B must restart. A store with a fenced append refuses A there too, since
-the last lease row names B.
+The store offers one conditional operation. An append names the length that the writer expects, and
+the store refuses it if the log has another length. This is a **compare-and-set**.
 
-The [table of guarantees](../README.md#what-survives-a-larger-skew) follows from this split.
-Whatever rests on the order of rows survives any clock error. Whatever rests on time is lost past
-the margin, and that is the exclusive right to cause side effects.
+**Proposition 1.** Suppose that each writer names the number of records that it has read. Then the
+writer of every record had read all earlier records, whatever the clocks show.
 
-## A quarter of the term pays for skew and for the last check
+*Proof.* The store accepts record $n + 1$ only from an append that names length $n$. Its writer had
+read
+$n$ records, and the log changes only by appends. Those are the $n$ records before it. ∎
 
-Take the default term of 30 s and a challenger whose clock runs 7 s ahead of the owner's. The
-challenger reads the lease as free 23 s after the last renewal. The owner stops at 22.5 s. Work that
-passed its check at 22.4 s must end within 0.6 s.
+Clocks do not occur in the proof. The history therefore stays single even if the lease fails
+completely. However, a machine learns that it lost only at its next append. By then, it may have
+paid for a model call or run a command.
 
-A tool call that checks every 0.1 s fits if it also stops in time. With a clock 7.5 s ahead, nothing
-fits. The margin therefore covers a sum: the skew and the tail of admitted work.
+A second condition closes a related gap. If A writes before B has added a record, A's append names
+the right length. A store that supports it therefore also checks that the last lease names the
+writer.
 
-A larger margin buys more skew with less patience. The owner rides out a store outage only between
-its first failed renewal and its stop:
+## A single active machine
 
-| Stop at | Skew plus tail | Outage survived |
+The lease prevents duplicate work, and it depends on time. Let $T$ be the **term** of the lease, 30
+s by default. The owner stops work once its last renewal is $\tfrac{3}{4}T$ old. It measures this
+age on a clock that never jumps and that also counts sleep.
+
+Another machine compares the deadline with its own clock. Let $s$ be the time by which that clock
+runs ahead of the owner's. Let $g$ be the longest time that work can continue after the owner's
+last check.
+
+**Proposition 2.** If $s + g \le \tfrac{1}{4}T$, then the owner's work ends before another machine
+can take the lease.
+
+*Proof.* Measure time from the last renewal. The other machine considers the lease free at $T - s$.
+The owner's last check passes no later than $\tfrac{3}{4}T$, so its work ends by
+$\tfrac{3}{4}T + g$. The condition implies $\tfrac{3}{4}T + g \le T - s$. ∎
+
+With the default term, the clocks may differ by 7.5 s less $g$. For example, let the other clock
+run 7 s ahead. It considers the lease free after 23 s. Work admitted at 22.4 s must then end within
+0.6 s, and a tool call that checks every 0.1 s can do so.
+
+## The choice of the margin
+
+A larger margin tolerates a larger clock error. It also makes the owner stop sooner when the
+database is unreachable. The owner first renews at $\tfrac{1}{3}T$, so it survives an outage
+between that time and its stop:
+
+| The owner stops at | Tolerated $s + g$ | Longest outage |
 | --- | --- | --- |
 | $\tfrac{2}{3}T$ | 10 s | 10 s |
-| $\tfrac{3}{4}T$, the choice | 7.5 s | 12.5 s |
+| $\tfrac{3}{4}T$, chosen | 7.5 s | 12.5 s |
 | $\tfrac{9}{10}T$ | 3 s | 17 s |
 
-## Local observation removes skew and adds a wait
+## Alternatives
 
-Kubernetes leader election compares no clocks between machines. A challenger notes when it first saw
-the current lease record and waits a full term on its own clock. Constant skew then cancels out.
+**The conditional append alone.** Two machines could then both call the model and run tools, and
+the store would refuse one of them afterwards. The history stays correct, and the side effects
+happen twice.
 
-The price falls on processes that start fresh. Such a process has observed nothing, so it waits a
-full term even when the owner died an hour ago. A controller that runs for weeks pays once. A
-session that opens after a crash pays each time.
+**Waiting on the local clock.** Leader election in Kubernetes compares no clocks between machines.
+A machine observes the current lease and waits a full term on its own clock, so $s$ disappears from
+the condition.
 
-Zeptos accepts dependence on wall clocks, because the damage past the margin is bounded: a side
-effect may repeat, and the journal stays single.
+A machine that starts fresh has observed nothing and always waits a full term, even if the owner
+failed an hour ago. A session is opened far more often than a controller, so zeptos accepts the
+dependence on clocks.
 
-## What would change the recommendation
+**A lock of the operating system.** On a single machine, the native program uses a file lock. The
+system releases it when the process ends, so no clock takes part. It does not work across machines.
 
-Tools whose side effects accept a fencing number, such as a storage service that rejects an old
-lease, would extend the guarantee past the journal. A platform with a bound on its clock error could
-replace the fixed quarter with that bound.
+## Limits
+
+**Side effects.** Past the margin, a tool can run on two machines at once. A tool that accepts the
+number of the lease and rejects an old one would close this gap. Shell commands do not.
+
+**Real clocks.** Nobody has measured the clock error of the machines that run zeptos.
+
+**The database.** Both propositions rely on the store. A database that accepts two appends for the
+same length breaks the first one.
 
 ## Evidence
 
-**The files.** On 2026-11-21 the simulation of the native inbox found two faults in shipped code. A
-sender that crashed while it wrote `next` left it empty, so no later sender could queue (now planted
-as `next_in_place`). A sender could also read an answered message as lost (`lost_when_answered`).
+Two simulations run the real code of the inbox on simulated machines: `inbox` on files and
+`inbox_log` on a store.
 
-**The lease.** On 2026-12-07 the simulation of the store inbox gained tool calls that hold the
-lease. Two planted faults each let two calls run at once. In `hold_trusts_itself`, an owner trusts
-itself after a stall. In `down_store_holds`, it runs on while the store is down.
+**Files.** On 2026-11-21, the first simulation found two faults in released code. A sender that
+crashed while it wrote a sequence number blocked every later sender. A sender could also report an
+answered message as lost. Both faults remain as planted bugs.
 
-**The sensitivity of a seed count.** On 2026-12-24 a faster sender moved the seeds that catch
-`down_store_holds` past the first 200. The check now runs 1,000 seeds.
+**The margin.** On 2026-12-07, the second simulation gained tool calls that hold the lease. Two
+planted faults each let two calls run at once. In one, the owner trusts itself after a pause. In
+the other, it continues while the store is unreachable.
 
-**A refused release.** On 2026-12-24 a load test ran 1,000 sessions per round. In 4 of 12 rounds a turn
-waited 30 s, one full term. The owner had marked itself done before its release row landed.
-After the fix, the slowest turn in 16 rounds took 3.7 s.
+**Seeds.** On 2026-12-24, a faster sender changed which seeds catch the second fault, and none of
+the first 200 did. The check now runs 1,000 seeds.
+
+**Release of the lease.** On the same day, a load test ran 1,000 sessions in each round. In 4 of 12
+rounds, a turn waited a full term of 30 s, because an owner had not released its lease. After the
+repair, the slowest turn in 16 rounds took 3.7 s.
 
 ```sh
 # Run both simulations, then require each planted fault to fail its simulation.
 zig build sim -Dsim=inbox,inbox_log
 zig build mutate -Dpackets=sim-inbox,sim-inbox_log -Dtla2tools="$TLA2TOOLS_JAR"
 ```
-
-The simulations establish nothing about real clocks, a paused child process or a database that
-breaks its own compare-and-set. Nobody has measured the clock error of the machines that run Zeptos.

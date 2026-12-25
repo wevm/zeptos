@@ -14,6 +14,7 @@ choices and reports the evidence.
 - [005 · Compaction](005-compaction/README.md) replaces old history with a summary before the context window fills.
 - [006 · Journal](006-journal/README.md) records intents before effects so a restart repeats none of them.
 - [007 · Code Mode cells](007-cells/README.md) lets a script outlive the tool call that started it.
+- [015 · Hooks](015-hooks/README.md) asks the host's callbacks around a turn and reads their verdicts back from the log.
 
 ## Around the engine
 
@@ -23,6 +24,9 @@ choices and reports the evidence.
 - [011 · Remote hands](011-hands/README.md) runs a tool call on another machine at most once across lost connections.
 - [012 · Delegated commands](012-delegate/README.md) sends a sandbox command to a hand and lands its file changes whole.
 - [013 · Shared login](013-login/README.md) lets processes rotate one refresh token without spending it twice.
+- [014 · Providers](014-providers/README.md) sends each vendor its own key and its own reasoning, and nobody else's.
+- [017 · Commands on another hand](017-offload/README.md) runs a command on another clone of the repository and brings its changes back.
+- [020 · Session server](020-server/README.md) finishes the sessions that no device finishes, and carries the devices' streams.
 
 ---
 

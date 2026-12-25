@@ -112,11 +112,17 @@ pub const Reply = struct {
     message: bool = true,
 };
 
+/// The step a resumed turn's journal holds at a boundary.
+pub const Logged = enum(u8) { none, call, compact };
+
 pub const Boundary = struct {
     /// Steers read at this boundary, which join history after any compaction.
     steers: u8 = 0,
     /// Their estimate.
     tokens: u64 = 0,
+    /// A resumed turn repeats the choice its journal holds. The estimate, C7's and C8's counters,
+    /// and the threshold may all differ from those the choice was made with.
+    logged: Logged = .none,
 };
 
 /// Messages the engine adds to history at a step boundary outside a prompt, a reply, or a
@@ -365,6 +371,15 @@ fn boundary(state: *State, b: Boundary) Plan {
     // C1: a compaction due during a batch waits for the batch's last result, so it never starts
     // inside a tool batch.
     if (state.open != 0) return .none;
+    switch (b.logged) {
+        .none => {},
+        .call => return call(state, b),
+        .compact => {
+            std.debug.assert(summarizable(state, state.anchor));
+            const mode: Mode = if (state.foreign) .switch_model else .auto;
+            return start(state, mode, state.anchor, b.steers);
+        },
+    }
     // C18: a block the model cannot read is summarized before any model call, whatever the
     // estimate.
     if (state.foreign) return start(state, .switch_model, state.anchor, b.steers);
@@ -373,6 +388,13 @@ fn boundary(state: *State, b: Boundary) Plan {
     // C3: the cut keeps the current round: its reply and every result of it, or the turn's
     // prompt before the turn's first reply.
     if (due and allowed(state) and summarizable(state, state.anchor)) return start(state, .auto, state.anchor, b.steers);
+    return call(state, b);
+}
+
+/// The model call goes out, and the steers read at the boundary go with it.
+fn call(state: *State, b: Boundary) Plan {
+    std.debug.assert(state.phase == .tools);
+    std.debug.assert(state.open == 0);
     state.len += b.steers;
     state.estimate +|= b.tokens;
     state.made += b.steers;
@@ -457,9 +479,10 @@ fn swap(state: *State, steers: u8, tokens: u64) void {
     state.foreign = false;
     // C7: no automatic compaction before the next reply.
     state.fresh = true;
-    // C8: a manual or switch compaction resets the count, and a recovery counts one.
+    // C8: a manual or switch compaction resets the count, and a recovery counts one. The count
+    // stops at the limit, since a resumed turn repeats its log's compactions whatever the cap.
     state.rapid = switch (state.mode) {
-        .auto => if (state.rounds < rapid_rounds) state.rapid + 1 else 1,
+        .auto => if (state.rounds < rapid_rounds) @min(state.rapid + 1, rapid_limit) else 1,
         .recovery => 1,
         .manual, .switch_model => 0,
     };

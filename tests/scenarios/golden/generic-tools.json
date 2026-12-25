@@ -1555,23 +1555,23 @@
     "fields": []
    },
    {
+    "record": "0800000000020100",
+    "fields": []
+   },
+   {
+    "record": "0900000000020200",
+    "fields": []
+   },
+   {
     "record": "0700000001020000",
     "fields": []
    },
    {
-    "record": "0800000000020000",
+    "record": "0800000001020100",
     "fields": []
    },
    {
-    "record": "0800000001020000",
-    "fields": []
-   },
-   {
-    "record": "0900000000020000",
-    "fields": []
-   },
-   {
-    "record": "0900000001020000",
+    "record": "0900000001020200",
     "fields": []
    },
    {
@@ -1713,18 +1713,6 @@
     "protocol_version": 1,
     "request_id": "r1",
     "seq": 9,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcRead",
-     "tool": "read_file",
-     "status": "completed",
-     "result": "<path>notes.txt</path>\n<content>\n1\tnew line\n2\tsecond\n</content>"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 10,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcGlob",
@@ -1738,19 +1726,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 11,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "call_zcGlob",
-     "tool": "glob_files",
-     "status": "completed",
-     "result": "[glob] 1 matches for *.txt\n - notes.txt\n"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 12,
+    "seq": 10,
     "type": "tool.call",
     "payload": {
      "call_id": "call_zcGrep",
@@ -1759,6 +1735,30 @@
       "pattern": "new"
      },
      "model_call_index": 3
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 11,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcRead",
+     "tool": "read_file",
+     "status": "completed",
+     "result": "<path>notes.txt</path>\n<content>\n1\tnew line\n2\tsecond\n</content>"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 12,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "call_zcGlob",
+     "tool": "glob_files",
+     "status": "completed",
+     "result": "[glob] 1 matches for *.txt\n - notes.txt\n"
     }
    },
    {

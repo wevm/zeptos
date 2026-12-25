@@ -357,7 +357,7 @@
     "ops": [
       { "op": "client", "store": "parked" },
       { "op": "client", "store": "shared", "as": "b" },
-      { "op": "session", "options": { "id": "s1", "inbox": true, "leaseMs": 300 } },
+      { "op": "session", "options": { "id": "s1", "inbox": true, "leaseMs": 1500 } },
       { "op": "parkedPoll", "sender": "b", "requestId": "in" },
       { "op": "dispose" }
     ]

@@ -1,0 +1,78 @@
+{
+  "about": "Planted bugs in the Lean model of what a hand remembers. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/011-hands/lean/Memory.lean",
+  "code": [
+    {
+      "id": "forget_id",
+      "breaks": "H3",
+      "find": "          forgotten := max m.forgotten oldest.id\n",
+      "replace": "          forgotten := m.forgotten\n"
+    },
+    {
+      "id": "lose_range",
+      "breaks": "H2",
+      "find": "          expired := if r then expire b.dropped oldest.number m.expired else m.expired }",
+      "replace": "          expired := m.expired }"
+    },
+    {
+      "id": "drop_a_range",
+      "breaks": "H2",
+      "find": "  if next.length ≤ max then next else join (least (gaps next)).1 next",
+      "replace": "  if next.length ≤ max then next else next.drop 1"
+    },
+    {
+      "id": "join_short",
+      "breaks": "H2",
+      "find": "  | 0, a :: b :: rest => (a.1, b.2) :: rest",
+      "replace": "  | 0, a :: b :: rest => (a.1, max a.2 b.1) :: rest"
+    },
+    {
+      "id": "enter_short",
+      "breaks": "H2",
+      "find": "          if first' = n + 1 then (first, last') :: more",
+      "replace": "          if first' = n + 1 then (first, n) :: more"
+    },
+    {
+      "id": "drop_unremembered",
+      "breaks": "H3",
+      "find": "(Memory.drop b { m with kept := next :: rest } oldest true)",
+      "replace": "{ m with kept := next :: rest }"
+    },
+    {
+      "id": "drop_as_plain",
+      "breaks": "H2",
+      "find": "(Memory.drop b { m with kept := next :: rest } oldest true)",
+      "replace": "(Memory.drop b { m with kept := next :: rest } oldest false)"
+    },
+    {
+      "id": "repeat_runs",
+      "breaks": "H2",
+      "find": "  else if runs then .runs\n  else if inside",
+      "replace": "  else if inside"
+    },
+    {
+      "id": "mark_below",
+      "breaks": "H3",
+      "find": "else if id ≤ m.forgotten then",
+      "replace": "else if id < m.forgotten then"
+    },
+    {
+      "id": "one_too_many",
+      "breaks": "H5",
+      "find": "      if b.kept < m.kept.length ∨",
+      "replace": "      if b.kept + 1 < m.kept.length ∨"
+    },
+    {
+      "id": "lose_unwritten",
+      "breaks": "H3",
+      "find": "  | none => m.drop b key resumable\n",
+      "replace": "  | none => m\n"
+    },
+    {
+      "id": "unsent_ack",
+      "breaks": "H5",
+      "find": "kept := m.kept.filter fun e => e.1.id ∉ ids }",
+      "replace": "kept := [] }"
+    }
+  ]
+}

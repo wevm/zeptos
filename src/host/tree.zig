@@ -60,6 +60,9 @@ pub const Config = struct {
     /// The root's `settings` command without its closing brace, its session id, or its journal
     /// flag. A child's settings are these with its own session id.
     settings: []const u8,
+    /// The window of a child's own model, which `settings` leaves out. Null when the root's settings
+    /// name one for every model, or the provider lists none.
+    window: ?Window = null,
     max_depth: u8,
     /// Who may manage whom by kinship (`specs/010-tree/README.md`, amended E4). The default is
     /// strict ancestors only.
@@ -92,6 +95,8 @@ pub const Config = struct {
     /// an open engine opens cells of its own at its first cell and drops them when its engine
     /// closes. Null when the settings ask for no Code Mode.
     cells: ?CellLimits = null,
+    /// Asks about the children's gated calls. Null denies them.
+    permit: ?drive.Permit = null,
     /// Receives every event of every child's engine, from the child's drive thread and without
     /// the tree's lock, so it must be safe to call from several threads at once. The root's
     /// events go to its own sink.
@@ -103,6 +108,13 @@ pub const Config = struct {
     hand: ?ChildHand = null,
     /// A named hand belongs to the spawning turn, even when its child outlives that turn.
     named: ?NamedHands = null,
+};
+
+/// The context window in tokens of each model on the tree's provider, 0 when it is unknown. Called
+/// from any drive thread, so what `ctx` points at does not change.
+pub const Window = struct {
+    ctx: *const anyopaque,
+    of: *const fn (*const anyopaque, model: []const u8) u32,
 };
 
 pub const NamedHands = struct {
@@ -799,6 +811,7 @@ pub const Tree = struct {
         if (live.ws.codex) live.ws.model = model;
         live.host.queue.agent = .{ .tree = t, .id = id };
         live.host.queue.hand_context.session_id = &live.host.session;
+        live.host.queue.permit = t.config.permit;
         if (t.config.hand) |h| {
             live.host.queue.hand = h.hand;
             live.host.queue.hand_context = h.context.*;
@@ -1039,6 +1052,11 @@ pub const Tree = struct {
             t.mutex.lockUncancelable(t.io);
             defer t.mutex.unlock(t.io);
             t.table.writeSettings(&commands.writer, id, t.config.settings) catch return false;
+            const window = if (t.config.window) |w| w.of(w.ctx, t.table.agents[id].model) else 0;
+            if (window > 0) commands.writer.print(
+                "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}\x00",
+                .{window},
+            ) catch return false;
         }
         var it = std.mem.splitScalar(u8, commands.written(), 0);
         while (it.next()) |command| if (command.len > 0) e.command(command) catch return false;

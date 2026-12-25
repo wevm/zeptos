@@ -115,6 +115,10 @@ and never reads the whole log.
 A session takes the lease before it resumes its journal whenever its client has a store. It fails
 with `LeaseHeld` when another process holds it. `inbox: false` opts out.
 
+**A store call may fail, or land and lose its reply.** The owner reads the log back before it
+decides. A claim row that it wrote and then finds there is its own claim, so it runs the message. An
+answer that did not land goes again at the next poll. The owner releases the lease after neither.
+
 An SDK sender never takes the lease. It returns `unowned`, `withdrawn` or `lost`, and its caller
 opens the session.
 
@@ -155,14 +159,19 @@ check to the end of the work it admitted. No overlap occurs when the owner's las
 $t_{\text{free}}$:
 
 $$
-T - \lfloor T/4 \rfloor + g \medspace\le\medspace T - s
+T - \lfloor T/4 \rfloor + g \thinspace\le\thinspace T - s
 \quad\Longleftrightarrow\quad
-s + g \medspace\le\medspace \lfloor T/4 \rfloor .
+s + g \thinspace\le\thinspace \lfloor T/4 \rfloor .
 $$
 
 The tolerated skew is a quarter of the term **less $g$**, so 7.5 s less $g$ by default. During a
 tool call the owner checks every 100 ms, so $g$ is about 100 ms plus the time to stop the call. A
 challenger that runs behind takes over later.
+
+A check may wait for the store, and a network that swallows packets may hold that call for longer
+than the term. So a session ends each store call at the margin while a tool call runs, and stops the
+tool call. The row may land all the same, as after a lost reply. A check that starts past the margin,
+as after a machine slept, waits for the store for at most $\lfloor T/4 \rfloor$.
 
 **Sources of skew.** The owner reads its wall clock once, when it takes the lease. Later deadlines
 add monotonic time, so no later step of that clock moves them.
@@ -290,26 +299,55 @@ All five rows check all seven laws. `inbox-expiry` runs only with `-Dfull`. Ten 
 the model each violate their law. Four witnesses show that the model reaches a loss, a withdrawal, a
 full inbox and a takeover whose old owner appends late.
 
+[Files.tla](tla/Files.tla) models the native host at the grain of its file calls. A listing, each
+rename, each answer and the unlock are steps of their own, with a possible crash between any two.
+
+| Config | Processes | Crashes | Distinct states |
+| --- | --- | --- | --- |
+| `files` | 3 | 1 | 5,114 |
+| `files-crashy` | 3 | 2 | 7,745 |
+| `files-big` | 4 | 1 | 143,082 |
+
+`files-big` checks the invariants alone. Three planted faults and two
+witnesses hold the model to its purpose. The race between the listing and the unlock breaks no law:
+the sender that the owner missed takes the free lease, withdraws its message and serves itself.
+
+`files-torn` is a known gap. A listing that misses a new message and shows a later one lets the
+owner claim out of order. POSIX leaves open whether a directory read shows a file that appears while
+it runs, so X3 on files assumes that it does not skip an older name for a newer one.
+
+Two proofs in Lean hold without a bound on processes, messages or time:
+
+- [Inbox.lean](lean/Inbox.lean) proves one process's side of X1 to X7, and the [margin](#lease-timing). The owner's last work ends before the lease is free whenever $s + g \le T/4$, also after drift, and one more millisecond of skew breaks it.
+- [Inbox_log.lean](lean/Inbox_log.lean) proves X1, X2, X3 and X7 for every log that the append rule admits, whatever each writer's clock says. It also proves that a reader may start at the last lease row.
+
+Each proof speaks about a Lean copy of the code. The differential labs for the
+[core](../../tests/labs/inbox_model_lab.zig) and the [rows](../../tests/labs/inbox_log_model_lab.zig)
+give the same inputs to both and require equal results. Nineteen planted faults in the copies each
+break a proof, and the planted faults in the code each fail a lab.
+
 The [lab](../../tests/labs/inbox_lab.zig) walks the core along every edge of the first three graphs
 and along 1,000 random walks. Eight planted faults in the core fail it. Five of them also fail a
 simulation or scenario. The hosts decide the other three a second time, so no host reaches those
 faults.
 
-Two simulations run the shipped host code under a seeded scheduler:
+Two simulations run the shipped host code under a seeded scheduler, and a third runs the store of
+`zeptos serve` on a model of a drive:
 
 | Simulation | Code under test | Faults | Seeds | Planted faults |
 | --- | --- | --- | --- | --- |
 | [`inbox`](../../src/sim/inbox.zig) | Native files and `flock` | A crash at any file call, failed reads and writes | 2,000 | 11 |
-| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$ | 1,000 | 7 |
+| [`inbox_log`](../../src/sim/inbox_log.zig) | Zig SDK on a store in memory | A crash at any store wait, stalls past the term, skew of $\pm T/8$ per process, owner clocks stepped back by up to 1 h, partitions up to $2T$, store calls that fail and rows that land without a reply, owners that serve on after either, clocks past the margin, wrong process probes | 1,000 | 10 |
+| [`files`](../../src/sim/files.zig) | The row files of `zeptos serve` | A crash at any file call, failed syncs, a full disk, and power losses that keep any pages of a write and any unsynced name | 2,000 | 15 |
 
-The initial clocks in `inbox_log` differ by at most $T/4$, so it does not test a larger lead.
-The [follow simulation](../009-follow/README.md#verification) steps clocks past the margin.
+In one seed of eight, the clocks of `inbox_log` differ by more than the margin. The laws about rows
+hold there, and the run checks no overlap of calls. In another eighth, a process believes that a
+live holder on its own machine is gone, as two machines with one host name would.
 
 The model leaves out:
 
-- **Time.** The margin above is arithmetic on the code's constants. No tool checks it.
+- **Time.** The models read no clock. The Lean proof covers the margin, for the constants as the code computes them.
 - **`lost` by a fast clock.** The model marks a message `lost` only after the lease ended for everyone. An SDK sender decides by its own clock.
-- **The release race on files.** The model checks for waiting messages and releases in one step. The native host lists first and unlocks second.
 - **Paused owners in a call.** The simulation never stalls an owner during a tool call. SIGSTOP, a suspended laptop or a hidden browser tab can carry a call past the lease and repeat its side effects.
 - **Agent mail and the process probe.** Neither is in the model.
 - **The TypeScript and Swift loops.** They run the same rows and core, but no simulation drives their timers.
@@ -321,9 +359,12 @@ zig build spec lab trace mutate -Dpackets=inbox -Dtla2tools="$TLA2TOOLS_JAR"
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=inbox
 
-# Run both simulations, then plant their bugs.
-zig build sim -Dsim=inbox,inbox_log
-zig build mutate -Dpackets=sim-inbox,sim-inbox_log -Dtla2tools="$TLA2TOOLS_JAR"
+# Check the Lean proofs, compare their models with the code and plant bugs in both.
+zig build proofs -Dpackets=inbox -Dlean="$LEAN"
+
+# Run the simulations, then plant their bugs.
+zig build sim -Dsim=inbox,inbox_log,files
+zig build mutate -Dpackets=sim-inbox,sim-inbox_log,sim-files -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
 ## References
@@ -333,7 +374,7 @@ zig build mutate -Dpackets=sim-inbox,sim-inbox_log -Dtla2tools="$TLA2TOOLS_JAR"
 - [Rows](../../src/inbox/log.zig): `Log`, `holder`, `mayLease`, `probe`, `leaseRow`
 - [Zig SDK](../../src/sdk/inbox.zig): `send`, `Owner`, `acquire`, `hold`, `quit`, and in TypeScript [`Inbox`](../../bindings/ts/src/Inbox.ts)
 - [Prompt queue](../004-queue/README.md), [journal](../006-journal/README.md), [shared sessions](../009-follow/README.md) and [agent tree](../010-tree/README.md)
-- [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [files](dst/inbox.mutations.json), the [log](dst/inbox_log.mutations.json) and the [owner](dst/inbox_log_owner.mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [files](dst/inbox.mutations.json), the [log](dst/inbox_log.mutations.json), the [owner](dst/inbox_log_owner.mutations.json) and the [store server's files](dst/files.mutations.json)
 
 jxom approved X1 to X7 on 2026-11-19. The expiry, the takeover and the fenced append changed X1, X5
 and X6, and jxom approved them on 2026-12-07. A change to a law reopens its model, its code and its
@@ -349,6 +390,6 @@ planted bugs.
 
 ### Research
 
-[Single admission when two clocks disagree about a lease](research/README.md)
+[Session ownership with unreliable clocks](research/README.md)
 
 [Specs](../README.md)

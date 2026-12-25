@@ -78,9 +78,10 @@ Resumed ==
 Replayed == E.e = "replayed" /\ Notice /\ Seen(Append(w, 0))
 
 \* Before a replayed step acts, the engine puts back that step's stored history after the
-\* round's head, `mark` segments in, in place of what this process appended.
+\* round's head, `mark` segments in, in place of what this process appended. A compaction starts
+\* before its step acts, on the history the first process had, so it finds what it holds.
 Restored ==
-    /\ E.e = "restore"
+    /\ E.e = "restore" /\ ph # "compacting"
     /\ \E i \in 0..Len(hist) :
           /\ Segs(i) = E.mark
           /\ hist' = SubSeq(hist, 1, i) \o [j \in 1..(E.len - E.mark) |-> "r"]
@@ -88,6 +89,8 @@ Restored ==
     /\ E.clen = E.len
     /\ UNCHANGED <<ph, open, steps, fresh, rapid, rounds, recovered, ccut, mode, asking, foreign,
                    held, pending, unstored, ghost, world>>
+
+RestoredHead == E.e = "restore" /\ ph = "compacting" /\ E.mark <= E.len /\ Still /\ Seen(w)
 
 Prompted == E.e = "prompt" /\ Prompt /\ Seen(Append(w, 1))
 
@@ -147,9 +150,9 @@ Switched ==
        \/ E.n = 1 /\ foreign /\ Still
        \/ E.n = 0 /\ ~foreign /\ Still
 
-Step == Resumed \/ Replayed \/ Restored \/ Prompted \/ Replied \/ Resulted \/ Appended
-        \/ Bounded \/ Overflowed \/ Summarized \/ Failed \/ Cancelled \/ Compacted \/ Ended
-        \/ Switched
+Step == Resumed \/ Replayed \/ Restored \/ RestoredHead \/ Prompted \/ Replied \/ Resulted
+        \/ Appended \/ Bounded \/ Overflowed \/ Summarized \/ Failed \/ Cancelled \/ Compacted
+        \/ Ended \/ Switched
 
 TraceInit == Init /\ t \in DOMAIN Traces /\ l = 1 /\ w = <<>>
 

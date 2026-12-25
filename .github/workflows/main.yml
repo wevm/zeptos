@@ -6,15 +6,25 @@ on:
     - cron: '41 2 * * *'
   workflow_dispatch:
 
+# One run at a time. A newer push replaces a run that has not started, so a burst of merges leaves
+# one run for the last of them instead of one each ahead of Release in the queue for runners.
+concurrency:
+  cancel-in-progress: false
+  group: main
+
 jobs:
   # Zig line coverage under kcov, which Ubuntu 24.04 does not package, so the job runs in Debian.
-  # The floor sits just under the measured coverage (DECISIONS.md), and the TypeScript coverage job
-  # in verify.yml does the same for the package.
+  # The floor sits a point under the measured coverage (DECISIONS.md), since the lines that races and
+  # retries reach vary. The TypeScript coverage job in verify.yml does the same for the package. A run
+  # takes 38 minutes, since kcov stops the program at each new line.
   coverage:
     name: Coverage
-    container: debian:trixie
+    # kcov calls `personality` to fix a program's addresses, which Docker's default profile refuses.
+    container:
+      image: debian:trixie
+      options: --security-opt seccomp=unconfined
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Install kcov
@@ -32,7 +42,7 @@ jobs:
           tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
 
       - name: Measure coverage
-        run: '"$ZIG" build coverage -Dcoverage-floor=93 && cat zig-out/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"'
+        run: '"$ZIG" build coverage -Dcoverage-floor=90 && cat zig-out/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"'
 
       - name: Upload summary
         if: always()
@@ -65,6 +75,7 @@ jobs:
           - follow-pair-crash
           - follow-faults
           - follow-wide
+          - lock-wide,offload-wide
     timeout-minutes: 30
 
     steps:
@@ -86,8 +97,9 @@ jobs:
         run: '"$ZIG" build spec lab -Dfull -Drows=${{ matrix.rows }} -Dtla2tools="$TLA2TOOLS_JAR" -Djava="$JAVA_HOME/bin/java" --summary failures'
 
   # Each simulation over its full seeds in ReleaseSafe, on both platforms, since the simulations
-  # run real host code on each platform's std.Io. `delegate` runs alone and on Linux only, since its
-  # ReleaseSafe build takes 5 minutes of one core. Verify runs it on macOS too, in Debug.
+  # run real host code on each platform's std.Io. `delegate` runs on Linux only, since its
+  # ReleaseSafe build takes 5 minutes of one core. Verify runs it on macOS too, in Debug. `offload`
+  # takes 9 minutes on macOS, where processes start slowly, so it has a job of its own there.
   sim:
     name: Simulation · ${{ matrix.platform }} ${{ matrix.group }}
     runs-on: ${{ matrix.os }}
@@ -97,10 +109,11 @@ jobs:
         os: [ubuntu-24.04, macos-15]
         group: [1, 2]
         include:
-          - { os: ubuntu-24.04, platform: Linux, group: 3, sims: 'delegate' }
+          - { os: ubuntu-24.04, platform: Linux, group: 3, sims: 'delegate,offload' }
+          - { os: macos-15, platform: macOS, group: 3, sims: 'offload' }
           - { os: ubuntu-24.04, platform: Linux }
           - { os: macos-15, platform: macOS }
-          - { group: 1, sims: 'hands,sandbox,store,voice,tree' }
+          - { group: 1, sims: 'files,hands,sandbox,store,voice,tree' }
           - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow' }
     timeout-minutes: 20
 
@@ -134,6 +147,8 @@ jobs:
           - { name: engine 1, args: engine 50000 0/3 }
           - { name: engine 2, args: engine 50000 1/3 }
           - { name: engine 3, args: engine 50000 2/3 }
+          - { name: files 1, args: files 10000 0/2 }
+          - { name: files 2, args: files 10000 1/2 }
           - { name: follow 1, args: follow 100000 0/6 }
           - { name: follow 2, args: follow 100000 1/6 }
           - { name: follow 3, args: follow 100000 2/6 }
@@ -162,6 +177,9 @@ jobs:
           - { name: login 6, args: login 25000 5/8 }
           - { name: login 7, args: login 25000 6/8 }
           - { name: login 8, args: login 25000 7/8 }
+          - { name: offload 1, args: offload 1000 0/3 }
+          - { name: offload 2, args: offload 1000 1/3 }
+          - { name: offload 3, args: offload 1000 2/3 }
           - { name: retry 1, args: retry 50000 0/4 }
           - { name: retry 2, args: retry 50000 1/4 }
           - { name: retry 3, args: retry 50000 2/4 }
@@ -236,6 +254,7 @@ jobs:
           - { name: openai_chat 2, parsers: openai_chat, runs: 2500K }
           - { name: anthropic_messages openai_responses, parsers: 'anthropic_messages,openai_responses', runs: 5M }
           - { name: remote digest, parsers: 'remote,digest', runs: 2500K }
+          - { name: rules, parsers: rules, runs: 300K }
           - { name: schema retry websocket, parsers: 'schema,retry,websocket', runs: 2500K }
     timeout-minutes: 20
 
@@ -341,6 +360,8 @@ jobs:
           - { name: login 2, packet: login, shard: 1/4 }
           - { name: login 3, packet: login, shard: 2/4 }
           - { name: login 4, packet: login, shard: 3/4 }
+          - { name: providers 1, packet: providers, shard: 0/2 }
+          - { name: providers 2, packet: providers, shard: 1/2 }
           - { name: hands 1, packet: hands, shard: 0/4 }
           - { name: hands 2, packet: hands, shard: 1/4 }
           - { name: hands 3, packet: hands, shard: 2/4 }
@@ -369,6 +390,9 @@ jobs:
           - { name: cells 2, packet: cells, shard: 1/2 }
           - { name: tools 1, packet: tools, shard: 0/2 }
           - { name: tools 2, packet: tools, shard: 1/2 }
+          - { name: hooks 1, packet: hooks, shard: 0/3 }
+          - { name: hooks 2, packet: hooks, shard: 1/3 }
+          - { name: hooks 3, packet: hooks, shard: 2/3 }
           - { name: delegate 1, packet: delegate, shard: 0/2 }
           - { name: delegate 2, packet: delegate, shard: 1/2 }
           - { name: follow 1, packet: follow, shard: 0/3 }

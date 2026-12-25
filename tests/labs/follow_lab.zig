@@ -434,6 +434,15 @@ fn probe(lab: *const Lab) ?[]const u8 {
             var other = lab.cores[d];
             if (follow.step(&other, .{ .denied = kept.id }) != .none) return "denied";
         }
+        // F7: a message that got no answer may still land, so an input that this device sent is not
+        // refused once the device is the brain.
+        if (plan == .send) {
+            var brain = lab.cores[d];
+            _ = lab.next(&brain, d);
+            _ = follow.step(&brain, .{ .lease = .{ .holding = true } });
+            if (lab.next(&brain, d) != .admit) return "admit";
+            if (follow.step(&brain, .{ .denied = plan.send }) != .none) return "unanswered";
+        }
         // F6: rows past the copy's end leave a gap, and rows it holds add nothing.
         const length = lab.copy[d].len;
         const gap = follow.step(&core, .{ .rows = .{ .from = length + 1, .count = 1 } });

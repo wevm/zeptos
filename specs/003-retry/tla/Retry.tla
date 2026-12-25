@@ -30,16 +30,25 @@
 (*   stall             a timeout: the response head or a read of the      *)
 (*                     stream missed its deadline, or the attempt missed  *)
 (*                     its total deadline.                                *)
+(* A lane is a provider's protocol, and it fixes which errors are          *)
+(* transient. With Lane "any" the world picks a kind outright. With a     *)
+(* named lane it picks an HTTP status, the x-should-retry header and      *)
+(* whether the body names a used-up quota, and KindOf maps them to a      *)
+(* kind, as the lane's classify function does. The provider may also hold  *)
+(* an error body until the attempt's deadline. The engine then has the     *)
+(* status, so the failure keeps the error's kind (LateBody).              *)
+(*                                                                         *)
 (* With ToolsOff (tools disabled) nothing is patient or                   *)
 (* throttled and a call has 3 attempts instead of 11.                     *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS ToolsOff, Index, Seed, Kinds, RetryAfters, Bug
+CONSTANTS ToolsOff, Index, Seed, Kinds, RetryAfters, Lane, LateBodies, Bug
 
 Bugs == {"none", "off_by_one_attempts", "retry_rejected", "ignore_retry_after",
          "unbounded_wait", "attempt_after_cancel", "silent_retry", "stall_forgotten",
-         "retry_after_success", "lost_timer", "deadline_resets"}
+         "retry_after_success", "lost_timer", "deadline_resets", "chat_reads_header",
+         "retry_quota", "late_body_stalls"}
 
 \* The engine's constants, as src/core/retry.zig holds them.
 BaseMs            == 500
@@ -54,12 +63,39 @@ MaxAttempts       == IF ToolsOff THEN 3 ELSE 11
 \* Kinds is the world's choice of failure kinds for one config, so each config stays small.
 HttpKinds   == {"rejected", "server", "unavailable", "throttled"}
 StreamKinds == {"stream_throttled", "stall"}
-Failures    == {[kind |-> k, ra |-> r] : k \in Kinds \cap HttpKinds, r \in RetryAfters}
-               \cup {[kind |-> k, ra |-> 0] : k \in Kinds \cap StreamKinds}
 
-ASSUME /\ ToolsOff \in BOOLEAN /\ Index \in 0..3 /\ Seed \in 0..25 /\ Kinds \subseteq HttpKinds \cup StreamKinds
+\* An HTTP error as the lanes read it. Status 500 stands for each server error the lanes agree
+\* on, 404 for each client error, and 503 for 502 and 504 as well.
+Lanes    == {"any", "messages", "responses", "chat"}
+Statuses == {404, 408, 409, 429, 500, 501, 503, 505, 529}
+Headers  == {"absent", "true", "false"}
+Causes   == [status : Statuses, header : Headers, quota : BOOLEAN]
+
+\* The lane's rule. The Messages and Responses lanes read the header first. The Chat Completions
+\* lane never reads it, and Responses and Chat Completions end the call on a used-up quota.
+\* Planted chat_reads_header reads it there too, and retry_quota ignores the quota.
+ChatRetries(c)  == /\ c.status \in {429, 500, 503, 529}
+                   /\ ~(c.status = 429 /\ c.quota /\ Bug # "retry_quota")
+OtherRetries(c) == /\ c.status \in Statuses \ {404}
+                   /\ ~(Lane = "responses" /\ c.quota /\ Bug # "retry_quota")
+Retries(c) ==
+    IF Lane = "chat" /\ Bug # "chat_reads_header" THEN ChatRetries(c)
+    ELSE CASE c.header = "true" -> TRUE
+           [] c.header = "false" -> FALSE
+           [] OTHER -> IF Lane = "chat" THEN ChatRetries(c) ELSE OtherRetries(c)
+KindOf(c) == CASE ~Retries(c) -> "rejected"
+               [] c.status = 429 \/ (Lane = "messages" /\ c.status = 529) -> "throttled"
+               [] c.status = 503 -> "unavailable"
+               [] OTHER -> "server"
+
+Failures == {[kind |-> k, ra |-> r] : k \in IF Lane = "any" THEN Kinds \cap HttpKinds ELSE {},
+                                      r \in RetryAfters}
+            \cup {[kind |-> k, ra |-> 0] : k \in Kinds \cap StreamKinds}
+
+ASSUME /\ ToolsOff \in BOOLEAN /\ Index \in 0..3 /\ Seed \in 0..25
+       /\ Kinds \subseteq HttpKinds \cup StreamKinds
        /\ RetryAfters \subseteq Nat
-       /\ 0 \in RetryAfters /\ Bug \in Bugs
+       /\ 0 \in RetryAfters /\ Lane \in Lanes /\ LateBodies \in BOOLEAN /\ Bug \in Bugs
 
 Phases   == {"sending", "waiting", "completed", "failed", "cancelled"}
 Active   == {"sending", "waiting"}
@@ -106,18 +142,20 @@ VARIABLES
     stalled,    \* an earlier attempt of this call timed out
     stalls,     \* timeouts so far (history variable)
     last,       \* the latest failure: its kind, its Retry-After, and the wait chosen
+    cause,      \* the latest failure's HTTP error and whether its body missed the attempt's
+                \* deadline, or <<>> for a failure whose kind the world picked
     announced,  \* the host saw a retrying event for the current wait
     cancelled,  \* the user cancelled (world fact, for the law)
     sentAfterCancel, \* an attempt started after cancel (history variable)
     pinged      \* the attempt in flight received bytes without content
 
-vars == <<phase, attempt, waited, stalled, stalls, last, announced, cancelled, sentAfterCancel,
-          pinged>>
+vars == <<phase, attempt, waited, stalled, stalls, last, cause, announced, cancelled,
+          sentAfterCancel, pinged>>
 
 NoFailure == [kind |-> "none", ra |-> 0, delay |-> 0]
 
 Init == /\ phase = "sending" /\ attempt = 1 /\ waited = 0 /\ stalled = FALSE /\ stalls = 0
-        /\ last = NoFailure /\ announced = FALSE /\ cancelled = FALSE
+        /\ last = NoFailure /\ cause = <<>> /\ announced = FALSE /\ cancelled = FALSE
         /\ sentAfterCancel = FALSE /\ pinged = FALSE
 
 \* Planted off_by_one_attempts allows one attempt more, and planted
@@ -132,11 +170,12 @@ Exhausted(k, n, w, d) ==
          \/ (Stall(k) /\ stalled)
 
 Succeed == /\ phase = "sending" /\ phase' = "completed"
-           /\ UNCHANGED <<attempt, waited, stalled, stalls, last, announced, cancelled, sentAfterCancel>>
+           /\ UNCHANGED <<attempt, waited, stalled, stalls, last, cause, announced, cancelled,
+                          sentAfterCancel>>
            /\ UNCHANGED pinged
 
 \* An attempt fails. The module gives up, or announces the retry and starts the timer.
-Fail(f) ==
+React(f) ==
     LET k   == f.kind
         d   == Delay(k, f.ra, attempt, waited)
         out == Exhausted(k, attempt, waited, d) \/ (~Transient(k) /\ Bug # "retry_rejected")
@@ -150,9 +189,23 @@ Fail(f) ==
                /\ announced' = (Bug # "silent_retry")
        /\ UNCHANGED <<attempt, cancelled, sentAfterCancel, pinged>>
 
+Fail(f) == React(f) /\ cause' = <<>>
+
+\* An HTTP error in a named lane.
+Refuse(c, ra) == React([kind |-> KindOf(c), ra |-> ra]) /\ cause' = <<c, FALSE>>
+
+\* The attempt's deadline passes while the engine reads an error body, so the body names no quota.
+\* Planted late_body_stalls counts it as a timeout, so a second one would end a call that may
+\* still retry.
+LateBody(c, ra) ==
+    /\ LateBodies /\ ~c.quota
+    /\ React(IF Bug = "late_body_stalls" THEN [kind |-> "stall", ra |-> 0]
+             ELSE [kind |-> KindOf(c), ra |-> ra])
+    /\ cause' = <<c, TRUE>>
+
 \* The stream sends bytes without content, such as a ping.
 Ping == /\ phase = "sending" /\ ~pinged /\ pinged' = TRUE
-        /\ UNCHANGED <<phase, attempt, waited, stalled, stalls, last, announced, cancelled,
+        /\ UNCHANGED <<phase, attempt, waited, stalled, stalls, last, cause, announced, cancelled,
                        sentAfterCancel>>
 
 \* The host's attempt deadline passes: the attempt fails as a timeout. Planted deadline_resets
@@ -166,7 +219,7 @@ Wake == /\ phase = "waiting" /\ Bug # "lost_timer"
         /\ (~cancelled \/ Bug = "attempt_after_cancel")
         /\ phase' = "sending" /\ attempt' = attempt + 1 /\ announced' = FALSE
         /\ sentAfterCancel' = (sentAfterCancel \/ cancelled) /\ pinged' = FALSE
-        /\ UNCHANGED <<waited, stalled, stalls, last, cancelled>>
+        /\ UNCHANGED <<waited, stalled, stalls, last, cause, cancelled>>
 
 \* Cancel ends an attempt in flight or a wait.
 Cancel == /\ ~cancelled
@@ -174,14 +227,15 @@ Cancel == /\ ~cancelled
           /\ IF phase \in Active /\ ~(Bug = "attempt_after_cancel" /\ phase = "waiting")
              THEN phase' = "cancelled"
              ELSE UNCHANGED phase
-          /\ UNCHANGED <<attempt, waited, stalled, stalls, last, announced, sentAfterCancel>>
+          /\ UNCHANGED <<attempt, waited, stalled, stalls, last, cause, announced, sentAfterCancel>>
           /\ UNCHANGED pinged
 
 \* Planted: a completed call sends again.
 Reopen == /\ Bug = "retry_after_success" /\ phase = "completed" /\ ~cancelled
           /\ attempt < MaxAttempts
           /\ phase' = "sending" /\ attempt' = attempt + 1
-          /\ UNCHANGED <<waited, stalled, stalls, last, announced, cancelled, sentAfterCancel>>
+          /\ UNCHANGED <<waited, stalled, stalls, last, cause, announced, cancelled,
+                         sentAfterCancel>>
           /\ UNCHANGED pinged
 
 \* A finished call stays finished. Without this TLC reports every end as a deadlock.
@@ -189,6 +243,8 @@ Done == phase \in Terminal /\ UNCHANGED vars
 
 Next == \/ Succeed
         \/ \E f \in Failures : Fail(f)
+        \/ \E c \in IF Lane = "any" THEN {} ELSE Causes, ra \in RetryAfters :
+               Refuse(c, ra) \/ LateBody(c, ra)
         \/ Ping
         \/ Deadline
         \/ Wake
@@ -206,6 +262,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 TypeOK == /\ phase \in Phases /\ attempt \in 1..(MaxAttempts + 1) /\ waited \in Nat
           /\ stalled \in BOOLEAN /\ stalls \in 0..2
           /\ last \in [kind : HttpKinds \cup StreamKinds \cup {"none"}, ra : Nat, delay : Nat]
+          /\ cause = <<>> \/ cause \in Causes \X BOOLEAN
           /\ announced \in BOOLEAN /\ cancelled \in BOOLEAN /\ sentAfterCancel \in BOOLEAN
           /\ pinged \in BOOLEAN
 
@@ -240,6 +297,23 @@ RetryAnnounced == phase = "waiting" => announced
 \* R7. A second timeout in one call ends it.
 SecondStallEnds == stalls >= 2 => phase \in Terminal
 
+\* R11. The lane's protocol decides which errors are transient, stated as the errors that are not.
+\* Only the Messages and Responses lanes obey the server's x-should-retry.
+LaneDecides ==
+    cause # <<>> =>
+        LET c        == cause[1]
+            obeys    == Lane # "chat" /\ c.header # "absent"
+            terminal == \/ c.status = 404
+                        \/ Lane = "chat" /\ c.status \in {408, 409, 501, 505}
+                        \/ Lane = "chat" /\ c.quota /\ c.status = 429
+                        \/ Lane = "responses" /\ c.quota
+        IN /\ (last.kind = "rejected") = (IF obeys THEN c.header = "false" ELSE terminal)
+           /\ last.kind = "throttled" => c.status \in {429, 529}
+           /\ last.kind = "unavailable" => c.status = 503
+
+\* R12. A deadline missed in an error body is no timeout: the failure keeps its error's kind.
+LateBodyKeepsKind == cause # <<>> => last.kind \in HttpKinds
+
 \* R8. An ended call stays ended.
 EndsAreFinal == [][(phase \in Terminal) => (phase' = phase)]_vars
 
@@ -249,6 +323,8 @@ CallEnds == <>(phase \in Terminal)
 \* Witnesses: each must be violated, which shows the design configs reach the path.
 \* The last attempt is reached.
 WitnessLastAttempt == attempt < MaxAttempts
+\* A call retries after an error body that missed the deadline.
+WitnessLateBody == ~(phase = "waiting" /\ cause # <<>> /\ cause[2])
 \* A patient wait passes the 60 s ceiling that a plain wait may not.
 WitnessLongPatientWait == ~(phase = "waiting" /\ Patient(last.kind) /\ last.delay > LongestWaitMs)
 =============================================================================

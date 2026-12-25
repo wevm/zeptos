@@ -726,6 +726,19 @@ pub fn main(init: std.process.Init) !void {
             if (!ok) failures += 1;
         }
 
+        // Two fragments that leave no room for the header of a third kept the hand reading forever.
+        {
+            const ok = if (handFragments(arena, io, init.environ_map, zeptos_path)) |_| true else |err| blk: {
+                std.debug.print("  fragments: {t}\n", .{err});
+                break :blk false;
+            };
+            std.debug.print(
+                "{s} zeptos hand closes a connection whose fragments fill its buffer\n",
+                .{if (ok) "ok  " else "FAIL"},
+            );
+            if (!ok) failures += 1;
+        }
+
         // `zeptos serve` refuses what it cannot serve, answers a prompt sent over HTTP, and keeps its
         // rows through a crash that cut its last write.
         {
@@ -736,10 +749,14 @@ pub fn main(init: std.process.Init) !void {
             );
             defer mock.stop(io);
             const url = try arena.print("http://127.0.0.1:{d}", .{mock.port});
+            const crashes = try std.fs.path.join(arena, &.{ fixtures, "zeptos/serve-crash.json" });
+            var storm = try Mock.startArgs(io, &.{ mock_path, "script", crashes });
+            defer storm.stop(io);
+            const storm_url = try arena.print("http://127.0.0.1:{d}", .{storm.port});
             const ok = try serve.check(arena, .{
                 .io = io,
                 .environ = init.environ_map,
-                .paths = .{ .zeptos = zeptos_path, .provider = url },
+                .paths = .{ .zeptos = zeptos_path, .provider = url, .storm = storm_url },
             });
             std.debug.print(
                 "{s} zeptos serve answers a prompt and keeps its store through a crash\n",
@@ -756,6 +773,44 @@ pub fn main(init: std.process.Init) !void {
             const ok = try sendSteer(arena, io, init.environ_map, mock_path, zeptos_path, fixtures);
             std.debug.print(
                 "{s} zeptos send --steer during a Bash call reaches the next model call\n",
+                .{if (ok) "ok  " else "FAIL"},
+            );
+            if (!ok) failures += 1;
+            turns += 1;
+        }
+
+        // `--permission-mode ask` asks on the terminal, and only a line typed after the question
+        // answers it. `a` allows the tool for the rest of the run.
+        for ([_][]const []const u8{ &.{ "n", "y" }, &.{"a"} }) |answers| {
+            const ok = try asksOnTerminal(
+                arena,
+                io,
+                init.environ_map,
+                mock_path,
+                zeptos_path,
+                fixtures,
+                answers,
+            );
+            std.debug.print(
+                "{s} zeptos exec --permission-mode ask answered {s} on a terminal\n",
+                .{ if (ok) "ok  " else "FAIL", try std.mem.join(arena, ", ", answers) },
+            );
+            if (!ok) failures += 1;
+            turns += 1;
+        }
+
+        // An interrupt from the agent that started another ends the other's question.
+        {
+            const ok = try interruptsQuestion(
+                arena,
+                io,
+                init.environ_map,
+                mock_path,
+                zeptos_path,
+                fixtures,
+            );
+            std.debug.print(
+                "{s} zeptos exec --permission-mode ask drops an interrupted agent's question\n",
                 .{if (ok) "ok  " else "FAIL"},
             );
             if (!ok) failures += 1;
@@ -979,6 +1034,26 @@ pub fn main(init: std.process.Init) !void {
             turns += 1;
         }
 
+        for (route_cases) |case| {
+            const ok = try routes(arena, io, mock_path, zeptos_path, fixtures, case);
+            std.debug.print(
+                "{s} zeptos exec --provider {s} -m {s} sends {s}\n",
+                .{ if (ok) "ok  " else "FAIL", case.provider, case.model, case.path },
+            );
+            if (!ok) failures += 1;
+            turns += 1;
+        }
+
+        {
+            const ok = try providerKeys(arena, io, mock_path, zeptos_path, fixtures);
+            std.debug.print(
+                "{s} zeptos login groq saves the key a turn sends, and providers.json adds acme\n",
+                .{if (ok) "ok  " else "FAIL"},
+            );
+            if (!ok) failures += 1;
+            turns += 1;
+        }
+
         // Arguments and settings zeptos refuses before it sends anything: the message on stderr, what
         // it
         // prints on stdout, and the exit code.
@@ -998,7 +1073,7 @@ pub fn main(init: std.process.Init) !void {
     ) else std.debug.print(
         "replay: {d} cases, {d} turns, {d} failed\n",
         .{
-            cases.len + 3 + golden_cases.len + codex_cases.len + generic_cases.len + session_cases.len + provider_cases.len + agent_cases.len + refusals.len,
+            cases.len + 4 + golden_cases.len + codex_cases.len + generic_cases.len + session_cases.len + provider_cases.len + route_cases.len + agent_cases.len + refusals.len,
             turns,
             failures,
         },
@@ -1033,6 +1108,12 @@ const OracleCase = struct {
     args: []const []const u8 = &.{},
     /// The `anthropic-beta` header is compared too.
     beta: bool = false,
+    /// Files below the run's directory, which is then the user's home directory too.
+    files: []const [2][]const u8 = &.{},
+    /// Symlinks to make after the files, each a path and its target.
+    links: []const [2][]const u8 = &.{},
+    /// The directory below it that zeptos starts in.
+    start: []const u8 = "",
     /// zeptos runs with `--mcp-config` naming two `zeptos-mock mcp` servers (`McpServers`).
     mcp: McpTransport = .none,
 };
@@ -1054,6 +1135,48 @@ const golden_cases = [_]OracleCase{
         .requests = &.{"req-0.json"},
         .stdout = "Hello from zeptos.\n",
         .beta = true,
+    },
+    // The rules of the user, then of each directory down to the one zeptos starts in, and the
+    // skills of the repository and the user. The user's file is read once, though the home
+    // directory is above the repository too, and it does not stand in for a project's `CLAUDE.md`.
+    // A project's import follows a symlink only to a file in the directory zeptos starts in.
+    .{
+        .golden = "claude-code-rules",
+        .fixture = "anthropic/hello.json",
+        .prompt = "ping",
+        .requests = &.{"req-0.json"},
+        .stdout = "Hello from zeptos.\n",
+        .files = &.{
+            .{ ".claude/CLAUDE.md", "Answer in English.\n" },
+            .{ ".claude/skills/notes/SKILL.md", "# Take notes\n" },
+            .{ "repo/.git/HEAD", "ref: refs/heads/main\n" },
+            .{ "repo/AGENTS.md", "Run `make check`.\n" },
+            .{
+                "repo/.agents/skills/deploy/SKILL.md",
+                "---\nname: deploy\ndescription: Deploy the site\n---\nRun `make deploy`.\n",
+            },
+            .{ "repo/app/AGENTS.md", "Use tabs. @secret.md @style.md\n" },
+            .{ "repo/app/docs/style.md", "Wrap at 100 columns.\n" },
+            .{ "secret.md", "Not imported.\n" },
+        },
+        .links = &.{
+            .{ "repo/app/secret.md", "../../secret.md" },
+            .{ "repo/app/style.md", "docs/style.md" },
+        },
+        .start = "repo/app",
+    },
+    // `--no-rules` sends the request of a directory without them.
+    .{
+        .golden = "claude-code-ping",
+        .fixture = "anthropic/hello.json",
+        .prompt = "ping",
+        .requests = &.{"req-0.json"},
+        .stdout = "Hello from zeptos.\n",
+        .args = &.{"--no-rules"},
+        .files = &.{
+            .{ "CLAUDE.md", "Use tabs.\n" },
+            .{ ".claude/skills/notes/SKILL.md", "# Take notes\n" },
+        },
     },
     .{
         .golden = "claude-code-haiku",
@@ -1868,6 +1991,17 @@ fn matchesOracle(
     try env.put("TMPDIR", temp);
     const home = try std.fs.path.join(arena, &.{ base, "home" });
     try cwd.createDirPath(io, home);
+    for (case.files) |file| {
+        const path = try std.fs.path.join(arena, &.{ work, file[0] });
+        try cwd.createDirPath(io, std.fs.path.dirname(path).?);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = file[1] });
+        try env.put("HOME", work);
+    }
+    for (case.links) |link| {
+        const path = try std.fs.path.join(arena, &.{ work, link[0] });
+        try cwd.symLink(io, link[1], path, .{});
+    }
+    const start = try std.fs.path.join(arena, &.{ work, case.start });
     if (case.plan) {
         _ = env.swapRemove("ZEPTOS_ANTHROPIC_API_KEY");
         _ = env.swapRemove("ANTHROPIC_API_KEY");
@@ -1925,7 +2059,7 @@ fn matchesOracle(
     const result = try std.process.run(
         arena,
         io,
-        .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = &env },
+        .{ .argv = argv, .cwd = .{ .path = start }, .environ_map = &env },
     );
     const exited = switch (result.term) {
         .exited => |code| code == case.exit,
@@ -3190,6 +3324,288 @@ const provider_cases = [_]ProviderCase{
     },
 };
 
+/// A `zeptos exec --provider` run that the catalog routes to the mock: the path its request takes, the
+/// header its key travels in, and the line on stderr that says how far zeptos checked the provider.
+const RouteCase = struct {
+    provider: []const u8,
+    model: []const u8,
+    harness: ?[]const u8 = null,
+    fixture: []const u8,
+    /// The variable that names the mock, and what follows the mock's origin in it.
+    base_url: [2][]const u8,
+    /// The variable that holds the key.
+    key: []const u8,
+    path: []const u8,
+    header: []const u8,
+    stdout: []const u8 = "pong\n",
+    stderr: []const u8,
+};
+
+const route_cases = [_]RouteCase{
+    .{
+        .provider = "groq",
+        .model = "openai/gpt-oss-120b",
+        .fixture = "zeptos/generic-ping.json",
+        .base_url = .{ "ZEPTOS_GROQ_BASE_URL", "/openai/v1" },
+        .key = "GROQ_API_KEY",
+        .path = "/openai/v1/chat/completions",
+        .header = "authorization",
+        .stderr = "zeptos: groq is checked against recorded replies, not a live turn\n",
+    },
+    // Messages moves with the base URL of Chat Completions, and takes the key in its own header.
+    .{
+        .provider = "minimax",
+        .model = "MiniMax-M4",
+        .harness = "claude",
+        .fixture = "anthropic/hello.json",
+        .base_url = .{ "ZEPTOS_MINIMAX_BASE_URL", "/v1" },
+        .key = "ZEPTOS_MINIMAX_API_KEY",
+        .path = "/anthropic/v1/messages",
+        .header = "x-api-key",
+        .stdout = "Hello from zeptos.\n",
+        .stderr = "zeptos: minimax is checked against recorded replies, not a live turn\n",
+    },
+    // The catalog's URL names the variable, and the model runs on Responses.
+    .{
+        .provider = "neon",
+        .model = "gpt-5",
+        .fixture = "zeptos/codex-ping.json",
+        .base_url = .{ "NEON_AI_GATEWAY_BASE_URL", "" },
+        .key = "NEON_AI_GATEWAY_TOKEN",
+        .path = "/openai/v1/responses",
+        .header = "authorization",
+        .stderr = "zeptos: nobody has checked neon with zeptos yet\n",
+    },
+};
+
+fn routes(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+    case: RouteCase,
+) !bool {
+    const cwd = std.Io.Dir.cwd();
+    const base = try arena.print("/tmp/zeptos-replay-route-{s}", .{case.provider});
+    cwd.deleteTree(io, base) catch {};
+    try cwd.createDirPath(io, base);
+    defer cwd.deleteTree(io, base) catch {};
+    const fixture = try std.fs.path.join(arena, &.{ fixtures, case.fixture });
+    var mock = try Mock.startArgs(io, &.{ mock_path, "replay", fixture, "--record", base });
+    defer mock.stop(io);
+    var env: std.process.Environ.Map = .init(arena);
+    try env.put("PATH", "/usr/bin:/bin");
+    try env.put("HOME", base);
+    try env.put(
+        case.base_url[0],
+        try arena.print("http://127.0.0.1:{d}{s}", .{ mock.port, case.base_url[1] }),
+    );
+    try env.put(case.key, "key");
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{
+        zeptos_path, "exec", "--ephemeral", "--provider", case.provider, "-m", case.model,
+    });
+    if (case.harness) |name| try argv.appendSlice(arena, &.{ "--harness", name });
+    try argv.append(arena, "ping");
+    const result = try std.process.run(arena, io, .{ .argv = argv.items, .environ_map = &env });
+
+    const Head = struct { path: []const u8, headers: std.json.Value };
+    const sent = std.json.parseFromSliceLeaky(
+        Head,
+        arena,
+        cwd.readFileAlloc(io, try arena.print("{s}/req-0.json", .{base}), arena, .limited(16 << 20)) catch "{}",
+        .{ .ignore_unknown_fields = true },
+    ) catch Head{ .path = "", .headers = .{ .object = .empty } };
+    // The key travels in one header, never in both.
+    const other = if (std.mem.eql(u8, case.header, "x-api-key")) "authorization" else "x-api-key";
+    if (result.term.success() and std.mem.eql(u8, result.stdout, case.stdout) and
+        std.mem.eql(u8, result.stderr, case.stderr) and std.mem.eql(u8, sent.path, case.path) and
+        sent.headers.object.get(case.header) != null and sent.headers.object.get(other) == null)
+        return true;
+    std.debug.print(
+        "  zeptos ({any}) sent {s}: stdout {s}\n  stderr {s}\n",
+        .{ result.term, sent.path, result.stdout, result.stderr },
+    );
+    return false;
+}
+
+/// `zeptos login groq` saves the key a turn sends, which `login status` names and `logout` deletes,
+/// and `providers.json` adds a provider whose Messages model a turn runs on.
+fn providerKeys(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+) !bool {
+    const cwd = std.Io.Dir.cwd();
+    const base = "/tmp/zeptos-replay-keys";
+    cwd.deleteTree(io, base) catch {};
+    try cwd.createDirPath(io, base ++ "/record");
+    defer cwd.deleteTree(io, base) catch {};
+    const fixture = try std.fs.path.join(arena, &.{ fixtures, "zeptos/generic-ping.json" });
+    var mock = try Mock.startArgs(
+        io,
+        &.{ mock_path, "script", fixture, "--record", base ++ "/record" },
+    );
+    defer mock.stop(io);
+    var env: std.process.Environ.Map = .init(arena);
+    try env.put("PATH", "/usr/bin:/bin");
+    try env.put("HOME", base);
+    try env.put("ZEPTOS", zeptos_path);
+    try env.put(
+        "ZEPTOS_GROQ_BASE_URL",
+        try arena.print("http://127.0.0.1:{d}/openai/v1", .{mock.port}),
+    );
+    try cwd.createDirPath(io, base ++ "/.zeptos");
+    try cwd.writeFile(io, .{
+        .sub_path = base ++ "/.zeptos/providers.json",
+        .data = try arena.print(
+            \\{{"acme":{{"baseUrl":"http://127.0.0.1:{d}/v1","keyEnv":["ACME_KEY"],
+            \\"models":{{"acme-large":{{"contextWindow":200000}}}}}}}}
+        , .{mock.port}),
+    });
+    const Step = struct { command: []const u8, stdout: []const u8, stderr: []const u8 = "" };
+    const saved = "saved the key of Groq in " ++ base ++ "/.zeptos/keys/groq\n";
+    const checked = "zeptos: groq is checked against recorded replies, not a live turn\n";
+    const out = "not signed in to Claude\nnot signed in to ChatGPT\n";
+    const groq = "$ZEPTOS exec --ephemeral --provider groq -m openai/gpt-oss-120b ping";
+    for ([_]Step{
+        .{ .command = "printf ' key-1 \\nkey-2\\n' | $ZEPTOS login groq", .stdout = saved },
+        .{ .command = "cat $HOME/.zeptos/keys/groq", .stdout = "key-1" },
+        .{ .command = "ls -l $HOME/.zeptos/keys | grep -c '^-rw-------'", .stdout = "1\n" },
+        .{ .command = "$ZEPTOS login status", .stdout = out ++ "a saved key of Groq\n" },
+        .{ .command = groq, .stdout = "pong\n", .stderr = checked },
+        // Groq's saved key goes to no other provider.
+        .{
+            .command = "$ZEPTOS exec --ephemeral --provider acme -m acme-large ping",
+            .stdout = "pong\n",
+        },
+        .{ .command = "$ZEPTOS logout groq", .stdout = "deleted the key of groq\n" },
+        .{ .command = groq, .stdout = "pong\n", .stderr = checked },
+        .{
+            .command = "ACME_KEY=k $ZEPTOS exec --ephemeral --provider acme -m acme-large ping",
+            .stdout = "pong\n",
+        },
+        .{
+            .command = "$ZEPTOS providers | head -1 | cut -d' ' -f1",
+            .stdout = "acme\n",
+        },
+        .{
+            .command = "printf '\\n' | $ZEPTOS login groq; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: login groq reads one line of stdin, the key\n",
+        },
+        // The user's own `groq` takes the place of the list's.
+        .{
+            .command = "echo '{\"groq\":{\"baseUrl\":\"http://x\"}}' >$HOME/.zeptos/providers.json; " ++
+                "$ZEPTOS providers | grep '^groq ' | tr -s ' '",
+            .stdout = "groq own ZEPTOS_GROQ_API_KEY groq\n",
+        },
+        // A string holds a model on each line, as `Provider.define` takes it.
+        .{
+            .command = "printf '%s' '{\"lines\":{\"baseUrl\":\"http://x\",\"models\":\"\\nm 9 chat\\n" ++
+                "n 200000 messages\\n\"}}' >$HOME/.zeptos/providers.json; " ++
+                "$ZEPTOS exec --provider lines -m n ping; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: lines has no endpoint for anthropic-messages, the protocol of n\n",
+        },
+        .{
+            .command = "echo '{\"lines\":{\"baseUrl\":\"http://x\",\"models\":\"m many\"}}' " ++
+                ">$HOME/.zeptos/providers.json; $ZEPTOS providers; echo $?; " ++
+                "rm $HOME/.zeptos/providers.json",
+            .stdout = "1\n",
+            .stderr = "zeptos: " ++ base ++ "/.zeptos/providers.json names no provider zeptos can " ++
+                "reach in lines\n",
+        },
+        // `openai` signs in to ChatGPT without `--key`.
+        .{
+            .command = "echo key-3 | $ZEPTOS login openai --key && cat $HOME/.zeptos/keys/openai",
+            .stdout = "saved the key of OpenAI in " ++ base ++ "/.zeptos/keys/openai\nkey-3",
+        },
+        .{
+            .command = "$ZEPTOS logout --key openai && ls $HOME/.zeptos/keys",
+            .stdout = "deleted the key of openai\n",
+        },
+        .{
+            .command = "$ZEPTOS login --key; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: --key needs a provider that zeptos providers lists\n",
+        },
+        // Eight saves at once leave one of the keys whole, and nothing beside it.
+        .{
+            .command = "for i in 1 2 3 4 5 6 7 8; do printf \"%0$((i * 900))d\" $i | " ++
+                "$ZEPTOS login groq >/dev/null & done; wait; ls $HOME/.zeptos/keys; " ++
+                "expr $(wc -c <$HOME/.zeptos/keys/groq) % 900; " ++
+                "tail -c 2 $HOME/.zeptos/keys/groq | head -c 1",
+            .stdout = "groq\n0\n0",
+        },
+        .{
+            .command = "$ZEPTOS login ollama; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: ollama takes no key\n",
+        },
+        .{
+            .command = "echo '{\"acme\":{\"baseUrl\":\"http://x\",\"models\":{\"m\":{\"protocol\":" ++
+                "\"anthropic-messages\"}}}}' >$HOME/.zeptos/providers.json; " ++
+                "$ZEPTOS exec --provider acme -m m ping; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: acme has no endpoint for anthropic-messages, the protocol of m\n",
+        },
+        .{
+            .command = "echo '{\"a/b\":{\"baseUrl\":\"http://x\"}}' >$HOME/.zeptos/providers.json; " ++
+                "$ZEPTOS providers; echo $?",
+            .stdout = "1\n",
+            .stderr = "zeptos: " ++ base ++ "/.zeptos/providers.json names no provider zeptos can " ++
+                "reach in a/b\n",
+        },
+    }) |step| {
+        const result = try std.process.run(
+            arena,
+            io,
+            .{ .argv = &.{ "/bin/sh", "-c", step.command }, .environ_map = &env },
+        );
+        if (result.term.success() and std.mem.eql(u8, result.stdout, step.stdout) and
+            std.mem.eql(u8, result.stderr, step.stderr)) continue;
+        std.debug.print(
+            "  {s}\n  {any}\n  stdout {s}\n  stderr {s}\n",
+            .{ step.command, result.term, result.stdout, result.stderr },
+        );
+        return false;
+    }
+    // The saved key went to Groq alone, none did once it was deleted, and acme's own did.
+    const Head = struct { path: []const u8, headers: std.json.Value };
+    for (
+        [_][]const u8{
+            "/openai/v1/chat/completions",
+            "/v1/chat/completions",
+            "/openai/v1/chat/completions",
+            "/v1/chat/completions",
+        },
+        [_]bool{ true, false, false, true },
+        0..,
+    ) |path, key, i| {
+        const text = try cwd.readFileAlloc(
+            io,
+            try arena.print(base ++ "/record/req-{d}.json", .{i}),
+            arena,
+            .limited(16 << 20),
+        );
+        const sent = try std.json.parseFromSliceLeaky(
+            Head,
+            arena,
+            text,
+            .{ .ignore_unknown_fields = true },
+        );
+        const carried = sent.headers.object.get("authorization") != null;
+        if (std.mem.eql(u8, sent.path, path) and carried == key) continue;
+        std.debug.print("  request {d} went to {s} with a key: {}\n", .{ i, sent.path, carried });
+        return false;
+    }
+    return true;
+}
+
 /// Replays a provider case and compares each request body with the recorded one after
 /// `canonicalGeneric`, which names the workdir, the date, and the machine.
 fn matchesProvider(
@@ -4309,6 +4725,14 @@ fn resumeFails(
     return ok;
 }
 
+/// Sends SIGKILL to `pid` after 10 s, unless it is canceled first.
+const Watchdog = struct {
+    fn run(io: std.Io, pid: std.posix.pid_t) std.Io.Cancelable!void {
+        try io.sleep(.fromMilliseconds(10_000), .awake);
+        std.posix.kill(pid, .KILL) catch {};
+    }
+};
+
 /// Runs `argv` with stdout ignored and returns its exit and its stderr, at most 64 KiB. A
 /// watchdog sends SIGKILL after 10 s, so a process that never exits ends as killed.
 fn boundedRun(
@@ -4324,12 +4748,6 @@ fn boundedRun(
         .stdout = .ignore,
         .stderr = .pipe,
     });
-    const Watchdog = struct {
-        fn run(io_: std.Io, pid: std.posix.pid_t) std.Io.Cancelable!void {
-            try io_.sleep(.fromMilliseconds(10_000), .awake);
-            std.posix.kill(pid, .KILL) catch {};
-        }
-    };
     var watchdog = try io.concurrent(Watchdog.run, .{ io, child.id.? });
     var buffer: [4096]u8 = undefined;
     var reader = child.stderr.?.reader(io, &buffer);
@@ -5176,6 +5594,128 @@ fn sendSteer(
     return false;
 }
 
+/// What a terminal showed, the questions it answered, and the directory of recorded requests.
+const Asked = struct { count: u32, shown: []const u8, record: []const u8 };
+
+/// Runs `zeptos exec --permission-mode ask` on a terminal of its own, which `script` opens. It
+/// types `y` before the first question, one of `answers` after each question, and nothing after
+/// the last. The caller deletes `record`.
+fn askOnTerminal(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    paths: struct { mock: []const u8, zeptos: []const u8, fixture: []const u8 },
+    answers: []const []const u8,
+) !Asked {
+    const cwd = std.Io.Dir.cwd();
+    var tag: [4]u8 = undefined;
+    io.random(&tag);
+    const record = try arena.print("/tmp/zeptos-replay-ask-{x}", .{&tag});
+    try cwd.createDirPath(io, record);
+    errdefer cwd.deleteTree(io, record) catch {};
+    var mock = try Mock.startArgs(
+        io,
+        &.{ paths.mock, "script", paths.fixture, "--record", record },
+    );
+    defer mock.stop(io);
+    var env = try environ.clone(arena);
+    try env.put("ZEPTOS_ANTHROPIC_BASE_URL", try arena.print("http://127.0.0.1:{d}", .{mock.port}));
+    try env.put("ZEPTOS_ANTHROPIC_API_KEY", "sk-replay");
+    const command = [_][]const u8{
+        try cwd.realPathFileAlloc(io, paths.zeptos, arena), "exec",          "--ephemeral",
+        "--orchestration",                                  "direct",        "--permission-mode",
+        "ask",                                              "--max-depth",   "1",
+        "-m",                                               "custom-claude", "go",
+    };
+    // util-linux takes the command as one string, and BSD's `script` as arguments.
+    const argv: []const []const u8 = if (@import("builtin").os.tag == .macos)
+        try std.mem.concat(arena, []const u8, &.{ &.{ "script", "-q", "/dev/null" }, &command })
+    else
+        &.{ "script", "-qec", try std.mem.join(arena, " ", &command), "/dev/null" };
+    var child = try std.process.spawn(io, .{
+        .argv = argv,
+        .cwd = .{ .path = record },
+        .environ_map = &env,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer child.kill(io);
+    var watchdog = try io.concurrent(Watchdog.run, .{ io, child.id.? });
+    defer watchdog.cancel(io) catch {};
+    try child.stdin.?.writeStreamingAll(io, "y\n");
+    var buffer: [4096]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(io, &buffer);
+    var shown: std.ArrayList(u8) = .empty;
+    var count: u32 = 0;
+    // The output ends with the process, which the watchdog bounds.
+    while (reader.interface.takeByte()) |byte| {
+        try shown.append(arena, byte);
+        if (!std.mem.endsWith(u8, shown.items, "[N]o: ")) continue;
+        count += 1;
+        if (count > answers.len) continue;
+        const answer = try arena.print("{s}\n", .{answers[count - 1]});
+        try child.stdin.?.writeStreamingAll(io, answer);
+    } else |_| {}
+    return .{ .count = count, .shown = shown.items, .record = record };
+}
+
+/// A reply with two Bash calls asks about each. Expected: as many questions as answers, `one` in
+/// the next request only when the first answer allows it, and `two` always.
+fn asksOnTerminal(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+    answers: []const []const u8,
+) !bool {
+    std.debug.assert(answers.len > 0);
+    const asked = try askOnTerminal(arena, io, environ, .{
+        .mock = mock_path,
+        .zeptos = zeptos_path,
+        .fixture = try std.fs.path.join(arena, &.{ fixtures, "zeptos/bash-parallel.json" }),
+    }, answers);
+    defer std.Io.Dir.cwd().deleteTree(io, asked.record) catch {};
+    const path = try std.fs.path.join(arena, &.{ asked.record, "req-1.json" });
+    const next = bodyOf(arena, io, path) catch "";
+    const denied = std.mem.count(u8, next, "The user denied this tool call.");
+    const one = std.mem.indexOf(u8, next, "\"one\"") != null;
+    const two = std.mem.indexOf(u8, next, "\"two\"") != null;
+    const allowed = !std.mem.eql(u8, answers[0], "n");
+    if (asked.count == answers.len and one == allowed and two and
+        denied == @intFromBool(!allowed) and
+        std.mem.indexOf(u8, asked.shown, "sleep 0.5; echo one") != null) return true;
+    std.debug.print(
+        "  asked {d}, one {}, two {}, denied {d}: {s}\n",
+        .{ asked.count, one, two, denied, asked.shown },
+    );
+    return false;
+}
+
+/// The root starts an agent and interrupts it, and `a` allows both tools. It does so again while
+/// the second agent's question about Bash waits for an answer that never comes. Expected: the
+/// interrupt passes that question and ends it, and the root's turn completes.
+fn interruptsQuestion(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    mock_path: []const u8,
+    zeptos_path: []const u8,
+    fixtures: []const u8,
+) !bool {
+    const asked = try askOnTerminal(arena, io, environ, .{
+        .mock = mock_path,
+        .zeptos = zeptos_path,
+        .fixture = try std.fs.path.join(arena, &.{ fixtures, "zeptos/agents-interrupt-ask.json" }),
+    }, &.{ "a", "a" });
+    defer std.Io.Dir.cwd().deleteTree(io, asked.record) catch {};
+    if (asked.count == 3 and std.mem.indexOf(u8, asked.shown, "Done.") != null) return true;
+    std.debug.print("  asked {d}: {s}\n", .{ asked.count, asked.shown });
+    return false;
+}
+
 const Silence = enum { head, stall };
 
 /// `zeptos exec` waits for a silent model while another process queues a prompt with `zeptos send` and
@@ -5328,6 +5868,66 @@ fn handProbes(
         };
     }
     return ok;
+}
+
+/// Sends `zeptos hand --listen` a message in fragments that leave 6 bytes of its frame buffer, then
+/// a header of 14, and requires the hand to close the connection within 10 s.
+fn handFragments(
+    arena: std.mem.Allocator,
+    io: std.Io,
+    environ: *const std.process.Environ.Map,
+    zeptos: []const u8,
+) !void {
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ zeptos, "hand", "--listen", "127.0.0.1:0", "--name", "h1", "--token", "t" },
+        .environ_map = environ,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .pipe,
+    });
+    defer child.kill(io);
+    var line_buffer: [1024]u8 = undefined;
+    var errors = child.stderr.?.reader(io, &line_buffer);
+    const line = try errors.interface.takeDelimiterExclusive('\n');
+    const marker = "listening on 127.0.0.1:";
+    const at = (std.mem.indexOf(u8, line, marker) orelse return error.NoAddress) + marker.len;
+    const end = std.mem.indexOfScalarPos(u8, line, at, ' ') orelse line.len;
+    const port = try std.fmt.parseInt(u16, line[at..end], 10);
+
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(port) };
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var out_buffer: [4096]u8 = undefined;
+    var writer = stream.writer(io, &out_buffer);
+    const w = &writer.interface;
+    try w.writeAll("GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer t\r\n" ++
+        "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n" ++
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
+    try w.flush();
+    var in_buffer: [4096]u8 = undefined;
+    var reader = stream.reader(io, &in_buffer);
+    const status = try reader.interface.takeDelimiterInclusive('\n');
+    if (std.mem.indexOf(u8, status, " 101 ") == null) return error.NoUpgrade;
+
+    // A masked fragment has a header of 14 bytes, and the reader's buffer holds 1 MiB.
+    const first = try arena.alloc(u8, (1 << 20) - 14);
+    @memset(first, 'x');
+    var length: [8]u8 = undefined;
+    std.mem.writeInt(u64, &length, first.len, .big);
+    const key: [4]u8 = @splat(0);
+    try w.writeAll("\x01\xff" ++ &length ++ &key);
+    try w.writeAll(first);
+    try w.writeAll("\x00\x88" ++ &key ++ "xxxxxxxx");
+    try w.writeAll("\x80\xff" ++ &length ++ &key);
+    try w.flush();
+
+    const started: std.Io.Timestamp = .now(io, .awake);
+    var watchdog = try io.concurrent(Watchdog.run, .{ io, child.id.? });
+    defer watchdog.cancel(io) catch {};
+    _ = reader.interface.discardRemaining() catch |err| switch (err) {
+        error.ReadFailed => {},
+    };
+    if (started.untilNow(io, .awake).toMilliseconds() >= 9_000) return error.HandKeptReading;
 }
 
 fn handProbe(
@@ -7170,7 +7770,24 @@ const refusals = [_]Refusal{
     },
     .{
         .argv = &.{ "exec", "--provider", "nope", "-m", "m", "hi" },
-        .stderr = "zeptos: unknown provider nope\n",
+        .stderr = "zeptos: unknown provider nope. zeptos providers lists them\n",
+    },
+    .{
+        .argv = &.{ "exec", "--provider", "groq", "-m", "openai/gpt-oss-120b", "hi" },
+        .stderr = "zeptos: groq needs a key in GROQ_API_KEY, or saved with zeptos login groq\n",
+    },
+    .{
+        .argv = &.{ "exec", "--provider", "cloudflare-workers-ai", "-m", "m", "hi" },
+        .stderr = "zeptos: cloudflare-workers-ai needs CLOUDFLARE_ACCOUNT_ID\n",
+    },
+    .{
+        .argv = &.{ "exec", "--provider", "groq", "--harness", "claude", "-m", "m", "hi" },
+        .stderr = "zeptos: groq does not serve anthropic-messages, which the claude harness speaks\n",
+    },
+    .{
+        .argv = &.{"providers"},
+        .stdout = "ollama                     turn     -                                    Ollama\n",
+        .exit = 0,
     },
     .{ .argv = &.{ "exec", "--max-tokens", "many", "hi" }, .stdout = "usage: zeptos <command>\n" },
     .{
@@ -7227,7 +7844,8 @@ const refusals = [_]Refusal{
     },
     .{
         .argv = &.{ "login", "bogus", "--home", "<home>" },
-        .stderr = "zeptos: usage: zeptos login claude|chatgpt|status, zeptos logout [claude|chatgpt]\n",
+        .stderr = "zeptos: no login bogus. It is claude, chatgpt, status, or a provider that zeptos " ++
+            "providers lists\n",
     },
     .{ .argv = &.{ "login", "--bogus" }, .stderr = "zeptos: unknown login argument --bogus\n" },
     .{

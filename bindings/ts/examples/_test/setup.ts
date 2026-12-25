@@ -8,6 +8,7 @@
 
 /** Each default base URL an example uses, and the variable that replaces it. */
 const routes = [
+  { env: 'ZEPTOS_ACME_BASE_URL', from: 'https://api.acme.example' },
   { env: 'ZEPTOS_ANTHROPIC_BASE_URL', from: 'https://api.anthropic.com' },
   // The server that `serve.ts` runs for an app.
   { env: 'ZEPTOS_BRAIN_URL', from: 'https://brain.example.com' },
@@ -19,6 +20,7 @@ const routes = [
   { env: 'ZEPTOS_GEMINI_BASE_URL', from: 'https://generativelanguage.googleapis.com' },
   // A local zeptos-sim, where the local example queues its fault.
   { env: 'ZEPTOS_SIM_URL', from: 'http://localhost:7373' },
+  { env: 'ZEPTOS_GROQ_BASE_URL', from: 'https://api.groq.com' },
   { env: 'ZEPTOS_OLLAMA_BASE_URL', from: 'http://localhost:11434' },
   // The engine names `/responses`, after the version the base URL holds.
   { env: 'ZEPTOS_OPENAI_BASE_URL', from: 'https://api.openai.com/v1' },

@@ -207,6 +207,11 @@ const examples: readonly {
     stdout: 'Hello from zeptos.\n',
   },
   {
+    file: 'examples/rules.ts',
+    fixture: 'anthropic/hello.json',
+    stdout: 'Hello from zeptos.\n',
+  },
+  {
     file: 'examples/channels.ts',
     fixture: 'anthropic/hello.json',
     serve: 'examples/shared-server.ts',
@@ -464,6 +469,20 @@ const examples: readonly {
     file: 'examples/transport.ts',
     fixture: 'anthropic/hello.json',
     stdout: 'transport: POST /v1/messages\nHello from zeptos.\n',
+  },
+  {
+    args: ['groq', 'openai/gpt-oss-120b', 'ping'],
+    env: 'ZEPTOS_GROQ_BASE_URL',
+    file: 'examples/vendors.ts',
+    fixture: 'zeptos/generic-ping.json',
+    stdout: 'pong\n',
+  },
+  {
+    args: ['acme', 'acme-large', 'ping'],
+    env: 'ZEPTOS_ACME_BASE_URL',
+    file: 'examples/vendors.ts',
+    fixture: 'zeptos/generic-ping.json',
+    stdout: 'pong\n',
   },
   {
     file: 'examples/voice.ts',

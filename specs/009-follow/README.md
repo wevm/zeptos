@@ -35,9 +35,9 @@ device's own store                    remote store
   output: brain --> log/<id> --> copy --> screen
 ```
 
-Any device may append to the inbox. Only the brain appends to the journal and the event log. A store
-with `append_fenced` checks in the same transaction that the brain's lease row is still the last
-one.
+Any device may append to the inbox. Only the brain appends to the journal and the event log. Both
+stores need `append_fenced`, which checks in the same transaction that the writer's lease row is
+still the last one. A session does not open on a store without it.
 
 ### The life of an input
 
@@ -124,11 +124,16 @@ device's lease again before each attempt that may run an input:
 
 1. It reads the inbox to position $n$ and plans a send or an admission.
 2. It reads the device's lease. If another process took it, the attempt ends here.
-3. It sends the message past position $n$.
+3. It sends the message past position $n$, or queues the input for its own brain with $n$.
 
 A successor that takes the lease after step 2 appends its own message at $n$ or later. The older
 process's append then conflicts, or the server finds the successor's message and queues no second
 one.
+
+The brain of the older process may refuse the successor's message while the input still waits in its
+queue. So it admits a queued input only if it claimed no message at $n$ or later. Otherwise it drops
+the input, and the process starts again at step 1. No claim comes between the check and the
+admission, so a later message finds the input in the journal.
 
 ### The fallback
 
@@ -177,7 +182,7 @@ and retries to become the brain after 0.5 to 1 s, chosen at random.
 `F` names the laws of a **follower**. F2 to F8 are state invariants, so they hold at every step of
 every crash and resend. F1 and F9 promise progress.
 
-- **F1. Every input a device keeps ends: its copy shows it admitted, or it is refused.** Property `EveryInputEnds` under weak fairness of each step but a fault. Mutation `spec:never_resend`, `code:never_resend`. Test `sim:follow`.
+- **F1. Every input a device keeps ends: its copy shows it admitted, or it is refused.** Property `EveryInputEnds` under strong fairness of `Send` and weak fairness of each other step but a fault. Mutation `spec:never_resend`, `code:never_resend`. Test `sim:follow`.
 - **F2. The journal admits an input at most once, whatever is sent again and whoever is the brain.** Inv `AdmittedOnce`. Mutation `spec:admit_again`, `code:admit_again`. Test `sim:follow`.
 - **F3. The journal admits one device's inputs in the order the user sent them.** Inv `InOrder`. Mutation `spec:send_ahead`, `code:send_ahead`. Test `sim:follow`.
 - **F4. An input leaves the pending list only once the device's copy shows it, so it never disappears.** Inv `NoGap`. Mutation `spec:drop_on_answer`, `code:drop_on_answer`. Test `sim:follow`.
@@ -192,8 +197,8 @@ The model checks F1 and F9 under weak fairness of every protocol step, with stro
 fairness states that it wins at some point. Submissions and faults carry no assumption.
 
 Both laws also assume that some device opens again, so each closed device restarts in the model.
-With every device closed for good, only the server's timer can finish an open turn. The model omits
-that timer.
+With every device closed for good, only the server's timer can finish an open turn, as S4 of the
+[session server](../020-server/README.md) promises.
 
 ## Alternatives
 
@@ -238,7 +243,33 @@ a paused process is a delay between two steps and needs no action of its own.
 Inputs count all devices together, so each device in `follow-pair` has one. Safety means F2 to F8.
 The last three rows run only with `-Dfull`.
 
-Fifteen planted faults in the model each violate their law. Four witnesses reach the hard paths: a
+[Successor.tla](tla/Successor.tla) gives one device two or three processes that both act on its list,
+as after a clock step. A read, the lease check and the attempt are steps of their own.
+
+| Config | Attempts | Inputs | Processes | Distinct states |
+| --- | --- | --- | --- | --- |
+| `successor` | Messages to a store | 3 | 3 | 204,288 |
+| `successor-server` | Messages through a server | 3 | 3 | 448,337 |
+| `successor-brain` | Admissions beside a successor's messages | 3 | 3 | 229,702 |
+| `successor-late` | Admissions that land after the check | 2 | 2 | 736 |
+
+All four check F2, F3, F5 and F7. Seven planted faults each violate F7, and two witnesses show both
+processes at work. One fault, `successor-mutation-fenceless`, takes `append_fenced` from the device's
+own store. The older process can then still write that list.
+
+[Unanswered.tla](tla/Unanswered.tla) follows one input whose messages get no answer and land at any
+later time, while the device sends again or becomes the brain. `unanswered` checks F5 and F7 over 516
+states with three attempts and two refusals. Three planted faults each violate F7: a device that
+forgets the message once it is the brain, one that forgets it on a resend, and a server that queues
+one attempt twice.
+
+[Follow.lean](lean/Follow.lean) proves the device's side of F3 to F8 for every number of inputs and
+every order of rows: an input leaves only after those before it, a drop needs both facts, a refusal
+needs its cause, and the copy is a prefix of the log. A [differential
+lab](../../tests/labs/follow_model_lab.zig) compares its copy of `step` with the core. Fourteen
+planted faults in the copy each break a proof.
+
+Fifteen planted faults in [Follow.tla](tla/Follow.tla) each violate their law. Four witnesses reach the hard paths: a
 resend answered `existing`, a log row ahead of the journal, a moved brain and a direct admission.
 
 The [lab](../../tests/labs/follow_lab.zig) walks the core along every edge of `follow-lab`,
@@ -256,13 +287,12 @@ the model:
 - Two processes of one device both believe that they sync, while the server and the brain refuse a lot.
 - Wall clocks step ahead by up to two terms or back by up to an hour, far past the margin. The clocks are corrected before F1 and F9 are checked.
 
-Nine more planted faults, in the store's fence, the device rows and the follower, each fail it.
+Ten more planted faults, in the store's fence, the device rows and the follower, each fail it.
 
 What the checks leave out:
 
-- **The server's timer** is not in the model, and the simulated fallback starts only on a message or a wake. The host tests cover it.
+- **The server's timer** is not in these models, and the simulated fallback starts only on a message or a wake. The [session server](../020-server/README.md) models it, and the host tests cover it.
 - **Real turns.** A simulated turn is a wait and two rows. The host tests kill a brain during a tool call and cut a device's network.
-- **A store without `append_fenced`.** Each log's expected length still refuses a second admission. No model or simulation covers that configuration, so treat F2 as checked only with the fence.
 - **The TypeScript and Swift loops.** They share the core and the rows, and only their own tests drive their timers and sockets.
 
 ```sh
@@ -271,6 +301,9 @@ zig build spec lab trace mutate -Dpackets=follow -Dtla2tools="$TLA2TOOLS_JAR"
 
 # Run each planted bug of the core against the check its law names.
 zig build mutants -Dpackets=follow
+
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=follow -Dlean="$LEAN"
 
 # Run the simulation, then plant its bugs.
 zig build sim -Dsim=follow
@@ -285,7 +318,7 @@ zig build mutate -Dpackets=sim-follow -Dtla2tools="$TLA2TOOLS_JAR"
 - [Session inbox](../008-inbox/README.md), [journal](../006-journal/README.md) and [prompt queue](../004-queue/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [fence](dst/follow.mutations.json), the [device rows](dst/follow_device.mutations.json) and the [follower](dst/follow_host.mutations.json)
 
-jxom approved F1 to F9 on 2026-12-23.
+jxom approved F1 to F9 on 2026-12-23, and the fairness of F1 on 2026-12-25.
 A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art
@@ -297,6 +330,6 @@ A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[Two durable facts before a device forgets an input](research/README.md)
+[Delivery of offline input to a shared session](research/README.md)
 
 [Specs](../README.md)

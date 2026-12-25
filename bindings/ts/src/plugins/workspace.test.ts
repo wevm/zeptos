@@ -383,57 +383,39 @@ describe('workspace', () => {
     },
   )
 
-  test('runs consecutive Reads together only with parallelTools', async () => {
-    // One reply with three Read calls. No tool is parallel safe, so without parallel tools each
-    // Read is a batch of its own.
+  test('runs consecutive Reads together without parallelTools', async () => {
+    // One reply with three Read calls, which only read and so share a batch.
     const entry = cases.find((entry) => entry.id === 'parallel-signature')!
     const zeptos = await native(entry)
+    const order: string[] = []
+    const sent = await run(entry, async (options) => {
+      const client = Client.create({
+        plugins: [workspace({ root: options.work })],
+        providers: [anthropic({ apiKey: 'sk-test', baseUrl: options.baseUrl })],
+      })
+      const session = await client.session.create({
+        model: 'claude-opus-5-5',
+        orchestration: 'direct',
+      })
+      session.on('events', (events) => {
+        for (const event of events) {
+          if (event.type !== 'tool.call' && event.type !== 'tool.result') continue
+          if (event.payload.tool === 'Read') order.push(`${event.type} ${event.payload.callId}`)
+        }
+      })
+      const finished = await session.wait(await session.send({ prompt: entry.prompt }))
+      expect(finished.status, finished.result?.error).toBe('completed')
+      await client.dispose()
+    })
 
-    const runs = await Promise.all(
-      [false, true].map(async (parallelTools) => {
-        const order: string[] = []
-        const sent = await run(entry, async (options) => {
-          const client = Client.create({
-            parallelTools,
-            plugins: [workspace({ root: options.work })],
-            providers: [anthropic({ apiKey: 'sk-test', baseUrl: options.baseUrl })],
-          })
-          const session = await client.session.create({
-            model: 'claude-opus-5-5',
-            orchestration: 'direct',
-          })
-          session.on('events', (events) => {
-            for (const event of events) {
-              if (event.type === 'tool.call' && event.payload.tool === 'Read')
-                order.push(`call ${event.payload.callId}`)
-              if (event.type === 'tool.result' && event.payload.tool === 'Read')
-                order.push(`result ${event.payload.callId}`)
-            }
-          })
-          const finished = await session.wait(await session.send({ prompt: entry.prompt }))
-          expect(finished.status, finished.result?.error).toBe('completed')
-          await client.dispose()
-        })
-        return { order, sent }
-      }),
-    )
-
-    expect(runs[0]!.order).toStrictEqual([
-      'call toolu_01',
-      'result toolu_01',
-      'call toolu_02',
-      'result toolu_02',
-      'call toolu_03',
-      'result toolu_03',
+    expect(order.slice(0, 3)).toStrictEqual([
+      'tool.call toolu_01',
+      'tool.call toolu_02',
+      'tool.call toolu_03',
     ])
-    expect(runs[1]!.order.slice(0, 3)).toStrictEqual([
-      'call toolu_01',
-      'call toolu_02',
-      'call toolu_03',
-    ])
+    expect(order).toHaveLength(6)
     // The batches change when calls run, not what the model reads.
-    expect(runs[0]!.sent).toStrictEqual(zeptos)
-    expect(runs[1]!.sent).toStrictEqual(zeptos)
+    expect(sent).toStrictEqual(zeptos)
   })
 
   test('retries an HTTP 500 after its wait and sends what native zeptos sends', async () => {

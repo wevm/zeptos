@@ -24,10 +24,10 @@
 //! prefix and its transient context before the conversation on every request.
 //!
 //! Differences from fx:
-//! - fx's web search guidance, its toolbox listing, and its project instructions guidance are not
-//!   sent, and its `toolbox`, `ask_user_question`, `web_fetch`, and `read_tool_result` tools are
-//!   not offered, since zeptos serves no web tools, toolbox, questions, saved results, or
-//!   AGENTS.md rules.
+//! - fx's web search guidance and its toolbox listing are not sent, and its `toolbox`,
+//!   `ask_user_question`, `web_fetch`, and `read_tool_result` tools are not offered, since zeptos
+//!   serves no web tools, toolbox, questions, or saved results. `src/workspace/rules.zig` renders
+//!   the AGENTS.md rules and names its own differences.
 //! - The turn context names the shell as the session's `shell` setting, the basename of
 //!   `$SHELL`, where fx writes its path. It writes `home_directory: (unknown)` and
 //!   `git_worktree: unknown`, fx's texts when it cannot read them, since the engine holds neither
@@ -49,6 +49,9 @@ pub const Environment = struct {
 
 pub const Options = struct {
     model: []const u8,
+    /// The tag of the provider and model the request goes to. Reasoning and signatures in
+    /// history go out only when it wrote them.
+    reader: chat.Tag,
     env: Environment,
     /// The host asks before each tool call with an effect, fx's `ask` mode, rather than running
     /// every call, fx's full access.
@@ -56,12 +59,19 @@ pub const Options = struct {
     /// Tools the host defines, as comma-joined Chat Completions function tool objects, sent after
     /// the catalog.
     host_tools: []const u8 = "",
+    /// The rules of the user and the repository, and the list of their skills, or empty. Each is
+    /// a system message after the permission message, where fx sends its session context.
+    instructions: []const u8 = "",
+    skills: []const u8 = "",
     /// The host's system prompt in place of fx's. Empty sends fx's.
     system: []const u8 = "",
     /// fx's own tools and the system messages about them and the machine: the turn context and
     /// the permission text. Off, the request offers only the host's tools. Off is zeptos's own,
     /// for a host with no workspace to run fx's tools.
     tools: bool = true,
+    /// The reasoning effort the caller asked for, sent as `reasoning_effort`, the field of OpenAI's
+    /// Chat Completions that other providers read too. Empty sends none, zeptos's own.
+    effort: []const u8 = "",
 };
 
 /// Admission facts for a tool name in this catalog, or null for an unknown name. The tools that
@@ -93,11 +103,15 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         try out.raw("\"},");
         try chat.writeTextMessage(out, .system, if (options.ask) ask_mode else full_access);
     }
+    for ([_][]const u8{ options.instructions, options.skills }) |text| if (text.len != 0) {
+        try out.byte(',');
+        try chat.writeTextMessage(out, .system, text);
+    };
     try out.byte(',');
     try chat.writeTextMessage(out, .system, response_language_control);
     for (history) |segment| {
         try out.byte(',');
-        try out.raw(segment);
+        try chat.writeSegment(out, segment, &options.reader);
     }
     try chat.writeTail(
         out,
@@ -106,6 +120,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
             .messages = &.{},
             .tools = if (options.tools) &catalog else &.{},
             .host_tools = options.host_tools,
+            .effort = options.effort,
         },
     );
     std.debug.assert(out.len > before);
@@ -315,6 +330,7 @@ test "the first request equals fx's generic-ping body without the messages and t
 
     const options: Options = .{
         .model = "custom-chat",
+        .reader = chat.tagOf("", "custom-chat"),
         .env = .{
             .workdir = "/tmp/fxgen-work",
             .os_version = "Linux 6.1.189+",
@@ -368,7 +384,7 @@ test "the turn context escapes each value as fx's writeScalar does, and ask mode
         .shell = "zsh",
         .date = "2026-01-02",
     };
-    try writeBody(&out, .{ .model = "m", .env = env, .ask = true }, &.{});
+    try writeBody(&out, .{ .model = "m", .reader = chat.tagOf("", "m"), .env = env, .ask = true }, &.{});
     const Body = struct { messages: []const struct { role: []const u8, content: []const u8 } };
     const parsed = try std.json.parseFromSlice(
         Body,

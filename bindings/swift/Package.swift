@@ -48,6 +48,7 @@ let package = Package(
     .executableTarget(name: "Providers", dependencies: ["Zeptos"], path: "Examples/Providers"),
     .executableTarget(name: "Queue", dependencies: ["Zeptos"], path: "Examples/Queue"),
     .executableTarget(name: "Relatives", dependencies: ["Zeptos"], path: "Examples/Relatives"),
+    .executableTarget(name: "Rules", dependencies: ["Zeptos"], path: "Examples/Rules"),
     .executableTarget(name: "Resume", dependencies: ["Zeptos"], path: "Examples/Resume"),
     .executableTarget(name: "Retries", dependencies: ["Zeptos"], path: "Examples/Retries"),
     .executableTarget(
@@ -58,6 +59,7 @@ let package = Package(
     .executableTarget(
       name: "StructuredOutput", dependencies: ["Zeptos"], path: "Examples/StructuredOutput"),
     .executableTarget(name: "ToolHooks", dependencies: ["Zeptos"], path: "Examples/ToolHooks"),
+    .executableTarget(name: "Vendors", dependencies: ["Zeptos"], path: "Examples/Vendors"),
     .executableTarget(
       name: "YieldSession", dependencies: ["Zeptos"], path: "Examples/YieldSession"),
     // A process that holds an inbox lease until it is killed, for the tests, which no product

@@ -838,7 +838,7 @@ const Call = struct {
 };
 
 /// `a/b`, for an `a` that does not end in a slash, unless it is the root.
-fn join(arena: Allocator, a: []const u8, b: []const u8) error{OutOfMemory}![]const u8 {
+pub fn join(arena: Allocator, a: []const u8, b: []const u8) error{OutOfMemory}![]const u8 {
     const joined = try std.mem.concat(
         arena,
         u8,
@@ -881,14 +881,14 @@ fn normalize(arena: Allocator, path: []const u8) error{OutOfMemory}![]const u8 {
 }
 
 /// The folder an absolute path is in, or null for the root.
-fn parentOf(path: []const u8) ?[]const u8 {
+pub fn parentOf(path: []const u8) ?[]const u8 {
     const slash = std.mem.lastIndexOfScalar(u8, path, '/') orelse return null;
     if (path.len == 1) return null;
     assert(slash < path.len);
     return if (slash == 0) "/" else path[0..slash];
 }
 
-fn basename(path: []const u8) []const u8 {
+pub fn basename(path: []const u8) []const u8 {
     const name = path[if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| slash + 1 else 0..];
     assert(std.mem.indexOfScalar(u8, name, '/') == null);
     return name;

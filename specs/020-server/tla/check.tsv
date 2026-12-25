@@ -1,0 +1,31 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Server	server	-
+Server	server-restart	-
+Server	server-wide	-
+Server	server-mutation-forget-cut	EveryTurnEnds
+Server	server-mutation-forget-failed	EveryPromptRuns
+Server	server-mutation-forget-held	EveryPromptRuns
+Server	server-mutation-drop-again	EveryPromptRuns
+Server	server-mutation-recall-once	EveryPromptRuns
+Server	server-mutation-ignore-lapse	EveryPromptRuns
+Server	server-mutation-second-task	OneBrain
+Server	server-mutation-early-release	ReleaseIsDone
+Server	server-mutation-keep-entry	RestCostsNothing
+Server	server-witness-again	WitnessAgain
+Server	server-witness-unheard	WitnessUnheard
+# A known gap. Without `namespaces`, a server that starts looks after no session of an earlier one.
+Server	server-forgotten	EveryPromptRuns
+Server	server-forgotten-turn	EveryTurnEnds
+Stream	stream	-
+Stream	stream-mutation-skip-unread	RowsInOrder
+Stream	stream-mutation-ask-once	NoRowAfterClose
+Stream	stream-mutation-check-first	NoRowAfterClose
+Stream	stream-mutation-late-forget	RowsArrive
+Stream	stream-mutation-no-poll	RowsArrive
+Stream	stream-mutation-deaf-wait	StreamsEnd
+Stream	stream-witness-late-join	WitnessLateJoin
+Space	space	-
+Space	space-mutation-timer-first	WorkIsListed
+Space	space-mutation-brain-unheld	WorkIsListed
+Space	space-witness-alone	WitnessAlone

@@ -1,85 +1,123 @@
-# A close can never reach its own caller
+# Authority in a tree of agents
 
-An agent decides that a branch of the work is finished and closes it. The model picks the target from
-a list of IDs, and one of them is the agent that started the caller. That close would stop the
-parent, everything below the parent and so the caller itself.
+An agent can start other agents and later close them. The model chooses which agent to close, and
+it can choose wrongly. A close that reaches the caller itself, or an agent that the caller depends
+on, destroys work that somebody still needs.
 
-The caller's turn would end inside its own tool call, and its result would have no reader.
+This paper describes a rule based on kinship in the tree. No setting of the rule allows an agent to
+stop itself or an ancestor. The paper also explains why agents never wait for each other's results.
+
+## Introduction
+
+The agents of a session form a tree. The **root** is the session that the user opened. An agent
+that starts another one becomes its **parent**, and this relation never changes. The **ancestors**
+of an agent are its parent, the parent of that parent, and so on up to the root.
+
+To **close** an agent stops it and all its descendants, since their results would have no reader.
+The diagram shows a tree in which agent 4 wants to close another agent:
 
 ```text
-Tree: 0 -> 1 -> {3, 4},  4 -> 6        node 4 calls close(1)
-
-Target chosen from a list, no kinship rule
-  close(1) marks 1, 3, 4, 6     4 waits for its own stop
-                      ^
-                      +-- the caller is in the set
-
-Rule over (up, down), with down >= 1 in the core
-  relation(4, 1) = (1, 0)       refused under every policy
-  relation(4, 6) = (0, 1)       allowed by default,  marks 6
-  relation(4, 3) = (1, 1)       allowed if max_up >= 1,  marks 3
+          0
+         / \              agent 4 calls close(1)
+        1   2               stops 1, 3, 4, and 6, so 4 stops itself
+       / \
+      3   4               agent 4 calls close(6)
+          |                 stops 6 only
+          6
+                          agent 4 calls close(3)
+                            stops 3, a sibling
 ```
 
-## One number separates the safe targets
+The first call must fail. The second is always reasonable. Whether the third is allowed depends on
+the application.
 
-The set that a close stops is the target and its descendants. The caller is in that set exactly when
-the target is the caller or one of its ancestors. The path from the caller to such a target goes only
-up, so its last leg has length 0.
+## Kinship
 
-`down >= 1` therefore excludes the harmful targets and no others. The
-[chapter](../README.md#policy) proves this in four steps. The proof uses neither the size of the tree
-nor the values a host picked.
+Any two agents have a deepest common ancestor. The **relation** of a caller to a target consists of
+two numbers. They are the steps **up** from the caller to that ancestor and the steps **down** from
+there to the target.
 
-This placement matters more than the default. A host may want siblings to manage each other, and it
-raises `max_up`. The part that keeps a caller alive stays in the core, where no configuration reaches
-it.
+In the tree above, agent 4 has the relation (1, 0) to agent 1, (0, 1) to agent 6, and (1, 1) to
+agent 3. An agent has the relation (0, 0) to itself.
 
-## Data instead of a function
+A **policy** sets two limits for each action, $U$ and $W$. The action is allowed if
 
-A host function could decide each case. It would allow finer rules, such as authority over agents with
-a certain task. A checker would have to treat its answer as arbitrary, and the arbitrary answer
-includes the one above.
+$$
+\mathit{up} \le U
+\qquad\text{and}\qquad
+1 \le \mathit{down} \le W .
+$$
 
-Two bounds describe a rectangle in the plane of `(up, down)`. The model checks the rectangle's `up`
-side through one constant, `Kin`. At 0 it is the default. At 2, on a tree of depth 2, it admits every
-target that `down >= 1` admits.
+By default $U$ is 0, so an agent manages only its own descendants. An application can raise $U$ to
+let siblings manage each other. The lower limit of 1 is fixed in the code, and no application can
+change it.
 
-The rectangle cannot name a single sibling. A host that needs such a rule must close the node itself.
+**Proposition 1.** Under every policy, an allowed close stops neither the caller nor any of its
+ancestors.
 
-## Mail instead of a wait
+*Proof.* Suppose that the close stops an agent $a$ that is the caller or one of its ancestors. A
+close stops the target and its descendants, so the target is $a$ or an ancestor of $a$. The target
+therefore also lies on the path from the caller to the root.
 
-Sideways authority once had a second hazard. Agents could wait for each other's results, and two
-siblings could each wait for the other. The core followed the chain of waits and refused a cycle.
+The deepest common ancestor of the caller and the target is then the target itself. Hence
+$\mathit{down} = 0$, and no policy allows the call. ∎
 
-Take a parent that starts two children and has more work. With a wait, it blocks on the first child. A
-steer from the user stays unread until that child ends. With mail, the parent continues, and the first
-completion joins its next model call.
+The converse also holds. If $\mathit{down} = 0$, the target is the caller or an ancestor. The fixed
+limit therefore excludes exactly the harmful targets.
 
-The price is a model that must accept results in any order. A completion can arrive during unrelated
-work, so its prompt names the agent and carries the whole result. A parent without other work ends
-its turn, and the completion starts a new one.
+## Results without waiting
 
-## What would change the design
+A parent needs the results of its children. A tool that waits for a result would be simple, but it
+has two problems. While a parent waits, it reads neither the user's messages nor the results of its
+other children. Two agents that wait for each other also never continue.
 
-A host that needs the rule "only this agent" would justify an explicit grant between two nodes. The
-grant would need the same check, `down >= 1`, and a model with grants as state.
+In zeptos, no agent tool waits for a result. When a child finishes, its result arrives as a message
+to the parent. If the parent is working, the result joins its next model call. If it is idle, the
+result starts a new turn.
 
-A host that meters spending would turn the [budget](../README.md#budgets) from a checked core into a
-working limit. It must then decide what a running model call may still cost once the grant is gone.
+Without a wait for results, no cycle of such waits can form. The cost falls on the model, which
+must accept results in any order. Each message therefore names the agent and carries its whole
+result.
+
+## Alternatives
+
+**A function supplied by the application.** A function could express finer rules, for example by
+task. No checker could treat it as anything but arbitrary. An arbitrary function can allow an agent
+to close its own parent. Two numbers have few values, and one proof covers all of them.
+
+**A list of permitted agents.** Each agent could hold explicit rights to others. This can name a
+single sibling, which the two limits cannot. It adds state that must survive restarts, and the
+lower limit on
+$\mathit{down}$ would still be necessary.
+
+**Waits with a check for cycles.** An earlier version offered a tool that waited, and refused a
+wait that would close a cycle. This removed the endless wait and kept the delay for the user's
+messages.
+
+## Limits
+
+**Siblings.** Under a wide policy, one agent can still close a sibling whose work is needed.
+Proposition 1 protects only the path to the root.
+
+**Interrupts.** One tool blocks: an interrupt returns when the target's turn has stopped. The host
+can force that end, so it does not depend on the target's cooperation.
+
+**Use by real models.** No check covers whether a model divides work well, or whether several
+agents share a workspace without conflict.
 
 ## Evidence
 
-### The bound on kinship
+### The policy
 
-The model of 2026-11-19 carried `any_caller`, a planted fault that skips the policy. TLC rejects it
-through `Authority`. The same bug in the core fails the lab and the scenario `agents-list`.
+The planted fault `any_caller` removes the policy. TLC rejects it in the model, and the same fault
+in the code fails the lab and a scenario. Another config confirms that a wide policy lets an agent
+close one outside its descendants.
 
-`tree-witness-side-close` starts from `Kin` at 2 and finds a node that closes a node outside its
-descendants. The config therefore exercises sideways closes. Unit tests compare the core's `relation`
-with ancestor lists on all 874 trees of up to seven nodes.
+Tests compare the relation with lists of ancestors on all 874
+trees of up to seven agents.
 
 ```sh
-# The planted fault must fail, and the witness must be found.
+# The planted fault must fail, and the wide policy must allow a sideways close.
 zig build spec -Drows=tree-mutation-any-caller,tree-witness-side-close \
   -Dtla2tools="$TLA2TOOLS_JAR"
 
@@ -87,26 +125,24 @@ zig build spec -Drows=tree-mutation-any-caller,tree-witness-side-close \
 zig build mutants -Dpackets=tree
 ```
 
-### The cost of a wait
+### Delay from waiting
 
-In one recorded session on 2026-11-22, the root sat in a wait with a limit of 600 seconds. Two steers
-from the user reached its model 48 seconds late, when the first child finished. The tool left every
-host that day. One session shows that the delay occurs, not how often.
+In one recorded session on 2026-11-22, the root waited for a child. Two messages from the user
+reached the model 48 seconds late. The waiting tool was removed that day. One session shows that
+the delay occurs, not how often.
 
-### Repeated and lost completions
+### Delivery of results
 
-On 2026-11-21 the first simulation found a child listed once per finish, as
-`agent-completion-4.3+4.3+4.3`. It also found a close and an interrupt that waited on each other under a
-wide policy. Both are fixed.
+On 2026-11-21, the first simulation found a child listed once for each time it had finished. It
+also found a close and an interrupt that waited for each other under a wide policy. Both faults are
+repaired.
 
-A planted bug that loses an unread steer survived 5,000 seeds, since a run closed most such nodes
-before its final check. The check now runs after each action, and `unread_steer_lost` fails at seed 10.
+A planted fault that lost an unread message survived 5,000 simulated runs. Most runs closed the
+agent before their final check. The simulation now checks after every action and catches the fault
+at seed 10.
 
 ```sh
 # The gate seeds, then the bugs planted in the mail code.
 zig build sim -Dsim=tree
 zig build mutate -Dpackets=sim-tree
 ```
-
-The simulation holds at most 12 nodes and models each engine. It does not establish that a real model
-uses the tree well, or that 16 agents at one depth share a workspace without conflict.

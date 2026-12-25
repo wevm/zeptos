@@ -691,9 +691,11 @@ describe('postgres', () => {
             steered: true,
           })
           expect(JSON.stringify((await Replay.request(record, 1)).body)).toContain('edited')
-          expect(await recovered.read('log/s', 0, 100)).not.toContainEqual(
-            expect.stringContaining('"type":"result"'),
-          )
+          // The new store has no event log, so the open reports each stored result there, once.
+          const log = (await recovered.read('log/s', 0, 100)).map((row) => JSON.parse(row))
+          expect(
+            log.filter((event) => event.type === 'result').map((event) => event.request_id),
+          ).toStrictEqual(['two', 'three'])
         } finally {
           await client.dispose()
         }

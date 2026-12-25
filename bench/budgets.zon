@@ -218,7 +218,36 @@
     // 15,851,600 at 8d43442f in CI (2026-12-24, commands on another hand).
     // Hands at `wss://` addresses, with headers and their own token: 15,896,912 bytes on an orb,
     // +5,760, plus 1 KiB (2026-12-24, private hand addresses).
-    .zeptos_bytes = 15_897_936,
+    // Reading 21 hosts' Chat Completions replies and sending each model its reasoning back add
+    // 11,648 bytes over the budget, mostly the reducer in `openai_chat.zig` (2026-12-25).
+    // Reasoning members that arrive late, and an echo sized by what it writes: +1,024 bytes, plus
+    // 1 KiB (2026-12-25).
+    // Each member of a reasoning detail kept once, and the fixes of `main` at fc1d6a4: 2,304 bytes
+    // over the budget. CI measured 15,913,936 at d6bd49b, plus 1 KiB (2026-12-25).
+    // The provider index, 319 definitions with their models' windows, adds 373,760 bytes, most of
+    // them the text of `src/core/providers.zig`: 16,287,696 bytes in CI at 1f42e7b (2026-12-25).
+    // Delegated commands over a sandbox's seeded files: 15,906,384 bytes on an orb, +15,232 for the
+    // maps of a base's and a tree's paths, plus 1 KiB (2026-12-25, seeded files).
+    // With the fixes of `main` at 35e15e4: 15,929,936 bytes on an orb, plus 1 KiB (2026-12-25).
+    // The provider index on that merge: +374,832 bytes (2026-12-25).
+    // Saved keys and `providers.json`: +32,000 bytes in CI, plus 1 KiB (2026-12-25).
+    // Checked tool inputs, shared call ids and blank text blocks add 2,304 bytes (2026-12-25,
+    // faulty replies).
+    // With the fixes of `main` at f78dc84: +2,304 bytes (2026-12-25).
+    // With the fixes of `main` at f78dc84 (2026-12-25).
+    // With the fixes of `main` at f78dc84 (2026-12-25).
+    // Skipping unknown events of any shape adds 6,144 bytes (2026-12-25, unknown events).
+    // Checking a Responses call's arguments adds 896 bytes (2026-12-25, malformed arguments).
+    // A bound on each store call while a command runs, for the task that ends a silent call at the
+    // lease's margin: +5,376 bytes on an orb (2026-12-25, silent store).
+    // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
+    // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
+    // Rules and skills (`src/workspace/rules.zig`): 16,410,752 bytes on an orb, plus 1 KiB
+    // (2026-12-25, rules and skills).
+    // `--permission-mode ask` on a terminal: about 8 KB (2026-12-25, ask on the terminal).
+    // Whether a lost end was a failure, and the model that ran it: 16,423,760 bytes on an orb, plus
+    // 1 KiB (2026-12-25, stored end).
+    .zeptos_bytes = 16_424_784,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -318,7 +347,50 @@
     // (2026-12-24, nested events).
     // The `zeptos_*` exports in place of `zc_*`, and the generic harness's texts naming zeptos:
     // +37 bytes (2026-12-25, zc renamed to zeptos).
-    .wasm_bytes = 674_196,
+    // Chat replies and reasoning sent back add 10,362 bytes, as zeptos_bytes above.
+    // Late reasoning members add 662 bytes, as zeptos_bytes above.
+    // A resumed turn reads the enforcement message or the Stop hook's reason of each replayed
+    // hold: +1,276 bytes (2026-12-25, replayed holds).
+    // The calls of a reply that was cut off have results: +402 bytes (2026-12-25, unrun calls).
+    // The bound on the search for reasoning adds 82 bytes (2026-12-25).
+    // A switch that takes the new model's window adds 400 bytes (2026-12-25, provider index).
+    // `reasoning_effort` adds 235 bytes (2026-12-25, generic effort).
+    // A turn that ends while a restart replays it writes no finished record: +304 bytes (2026-12-25,
+    // replayed ends).
+    // With replayed ends, as `main` at 35e15e4 has them: +307 bytes (2026-12-25).
+    // The provider index on that merge: +400 bytes (2026-12-25).
+    // The effort setting on that merge: +235 bytes (2026-12-25).
+    // A reopened session numbers its cells on from its history: +648 bytes (2026-12-25, cell ids).
+    // Checked tool inputs, shared call ids and blank text blocks add 1,256 bytes, as zeptos_bytes
+    // above (2026-12-25, faulty replies).
+    // With cell ids and faulty replies, as `main` at f78dc84 has them: +1,904 bytes (2026-12-25).
+    // With the fixes of `main` at f78dc84 (2026-12-25).
+    // With the fixes of `main` at f78dc84 (2026-12-25).
+    // Skipping unknown events of any shape adds 3,114 bytes, as zeptos_bytes above (2026-12-25,
+    // unknown events).
+    // Sizes after a merge differ by a few bytes from their sum: +64 bytes (2026-12-25).
+    // Checking a Responses call's arguments adds 405 bytes, as zeptos_bytes above (2026-12-25,
+    // malformed arguments).
+    // A resumed turn takes the verdicts of hooks and permits from its log: +1,473 bytes
+    // (2026-12-25, stored verdicts).
+    // SessionStart is asked again after a cancel: +11 bytes (2026-12-25, session hook cancel).
+    // A turn cancelled or failed during its replay takes the outcomes its log holds: +783 bytes
+    // (2026-12-25, cancelled replay).
+    // A resumed turn repeats the compaction its log holds: +155 bytes (2026-12-25, logged
+    // compaction).
+    // A cancel during PostToolUse hooks keeps the tool's result: +613 bytes (2026-12-25, held
+    // results).
+    // The `instructions` and `skills` settings and their place in each harness: +4,657 bytes
+    // plus 256 (2026-12-25, rules and skills).
+    // Leaving out cell output that a provider refuses adds 495 bytes (2026-12-25, cell output).
+    // Reading a turn's end back from its records adds 3,670 bytes (2026-12-25).
+    // Verdicts that a resumed turn takes from its own reply's records only, and the context of a
+    // PreToolUse hook stored with its call. An orb measured 705,941 bytes for both, plus 256
+    // (2026-12-25, resumed hooks).
+    // Reads that share a batch, and the batches of an older journal (`keepBatches`): an orb measured
+    // 317 bytes over the row, plus 256 (2026-12-25, parallel reads).
+    // A lost end's failure and model add about 230 bytes (2026-12-25, stored end).
+    .wasm_bytes = 707_026,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -332,7 +404,13 @@
     // line ending rules inlined, 803 in `apply_patch`, and 177 in `isLetter`.
     // 260,160 bytes, +50,660, with `sh.command` (2026-12-22, the brain's sandbox): the
     // scratch tree's writer and walk, base64, and std.json's parse and write of the changes.
-    .workspace_wasm_bytes = 260_160,
+    // Changes that keep the deletions, moves and modes a cell made before a delegated command: 6,000
+    // bytes, for the paths of the base and the tree and the three more lists in the JSON
+    // (seeded files).
+    // 288,786 bytes, +22,626, with `zw_rules` (2026-12-25, rules and skills): the loader
+    // and 2 KB of the texts around the rules. The insertion sort of its names saves 15 KB over
+    // the block sort.
+    .workspace_wasm_bytes = 288_786,
     // 119,578 bytes measured for zeptos-tree.wasm, the agent tree's semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it restores a saved tree (2026-11-19, durable
     // TypeScript trees): 90.6 KB of code, 4.1 KB of it `zt_restore`. +1.2%.
@@ -343,7 +421,8 @@
     // Per-request completion and recovery, as zeptos_bytes above.
     // The agent tools share route parsing with host commands.
     // The tree's harness flag and backend name add 98 bytes, as zeptos_bytes above.
-    .tree_wasm_bytes = 142_972,
+    // A budget checked without overflow, and the revision a completion confirms: +48 bytes.
+    .tree_wasm_bytes = 143_020,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
@@ -384,7 +463,10 @@
     // A thawed nested call's comparison without `base`: 33 bytes (the brain's
     // sandbox).
     // Reports of ended nested calls add 193 bytes (nested events).
-    .hand_server_wasm_bytes = 198_659,
+    // The bound on a reply's length adds 2 bytes (long replies).
+    // Leaving out cell output that a provider refuses adds 931 bytes, as wasm_bytes above
+    // (2026-12-25, cell output).
+    .hand_server_wasm_bytes = 199_592,
     // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
     // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
     // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read
@@ -545,7 +627,23 @@
     // Nested events add 11,392 bytes, as zeptos_bytes above.
     // Sessions side by side: over the budget by 11,136 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
-    .zeptos_anthropic_bytes = 15_195_472,
+    // The provider index adds 356,992 bytes, as zeptos_bytes above.
+    // +32,000 bytes, as zeptos_bytes above.
+    // +2,304 bytes, as zeptos_bytes above.
+    // +2,304 bytes, as zeptos_bytes above.
+    // +2,304 bytes, as zeptos_bytes above.
+    // The anthropic family alone grew with zeptos_bytes above, plus 1 KiB (2026-12-25).
+    // Rules and skills, as zeptos_bytes above.
+    // Asking on the terminal, as zeptos_bytes above.
+    // An orb measured 15,657,424 bytes at e6022be, 22,656 over the budget. The changes to the
+    // sandbox's seeded files, the silent store, and resumed turns raised only the other rows.
+    // Plus the 9,216 bytes of asking on the terminal and 1 KiB (2026-12-25).
+    // A turn's end read back from its records adds 4,608 bytes. The binary measures 15,673,296 bytes
+    // with it, and the row keeps 1 KiB over that (2026-12-25).
+    // The recovery of a `zeptos serve` scope: CI measured 15,670,096 bytes without the 4,608 above,
+    // so 15,674,704 with them, and the row keeps 1 KiB over that (2026-12-25, serve store).
+    // A lost end's failure, as zeptos_bytes above: 15,676,240 bytes on an orb, plus 1 KiB.
+    .zeptos_anthropic_bytes = 15_677_264,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -687,7 +785,27 @@
     // Nested events add 11,136 bytes, as zeptos_bytes above.
     // Sessions side by side: over the budget by 10,240 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
-    .zeptos_openai_bytes = 15_421_264,
+    // The provider index adds 372,224 bytes, as zeptos_bytes above.
+    // Seeded files, as zeptos_bytes above: 15,426,896 bytes on an orb, plus 1 KiB.
+    // +4,992 bytes, as zeptos_bytes above.
+    // +12,672 bytes, as zeptos_bytes above.
+    // +33,024 bytes, as zeptos_bytes above.
+    // Checked tool inputs, shared call ids and blank text blocks add 1,024 bytes, as zeptos_bytes
+    // above (2026-12-25, faulty replies).
+    // +2,304 bytes, as zeptos_bytes above.
+    // +2,304 bytes, as zeptos_bytes above.
+    // +2,304 bytes, as zeptos_bytes above.
+    // Skipping unknown events of any shape adds 2,688 bytes, as zeptos_bytes above (2026-12-25,
+    // unknown events).
+    // Checking a Responses call's arguments adds 640 bytes, as zeptos_bytes above (2026-12-25,
+    // malformed arguments).
+    // The bound on a store call adds 5,376 bytes, as zeptos_bytes above.
+    // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
+    // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
+    // Rules and skills, as zeptos_bytes above.
+    // Asking on the terminal, as zeptos_bytes above.
+    // A lost end's failure, as zeptos_bytes above: 15,919,568 bytes on an orb, plus 1 KiB.
+    .zeptos_openai_bytes = 15_920_592,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -761,7 +879,36 @@
     // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
     // Nested events add 4,018 bytes, as wasm_bytes above.
     // The `zeptos_*` exports add 10 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 414_683,
+    // Chat replies and reasoning sent back add 550 bytes, as zeptos_bytes above.
+    // Replayed holds add 1,264 bytes, as wasm_bytes above.
+    // Results for unrun calls add 338 bytes, as wasm_bytes above.
+    // A switch that takes the new model's window adds 356 bytes (2026-12-25, provider index).
+    // Replayed ends add 308 bytes, as wasm_bytes above.
+    // +300 bytes, as wasm_bytes above.
+    // +300 bytes, as wasm_bytes above.
+    // Cell ids after a reopen add 648 bytes, as wasm_bytes above.
+    // Checked tool inputs, shared call ids and blank text blocks add 1,264 bytes, as zeptos_bytes
+    // above (2026-12-25, faulty replies).
+    // +543 bytes, as wasm_bytes above.
+    // +356 bytes, as wasm_bytes above.
+    // Skipping unknown events of any shape adds 2,251 bytes, as zeptos_bytes above (2026-12-25,
+    // unknown events).
+    // +64 bytes, as wasm_bytes above.
+    // Checking a Responses call's arguments adds 151 bytes, as zeptos_bytes above (2026-12-25,
+    // malformed arguments).
+    // Stored verdicts add 1,461 bytes, as wasm_bytes above.
+    // The session hook after a cancel adds 11 bytes, as wasm_bytes above.
+    // Cancelled replays add 796 bytes, as wasm_bytes above.
+    // Logged compactions add 155 bytes, as wasm_bytes above.
+    // Held results add 611 bytes, as wasm_bytes above.
+    // Rules and skills add 1,528 bytes, plus 256, as wasm_bytes above.
+    // Leaving out cell output that a provider refuses adds 505 bytes, as wasm_bytes above
+    // (2026-12-25, cell output).
+    // A turn's end read back from its records adds 3,465 bytes, as wasm_bytes above.
+    // Resumed hooks, as wasm_bytes above.
+    // Parallel reads, as wasm_bytes above.
+    // A lost end's failure, as wasm_bytes above.
+    .wasm_anthropic_bytes = 431_928,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -828,7 +975,34 @@
     // The sandbox's `exec` entry adds 1,197 bytes, as zeptos_bytes above.
     // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
     // Nested events add 4,241 bytes, as wasm_bytes above.
-    .wasm_openai_bytes = 493_042,
+    // Chat replies and reasoning sent back add 392 bytes, as zeptos_bytes above.
+    // Results for unrun calls add 214 bytes, as wasm_bytes above.
+    // A switch that takes the new model's window adds 356 bytes (2026-12-25, provider index).
+    // Replayed ends add 303 bytes, as wasm_bytes above.
+    // +304 bytes, as wasm_bytes above.
+    // +304 bytes, as wasm_bytes above.
+    // Cell ids after a reopen add 648 bytes, as wasm_bytes above.
+    // Checked tool inputs, shared call ids and blank text blocks add 1,241 bytes, as zeptos_bytes
+    // above (2026-12-25, faulty replies).
+    // +570 bytes, as wasm_bytes above.
+    // +356 bytes, as wasm_bytes above.
+    // Skipping unknown events of any shape adds 1,454 bytes, as zeptos_bytes above (2026-12-25,
+    // unknown events).
+    // +64 bytes, as wasm_bytes above.
+    // Checking a Responses call's arguments adds 513 bytes, as zeptos_bytes above (2026-12-25,
+    // malformed arguments).
+    // Stored verdicts add 1,492 bytes, as wasm_bytes above.
+    // Cancelled replays add 760 bytes, as wasm_bytes above.
+    // Logged compactions add 155 bytes, as wasm_bytes above.
+    // Held results add 605 bytes, as wasm_bytes above.
+    // Rules and skills add 3,996 bytes, plus 256, as wasm_bytes above.
+    // Leaving out cell output that a provider refuses adds 499 bytes, as wasm_bytes above
+    // (2026-12-25, cell output).
+    // A turn's end read back from its records adds 2,661 bytes, as wasm_bytes above.
+    // Resumed hooks, as wasm_bytes above.
+    // Parallel reads, as wasm_bytes above.
+    // A lost end's failure, as wasm_bytes above.
+    .wasm_openai_bytes = 509_880,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -924,7 +1098,27 @@
     // `meta`, eager model calls, and parallel hand calls add 8,704 bytes, as zeptos_bytes above.
     // The wait for a silent model adds 6,016 bytes, as zeptos_bytes above.
     // The nested events option and event fields add 6,528 bytes. The events are compiled out.
-    .zeptos_chat_bytes = 1_810_512,
+    // Chat replies and reasoning sent back add 22,912 bytes, as zeptos_bytes above.
+    // Late reasoning members add 1,024 bytes, plus 1 KiB, as zeptos_bytes above.
+    // The journal writes and syncs its last frame again on open: +256 bytes (2026-12-25).
+    // The provider index adds 359,424 bytes, as zeptos_bytes above.
+    // Seeded files, as zeptos_bytes above: 1,823,824 bytes on an orb, plus 1 KiB.
+    // +15,232 bytes, as zeptos_bytes above.
+    // +16,256 bytes, as zeptos_bytes above.
+    // +40,192 bytes, as zeptos_bytes above.
+    // Checked tool inputs, shared call ids and blank text blocks add 1,280 bytes, as zeptos_bytes
+    // above (2026-12-25, faulty replies).
+    // +1,280 bytes, as zeptos_bytes above.
+    // +1,280 bytes, as zeptos_bytes above.
+    // +1,280 bytes, as zeptos_bytes above.
+    // Checking a Responses call's arguments adds 128 bytes, as zeptos_bytes above (2026-12-25,
+    // malformed arguments).
+    // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
+    // through a cancel: +4,224 bytes on an orb with the five changes (2026-12-25, resumed turns).
+    // Rules and skills, as zeptos_bytes above.
+    // Asking on the terminal, as zeptos_bytes above.
+    // A turn's end read back from its records adds 2,688 bytes (2026-12-25).
+    .zeptos_chat_bytes = 2_315_984,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -989,7 +1183,34 @@
     // `meta` and eager model calls add 3,048 bytes, as wasm_bytes above.
     // The nested events setting adds 143 bytes. The events are compiled out.
     // The `zeptos_*` exports and the generic texts naming zeptos add 61 bytes, as wasm_bytes above.
-    .wasm_chat_bytes = 216_262,
+    // Chat replies and reasoning sent back add 12,213 bytes, as zeptos_bytes above.
+    // Late reasoning members add 669 bytes, as zeptos_bytes above.
+    // Results for unrun calls add 308 bytes, as wasm_bytes above.
+    // The bound on the search for reasoning adds 66 bytes (2026-12-25).
+    // A switch that takes the new model's window adds 336 bytes (2026-12-25, provider index).
+    // `reasoning_effort` adds 245 bytes (2026-12-25, generic effort).
+    // Replayed ends add 283 bytes, as wasm_bytes above.
+    // +275 bytes, as wasm_bytes above.
+    // +275 bytes, as wasm_bytes above.
+    // +245 bytes, the effort setting on that merge.
+    // Checked tool inputs, shared call ids and blank text blocks add 1,270 bytes, as zeptos_bytes
+    // above (2026-12-25, faulty replies).
+    // +1,270 bytes, as wasm_bytes above.
+    // +352 bytes, as wasm_bytes above.
+    // +245 bytes, as wasm_bytes above.
+    // +64 bytes, as wasm_bytes above.
+    // Checking a Responses call's arguments adds 85 bytes, as zeptos_bytes above (2026-12-25,
+    // malformed arguments).
+    // Stored verdicts add 1,542 bytes, as wasm_bytes above.
+    // Cancelled replays add 767 bytes, as wasm_bytes above.
+    // Logged compactions add 154 bytes, as wasm_bytes above.
+    // Held results add 510 bytes, as wasm_bytes above.
+    // Rules and skills add 1,466 bytes, plus 256, as wasm_bytes above.
+    // A turn's end read back from its records adds 2,458 bytes, as wasm_bytes above.
+    // Resumed hooks, as wasm_bytes above.
+    // Parallel reads, as wasm_bytes above.
+    // A lost end's failure, as wasm_bytes above.
+    .wasm_chat_bytes = 239_909,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032
@@ -1046,7 +1267,10 @@
     // 7,332 KB on an orb with the sandbox's larger binary (the brain's sandbox).
     // The brain's sandbox: CI read 7,228 and 7,592 KB for d1ac5b0's binary in two runs, so the
     // budget is the higher reading plus that spread (2026-12-22).
-    .zeptos_long_turn_rss_kb = 7_960,
+    // The index of providers and resumed turns: CI read 7,748 and 8,596 KB for 0c56c4e's binary in
+    // two runs, and an orb 7,768 KB at e6022be, so the budget is the higher reading plus that
+    // spread (2026-12-25).
+    .zeptos_long_turn_rss_kb = 9_444,
     // Median wall time of one codex turn with one `exec_command` on a warm `zeptos hand --listen`,
     // 3.88 ms here (2026-11-21, hand latency). Two delayed-ACK stalls took it to
     // 176.76 ms, and the brain's alone to about 50 ms, so 30 ms catches either on a slower CI.

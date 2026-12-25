@@ -13,7 +13,7 @@ const host = @import("host");
 const Channel = @import("channel.zig").Channel;
 const plugin = @import("plugin.zig");
 const plugins = @import("plugins.zig");
-const Provider = @import("providers.zig").Provider;
+const Provider = @import("provider.zig").Provider;
 const Session = @import("session.zig").Session;
 const Shared = @import("shared.zig").Shared;
 const Store = @import("store.zig").Store;
@@ -67,7 +67,8 @@ pub const Client = struct {
         /// and at a session's start, which may block, rewrite, or add context. The claude
         /// harness serves them.
         hooks: hooks_mod.Hooks = .{},
-        /// Whether the engine runs a reply's tool calls beside each other.
+        /// Whether the engine runs every tool call of a reply beside the others. Without it, only
+        /// consecutive calls of tools whose effect is `none` do.
         parallel_tools: bool = false,
         /// Whether a model call goes out while its journal record is still being saved. It saves one
         /// append of latency on a distant store. A crash in between sends that call again, and
@@ -94,7 +95,7 @@ pub const Client = struct {
         /// the id of one in the store resumes it. Null keeps no journal.
         store: ?Store = null,
         /// The store that sessions share with other devices, usually `Remote.store`. `share` opens
-        /// a session on it, which keeps its copy in `store`.
+        /// a session on it, which keeps its copy in `store`. Both need `append_fenced`.
         remote: ?Store = null,
         /// Carries live deltas between the devices of shared sessions, usually `Remote.channel`.
         /// Null shows a turn that another process runs only as its log grows.

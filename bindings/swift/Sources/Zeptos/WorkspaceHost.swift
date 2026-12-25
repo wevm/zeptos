@@ -431,6 +431,24 @@ import Foundation
     tasks.values.contains { $0.sessionId == sessionId && !$0.stopping }
   }
 
+  /// Reads the rules and skills of the root and of the user's home directory, as `harness` sends
+  /// them. `HOME` and `CODEX_HOME` name the user's files.
+  func rules(_ harness: String) throws -> Plugin.Workspace.Rules {
+    let env = ProcessInfo.processInfo.environment
+    let harnesses: [String: UInt32] = ["claude": 0, "codex": 1, "generic": 2]
+    guard let kind = harnesses[harness] else { return Plugin.Workspace.Rules() }
+    let text = try Self.reply(
+      Self.withBytes(Array((env["HOME"] ?? "").utf8)) { homePtr, homeLen in
+        Self.withBytes(Array((env["CODEX_HOME"] ?? "").utf8)) {
+          zw_rules(handle, kind, homePtr, homeLen, $0, $1)
+        }
+      }
+    ).text
+    let found = try JSON.parse(text)
+    return Plugin.Workspace.Rules(
+      instructions: found["instructions"]?.string ?? "", skills: found["skills"]?.string ?? "")
+  }
+
   /// Stops every background task of the session that still runs, as happens when a turn ends.
   /// Each file ends with the killed line, and no notice follows.
   func reap(_ sessionId: String) {

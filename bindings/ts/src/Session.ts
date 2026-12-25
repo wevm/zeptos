@@ -265,6 +265,8 @@ type Internal = {
    */
   inbox:
     | {
+        /** The last message it claimed, by its row's position plus one, or 0. */
+        claimed(): number
         /** Releases the lease between two rounds unless a message waits or a turn is open. */
         quit(): Promise<boolean>
         release(): Promise<void>
@@ -273,8 +275,12 @@ type Internal = {
     | undefined
   /** Every request id the session's log names, and those steered into a turn, with `inbox`. */
   known: { requests: Set<string>; steered: Set<string> } | undefined
+  /** The last assistant message of each request the log has not ended. */
+  messages: Map<string, string>
   /** The model of the running request, or the last one to run, for the workspace and the tree. */
   model: string
+  /** The model that ran each request the log had not ended at open. */
+  models: Map<string, string>
   /** Looks up a request in the event log as it stood at open. */
   prior: Store.Recovery['request']
   /** Each request by id. A finished request changes here once the store holds its events. */
@@ -295,6 +301,11 @@ type Internal = {
   timer: ReturnType<typeof setTimeout> | undefined
   /** Settles once {@link yieldSession} disposed the session. */
   yielding: Promise<void> | undefined
+  /**
+   * The context window a switch to a model names, or 0 when the provider does not know it. Unset
+   * when the caller chose the window or the provider lists none.
+   */
+  windowOf: ((model: string) => number) | undefined
   /** Settles once every event published so far is in the store. */
   writing: Promise<void>
   /** The model calls whose message a shared session's log holds, for each open request. */
@@ -375,16 +386,20 @@ export async function create<
     return session as unknown as Opened
   }
 
-  const provider =
+  const chosen =
     options.provider === undefined
       ? client.providers[0]
       : client.providers.find((entry) => entry.id === options.provider)
-  if (!provider)
+  if (!chosen)
     throw new InvalidOptionError(
       options.provider === undefined
         ? { option: 'providers', reason: 'needs at least one provider' }
         : { option: 'provider', reason: 'names no provider of the client' },
     )
+  // A provider made by `Provider.define` picks by the model, so the session names one.
+  const target = routeModel(chosen, { harness: options.harness, model: options.model })
+  const provider = target ? { ...chosen, baseUrl: target.baseUrl } : chosen
+  const chosenHarness = target?.harness ?? options.harness
 
   // The engine compiles off the main thread while the store and the plugins load, and the session
   // awaits it once they are done. A failed compile rejects that await.
@@ -423,7 +438,6 @@ export async function create<
     throw error
   })
   const { emit, emitter, journal } = opened
-  const messages = new Map<string, string>()
   let journaled = (opened.recovery?.journalFrom ?? 0) + journal.length
   /** Set once the store refused a journal append, after which no event joins the log. */
   let journalRefused = false
@@ -431,6 +445,10 @@ export async function create<
   let logFailed = false
   /** Log rows the engine published that no append took yet. */
   const unwritten: string[] = []
+  /** Settles once the log holds the last message or end the engine published. */
+  let ending: Promise<void> | undefined
+  /** Requests the journal ended, whose end the log lost with the process. */
+  const lost: string[] = []
   // An owner answers a message that names a request the journal holds with it (X6).
   const known = owner
     ? {
@@ -447,7 +465,9 @@ export async function create<
     emit,
     inbox: undefined,
     known,
+    messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
+    models: new Map(),
     prior: written ? opened.recovery?.request : undefined,
     requests: new Map(),
     resourceId: options.resourceId,
@@ -460,6 +480,10 @@ export async function create<
     tree: undefined,
     writing: Promise.resolve(),
     yielding: undefined,
+    windowOf:
+      target && (options.compaction ?? shared.options.compaction)?.windowTokens === undefined
+        ? (model) => routeModel(chosen, { harness: target.harness, model })?.contextWindow ?? 0
+        : undefined,
   } as Omit<Internal, 'engine'> as Internal
 
   restoreResults(state, opened.log)
@@ -586,9 +610,7 @@ export async function create<
           cell: call.cell,
           dispatch,
           harness:
-            options.harness === 'codex' || options.harness === 'generic'
-              ? options.harness
-              : 'claude',
+            chosenHarness === 'codex' || chosenHarness === 'generic' ? chosenHarness : 'claude',
           input: call.raw,
           model: state.model,
           name: call.name,
@@ -659,9 +681,9 @@ export async function create<
   const limits = { modelCalls: shared.options.limits?.modelCalls ?? 500 }
   // A throttled answer to one session holds the provider's other sessions too.
   const limiter =
-    provider.limiter ??
-    shared.limiters.get(provider) ??
-    shared.limiters.set(provider, Provider.limiter()).get(provider)!
+    chosen.limiter ??
+    shared.limiters.get(chosen) ??
+    shared.limiters.set(chosen, Provider.limiter()).get(chosen)!
   const model = options.model ?? 'claude-opus-5-5'
   const maxDepth = options.maxDepth ?? 0
   const maxDrives = options.maxDrives ?? 64
@@ -675,7 +697,7 @@ export async function create<
     defaultHand === undefined
       ? configured.workspace?.environment
       : state.hands.get(defaultHand)?.environment
-  const harness = options.harness ?? 'claude'
+  const harness = chosenHarness ?? 'claude'
   // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
   // with the workspace that runs the cells' calls, or the default `codeMode()` of `zeptos`. Its
   // cells call the host's tools as nested tools. In an agent tree every agent runs it. A client's
@@ -747,11 +769,23 @@ export async function create<
   const openCells = () => (sandbox ? Cell.sandbox(sandbox) : undefined)
 
   const compaction = options.compaction ?? shared.options.compaction
+  // A hand's files may be on another machine, where the workspace plugin does not read.
+  const rules =
+    harness === 'plain' || defaultHand !== undefined
+      ? undefined
+      : await configured.workspace?.rules?.(harness).catch(async (error: unknown) => {
+          // The session never opens, so no later dispose releases its lease.
+          emit('status', 'closed')
+          await owner?.release()
+          throw error
+        })
   // What every node of the session's tree shares, its session id and journal flag aside.
   const opening = {
     type: 'settings' as const,
-    harness: options.harness,
+    harness: chosenHarness,
     model: options.model,
+    // Decides whose reasoning a request may hold. Every server of `openaiCompatible` has one id.
+    provider: `${provider.id} ${provider.baseUrl}`,
     ...(provider.plan ? { plan: true } : {}),
     system: options.system,
     max_tokens: options.maxTokens,
@@ -764,7 +798,7 @@ export async function create<
     date: new Date().toISOString().slice(0, 10),
     // The time zone the codex harness tells the model, as the native host reads it. Only codex
     // reads it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so other harnesses skip it.
-    ...(options.harness === 'codex' ? { timezone: Environment.timezone() } : {}),
+    ...(harness === 'codex' ? { timezone: Environment.timezone() } : {}),
     context_window_tokens: compaction?.windowTokens,
     ...(maxDepth > 0 ? { max_depth: maxDepth } : {}),
     ...(options.relativeAddressing ? { relative_addressing: true } : {}),
@@ -801,6 +835,8 @@ export async function create<
           platform: environment.platform,
           shell: environment.shell,
           workdir: environment.workdir,
+          instructions: rules?.instructions || undefined,
+          skills: rules?.skills || undefined,
         }
       : {
           // Nothing could run the harness's own tools without a workspace, so it offers none.
@@ -1058,6 +1094,7 @@ export async function create<
           if (child && !logFailed) finishUnconfirmed(child)
         })
       },
+      windowOf: state.windowOf,
     })
   }
 
@@ -1085,10 +1122,20 @@ export async function create<
       const event = Event.fromWire(JSON.parse(json) as Event.Wire)
       if (restoring && (event.type === 'queued' || event.type === 'running'))
         lookup(state, event.requestId)
-      if (restoring && event.type === 'result') {
-        // A journaled withdrawal can outlive its event. Keep a more specific logged run end.
-        const prior = lookup(state, event.requestId)
-        if (!prior?.result) state.requests.set(event.requestId, ended(event, undefined))
+      if (
+        restoring &&
+        (event.type === 'result' || event.type === 'run.completed' || event.type === 'run.failed')
+      ) {
+        // The journal can hold an end that its event outlived. Keep the end the log has.
+        if (!lookup(state, event.requestId)?.result) {
+          lost.push(event.requestId)
+          state.requests.set(
+            event.requestId,
+            event.type === 'result'
+              ? ended(event, undefined)
+              : { requestId: event.requestId, result: undefined, status: 'running' },
+          )
+        }
         state.known?.requests.add(event.requestId)
         return
       }
@@ -1137,7 +1184,15 @@ export async function create<
             void dispose(session)
           }
         })
-      if (event.type === 'assistant.message') messages.set(event.requestId, event.payload.text)
+      if (
+        event.type === 'assistant.message' ||
+        event.type === 'result' ||
+        event.type === 'run.completed' ||
+        event.type === 'run.failed'
+      )
+        ending = state.writing
+      if (event.type === 'assistant.message')
+        state.messages.set(event.requestId, event.payload.text)
       if (!state.starts.has(event.requestId)) state.starts.set(event.requestId, event.seq)
 
       emit('events', [event])
@@ -1156,8 +1211,8 @@ export async function create<
       if (event.type !== 'run.completed' && event.type !== 'run.failed' && event.type !== 'result')
         return
       if (state.running === event.requestId) state.running = undefined
-      const request = ended(event, messages.get(event.requestId))
-      messages.delete(event.requestId)
+      const request = ended(event, state.messages.get(event.requestId))
+      state.messages.delete(event.requestId)
       // A request ends once the store holds its events. A log the store refused never holds them,
       // and the session closes, so a wait rejects as in the Zig SDK.
       if (!journalRefused)
@@ -1186,6 +1241,10 @@ export async function create<
       // records land only inside the lease's term, and the engine acts on them only when the term
       // still holds once they landed. Built-in stores also check ownership at commit.
       try {
+        // J15: a checkpoint drops the records that a lost end is read back from, so the journal goes
+        // on only once the log holds each end before it, and a finished turn's message.
+        if (ending) await ending
+        if (logFailed) throw new ClosedError()
         const before = owner?.hold()
         if (before) await before
         await store.append(`journal/${id}`, journaled, records.map(toBase64))
@@ -1211,8 +1270,11 @@ export async function create<
 
   // Only the root session answers with the structured output. An agent answers with
   // `submit_result`.
+  const window = state.windowOf?.(state.model) ?? 0
   const status = state.engine.command({
     ...opening,
+    // Each agent takes the window of its own model.
+    ...(window > 0 ? { context_window_tokens: window } : {}),
     default_hand: defaultHand,
     session_id: id,
     journal: true,
@@ -1231,6 +1293,13 @@ export async function create<
         })
       : status
   restoring = false
+  if (resumed === 'ok')
+    for (const requestId of lost)
+      state.engine.command({
+        model: state.models.get(requestId),
+        request_id: requestId,
+        type: 'report',
+      })
   if (resumed !== 'ok') {
     state.tree?.close()
     state.engine.close()
@@ -1302,6 +1371,12 @@ async function share(
 ): Promise<Session> {
   const { id } = options
   const shared = client[Client.internal]
+  const base = shared.options.remote!
+  const remote = base.session?.(id) ?? base
+  // Without the fence, a process that lost its lease could still write (`specs/009-follow` F7).
+  for (const [option, store] of Object.entries({ remote, store: shared.store }))
+    if (!store.appendFenced)
+      throw new InvalidOptionError({ option, reason: 'needs `appendFenced` to share a session' })
   const { emit, emitter } = Emitter.create<EventMap>()
   const waiting = new Map<number, Pending>()
   const state = {
@@ -1314,7 +1389,9 @@ async function share(
     hands: new Map(),
     inbox: undefined,
     known: { requests: new Set(), steered: new Set() },
+    messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
+    models: new Map(),
     prior: undefined,
     requests: new Map(),
     resourceId: options.resourceId,
@@ -1328,6 +1405,7 @@ async function share(
     writing: Promise.resolve(),
     written: undefined,
     yielding: undefined,
+    windowOf: undefined,
   } as Omit<Internal, 'engine'> as Internal
   const session = assemble(client, { emitter, id, state })
   const given = new Set(shared.plugins.map((plugin) => plugin.id))
@@ -1337,7 +1415,7 @@ async function share(
   ])
     if (plugin.actions) Object.assign(session, { [plugin.id]: plugin.actions({ session }) })
 
-  const { channel, remote } = shared.options
+  const { channel } = shared.options
   const from = crypto.randomUUID()
   const topic = `sessions/${id}/live`
   let brain: Session | undefined
@@ -1364,7 +1442,7 @@ async function share(
     limit: 64,
     local: shared.store,
     module: await shared.remoteModule(),
-    remote: remote!.session?.(id) ?? remote!,
+    remote,
     view: view(session, waiting),
   })
   const raced = client.sessions.get(id)
@@ -1422,7 +1500,9 @@ async function lead(
       })
     })
     return {
-      async admit(command) {
+      async admit(command, after) {
+        // Nothing runs between this check and the engine's command, so no claim comes between.
+        if ((session[internal].inbox?.claimed() ?? 0) > after) return false
         const input = {
           attachments: command.attachments?.map((attachment) => ({
             data: attachment.data,
@@ -1441,6 +1521,7 @@ async function lead(
             throw new CommandError({ code: 'invalid-command' })
           throw error
         })
+        return true
       },
       close: () => dispose(session),
       closed,
@@ -1677,6 +1758,7 @@ function serveInbox(
     return [...requests.values()].some(open) || (tree !== undefined && !tree.quiet())
   }
   return {
+    claimed: () => owner.claimed,
     quit() {
       const quit = round.then(async () => {
         if (stopped || busy() || !(await owner.quit())) return false
@@ -1838,18 +1920,19 @@ async function answerFor(
 
 /** Only the journal can revive a pending request. The log supplies earlier results. */
 function restoreResults(state: Internal, rows: readonly string[]) {
-  const logged = new Map<string, string>()
   for (const row of rows) {
     const event = Event.fromWire(JSON.parse(row) as Event.Wire)
     if (!state.starts.has(event.requestId)) state.starts.set(event.requestId, event.seq)
-    if (event.type === 'assistant.message') logged.set(event.requestId, event.payload.text)
+    if (event.type === 'run.started') state.models.set(event.requestId, event.payload.model)
+    if (event.type === 'assistant.message') state.messages.set(event.requestId, event.payload.text)
     if (event.type !== 'run.completed' && event.type !== 'run.failed' && event.type !== 'result')
       continue
     // The log names a request before the journal holds it, so only its end proves the record. The
     // engine names each open request it restores.
     state.known?.requests.add(event.requestId)
-    state.requests.set(event.requestId, ended(event, logged.get(event.requestId)))
-    logged.delete(event.requestId)
+    state.requests.set(event.requestId, ended(event, state.messages.get(event.requestId)))
+    state.messages.delete(event.requestId)
+    state.models.delete(event.requestId)
   }
 }
 
@@ -1898,6 +1981,31 @@ async function openSandbox(limits: Cell.Limits): Promise<Cell.Sandbox> {
   })
 }
 
+/**
+ * Where `options.model` runs on `provider`, or undefined for a provider that leaves the harness to
+ * the session. Throws {@link InvalidOptionError} for a missing model, and for a harness whose
+ * protocol the provider does not serve.
+ */
+function routeModel(
+  provider: Provider.Provider,
+  options: { harness: Provider.Harness | undefined; model: string | undefined },
+): Provider.Route | undefined {
+  if (!provider.route) return undefined
+  const { harness, model } = options
+  if (model === undefined)
+    throw new InvalidOptionError({
+      option: 'model',
+      reason: `needs to name a model of the \`${provider.id}\` provider`,
+    })
+  const target = provider.route({ harness, model })
+  if (!target)
+    throw new InvalidOptionError({
+      option: 'harness',
+      reason: `speaks a protocol that the \`${provider.id}\` provider does not serve`,
+    })
+  return target
+}
+
 function toBase64(bytes: Uint8Array): string {
   const native = (bytes as Uint8Array & { toBase64?: () => string }).toBase64
   if (native) return native.call(bytes)
@@ -1914,7 +2022,7 @@ export declare namespace create {
     /**
      * The context window, in tokens. The `claude` harness compacts once a request's estimate
      * reaches it less 33,000 tokens, the `codex` harness at 90% of it, and the `generic` harness at
-     * 80%. @default the Claude model's window, and none for other models
+     * 80%. @default the window the provider lists for the model, else the Claude model's
      */
     windowTokens?: number | undefined
   }
@@ -1942,10 +2050,10 @@ export declare namespace create {
     compaction?: Compaction | undefined
     /**
      * The reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's
-     * `model_reasoning_effort` set it. The claude harness sends it as `output_config.effort` and
-     * the codex harness as `reasoning.effort`, so the provider decides which levels a model takes.
-     * Agents the model starts use it unless it names another. @default each harness's default
-     * for the model
+     * `model_reasoning_effort` set it. The claude harness sends it as `output_config.effort`,
+     * codex as `reasoning.effort`, and generic as `reasoning_effort`, so the provider decides which
+     * levels a model takes. Agents the model starts use it unless it names another.
+     * @default each harness's default for the model, and on generic the provider's
      */
     effort?: Effort | undefined
     /**
@@ -1957,7 +2065,9 @@ export declare namespace create {
      * `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex` Codex
      * CLI's prompt and tools as OpenAI Responses requests, for a provider such as `openai()` and
      * a model Codex CLI does not know, and `generic` its own prompt and tools as Chat
-     * Completions requests, for `openaiCompatible()` and any other model. @default 'claude'
+     * Completions requests, for `openaiCompatible()` and any other model. Throws
+     * {@link InvalidOptionError} for a protocol the provider does not serve. @default the
+     * harness the provider names for the model, such as `generic` on `groq()`, else 'claude'
      */
     harness?: 'claude' | 'codex' | 'generic' | 'plain' | undefined
     /**
@@ -1995,8 +2105,12 @@ export declare namespace create {
      * another harness.
      */
     outputSchema?: Record<string, unknown> | undefined
-    /** The model the agent runs. @default 'claude-opus-5-5' */
-    model?: string | undefined
+    /**
+     * The model the agent runs. A provider made by `Provider.define`, such as `groq()`, needs one
+     * and lists those it knows. Throws {@link InvalidOptionError} without it.
+     * @default 'claude-opus-5-5'
+     */
+    model?: Provider.ModelId<providers[number]> | undefined
     /**
      * Each call a Code Mode cell makes also sends `tool.call` and `tool.result`, with its `exec`
      * call's id as `parentCallId`, for the session and its agents. False reports a cell as one
@@ -2731,7 +2845,11 @@ export declare namespace compact {
 export async function settings(session: Session, options: settings.Options): Promise<void> {
   const state = active(leading(session))
   if (options.model === undefined) return
-  const status = state.engine.command({ type: 'switch', model: options.model })
+  const status = state.engine.command({
+    type: 'switch',
+    context_window_tokens: state.windowOf?.(options.model),
+    model: options.model,
+  })
   if (status !== 'ok') throw new CommandError({ code: status })
 }
 

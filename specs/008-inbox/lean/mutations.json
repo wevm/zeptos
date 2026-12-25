@@ -51,10 +51,10 @@
       "replace": "    if s.role = .idle ∨ s.role = .waiting then (s, .none) else ({ s with role := .done }, .stop)"
     },
     {
-      "id": "count_unclaimed_answer",
-      "breaks": "X4, an answer without a claim",
-      "find": "    if s.role ≠ .owning ∨ s.active = 0 then (s, .none)\n    else ({ s with active := s.active - 1 }, .none)",
-      "replace": "    if s.role ≠ .owning then (s, .none)\n    else ({ s with active := s.active - 1, limit := s.limit + 1 }, .none)"
+      "id": "claim_uncounted",
+      "breaks": "X4, an owner forgets a claim",
+      "find": "{ s with active := s.active + 1 }",
+      "replace": "{ s with active := s.active }"
     },
     {
       "id": "wide_margin",

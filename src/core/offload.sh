@@ -41,22 +41,51 @@ pack() {
   printf '%s\n^%s\n' "$1" "$2" |
     g pack-objects --revs --thin --stdout -q >"$call.out" 2>"$call.err"
 }
-started() { ps -o lstart= -p "$1" 2>/dev/null; }
-# Waits for the calls before this one. A lock whose process ended is taken away.
+# The file that git holds while it writes ref $1. A git that is killed leaves it, and every later
+# write of the ref then fails.
+reflock() { printf '%s.lock' "$(g rev-parse --git-path "$refs/$1")"; }
+# When process $1 started, as its system states it, and nothing for one that ended. Linux counts
+# from the boot, where `ps` rounds to a wall clock that can step.
+started() {
+  if [ -r /proc/self/stat ]; then
+    sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '$1 != "Z" { print $20 }'
+  else
+    LC_ALL=C TZ=UTC ps -o stat= -o lstart= -p "$1" 2>/dev/null |
+      awk '$1 !~ /^Z/ { print $2, $3, $4, $5, $6 }'
+  fi
+}
+# Whether the lock $1, `PID KEY START`, names a process that ended.
+dead() {
+  now=$(started "${1%% *}")
+  [ -z "$now" ] || [ "$now" != "$(printf '%s\n' "$1" | cut -d ' ' -f 3-)" ]
+}
+# Waits for the calls before this one. A lock whose process ended passes to its heir: of the calls
+# that find it, the one that first links `KEY.heir`. An heir that ended has an heir too. Only the
+# last heir replaces the lock, and only one that still names the first dead call, so a slow call
+# never takes a live lock away.
 lock() {
-  printf '%s %s\n' $$ "$(started $$)" >"$call.lock"
+  printf '%s %s %s\n' $$ "$key" "$(started $$)" >"$call.lock"
   missing=0
-  while ! ln "$call.lock" "$dir/lock" 2>/dev/null; do
-    held=$(cat "$dir/lock" 2>/dev/null)
-    if [ -z "$held" ]; then
-      missing=$((missing + 1))
-      [ $missing -lt 100 ] || fail 'The workspace could not be locked.'
-    elif ! kill -0 "${held%% *}" 2>/dev/null || [ "$(started "${held%% *}")" != "${held#* }" ]; then
-      # Two calls can find the same dead lock. The slower one puts back what it took.
-      mv "$dir/lock" "$call.dead" 2>/dev/null &&
-        [ "$(cat "$call.dead")" != "$held" ] && ln "$call.dead" "$dir/lock" 2>/dev/null
-      continue
-    fi
+  until ln "$call.lock" "$dir/lock" 2>/dev/null; do
+    first=$(cat "$dir/lock" 2>/dev/null) held=$first passed=
+    missing=$((missing + 1))
+    [ -z "$held" ] || missing=0
+    [ $missing -lt 100 ] || fail 'The workspace could not be locked.'
+    while [ -n "$held" ] && dead "$held"; do
+      heir=${held#* } heir=${heir%% *}
+      passed="$passed $heir"
+      if ln "$call.lock" "$dir/$heir.heir" 2>/dev/null; then
+        if [ "$(cat "$dir/lock" 2>/dev/null)" = "$first" ]; then
+          ln "$call.lock" "$call.next" && mv -f "$call.next" "$dir/lock" ||
+            fail 'The workspace could not be locked.'
+          for heir in $passed; do rm -f "$dir/$heir.heir"; done
+          break 2
+        fi
+        rm -f "$dir/$heir.heir"
+        break
+      fi
+      held=$(cat "$dir/$heir.heir" 2>/dev/null)
+    done
     sleep 0.1
   done
   trap 'rm -f "$dir/lock"' EXIT
@@ -129,7 +158,8 @@ run)
     was=$(g rev-parse -q --verify 'HEAD^{tree}')
     cp "$(g rev-parse --git-path index)" "$index" 2>/dev/null
   fi
-  rm -f "$index.lock"
+  # Only the holder of the workspace writes these two, so their lock files are a dead call's.
+  rm -f "$index.lock" "$(reflock synced)"
   tree=$(snapshot) || fail "git could not read its workspace: $(why)"
   # A call that was cut leaves `running`, and its half-made changes give way to this call's files.
   if [ ! -e "$dir/running" ] && [ "$tree" != "$was" ]; then
@@ -138,16 +168,16 @@ run)
   fi
   : >"$dir/running"
   i read-tree --reset -u "$1" 2>"$call.err" || fail "git could not write the files: $(why)"
-  g update-ref "$refs/synced" "$1"
+  g update-ref "$refs/synced" "$1" 2>"$call.err" || fail "git could not write its ref: $(why)"
   (cd -- "$root" && exec bash -c "$3") </dev/null >"$call.log" 2>&1
   status=$?
   result=$1 bytes=0
   if ! tree=$(snapshot); then
     bytes=-1
   elif [ "$tree" != "$(g rev-parse "$1^{tree}")" ]; then
-    if result=$(g commit-tree "$tree" -p "$1" -m zeptos) && pack "$result" "$1"; then
+    if result=$(g commit-tree "$tree" -p "$1" -m zeptos) && pack "$result" "$1" &&
+      g update-ref "$refs/synced" "$result" 2>"$call.err"; then
       bytes=$(size "$call.out")
-      g update-ref "$refs/synced" "$result"
     else
       result=$1 bytes=-1
     fi
@@ -192,7 +222,10 @@ land)
     try=$((try + 1))
     [ $try -lt 5 ] || fail "git could not write the files: $(why)"
   done
-  g update-ref "$refs/$1" "$3"
+  # The changes are here already, and without the ref the next call only copies more. Another call
+  # can be writing it now, so only an old lock file is a dead call's.
+  find "$(reflock "$1")" -mmin +1 -exec rm -f {} + 2>/dev/null
+  g update-ref "$refs/$1" "$3" 2>/dev/null
   echo ok
   report() {
     count=$(wc -l <"$1" | tr -d ' ')

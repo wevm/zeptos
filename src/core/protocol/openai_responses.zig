@@ -115,7 +115,7 @@ pub const Reducer = struct {
         var fba: std.heap.FixedBufferAllocator = .init(self.scratch);
         const event = json.parse(Event, fba.allocator(), data) catch |err| return switch (err) {
             error.OutOfMemory => error.ScratchTooSmall,
-            else => error.InvalidEvent,
+            else => self.unread(data),
         };
         const kind = std.meta.stringToEnum(EventType, event.type.value) orelse return .none;
         switch (kind) {
@@ -278,6 +278,29 @@ pub const Reducer = struct {
     /// Call at end of input. A stream that ended before `response.completed` is incomplete.
     pub fn end(self: *const Reducer) Error!void {
         if (self.phase == .streaming) return error.IncompleteStream;
+    }
+
+    /// An event that `Event` does not describe. An unknown event or item type may give a field
+    /// another shape, as a `tool_search_call` item's `arguments` are an object, so it is skipped,
+    /// and any other event is malformed.
+    fn unread(self: *const Reducer, data: []const u8) Error!Output {
+        std.debug.assert(self.phase == .streaming);
+        var fba: std.heap.FixedBufferAllocator = .init(self.scratch);
+        const event = json.parse(struct {
+            type: json.String,
+            item: json.Raw = .{},
+        }, fba.allocator(), data) catch return error.InvalidEvent;
+        const kind = std.meta.stringToEnum(EventType, event.type.value) orelse return .none;
+        if (kind != .@"response.output_item.added" and
+            kind != .@"response.output_item.done") return error.InvalidEvent;
+        const item = json.parse(
+            struct { type: json.String },
+            fba.allocator(),
+            event.item.bytes,
+        ) catch return error.InvalidEvent;
+        if (isCompaction(item.type.value)) return error.InvalidEvent;
+        if (std.meta.stringToEnum(ItemKind, item.type.value) != null) return error.InvalidEvent;
+        return .none;
     }
 
     fn expectOpen(self: *Reducer, kind: ItemKind) Error!*@TypeOf(self.open.?) {

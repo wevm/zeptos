@@ -52,7 +52,8 @@
     public var hooks: Hook.Hooks?
     /// The engine's limits.
     public var limits: Limits?
-    /// Whether one reply's tool calls run at once. @default false
+    /// Whether every tool call of a reply runs beside the others. Without it, only consecutive
+    /// calls of tools whose `effect` is `none` do. @default false
     public var parallelTools: Bool?
     /// `ask` gates calls through `permit`, and `bypass` runs every call. @default 'bypass'
     public var permissionMode: String?
@@ -64,7 +65,8 @@
     public var providers: [Provider]
     /// The store that sessions share with other devices, usually `Store.remote`. A session then
     /// keeps its copy in `store`, shows input before the remote store has it, and follows whichever
-    /// process holds its lease. @default nil, so sessions run on `store` alone
+    /// process holds its lease. Both stores need `appendFenced`, as every built-in store has.
+    /// @default nil, so sessions run on `store` alone
     public var remote: Store?
     /// The seed of the retry jitter. @default entropy
     public var retrySeed: UInt32?

@@ -21,6 +21,7 @@ pub const Options = struct {
     model: ?[]const u8 = null,
     orchestration: ?zeptos.Session.Orchestration = null,
     brain: bool = true,
+    rules: bool = true,
     max_connections: ?u32 = null,
 
     /// Reads the command line, or null for one that needs the usage text.
@@ -39,10 +40,15 @@ pub const Options = struct {
                 @"--orchestration",
                 @"--max-connections",
                 @"--no-brain",
+                @"--no-rules",
             };
             const flag = std.meta.stringToEnum(Flag, args[i]) orelse return null;
             if (flag == .@"--no-brain") {
                 options.brain = false;
+                continue;
+            }
+            if (flag == .@"--no-rules") {
+                options.rules = false;
                 continue;
             }
             i += 1;
@@ -65,7 +71,7 @@ pub const Options = struct {
                     if (most == 0) return null;
                     options.max_connections = most;
                 },
-                .@"--no-brain" => unreachable,
+                .@"--no-brain", .@"--no-rules" => unreachable,
             }
         }
         return if (options.listen == null) null else options;
@@ -156,7 +162,9 @@ pub fn run(
         return refuse("the {t} harness needs --model", .{options.harness});
     const root = std.Io.Dir.cwd().realPathFileAlloc(io, options.dir, arena) catch
         return refuse("cannot open {s}", .{options.dir});
-    const plugins = [_]zeptos.Plugin{zeptos.plugins.workspace(.{ .root = root })};
+    const plugins = [_]zeptos.Plugin{
+        zeptos.plugins.workspace(.{ .root = root, .rules = options.rules }),
+    };
     var client: zeptos.Client = try .init(gpa, io, .{
         .providers = if (provider) |*p| @as(*const [1]Provider, p) else &.{},
         .plugins = &plugins,

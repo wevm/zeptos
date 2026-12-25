@@ -67,6 +67,8 @@ pub const Reducer = struct {
     stop_raw: [32]u8 = undefined,
     stop_raw_len: u8 = 0,
     tool_blocks: u32 = 0,
+    /// The open block when its type is unknown, whose deltas go unread as its start did.
+    skipped: ?u32 = null,
 
     pub fn init(scratch: []u8) Reducer {
         return .{ .scratch = scratch };
@@ -76,11 +78,12 @@ pub const Reducer = struct {
     pub fn accept(self: *Reducer, name: []const u8, data: []const u8) Error!Output {
         _ = name; // The JSON `type` field is authoritative; the SSE name repeats it.
         if (self.phase == .done or self.phase == .failed) return error.StreamClosed;
-        if (self.phase == .streaming) if (plainTextDelta(data)) |out| return out;
+        if (self.phase == .streaming) if (plainTextDelta(data)) |out|
+            return if (self.skipped == out.text.index) .none else out;
         var fba: std.heap.FixedBufferAllocator = .init(self.scratch);
         const event = json.parse(Event, fba.allocator(), data) catch |err| return switch (err) {
             error.OutOfMemory => error.ScratchTooSmall,
-            else => error.InvalidEvent,
+            else => self.unread(data),
         };
         const kind = std.meta.stringToEnum(EventType, event.type.value) orelse return .none;
         switch (kind) {
@@ -99,7 +102,10 @@ pub const Reducer = struct {
                 const block_type = std.meta.stringToEnum(
                     BlockType,
                     block.type.value,
-                ) orelse return .none;
+                ) orelse {
+                    self.skipped = index;
+                    return .none;
+                };
                 return switch (block_type) {
                     .text => if (block.text) |text| if (text.value.len > 0) .{
                         .text = .{ .index = index, .text = text.value },
@@ -129,6 +135,7 @@ pub const Reducer = struct {
             .content_block_delta => {
                 try self.expectStreaming();
                 const index = (event.index orelse return error.InvalidEvent).value;
+                if (self.skipped == index) return .none;
                 const delta = event.delta orelse return error.InvalidEvent;
                 const delta_type = std.meta.stringToEnum(
                     DeltaType,
@@ -165,7 +172,12 @@ pub const Reducer = struct {
             },
             .content_block_stop => {
                 try self.expectStreaming();
-                return .{ .block_stop = (event.index orelse return error.InvalidEvent).value };
+                const index = (event.index orelse return error.InvalidEvent).value;
+                if (self.skipped == index) {
+                    self.skipped = null;
+                    return .none;
+                }
+                return .{ .block_stop = index };
             },
             .message_delta => {
                 try self.expectStreaming();
@@ -220,6 +232,36 @@ pub const Reducer = struct {
             .done, .failed => {},
             .initial, .streaming => return error.IncompleteStream,
         }
+    }
+
+    /// An event that `Event` does not describe. An unknown event, block or delta type may give a
+    /// field another shape, as a `web_search_tool_result` block's `content` is an array, so it is
+    /// skipped, and any other event is malformed.
+    fn unread(self: *Reducer, data: []const u8) Error!Output {
+        std.debug.assert(self.phase == .initial or self.phase == .streaming);
+        var fba: std.heap.FixedBufferAllocator = .init(self.scratch);
+        const event = json.parse(struct {
+            type: json.String,
+            index: json.Raw = .{},
+            content_block: json.Raw = .{},
+            delta: json.Raw = .{},
+        }, fba.allocator(), data) catch return error.InvalidEvent;
+        const kind = std.meta.stringToEnum(EventType, event.type.value) orelse return .none;
+        const starts = kind == .content_block_start;
+        if (!starts and kind != .content_block_delta) return error.InvalidEvent;
+        try self.expectStreaming();
+        const index = std.fmt.parseInt(u32, event.index.bytes, 10) catch return error.InvalidEvent;
+        if (!starts and self.skipped == index) return .none;
+        const part = if (starts) event.content_block.bytes else event.delta.bytes;
+        const typed = json.parse(struct { type: json.String }, fba.allocator(), part) catch
+            return error.InvalidEvent;
+        const known = if (starts)
+            std.meta.stringToEnum(BlockType, typed.type.value) != null
+        else
+            std.meta.stringToEnum(DeltaType, typed.type.value) != null;
+        if (known) return error.InvalidEvent;
+        if (starts) self.skipped = index;
+        return .none;
     }
 
     fn expectStreaming(self: *const Reducer) Error!void {

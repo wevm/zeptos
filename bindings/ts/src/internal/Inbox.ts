@@ -372,8 +372,14 @@ export type Claim = {
  * `leaseMs` less a skew margin of a quarter.
  */
 export type Owner = {
-  /** Writes the answer to a claimed message. Throws {@link LeaseLostError} once the lease is gone. */
+  /**
+   * Writes the answer to a claimed message. Throws {@link LeaseLostError} once the lease is gone.
+   * An answer that the store does not take goes again at the next `poll`, since the command
+   * already ran.
+   */
   answer(claim: Claim, text: string): Promise<void>
+  /** The last message this process claimed, by its row's position plus one, or 0. */
+  readonly claimed: number
   /**
    * Holds the lease and reads the rows since the last read, so a lease that another process took
    * is known now and not at the next renewal. Throws {@link LeaseLostError} then.
@@ -487,13 +493,52 @@ export async function acquire(options: {
   sessionId: string
   store: Store.Store
 }): Promise<Owner | undefined> {
-  const log = open(options.module, options)
-  const leaseMs = options.leaseMs
-  let renewed: Moment = { monotonic: 0, wall: 0 }
-  let tookAt: Moment = renewed
+  const { leaseMs, store } = options
+  const untaken: Moment = { monotonic: 0, wall: 0 }
+  let renewed = untaken
+  let tookAt = untaken
+  /** The renewal whose term a store call outlasted, after which every other call fails at once. */
+  let outlasted: Moment | undefined
+
+  /**
+   * Fails a store call that lasts past the lease's margin, since the owner must stop what runs
+   * before another process may take the lease (X1). The row may land all the same. A call that
+   * starts past the margin, as after a machine slept, gets a quarter of the term.
+   */
+  const bounded = async <value>(call: () => Promise<value> | value): Promise<value> => {
+    const term = renewed
+    const silent = () => new Errors.BaseError('The store did not answer within the lease.')
+    if (outlasted === term) throw silent()
+    const answer = call()
+    if (term === untaken || !(answer instanceof Promise)) return answer
+    const quarter = Math.floor(leaseMs / 4)
+    const left = leaseMs - quarter - age(term)
+    const ended = new AbortController()
+    try {
+      return await Promise.race([
+        answer,
+        Rows.pause(left > 0 ? Math.ceil(left) : quarter, ended.signal).then(() => {
+          if (!ended.signal.aborted) outlasted = term
+          throw silent()
+        }),
+      ])
+    } finally {
+      ended.abort()
+    }
+  }
+  const log = open(options.module, {
+    sessionId: options.sessionId,
+    store: {
+      append: (scope, expected, rows) => bounded(() => store.append(scope, expected, rows)),
+      read: (scope, from, limit) => bounded(() => store.read(scope, from, limit)),
+    },
+  })
   // No read yet. A process may be younger than the wait between two reads.
   let readAt = Number.NEGATIVE_INFINITY
+  let claimed = 0
   let lost = false
+  /** The answer row that the store did not take. */
+  let owed: string | undefined
   let released = false
 
   // A conflict means another process wrote first, so the lease is read again.
@@ -526,7 +571,6 @@ export async function acquire(options: {
     return new LeaseLostError({ sessionId: options.sessionId })
   }
 
-  const store = options.store
   const readMs = store.follow || store.wait ? watchedMs : pollMs
   const append = store.appendFenced?.bind(store)
   const scoped = append
@@ -534,7 +578,7 @@ export async function acquire(options: {
         async append(scope, expected, rows) {
           if (lost) throw lose()
           try {
-            await append(scope, expected, rows, log.fence)
+            await bounded(() => append(scope, expected, rows, log.fence))
           } catch (error) {
             if (error instanceof Store.FenceError) throw lose()
             throw error
@@ -584,16 +628,26 @@ export async function acquire(options: {
     if (!log.owned()) throw lose()
   }
 
+  /** Writes the answer that is owed. A second row for one message changes nothing. */
+  const settle = async () => {
+    if (owed === undefined) return
+    for (;;) {
+      // An answer after another process took the lease would claim a request no owner runs.
+      if (!log.owned()) throw lose()
+      if (await log.append(log.length(), owed)) break
+      await log.readNew()
+    }
+    owed = undefined
+    log.answered()
+  }
+
   return {
     async answer(claim, text) {
-      const row = log.answerRow(claim.seq, text)
-      for (;;) {
-        // An answer after another process took the lease would claim a request no owner runs.
-        if (!log.owned()) throw lose()
-        if (await log.append(log.length(), row)) break
-        await log.readNew()
-      }
-      log.answered()
+      owed = log.answerRow(claim.seq, text)
+      await settle()
+    },
+    get claimed() {
+      return claimed
     },
     confirm,
     existing: (known) => log.existing(known),
@@ -604,6 +658,7 @@ export async function acquire(options: {
     },
     async poll(landed = false) {
       await hold()
+      await settle()
       const at = performance.now()
       if (!landed && at - readAt < readMs) return undefined
       readAt = at
@@ -615,6 +670,7 @@ export async function acquire(options: {
           await log.readNew()
           continue
         }
+        claimed = Number(seq)
         // A withdraw that came first leaves the message to its sender (X2).
         const command = await log.claimed(seq)
         if (command !== undefined) return { command, seq }
@@ -623,6 +679,7 @@ export async function acquire(options: {
     },
     async quit() {
       await confirm()
+      await settle()
       // A message that lands first makes the append conflict, so none is left behind.
       if (log.next() !== 0n) return false
       if (!(await log.append(log.length(), log.leaseRow(0)))) return false
@@ -633,8 +690,9 @@ export async function acquire(options: {
       try {
         if (lost || released) return
         await log.readNew()
-        if (log.owned() && log.quiet())
-          await log.append(log.length(), log.leaseRow(options.cut ? Date.now() : 0))
+        if (!log.owned()) return
+        await settle()
+        if (log.quiet()) await log.append(log.length(), log.leaseRow(options.cut ? Date.now() : 0))
       } finally {
         log.close()
       }

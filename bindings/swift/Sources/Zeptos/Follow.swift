@@ -10,8 +10,10 @@
   /// The brain on this device: a session on the remote store.
   struct Brain {
     let session: Session
-    /// Admits an engine `send` command into its journal.
-    let admit: @ZeptosActor (JSON) async throws -> Void
+    /// Admits an engine `send` command into its journal. Returns false when the brain claimed a
+    /// message past the first rows of the inbox, whose count this device had read, since that
+    /// message may carry the same input (F7).
+    let admit: @ZeptosActor (JSON, Int) async throws -> Bool
     /// Settles once the brain stopped, for any reason.
     let closed: Future<Void>
   }
@@ -353,8 +355,8 @@
   /// Sends an input's message. Without a server to queue it, the append lands only when this
   /// device read every row before it. A successor may have reported the input as refused already, so
   /// the device's lease comes first (F7). One that takes the lease after that sends its message past
-  /// `at`, so the append here conflicts, or the server finds that message. Returns false when a
-  /// retry should wait.
+  /// `at`, so the append here conflicts, or the server or this device's brain finds that message.
+  /// Returns false when a retry should wait.
   private func send(_ plan: RemoteDevice.Plan) async throws -> Bool {
     let remote = options.remote
     let inbox = follow.inboxScope
@@ -391,9 +393,12 @@
 
   /// Admits an input into the brain on this device. Returns false when a retry should wait.
   private func admit(_ plan: RemoteDevice.Plan) async throws -> Bool {
+    let after = device.inboxLength
     try await owner.confirm()
     guard let brain else { return true }
-    do { try await brain.admit(try JSON.parse(plan.text)) } catch {
+    do {
+      if !(try await brain.admit(try JSON.parse(plan.text), after)) { return false }
+    } catch {
       let code = (error as? Session.CommandError)?.code
         ?? (error is Session.InvalidOptionError ? "invalid-command" : nil)
       guard let code else { return false }

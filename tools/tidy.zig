@@ -309,12 +309,12 @@ fn checkProse(path: []const u8, text: []const u8) usize {
         if (fenced) continue;
         const prose = withoutCode(line);
         // Markdown drops the backslash of `\,` and `\;`, so GitHub showed a bare comma or semicolon
-        // in the formula. `\thinspace` and `\medspace` reach its math renderer whole.
-        for ([_][]const u8{ "\\,", "\\;" }) |space| {
+        // in the formula. Its math renderer shows `\medspace` as an error and accepts `\thinspace`.
+        for ([_][]const u8{ "\\,", "\\;", "\\medspace" }) |space| {
             if (std.mem.indexOf(u8, prose, space) != null) problems += report(
                 path,
                 number,
-                "\\thinspace or \\medspace in math",
+                "\\thinspace in math",
                 space,
             );
         }
@@ -378,12 +378,15 @@ const Workflows = struct {
 };
 
 /// Requires a job for each packet, proof, and simulation that `build.zig` registers. A packet's
-/// entry holds `.dir` after its name, a proof's `.core` after that, and a simulation's `.seeds`.
+/// entry holds `.dir` after its name, a proof's `.packet`, and a simulation's `.seeds`. An entry of
+/// `models` has no planted bugs in a core.
 /// `delegate` had both and ran in no workflow until a reader of the matrix noticed.
 fn checkWorkflows(files: Workflows) usize {
     var problems: usize = 0;
     var names: usize = 0;
     var rest = files.build;
+    const models = std.mem.indexOf(u8, rest, "\nconst models = ") orelse rest.len;
+    const models_end = std.mem.indexOfPos(u8, rest, models, "\n};") orelse rest.len;
     const key = ".name = \"";
     while (std.mem.indexOf(u8, rest, key)) |at| {
         rest = rest[at + key.len ..];
@@ -391,14 +394,21 @@ fn checkWorkflows(files: Workflows) usize {
         const after = std.mem.trimStart(u8, rest[name.len + 1 ..], ", \n");
         if (std.mem.startsWith(u8, after, ".dir = \"specs/")) {
             names += 1;
-            const line = after[0 .. std.mem.indexOfScalar(u8, after, '\n') orelse after.len];
-            if (std.mem.indexOf(u8, line, ".core = ") != null) {
-                problems += requireJob("verify.yml", files.verify, "proofs -Dpackets=", name);
-                continue;
-            }
             problems += requireJob("verify.yml", files.verify, "spec lab -Dpackets=", name);
-            problems += requireJob("verify.yml", files.verify, "mutate -Dpackets=", name);
+            const offset = files.build.len - rest.len;
+            if (offset > models and offset < models_end) continue;
+            // A packet without a lab plants its bugs in `mutants` alone.
+            const line = after[0 .. std.mem.indexOfScalar(u8, after, '\n') orelse after.len];
+            if (std.mem.indexOf(u8, line, ".labs = &.{}") == null)
+                problems += requireJob("verify.yml", files.verify, "mutate -Dpackets=", name);
             problems += requireJob("main.yml", files.main, "packet: ", name);
+        }
+        const packet_key = ".packet = \"";
+        if (std.mem.startsWith(u8, after, packet_key)) {
+            names += 1;
+            const packet = after[packet_key.len..];
+            const end = std.mem.indexOfScalar(u8, packet, '"') orelse break;
+            problems += requireJob("verify.yml", files.verify, "proofs -Dpackets=", packet[0..end]);
         }
         if (std.mem.startsWith(u8, after, ".seeds = ")) {
             names += 1;

@@ -3,6 +3,12 @@
 //! append that a crash cut counts for none of its rows, and `append` returns after the `fsync`. An
 //! exclusive lock on `lock` keeps a second server off the directory.
 //!
+//! The first use of a scope recovers its file, since a device acts on every row it reads. It drops
+//! a last append that a crash cut, writes the last whole one again, and syncs the file and its
+//! name. A power loss can keep an append's end and lose a page before it, which then reads as
+//! zeros. JSON escapes a zero, so an append that holds one is cut too. The write comes first
+//! because Linux counts the pages of a failed `fsync` as clean, and a later one skips them.
+//!
 //! Bounds: an open scope holds 8 bytes per row, the place of each line, and at most
 //! `max_scopes` are open besides those in use. The rest are read again when they are next used.
 //!
@@ -179,25 +185,31 @@ pub const Files = struct {
         scope.lease = null;
         try scope.starts.append(f.gpa, 0);
         var name: [max_name + 8]u8 = undefined;
-        if (f.dir.openFile(f.io, nameOf(scope.name, &name), .{})) |file| {
+        if (f.dir.openFile(f.io, nameOf(scope.name, &name), .{ .mode = .read_write })) |file| {
             defer file.close(f.io);
-            try f.scan(file, scope);
+            const buffer = try f.gpa.alloc(u8, 64 << 10);
+            defer f.gpa.free(buffer);
+            const last = try f.scan(file, scope, buffer);
+            f.recover(file, last, buffer) catch return error.Unavailable;
         } else |err| if (err != error.FileNotFound) return error.Unavailable;
         scope.loaded = true;
     }
 
-    /// Reads the places of a file's rows. What follows the last whole append is a write that a
-    /// crash cut, and the next append writes over it.
-    fn scan(f: *Files, file: std.Io.File, loaded: *Scope) Store.Error!void {
-        const buffer = try f.gpa.alloc(u8, 64 << 10);
-        defer f.gpa.free(buffer);
+    /// The bytes of a file's last whole append.
+    const Last = struct { start: u64 = 0, end: u64 = 0 };
+
+    /// Reads the places of a file's rows, and returns the last whole append. What follows it is a
+    /// write that a crash cut.
+    fn scan(f: *Files, file: std.Io.File, loaded: *Scope, buffer: []u8) Store.Error!Last {
         const lease = "\"{\\\"lease\\\":";
         var head: [lease.len]u8 = undefined;
         var head_len: u32 = 0;
         var at: u64 = 0;
         var last: u8 = 0;
+        // Whether the append being read holds a zero, which only a lost page leaves.
+        var cut = false;
         // What the last whole append left.
-        var whole: struct { starts: usize = 1, lease: ?u32 = null } = .{};
+        var whole: struct { starts: usize = 1, lease: ?u32 = null, last: Last = .{} } = .{};
         while (true) {
             const n = file.readPositionalAll(f.io, buffer, at) catch return error.Unavailable;
             for (buffer[0..n], at..) |c, i| {
@@ -207,16 +219,21 @@ pub const Files = struct {
                         head_len += 1;
                     }
                     last = c;
+                    cut = cut or c == 0;
                     continue;
                 }
                 const row: u32 = @intCast(loaded.starts.items.len - 1);
                 if (std.mem.eql(u8, head[0..head_len], lease)) loaded.lease = row;
                 head_len = 0;
                 try loaded.starts.append(f.gpa, i + 1);
-                if (last != ',') whole = .{
+                // A zero in the place of the comma does not end the append.
+                if (last == ',' or last == 0) continue;
+                if (!cut) whole = .{
                     .starts = loaded.starts.items.len,
                     .lease = loaded.lease,
+                    .last = .{ .start = whole.last.end, .end = i + 1 },
                 };
+                cut = false;
             }
             at += n;
             if (n < buffer.len) break;
@@ -224,6 +241,30 @@ pub const Files = struct {
         loaded.starts.shrinkRetainingCapacity(whole.starts);
         loaded.lease = whole.lease;
         assert(loaded.starts.items.len > 0);
+        assert(loaded.starts.getLast() == whole.last.end);
+        return whole.last;
+    }
+
+    /// Makes what `scan` found durable: drops the bytes after the last whole append, writes that
+    /// append again, and syncs the file and its name.
+    fn recover(f: *Files, file: std.Io.File, last: Last, buffer: []u8) !void {
+        assert(last.start <= last.end);
+        try file.setLength(f.io, last.end);
+        var at = last.start;
+        while (at < last.end) {
+            const part = buffer[0..@intCast(@min(buffer.len, last.end - at))];
+            if (try file.readPositionalAll(f.io, part, at) != part.len) return error.Unexpected;
+            try file.writePositionalAll(f.io, part, at);
+            at += part.len;
+        }
+        try file.sync(f.io);
+        try f.syncNames();
+    }
+
+    /// Syncs the directory, where a new file's name lives.
+    fn syncNames(f: *Files) !void {
+        const names: std.Io.File = .{ .handle = f.dir.handle, .flags = .{ .nonblocking = false } };
+        try names.sync(f.io);
     }
 
     fn append(
@@ -280,15 +321,11 @@ pub const Files = struct {
             .permissions = .fromMode(0o600),
         });
         defer file.close(f.io);
-        // Bytes of a cut write past the end would join this row's line.
+        // A failed append leaves no row, unless this fails too and the next call finds them.
         errdefer file.setLength(f.io, line.at) catch {};
-        try file.setLength(f.io, line.at);
         try file.writePositionalAll(f.io, line.bytes, line.at);
         try file.sync(f.io);
-        // A new file's name lives in its directory.
-        if (line.at > 0) return;
-        const synced = std.posix.errno(std.posix.system.fsync(f.dir.handle));
-        if (synced != .SUCCESS) return error.Unexpected;
+        if (line.at == 0) try f.syncNames();
     }
 
     fn appendFenced(

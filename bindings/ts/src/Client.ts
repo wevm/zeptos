@@ -340,7 +340,10 @@ export declare namespace create {
     eagerCalls?: boolean | undefined
     /** The bounds of each session's engine. @default { modelCalls: 500 } */
     limits?: create.Limits | undefined
-    /** Whether the engine runs a reply's tool calls beside each other. @default false */
+    /**
+     * Whether the engine runs every tool call of a reply beside the others. Without it, only
+     * consecutive calls of tools whose `effect` is `none` do. @default false
+     */
     parallelTools?: boolean | undefined
     /**
      * `bypass` runs every tool call without asking, as `zeptos exec` does. `ask` calls `permit` before
@@ -362,7 +365,8 @@ export declare namespace create {
     /**
      * The store that sessions share with other devices, usually `Store.remote`. A session then
      * keeps its copy in `store`, shows input before the remote store has it, and follows whichever
-     * process holds its lease. @default none, so sessions run on `store` alone
+     * process holds its lease. Both stores need `appendFenced`, as every built-in store has.
+     * @default none, so sessions run on `store` alone
      */
     remote?: Store.Store | undefined
     /**

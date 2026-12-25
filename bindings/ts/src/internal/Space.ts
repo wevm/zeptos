@@ -83,6 +83,8 @@ const maxInboxes = 256
 
 /** A lease that ended this long ago is over on every clock the owner's margin allows. */
 const expiredMs = 250
+/** How long a session waits after its brain failed, and a namespace after its recall did. */
+const retryMs = 2000
 
 /** Creates the space of one namespace of `client`'s store. */
 export function create(client: Client.Client, options: create.Options): Space {
@@ -97,6 +99,8 @@ export function create(client: Client.Client, options: create.Options): Space {
   const inboxes = new Map<string, Queue>()
   let ended = false
   let holds = 0
+  /** The next recall, after one that failed. */
+  let recalling: { release: () => void; timer: ReturnType<typeof setTimeout> } | undefined
   let runner: Client.Client | undefined
 
   function hold() {
@@ -181,7 +185,23 @@ export function create(client: Client.Client, options: create.Options): Space {
   }
 
   async function recall(): Promise<void> {
-    if (!brain) return
+    if (!brain || ended) return
+    try {
+      await recallAll()
+    } catch (error) {
+      if (ended) throw error
+      const release = hold()
+      const timer = setTimeout(() => {
+        recalling = undefined
+        const work = recall().catch(internal.fail).finally(release)
+        options.background?.(work)
+      }, retryMs)
+      recalling = { release, timer }
+      throw error
+    }
+  }
+
+  async function recallAll(): Promise<void> {
     for (let from = 0; ; from += 256) {
       const rows = await store.read('sessions', from, 256)
       for (const row of rows) {
@@ -252,13 +272,25 @@ export function create(client: Client.Client, options: create.Options): Space {
     const known = leases.get(sessionId)
     clearTimeout(known?.timer)
     if (until === 0) return forget(sessionId)
+    schedule(sessionId, { at: until + expiredMs, until })
+  }
+
+  /** Starts a brain at `at`, unless a renewal, a release, or a message comes first. */
+  function schedule(sessionId: string, options: { at: number; until: number }) {
+    if (ended) return
+    const { at, until } = options
+    const known = leases.get(sessionId)
+    clearTimeout(known?.timer)
     const release = known?.release ?? hold()
     const timer = setTimeout(
       () => {
+        // The brain takes its hold before the lease lets go, so the server keeps this space.
+        const keep = hold()
         forget(sessionId)
         wake(sessionId)
+        keep()
       },
-      Math.min(0x7fffffff, Math.max(0, until - Date.now()) + expiredMs),
+      Math.min(0x7fffffff, Math.max(0, at - Date.now())),
     )
     leases.set(sessionId, { release, timer, until })
   }
@@ -285,12 +317,16 @@ export function create(client: Client.Client, options: create.Options): Space {
           run.again = false
           await serve(sessionId)
         } while (run.again && !ended && (await left(sessionId)))
+      } catch (error) {
+        // The brain may have failed before it took the lease, so no deadline would start another.
+        const until = leases.get(sessionId)?.until ?? 0
+        schedule(sessionId, { at: Math.max(until + expiredMs, Date.now() + retryMs), until })
+        throw error
       } finally {
         running.delete(sessionId)
         release()
       }
     })()
-    // A run that failed leaves its lease to end, and the deadline starts another.
     const settled = work.catch(internal.fail)
     run.work = settled
     options.background?.(settled)
@@ -302,6 +338,23 @@ export function create(client: Client.Client, options: create.Options): Space {
     queue.sending++
     await catchUp(sessionId, queue).finally(() => queue.sending--)
     return leases.has(sessionId) || queue.inbox.inbox.unclaimed() > 0
+  }
+
+  /** When the last lease in a session's inbox ends, or 0 once it was released. */
+  async function held(sessionId: string): Promise<number> {
+    const inboxModule = await internal.inboxModule()
+    const scope = `inbox/${sessionId}`
+    const start = await Inbox.seek(store, {
+      isBase: (row) => Inbox.isBase(inboxModule, row),
+      scope,
+    })
+    let until = 0
+    for (let from = start ?? 0; ; from += 256) {
+      const rows = await store.read(scope, from, 256)
+      const lease = rows.findLast((row) => row.startsWith('{"lease":'))
+      if (lease !== undefined) until = (JSON.parse(lease) as { until: number }).until
+      if (rows.length < 256) return until
+    }
   }
 
   /** Runs one session until nothing is left of it. */
@@ -317,8 +370,10 @@ export function create(client: Client.Client, options: create.Options): Space {
       session.on('request', (request) => publisher.finish(request.requestId))
       await Session.retire(session)
     } catch (error) {
-      // Another process runs the session, so nothing is left to do.
       if (!(error instanceof Session.LeaseHeldError)) throw error
+      // Another process runs the session, until its lease ends. This server heard no row of a
+      // holder that appends elsewhere, or that took the lease before this server started.
+      if (!leases.has(sessionId)) watch(sessionId, await held(sessionId))
     }
   }
 
@@ -326,6 +381,8 @@ export function create(client: Client.Client, options: create.Options): Space {
     channel,
     async end() {
       ended = true
+      clearTimeout(recalling?.timer)
+      recalling?.release()
       for (const [sessionId, lease] of leases) {
         clearTimeout(lease.timer)
         forget(sessionId)

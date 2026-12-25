@@ -1,0 +1,90 @@
+{
+  "about": "Planted bugs in src/hand/memory.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/hand/memory.zig",
+  "code": [
+    {
+      "id": "forget_id",
+      "breaks": "H3",
+      "find": "            m.forgotten = @max(m.forgotten, oldest.id);\n",
+      "replace": ""
+    },
+    {
+      "id": "lower_mark",
+      "breaks": "H3",
+      "find": "            m.forgotten = @max(m.forgotten, oldest.id);\n",
+      "replace": "            m.forgotten = oldest.id;\n"
+    },
+    {
+      "id": "lose_range",
+      "breaks": "H2",
+      "find": "            if (m.dropped.values()[0]) m.expire(oldest);\n",
+      "replace": ""
+    },
+    {
+      "id": "keep_newest_only",
+      "breaks": "H5",
+      "find": "        while (m.retained.count() > 1 and (m.retained.count() > o.max_kept or",
+      "replace": "        while (m.retained.count() > 0 and (m.retained.count() > o.max_kept or"
+    },
+    {
+      "id": "drop_newest",
+      "breaks": "H5",
+      "find": "            const oldest = m.retained.keys()[0];\n",
+      "replace": "            const oldest = m.retained.keys()[m.retained.count() - 1];\n"
+    },
+    {
+      "id": "ignore_bytes",
+      "breaks": "H5",
+      "find": "m.retained_bytes > o.max_kept_bytes",
+      "replace": "false"
+    },
+    {
+      "id": "ack_keeps_one",
+      "breaks": "H5",
+      "find": "                if (key.id == id) m.forget(key) else i += 1;",
+      "replace": "                if (key.id == id) m.forget(key);\n                i += 1;"
+    },
+    {
+      "id": "repeat_runs",
+      "breaks": "H2",
+      "find": "        if (runs) return .runs;\n        const id = ",
+      "replace": "        if (runs and key.id == 0) return .runs;\n        const id = "
+    },
+    {
+      "id": "range_end",
+      "breaks": "H2",
+      "find": "            if (id <= range.last) return .not_kept;",
+      "replace": "            if (id < range.last) return .not_kept;"
+    },
+    {
+      "id": "two_holders",
+      "breaks": "H9",
+      "find": "            if (kept != null) return .not_kept;\n",
+      "replace": ""
+    },
+    {
+      "id": "mark_below",
+      "breaks": "H3",
+      "find": "id <= m.forgotten",
+      "replace": "id < m.forgotten"
+    },
+    {
+      "id": "widest_gap",
+      "breaks": "H2",
+      "find": "            if (range.first - ranges.items[i - 1].last <",
+      "replace": "            if (range.first - ranges.items[i - 1].last >"
+    },
+    {
+      "id": "join_first",
+      "breaks": "H2",
+      "find": "        ranges.items[best - 1].last = ranges.orderedRemove(best).last;",
+      "replace": "        _ = ranges.orderedRemove(best);"
+    },
+    {
+      "id": "plain_reserves",
+      "breaks": "H2",
+      "find": ".dropped.get(key)) |resumable| if (resumable) return .not_kept;",
+      "replace": ".dropped.get(key)) |_| return .not_kept;"
+    }
+  ]
+}

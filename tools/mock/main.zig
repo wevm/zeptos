@@ -8,7 +8,7 @@
 //!
 //! `README.md` states the replay behavior: the order
 //! rule, the `exchange N recorded M P` and `no recorded exchange for request N` texts, the 400 body
-//! shape, and the `stall`, `cut` and `hold` fixture fields.
+//! shape, and the `stall`, `cut`, `hold` and `unread` fixture fields.
 //!
 //! With `--issuer`, zeptos-mock is also an OAuth issuer for subscription logins, as
 //! `specs/013-login/tla/Login.tla` models one: `POST /v1/oauth/token` redeems
@@ -309,6 +309,16 @@ const Server = struct {
         HttpExpectationFailed,
     };
 
+    /// Whether the next exchange leaves the request's body unread, which uses the exchange up.
+    fn takeUnread(s: *Server) bool {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const exchanges = s.script.exchanges;
+        if (s.script.next >= exchanges.len or !exchanges[s.script.next].unread) return false;
+        s.script.next += 1;
+        return true;
+    }
+
     /// Answers one request. Returns whether the connection stays open for the next.
     fn handle(s: *Server, request: *http.Server.Request, c: *Connection) HandleError!bool {
         const arena = c.slot.arena.allocator();
@@ -325,6 +335,17 @@ const Server = struct {
             .value = try arena.dupe(u8, h.value),
         });
 
+        if (s.mode == .replay and s.takeUnread()) {
+            s.mutex.lockUncancelable(s.io);
+            const n = s.received;
+            s.received += 1;
+            s.mutex.unlock(s.io);
+            // The record tells a test that the head arrived, so the body is on its way.
+            if (s.record) |dir|
+                try s.writeRecord(c, dir, n, ms, method, path, headers.items, "", &.{}, null);
+            // A read here would make room for the rest of the body. `stop` ends the wait.
+            while (true) try s.io.sleep(.fromSeconds(60), .awake);
+        }
         if (request.head.content_length) |len| if (len > max_body_bytes) {
             s.log(
                 "{s} {s}: body of {d} bytes is over {d}, answered 413",

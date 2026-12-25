@@ -19,3 +19,13 @@ Inbox	inbox-witness-full	WitnessFull
 Inbox	inbox-mutation-act-after-expiry	OneOwner
 Inbox	inbox-mutation-unfenced-persist	AdmittedOnce
 Inbox	inbox-witness-takeover	WitnessTakeover
+Files	files	-
+Files	files-crashy	-
+Files	files-big	-
+Files	files-mutation-skip-answer	LostOnlyByStop
+Files	files-mutation-leave-message	TakenOnce
+Files	files-mutation-keep-lease	OneOwner
+Files	files-witness-race	WitnessRace
+Files	files-witness-late	WitnessLate
+# A known gap. A change that closes it turns the verdict to "-".
+Files	files-torn	ClaimsInOrder

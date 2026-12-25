@@ -7,9 +7,9 @@
 import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
-import { Client, type Event, Session, Store } from 'zeptos'
+import { Client, type Event, Plugin, Session, Store } from 'zeptos'
 import { hand, workspace } from 'zeptos/plugins'
-import { anthropic, openai } from 'zeptos/providers'
+import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
 import * as Differential from '../test/Differential.js'
 import * as Replay from '../test/Replay.js'
 import * as Scenario from '../test/Scenario.js'
@@ -74,6 +74,140 @@ describe('create', () => {
     ).rejects.toThrowErrorMatchingInlineSnapshot(
       `[Session.InvalidOptionError: The option \`provider\` names no provider of the client.]`,
     )
+  })
+
+  test('leaves out the reasoning of another `openaiCompatible` server when a session reopens', async () => {
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-reasoning-'))
+    const store = Store.memory()
+    for (const fixture of ['zeptos/generic-reasoning.json', 'zeptos/generic-ping.json']) {
+      const server = await Replay.start({ fixture, record })
+      const client = Client.create({
+        providers: [openaiCompatible({ baseUrl: server.url })],
+        store,
+      })
+      const session = await client.session.create({
+        harness: 'generic',
+        id: 's',
+        model: 'custom-chat',
+      })
+      const finished = await session.wait(await session.send({ prompt: 'ping' }))
+      expect(finished.status).toBe('completed')
+      await client.dispose()
+    }
+
+    // The second server's mock wrote its request over the first one's.
+    const { body } = await Replay.request(record, 0)
+    const { messages } = body as { messages: readonly { role: string }[] }
+    const replies = messages.filter((message) => message.role === 'assistant')
+    expect(replies.map((message) => Object.keys(message).toSorted())).toStrictEqual([
+      ['content', 'role', 'tool_calls'],
+      ['content', 'role'],
+    ])
+  })
+
+  test("frames a plugin's rules as Codex does, and a reopened session sends only a change", async () => {
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-rules-'))
+    const server = await Replay.start({ fixture: 'zeptos/codex-ping.json', mode: 'script', record })
+    const store = Store.memory()
+    const environment = {
+      isGit: false,
+      osVersion: '',
+      platform: 'linux',
+      shell: 'bash',
+      workdir: '/',
+    }
+    // The same rules twice, others, none twice, and the first again.
+    for (const instructions of ['Use tabs.', 'Use tabs.', 'Use spaces.', '', '', 'Use tabs.']) {
+      const plain = Plugin.from({
+        config: () => ({
+          workspace: {
+            environment,
+            rules: async () => ({ instructions, skills: '' }),
+            run: () => Promise.reject(new Error('This turn calls no tool.')),
+          },
+        }),
+        id: 'plain',
+      })
+      const client = Client.create({
+        plugins: [plain],
+        providers: [openai({ apiKey: 'sk-test', baseUrl: server.url })],
+        store,
+      })
+      const session = await client.session.create({
+        harness: 'codex',
+        id: 's',
+        model: 'custom-gpt',
+        orchestration: 'direct',
+      })
+      await session.wait(await session.send({ prompt: 'ping' }))
+      await client.dispose()
+    }
+
+    const { body } = await Replay.request(record, 5)
+    const texts = (body as { input: { content?: { text: string }[] }[] }).input
+      .map((item) => item.content?.[0]?.text ?? '')
+      .filter((text) => text.startsWith('# AGENTS.md instructions'))
+    expect(texts).toMatchInlineSnapshot(`
+      [
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      Use tabs.
+      </INSTRUCTIONS>",
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      These AGENTS.md instructions replace all previously provided AGENTS.md instructions.
+
+      Use spaces.
+      </INSTRUCTIONS>",
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      The previously provided AGENTS.md instructions no longer apply.
+      </INSTRUCTIONS>",
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      Use tabs.
+      </INSTRUCTIONS>",
+      ]
+    `)
+  })
+
+  test('releases its lease when a plugin fails to read rules', async () => {
+    const environment = {
+      isGit: false,
+      osVersion: '',
+      platform: 'linux',
+      shell: 'bash',
+      workdir: '/',
+    }
+    let reads = 0
+    const flaky = Plugin.from({
+      config: () => ({
+        workspace: {
+          environment,
+          rules: async () => {
+            if (reads++ === 0) throw new Error('The disk is gone.')
+            return { instructions: '', skills: '' }
+          },
+          run: () => Promise.reject(new Error('This session calls no tool.')),
+        },
+      }),
+      id: 'flaky',
+    })
+    const client = Client.create({
+      plugins: [flaky],
+      providers: [anthropic({ apiKey: 'sk-test' })],
+      store: Store.memory(),
+    })
+
+    await expect(client.session.create({ id: 's' })).rejects.toThrow('The disk is gone.')
+    // A lease still held would refuse the second session with `LeaseHeldError`.
+    const session = await client.session.create({ id: 's' })
+    expect(session.id).toBe('s')
+    await client.dispose()
   })
 
   test('resumes a session from its store, and a tool call a crash cut off reads interrupted', async () => {
@@ -160,6 +294,53 @@ describe('create', () => {
     await client.dispose()
     await Fs.rm(record, { force: true, recursive: true })
   })
+
+  test('resumes a journal whose read-only calls each ran in a batch alone', async () => {
+    // Version 0.0.13 wrote these rows. They hold the first `look` with its result, and the second
+    // without one, each at offset 0 of its own batch.
+    const rows = JSON.parse(
+      await Fs.readFile(
+        new URL('../../../tests/fixtures/zeptos/journal-0.0.13.json', import.meta.url),
+        'utf8',
+      ),
+    ) as readonly string[]
+    const server = await Replay.start({ fixture: 'zeptos/look-twice-resume.json' })
+    const store = Store.memory()
+    await store.append('journal/s', 0, rows)
+    const looked: unknown[] = []
+    const client = Client.create({
+      plugins: [
+        tools({
+          call: (call) => {
+            looked.push(call.input)
+            return 'saw it'
+          },
+          definitions: [
+            {
+              description: 'Looks at a place.',
+              effect: 'none',
+              inputSchema: { properties: { at: { type: 'string' } }, type: 'object' },
+              name: 'look',
+            },
+          ],
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'k', baseUrl: server.url })],
+      store,
+    })
+    const session = await client.session.create({
+      id: 's',
+      model: 'custom-claude',
+      orchestration: 'direct',
+      system: 'Look around.',
+    })
+    const finished = await session.wait({ requestId: 'r1' })
+    expect(finished.result).toMatchObject({ ok: { message: 'Done.' } })
+    // The first call has its result, and the second one's outcome is unknown.
+    expect(looked).toStrictEqual([{ at: 'c' }])
+    await client.dispose()
+  })
+
   test('yields at its deadline before a model call, and the next session sends it', async () => {
     const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-deadline-'))
     const server = await Replay.start({ fixture: 'anthropic/tool.json', record })

@@ -8,7 +8,7 @@
 import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
-import { Client, type Event, type Hook, type Session, Store } from 'zeptos/lite'
+import { Client, type Event, type Hook, Provider, type Session, Store } from 'zeptos/lite'
 import * as ChildProcess from 'node:child_process'
 import { codeMode, hand, mcp, sandbox, trajectory, workspace } from 'zeptos/plugins'
 import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
@@ -78,7 +78,7 @@ export type Scenario = {
    */
   permit?: 'allow' | undefined
   /** The provider the client sends to, `anthropic` when undefined. */
-  provider?: 'anthropic' | 'openai' | 'openaiCompatible' | undefined
+  provider?: 'acme' | 'anthropic' | 'openai' | 'openaiCompatible' | undefined
   /** The options of the scenario's first session. */
   session: {
     compaction?: { windowTokens: number } | undefined
@@ -117,6 +117,8 @@ export type Scenario = {
   trajectory?: boolean | undefined
   /** The MCP servers whose tools `tools` holds. */
   servers?: readonly { instructions?: string | undefined; name: string }[] | undefined
+  /** The workspace plugin's `rules`, with the workspace's `home` directory as the user's `HOME`. */
+  rules?: boolean | undefined
   /**
    * The store refuses `times` appends to scopes that start with `prefix` once `after` such appends
    * succeeded, or with `rows` once they wrote `after` rows, as a store that went away does.
@@ -200,6 +202,27 @@ export async function write(name: string, transcript: string): Promise<void> {
   await Fs.writeFile(`/tmp/zeptos-scenarios/ts/${name}.json`, `${transcript}\n`)
 }
 
+/**
+ * The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
+ * and Messages at a path of its own.
+ */
+const acme = Provider.define({
+  baseUrl: 'https://api.acme.example/v1',
+  endpoints: {
+    'anthropic-messages': 'https://api.acme.example/anthropic',
+    'openai-responses': 'https://api.acme.example/v1',
+  },
+  id: 'acme',
+  models: {
+    'acme-chat': { contextWindow: 200_000 },
+    'acme-claude': { protocol: 'anthropic-messages' },
+    'acme-claude-long': { contextWindow: 1_000_000, protocol: 'anthropic-messages' },
+    'acme-claude-small': { contextWindow: 100_000, protocol: 'anthropic-messages' },
+    'acme-gpt': { protocol: 'openai-responses' },
+    'acme-long': { contextWindow: 1_000_000 },
+  },
+})
+
 /** Runs `scenario` and returns its transcript. */
 export async function run(scenario: Scenario): Promise<unknown> {
   // As long as the Zig side's `/tmp/zeptos-scenarios-zig`, so journal rows match in length.
@@ -213,11 +236,17 @@ export async function run(scenario: Scenario): Promise<unknown> {
     await Fs.mkdir(Path.dirname(Path.join(workdir, name)), { recursive: true })
     await Fs.writeFile(Path.join(workdir, name), content)
   }
+  // Scenarios run one at a time, so each sets the home directory its own session reads.
+  if (scenario.rules) {
+    delete process.env.CODEX_HOME
+    process.env.HOME = Path.join(workdir, 'home')
+  }
 
   const server = await Replay.start({ fixture: scenario.fixture, mode: scenario.mode, record })
   const options = { apiKey: 'test-key', baseUrl: server.url }
   const provider = (() => {
     if (scenario.provider === 'openai') return openai(options)
+    if (scenario.provider === 'acme') return acme({ ...options, baseUrl: `${server.url}/v1` })
     if (scenario.provider === 'openaiCompatible') return openaiCompatible(options)
     return anthropic(options)
   })()
@@ -332,7 +361,9 @@ export async function run(scenario: Scenario): Promise<unknown> {
           ]
         : []),
       // A hand serves the workspace itself, so the root's files reach it through the hand.
-      ...(scenario.workspace && !scenario.hand ? [workspace({ root: workdir })] : []),
+      ...(scenario.workspace && !scenario.hand
+        ? [workspace({ root: workdir, rules: scenario.rules })]
+        : []),
       ...(scenario.mcp ? [mcp({ servers: mcpServers.map((entry) => entry.server) })] : []),
       ...(scenario.trajectory ? [trajectory()] : []),
       ...(specs.length > 0
@@ -369,7 +400,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
     compaction: scenario.session.compaction,
     effort: scenario.session.effort,
     hand: scenario.session.hand,
-    harness: scenario.session.harness ?? 'claude',
+    harness: scenario.session.harness,
     id: scenario.session.id,
     inbox: scenario.session.inbox,
     maxDepth: scenario.session.maxDepth,
@@ -652,6 +683,7 @@ function journalRow(row: string) {
  */
 const refusals: Readonly<Record<string, string>> = {
   'Session.ClosedError': 'Closed',
+  'Session.CommandError invalid-command': 'InvalidCommand',
   'Session.CommandError queue-full': 'QueueFull',
   'Session.CompactionError': 'CompactionFailed',
   'Session.RequestNotFoundError': 'RequestNotFound',
@@ -677,6 +709,10 @@ const markers = [
   '"clock":',
   '"chunk_id":"',
   '"wall_time_seconds":',
+  // A file time in nanoseconds, which a delegated command's landing sets. An older one is 0.
+  'time\\":1',
+  // A reply holds its request id, a random number of 15 or 16 digits.
+  'remote frame of ',
 ]
 
 /** The facts of `tests/scenarios/scenarios.zig`, each followed by a fact of the machine. */

@@ -245,6 +245,84 @@ import Zeptos
     await mac.dispose()
   }
 
+  /// Appends `row` where `scope` ends, and returns its position plus one.
+  @ZeptosActor private static func append(_ store: Store, _ scope: String, _ row: String)
+    async throws -> Int
+  {
+    while true {
+      let at = try await store.read(scope, 0, 256).count
+      do { try await store.append(scope, at, [row]) } catch is Store.ConflictError { continue }
+      return at + 1
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func runsNoInputThatItsBrainRefusedForAnotherProcessOfTheDevice() async throws {
+    let mock = try Scenario.Mock(fixture: "anthropic/two-turns.json", mode: "replay", record: nil)
+    defer { mock.close() }
+    let server = try Server(provider: nil)
+    defer { server.close() }
+    let remote = Store.remote(Network().options(server))
+    let store = Store.memory()
+    let lease = "inbox/pending/s1"
+    var armed = false
+    let local = Store.from(
+      append: store.append, appendFenced: store.appendFenced, follow: store.follow,
+      read: { scope, from, limit in
+        let rows = try await store.read(scope, from, limit)
+        if scope != lease || !armed { return rows }
+        armed = false
+        // The device still holds its lease in `rows`. Another process takes it before they arrive.
+        let until = Int(Date().timeIntervalSince1970 * 1000) + 1000
+        _ = try await Self.append(store, lease, #"{"lease":"other","open":[],"until":\#(until)}"#)
+        // Its message for the same input is one that the brain refuses.
+        let message = #"{"msg":{"request_id":"r1","type":"send"}}"#
+        let seq = try await Self.append(remote, "inbox/s1", message)
+        let answer = #"{"answer":\#(seq),"text":"invalid-command"}"#
+        for _ in 0..<1000 {
+          if try await remote.read("inbox/s1", 0, 256).contains(answer) { break }
+          try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(try await remote.read("inbox/s1", 0, 256).contains(answer))
+        let refusal = #"{"refuse":1,"code":"invalid-command"}"#
+        _ = try await Self.append(store, "pending/s1", refusal)
+        return rows
+      })
+    let mac = try Self.device(
+      server, providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))], store: local)
+    let session = try await mac.session.create(.init(id: "s1"))
+    // Only the process that runs the session takes a change of its settings.
+    for _ in 0..<1000 {
+      do { try await session.settings(.init()) } catch is Session.CommandError {
+        try await Task.sleep(nanoseconds: 10_000_000)
+        continue
+      }
+      break
+    }
+    armed = true
+    _ = try await session.send(.init(prompt: "ping", requestId: "r1"))
+    let refused = try await session.wait(requestId: "r1")
+    #expect(refused.status == .failed)
+    #expect(refused.result?.error == "invalid-command")
+    _ = try await session.send(.init(prompt: "ping", requestId: "r2"))
+    #expect(try await session.wait(requestId: "r2").status == .completed)
+    #expect(!(try await remote.read("log/s1", 0, 256).joined().contains(#""r1""#)))
+    await mac.dispose()
+  }
+
+  @Test @ZeptosActor func refusesAStoreThatCannotCheckALeaseAsItAppends() async throws {
+    let fenced = Store.memory()
+    let plain = Store.from(append: fenced.append, read: fenced.read)
+    for (remote, store) in [(plain, fenced), (fenced, plain)] {
+      let client = try Client.create(
+        .init(defaults: [], plugins: [], providers: [], remote: remote, store: store))
+      await #expect(throws: Session.InvalidOptionError.self) {
+        _ = try await client.session.create(.init(id: "s1"))
+      }
+      await client.dispose()
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func followsAnAppScope() async throws {
     let server = try Server(provider: nil)

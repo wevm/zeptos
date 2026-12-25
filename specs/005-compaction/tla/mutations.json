@@ -64,7 +64,10 @@
       "breaks": "C7",
       "find": "    if (state.fresh) return false;\n",
       "replace": "",
-      "unreachable": "the commit sets the round to start at 1, right after the summary, and summarizable refuses a cut with only the summary before it, so the boundary applySummary sends cannot compact again (compact-twice keeps a round above the threshold)"
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-discard"
+      ]
     },
     {
       "id": "no_rapid_cap",
@@ -164,6 +167,49 @@
       "check": [
         "scenarios",
         "-Dscenario=generic-overflow"
+      ]
+    },
+    {
+      "id": "discard_not_fresh",
+      "breaks": "C7",
+      "find": "    // C7: no automatic compaction before the next reply.\n    state.fresh = true;\n    state.phase = .tools;\n    return .{ .discard",
+      "replace": "    state.phase = .tools;\n    return .{ .discard",
+      "check": [
+        "scenarios",
+        "-Dscenario=compact-discard"
+      ]
+    },
+    {
+      "id": "unrun_calls_unanswered",
+      "breaks": "C20",
+      "find": "if (calls > 0 and reason != .tool_calls) self.answerUnrun()",
+      "replace": "if (false) self.answerUnrun()",
+      "check": [
+        "scenarios",
+        "-Dscenario=tool-unrun"
+      ],
+      "file": "src/engine.zig"
+    },
+    {
+      "id": "replayed_fallback_commits",
+      "breaks": "C19",
+      "file": "src/engine.zig",
+      "find": "        if (logged == .compact) self.cstate.provider = self.loggedServer();\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-fallback"
+      ]
+    },
+    {
+      "id": "logged_switch_forgotten",
+      "breaks": "C18",
+      "file": "src/engine.zig",
+      "find": "self.headForeign() or self.loggedSwitch()",
+      "replace": "self.headForeign()",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-switch-restart"
       ]
     }
   ]

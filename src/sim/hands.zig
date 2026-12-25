@@ -7,7 +7,8 @@
 //! after a seeded delay, and that may cut the link after forwarding a seeded prefix of a chunk:
 //! none of it (a frame lost before it reached the hand, or a reply or an ack lost on the way
 //! back), part of it (a frame cut in the middle), or all of it. A hand restart kills the hand's
-//! process and starts a new one with a new `runtime_id` and nothing kept. Each call `x` is an
+//! process and starts a new one with a new `runtime_id` and nothing kept. One cut in three towards
+//! the brain is a hand that dies while it sends. Each call `x` is an
 //! `Edit` that puts `run;` before the line `END` of its own file `calls/x.txt`, so a call that ran
 //! twice leaves two, and its reply names the file, so a reply read for another call shows.
 //!
@@ -36,7 +37,9 @@
 //!   never sent, has no `run;`.
 //! - **One reply per id.** Every reply a frames brain read for one id has the same bytes.
 //! - **A parked hand costs no call.** In a run of real brains without a cut, a crash, a restart, a
-//!   long silence, or a slow link, every call sent is answered with its value.
+//!   long silence, or a slow link, every call sent is answered with its value. The hand serves one
+//!   brain at a time, so on a delayed link a brain may wait out its handshake behind the other.
+//!   That call ends not received, and it never runs.
 //! - **Every call ends.** Each call sent ends with a value, `NOT_RECEIVED`, a cancel, or an
 //!   unknown outcome within 30 minutes of virtual time, and every allocation was freed.
 //!
@@ -116,6 +119,8 @@ const World = struct {
     /// Out of 256, how often a frames brain cancels a call it sent.
     cancel_odds: u8,
     brain_done: bool = false,
+    /// The hand died while it sent, so its next life starts.
+    hand_died: bool = false,
     /// A cut, a crash, a restart, or a silence past the heartbeat may cost a call its value.
     calm: bool = true,
     failure: ?[]const u8 = null,
@@ -529,6 +534,7 @@ fn pump(w: *World, link: *Link, to_hand: bool) void {
             w.calm = false;
             cut = true;
             len = w.random().uintAtMost(u64, n);
+            if (!to_hand and w.random().uintLessThan(u8, 3) == 0) w.hand_died = true;
             w.note(
                 "proxy cuts the link {s} after {d} of {d} bytes",
                 .{ if (to_hand) "to the hand" else "to the brain", len, n },
@@ -691,15 +697,16 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         const in_flight = for (w.calls) |c| {
             if (c.phase == .sent) break true;
         } else false;
-        if (restarts_left > 0 and random.uintLessThan(
+        if (restarts_left > 0 and (w.hand_died or random.uintLessThan(
             u32,
             if (in_flight) restart_odds else 200,
-        ) == 0) {
+        ) == 0)) {
             restarts_left -= 1;
             totals.restarts += 1;
             w.calm = false;
             sim.killProcess(hand_process + w.life);
-            w.note("the hand restarts", .{});
+            w.note("the hand restarts ({s})", .{if (w.hand_died) "it died as it sent" else "killed"});
+            w.hand_died = false;
             try startHand(&w);
         }
         if (w.brain_done) continue;
@@ -763,7 +770,9 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
             }
             // A brain that never reached the hand over a slow link sent nothing.
             const steady = w.calm and !w.spikes and w.slow_ms < 2_000;
-            if (w.client and steady and c.phase != .value and c.phase != .new) w.fail(
+            // The other brain held the hand for a whole handshake, so this one never reached it.
+            const queued = w.intruder.len > 0 and w.slow_ms > 0 and c.phase == .not_received;
+            if (w.client and steady and !queued and c.phase != .value and c.phase != .new) w.fail(
                 "call {d} ended {t} though nothing failed",
                 .{ x, c.phase },
             );

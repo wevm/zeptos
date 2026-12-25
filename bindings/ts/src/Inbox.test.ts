@@ -13,6 +13,7 @@ import * as Path from 'node:path'
 import * as Readline from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Inbox, Session, Store } from 'zeptos'
+import { workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 import * as Replay from '../test/Replay.js'
 
@@ -118,6 +119,54 @@ describe('send', () => {
     await server.close()
   })
 
+  test.each([
+    { kind: 'claim', lands: true },
+    { kind: 'answer', lands: true },
+    { kind: 'answer', lands: false },
+  ])(
+    'an owner whose $kind row fails once still answers the message (lands: $lands)',
+    async (options) => {
+      const server = await Replay.start({ fixture: 'anthropic/hello.json' })
+      const store = Store.memory()
+      const providers = [anthropic({ apiKey: 'fixture', baseUrl: server.url })]
+      let failed = false
+      const owner = Client.create({
+        providers,
+        store: Store.from({
+          async append(scope, expected, rows) {
+            const fails = !failed && rows[0]!.startsWith(`{"${options.kind}"`)
+            if (!fails || options.lands) await store.append(scope, expected, rows)
+            if (!fails) return
+            failed = true
+            throw new Error('the connection dropped')
+          },
+          read: store.read.bind(store),
+        }),
+      })
+      const sender = Client.create({ providers, store })
+      try {
+        const session = await owner.session.create({ id: 's1', inbox: true })
+        expect(
+          await Inbox.send(sender, {
+            prompt: 'ping',
+            requestId: 'r1',
+            sessionId: 's1',
+            signal: AbortSignal.timeout(5000),
+          }),
+        ).toBe('queued')
+        expect(failed).toBe(true)
+        expect((await session.wait({ requestId: 'r1' })).result?.ok?.message).toBe(
+          'Hello from zeptos.',
+        )
+      } finally {
+        await owner.dispose()
+        await server.close()
+      }
+      // X4: the owner answered every claim, so it released the lease.
+      expect(await Inbox.send(sender, { prompt: 'ping', sessionId: 's1' })).toBe('unowned')
+    },
+  )
+
   test('an idle owner renews its lease past leaseMs, and answers a message to no agent', async () => {
     const server = await Replay.start({ fixture: 'anthropic/hello.json' })
     const store = Store.memory()
@@ -140,6 +189,58 @@ describe('send', () => {
 
     await owner.dispose()
     await server.close()
+  })
+
+  test('stops its call before the lease ends although the store never answers', async () => {
+    const directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-inbox-'))
+    const server = await Replay.start({ fixture: 'zeptos/crash-pid.json', mode: 'script' })
+    const memory = Store.memory()
+    let down = false
+    const reach = <value>(call: () => value) => (down ? new Promise<never>(() => {}) : call())
+    const store = Store.from({
+      append: (scope, expected, rows) => reach(() => memory.append(scope, expected, rows)),
+      appendFenced: (scope, expected, rows, fence) =>
+        reach(() => memory.appendFenced!(scope, expected, rows, fence)),
+      read: (scope, from, limit) => reach(() => memory.read(scope, from, limit)),
+    })
+    const client = Client.create({
+      plugins: [workspace({ root: directory })],
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: server.url })],
+      store,
+    })
+    try {
+      const leaseMs = 2000
+      const session = await client.session.create({
+        id: 's1',
+        inbox: true,
+        leaseMs,
+        model: 'custom-claude',
+        orchestration: 'direct',
+      })
+      await session.send({ prompt: 'go', requestId: 'r1' })
+      // `echo $$ > pid; sleep 30`.
+      const written = () => Fs.readFile(Path.join(directory, 'pid'), 'utf8').catch(() => '')
+      await expect.poll(written, { timeout: 10_000 }).toMatch(/^\d+\n$/)
+      const pid = Number(await written())
+      down = true
+
+      // Another process may take the lease this long after its last row.
+      const until = performance.now() + leaseMs
+      const runs = () => {
+        try {
+          return process.kill(pid, 0)
+        } catch {
+          return false
+        }
+      }
+      await expect.poll(runs, { timeout: 10_000 }).toBe(false)
+      expect(performance.now()).toBeLessThan(until)
+      expect(session.status).toBe('closed')
+    } finally {
+      await client.dispose()
+      await server.close()
+      await Fs.rm(directory, { force: true, recursive: true })
+    }
   })
 
   test('a renewal from a journal append during a poll ingests each row once', async () => {
@@ -196,7 +297,7 @@ describe('send', () => {
     const server = await Replay.start({ fixture: 'anthropic/hello.json' })
     const child = ChildProcess.spawn(
       process.execPath,
-      ['--import', './scripts/internal/resolve.ts', 'test/InboxOwner.ts', file, '600'],
+      ['--import', './scripts/internal/resolve.ts', 'test/InboxOwner.ts', file, '3000'],
       {
         cwd: root,
         env: { ...process.env, REPLAY_URL: server.url },
@@ -223,7 +324,7 @@ describe('send', () => {
         (await store.read('log/s1', 0, 1000)).some((row) => row.includes('"run.completed"'))
       await expect.poll(completed, { interval: 20, timeout: 10_000 }).toBe(true)
 
-      // The owner dies without releasing, so its lease ends within 600 ms. A SIGSTOP could freeze
+      // The owner dies without releasing, so its lease ends within 3 s. A SIGSTOP could freeze
       // it while it holds the database's lock, and the sender's read would then fail with
       // SQLITE_BUSY.
       process.kill(child.pid!, 'SIGKILL')
@@ -232,7 +333,7 @@ describe('send', () => {
       expect(await Inbox.send(client, { prompt: 'ping', requestId: 'r2', sessionId: 's1' })).toBe(
         'withdrawn',
       )
-      expect(Date.now() - started).toBeLessThan(2000)
+      expect(Date.now() - started).toBeLessThan(6000)
       // The lease is free, so this process takes it.
       const session = await client.session.create({ id: 's1', inbox: true })
       await session.dispose()

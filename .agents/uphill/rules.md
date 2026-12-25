@@ -138,7 +138,6 @@ Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history n
 - State the change in the subject, not the reason. Leave out "because", "so that", and "in order to".
 - Open each subject with a verb in its base form, such as "add", not "adds" or "added".
 - Add or edit a test source file in each `fix:` commit.
-- Write each changeset as one sentence that opens with a past-tense verb, such as "Added".
 
 ## Architecture
 

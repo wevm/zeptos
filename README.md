@@ -26,7 +26,7 @@
 - [**Model switching**](#model-switching): later requests on another model, with the whole conversation
 - [**Reasoning effort**](#reasoning-effort): the effort the model spends, in place of its default
 - [**Structured output**](#structured-output): answers that follow a JSON Schema
-- [**Providers**](#providers): Anthropic, OpenAI, Chat Completions servers, Ollama, or a custom one
+- [**Providers**](#providers): more than 300 model vendors, Ollama, or a custom endpoint
 - [**Subscription plans**](#subscription-plans): a Claude or ChatGPT subscription in place of an API key
 - [**Claude Code**](#claude-code): turns on the login of the installed `claude`, with the session's tools
 - [**Events**](#events): typed events in one versioned wire format
@@ -45,7 +45,8 @@
 - [**Hooks**](#hooks): callbacks before and after tool calls, on a prompt, and at a turn's end, which block, rewrite, or add context
 - [**MCP servers**](#mcp-servers): the tools of MCP servers over stdio or HTTP, framed as Claude Code and Codex CLI frame them
 - [**Workspaces**](#workspaces): Read, Write, Edit, and Bash in a directory, with background commands
-- [**Parallel tools**](#parallel-tools): a reply's tool calls run beside each other
+- [**Rules and skills**](#rules-and-skills): `AGENTS.md`, `CLAUDE.md`, and skills, found as Claude Code and Codex CLI find them
+- [**Parallel tools**](#parallel-tools): a reply's reads run beside each other, and with one option every call does
 - [**Compaction**](#compaction): history summarized before it outgrows the context window
 - [**Agent tree**](#agent-tree): the model starts agents, each a session of its own
 - [**Voice**](#voice): talk to a session through GPT-Live or Gemini Live
@@ -273,7 +274,7 @@ A persistent session commits `send`, `move`, `replace`, `steer` and `cancel` bef
 
 Before an upgrade, finish interrupted turns that use hands or host tools. Older journals lack the target identity that recovery now checks. Until a named hand confirms the interrupted turn's workspace, `cancel` for that turn reports `busy`.
 
-Reopening the same session restores queued, cancelled and steered requests from the journal even if the event log lacks their results. A pending steer joins the next new model call once. A tool call that a crash cut off reports an interruption instead of running twice:
+Reopening the same session restores queued, cancelled and steered requests from the journal even if the event log lacks their results. It also reports the end of a turn that a crash kept out of the event log. A pending steer joins the next new model call once. A tool call that a crash cut off reports an interruption instead of running twice:
 
 ```ts
 // After a crash, a session opened with the same id picks its request up.
@@ -366,7 +367,7 @@ The Zig form is `client.inbox().send(.{ ... })`. Examples: [`inbox.ts`](./bindin
 
 ### Shared sessions
 
-A client with `remote` keeps each session in two stores: its own, which the app reads and writes at once, and the remote one, which every device shares. `send` shows a prompt as `pending` and saves it before the network answers, also offline and across a restart. The prompt runs once.
+A client with `remote` keeps each session in two stores: its own, which the app reads and writes at once, and the remote one, which every device shares. `send` shows a prompt as `pending` and saves it before the network answers, also offline and across a restart. The prompt runs once. Both stores need `appendFenced`, which every built-in store has.
 
 One process at a time runs a session: a device with providers, or the server while no device does. The `server()` plugin serves any store with `appendFenced`, such as Postgres, SQLite, or a Durable Object, through a web-standard `fetch` handler for Bun, Deno, or a Worker:
 
@@ -514,7 +515,7 @@ const second = await session.send({ prompt: 'Then summarize it', requestId: 'sec
 
 ### Reasoning effort
 
-`effort` sets the reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's `model_reasoning_effort` do. The provider decides which levels a model takes:
+`effort` sets the reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's `model_reasoning_effort` do, for a model of any provider. The provider decides which levels a model takes, and refuses the others:
 
 ```ts
 // A session whose model spends high effort.
@@ -563,7 +564,58 @@ const finished = await session.wait(request)
 
 ### Providers
 
-A provider holds a vendor's base URL and credentials, so the engine never holds a token. Each protocol has its harness: `anthropic()` runs `claude`, Claude Code's prompt and tools, `openai()` runs `codex`, Codex CLI's, and `openaiCompatible()` and `ollama()` run `generic`, a prompt and tools over Chat Completions. The `plain` harness sends only a `system` prompt. `Provider.from` adds any other endpoint, and `http({ fetch })` sends requests through another `fetch`:
+A provider holds a vendor's base URL and credentials, so the engine never holds a token. `zeptos/providers` has a function for each of more than 300 vendors, and a bundler keeps only those an application imports. The [provider list](https://zeptos.sh/models/provider-list) names each one with the variable of its key, and says how far zeptos has checked it. `Provider.define` adds any other vendor as data:
+
+```ts
+// A vendor from the index, and one the index does not list.
+import { Client, Provider } from 'zeptos'
+import { groq } from 'zeptos/providers'
+
+const acme = Provider.define({
+  baseUrl: 'https://api.acme.example/v1',
+  id: 'acme',
+  models: { 'acme-large': { contextWindow: 200_000 } },
+})
+
+const client = Client.create({
+  providers: [
+    groq({ apiKey: process.env.GROQ_API_KEY }),
+    acme({ apiKey: process.env.ACME_API_KEY }),
+  ],
+})
+const session = await client.session.create({ model: 'openai/gpt-oss-120b', provider: 'groq' })
+```
+
+The model picks its protocol, and the protocol picks the harness: Messages runs `claude`, Claude Code's prompt and tools, Responses runs `codex`, Codex CLI's, and Chat Completions runs `generic`, a prompt and tools for any other model. A session's `harness` option overrides the choice. A session compacts at the context window the vendor lists for the model. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider.
+
+The command line reads the key from the vendor's variable, or from the file `zeptos login` saved for that vendor. `zeptos login openai --key` and `zeptos login anthropic --key` save a key, since those names alone sign in to a subscription. A turn prints one line on stderr when nobody has completed one there with zeptos:
+
+```sh
+# Each provider's id, how far zeptos has checked it, and the variable of its key
+zeptos providers
+
+# Save Groq's key in ~/.zeptos/keys/groq, read from one line of stdin, and run a request on it
+zeptos login groq
+zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
+```
+
+`~/.zeptos/providers.json` adds providers to the command line, by id, each with the fields of `Provider.define`. `ACME_API_KEY` or `zeptos login acme` holds this one's key:
+
+```json
+{
+  "acme": {
+    "baseUrl": "https://api.acme.example/v1",
+    "keyEnv": ["ACME_API_KEY"],
+    "models": { "acme-large": { "contextWindow": 200000 } }
+  }
+}
+```
+
+Examples: [`vendors.ts`](./bindings/ts/examples/vendors.ts), [`vendors.zig`](./examples/vendors.zig), and the [Swift example](./bindings/swift/Examples/Vendors/main.swift).
+
+#### Custom endpoints
+
+`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own, and a session on the last three names its harness. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
 
 ```ts
 // Five providers on one client, and a session on any of them.
@@ -589,7 +641,7 @@ const client = Client.create({
 })
 ```
 
-`zeptos exec --provider NAME -m MODEL` uses the same providers. Examples: [`providers.ts`](./bindings/ts/examples/providers.ts), [`providers.zig`](./examples/providers.zig), and the [Swift example](./bindings/swift/Examples/Providers/main.swift).
+Examples: [`providers.ts`](./bindings/ts/examples/providers.ts), [`providers.zig`](./examples/providers.zig), and the [Swift example](./bindings/swift/Examples/Providers/main.swift).
 
 ### Transports
 
@@ -1227,9 +1279,27 @@ for await (const event of session.events(request)) {
 
 Examples: [`background.ts`](./bindings/ts/examples/background.ts), [`background.zig`](./examples/background.zig), the [Swift example](./bindings/swift/Examples/Background/main.swift), and [`basic.zig`](./examples/basic.zig) and the Swift [`Basic`](./bindings/swift/Examples/Basic/main.swift) for a whole agent.
 
+### Rules and skills
+
+`zeptos exec` and `zeptos serve` read the `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` files of the user, of the current directory, and of the directories above it. Each harness finds them and sends them as its own client does, Claude Code or Codex CLI. `--no-rules` leaves them out. A client reads them with `rules`:
+
+```ts
+// A session that reads the rules and skills of a repository and its user.
+import { Client } from 'zeptos'
+import { workspace } from 'zeptos/plugins'
+import { anthropic } from 'zeptos/providers'
+
+const client = Client.create({
+  plugins: [workspace({ root: process.argv[3] ?? '.', rules: true })],
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+})
+```
+
+The model reads a skill's file when a task needs it. Examples: [`rules.ts`](./bindings/ts/examples/rules.ts), [`rules.zig`](./examples/rules.zig), and the [Swift example](./bindings/swift/Examples/Rules/main.swift).
+
 ### Parallel tools
 
-With `parallelTools`, the tool calls of one reply run beside each other, and their results reach the model in call order:
+Tool calls that only read, such as `Read` and a plugin's tools with `effect: 'none'`, run beside each other when a reply asks for several in a row. With `parallelTools`, every call of a reply does, commands and edits included. Their results reach the model in call order:
 
 ```ts
 // Run the tool calls of one reply beside each other.
@@ -1647,6 +1717,8 @@ zeptos exec \
   --json \
   'Why is the header broken?'
 ```
+
+With `--permission-mode ask`, `zeptos` asks on the terminal before each tool call that changes something. `y` allows the call, `a` allows the tool for the rest of the run, and any other answer denies it. Without a terminal, as in CI, every such call is denied.
 
 `--trajectory FILE` writes the session as an ATIF trajectory, `--provider NAME` routes `-m` through the providers, and `--resume ID` continues a saved session:
 

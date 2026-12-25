@@ -91,6 +91,14 @@ pub const Options = struct {
     /// The hands summary `writeHands` wrote, sent as a developer message before the first
     /// prompt's developer context, or empty without a hand.
     hands: []const u8 = "",
+    /// The skills list and the `AGENTS.md` message, unescaped, or empty. Codex sends the first as
+    /// a developer message before the permissions and the second as a user message before the
+    /// environment.
+    skills: []const u8 = "",
+    instructions: []const u8 = "",
+    /// The skills and rules a reopened session's history sends, or null when they are `skills` and
+    /// `instructions`. The next prompt sends what changed.
+    sent: ?Sent = null,
     /// A zeptos hand switch changes the environment without starting a new session.
     hand_switched: bool = false,
     /// Code Mode: the model calls tools from JavaScript cells through `exec` and `wait`, the
@@ -414,7 +422,13 @@ pub fn writePrompt(
     var n: u32 = 0;
     if (first or options.hand_switched) {
         if (try writeContext(out, options, segment, &n)) try out.byte(',');
-    }
+    } else if (options.sent) |sent| if (options.tools) try writeChanges(
+        out,
+        options,
+        segment,
+        &n,
+        sent,
+    );
     try itemStartFiles(out, options, segment, &n, .user, files);
     try out.escaped(text);
     try itemEnd(out);
@@ -439,15 +453,140 @@ fn writeContext(out: *json.Out, options: Options, segment: u64, n: *u32) json.Er
         try itemEnd(out);
         try out.byte(',');
     }
+    if (options.skills.len > 0) {
+        try itemStart(out, options, segment, n, .developer);
+        for (skillParts(options.skills)) |part| try out.escaped(part);
+        try itemEnd(out);
+        try out.byte(',');
+    }
     try itemStart(out, options, segment, n, .developer);
     try out.escaped("<permissions instructions>\n");
     try out.escaped(comptime replaceOnce(danger_full_access, "{{ network_access }}", "enabled"));
     try out.escaped(never ++ "</permissions instructions>");
     try itemEnd(out);
     try out.byte(',');
+    if (options.instructions.len > 0) {
+        try itemStart(out, options, segment, n, .user);
+        for (instructionParts(options.instructions)) |part| try out.escaped(part);
+        try itemEnd(out);
+        try out.byte(',');
+    }
     try itemStart(out, options, segment, n, .user);
     try writeEnvironment(out, options.env);
     try itemEnd(out);
+    return true;
+}
+
+/// The texts of history's last skills and `AGENTS.md` messages, as JSON escapes them, or empty.
+pub const Sent = struct { skills: []const u8 = "", instructions: []const u8 = "" };
+
+/// The start of every skills message, and of every `AGENTS.md` message.
+const skills_head = "<skills_instructions>";
+const instructions_head = "# AGENTS.md instructions";
+/// `NO_SKILLS_UPDATE` in Codex's `ext/skills`, and the notices of
+/// `core/src/context/world_state/agents_md.rs`.
+const no_skills = skills_head ++ "\n## Host skills update\nNo host skills are currently " ++
+    "available.\n</skills_instructions>";
+const rules_replaced = "These AGENTS.md instructions replace all previously provided AGENTS.md " ++
+    "instructions.\n\n";
+const rules_removed = instructions_head ++ "\n\n<INSTRUCTIONS>\nThe previously provided AGENTS.md " ++
+    "instructions no longer apply.\n</INSTRUCTIONS>";
+
+/// Finds what `history` last sent of the skills and rules. The result borrows from `history`.
+pub fn sentRules(history: []const []const u8) Sent {
+    var sent: Sent = .{};
+    const start = "\"content\":[{\"type\":\"input_text\",\"text\":\"";
+    for (history) |segment| {
+        var at: u32 = 0;
+        while (nextItem(segment, &at)) |item| {
+            if (!std.mem.startsWith(u8, item, "{\"type\":\"message\",\"id\":\"msg_")) continue;
+            const found = std.mem.indexOf(u8, item, start) orelse continue;
+            const text = item[found + start.len .. item.len - "\"}]}".len];
+            const developer = std.mem.endsWith(u8, item[0..found], "\"role\":\"developer\",");
+            const user = std.mem.endsWith(u8, item[0..found], "\"role\":\"user\",");
+            if (developer and std.mem.startsWith(u8, text, skills_head)) sent.skills = text;
+            if (user and std.mem.startsWith(u8, text, instructions_head)) sent.instructions = text;
+        }
+    }
+    return sent;
+}
+
+/// The `AGENTS.md` message before its rules, the rules, and the message after them. A host's text
+/// without Codex's frame gets it, so a reopened session finds the message in history.
+fn instructionParts(text: []const u8) [3][]const u8 {
+    const open = "\n\n<INSTRUCTIONS>\n";
+    std.debug.assert(text.len > 0);
+    const found = std.mem.indexOf(u8, text, open);
+    if (found == null or !std.mem.startsWith(u8, text, instructions_head))
+        return .{ instructions_head ++ open, text, "\n</INSTRUCTIONS>" };
+    const start = found.? + open.len;
+    std.debug.assert(start <= text.len);
+    return .{ text[0..start], text[start..], "" };
+}
+
+/// The skills message, with Codex's tags around a host's text that has none.
+fn skillParts(text: []const u8) [3][]const u8 {
+    std.debug.assert(text.len > 0);
+    if (std.mem.startsWith(u8, text, skills_head)) return .{ text, "", "" };
+    return .{ skills_head ++ "\n", text, "\n</skills_instructions>" };
+}
+
+/// Sends the skills and rules that differ from `sent`, as Codex does when it resumes a session:
+/// the new skills list, then the rules that replace the old ones or a notice that they are gone,
+/// then a notice that no skill is left.
+fn writeChanges(
+    out: *json.Out,
+    options: Options,
+    segment: u64,
+    n: *u32,
+    sent: Sent,
+) json.Error!void {
+    if (options.skills.len > 0) {
+        const parts = skillParts(options.skills);
+        _ = try writeChange(out, options, segment, n, .developer, &parts, sent.skills);
+    }
+    const gone = sent.instructions.len == 0 or
+        std.mem.eql(u8, sent.instructions, comptime escapeLiteral(rules_removed));
+    if (options.instructions.len > 0) {
+        const parts = instructionParts(options.instructions);
+        const start = out.len;
+        const changed = try writeChange(out, options, segment, n, .user, &parts, sent.instructions);
+        if (changed and !gone) {
+            out.len = start;
+            n.* -= 1;
+            const text: []const []const u8 = &.{ parts[0], rules_replaced, parts[1], parts[2] };
+            _ = try writeChange(out, options, segment, n, .user, text, sent.instructions);
+        }
+    } else if (!gone)
+        _ = try writeChange(out, options, segment, n, .user, &.{rules_removed}, sent.instructions);
+    if (options.skills.len == 0 and sent.skills.len > 0)
+        _ = try writeChange(out, options, segment, n, .developer, &.{no_skills}, sent.skills);
+}
+
+/// Writes a message of `parts` and a comma, or nothing when `sent` already holds its text.
+/// Returns whether it wrote one.
+fn writeChange(
+    out: *json.Out,
+    options: Options,
+    segment: u64,
+    n: *u32,
+    role: Role,
+    parts: []const []const u8,
+    sent: []const u8,
+) json.Error!bool {
+    std.debug.assert(parts.len > 0);
+    const start = out.len;
+    try itemStart(out, options, segment, n, role);
+    const text = out.len;
+    for (parts) |part| try out.escaped(part);
+    std.debug.assert(out.len > text);
+    if (std.mem.eql(u8, out.written()[text..], sent)) {
+        out.len = start;
+        n.* -= 1;
+        return false;
+    }
+    try itemEnd(out);
+    try out.byte(',');
     return true;
 }
 
@@ -505,7 +644,8 @@ pub fn nextItem(segment: []const u8, at: *u32) ?[]const u8 {
 }
 
 /// Whether `item` is a user prompt a summary keeps: a user message the harness wrote that is
-/// neither the environment nor an earlier summary, as Codex keeps only real user messages.
+/// neither the environment, the `AGENTS.md` message, nor an earlier summary, as Codex keeps only
+/// real user messages.
 pub fn keptPrompt(item: []const u8) bool {
     const head = "{\"type\":\"message\",\"id\":\"msg_";
     const user = "\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"";
@@ -515,6 +655,8 @@ pub fn keptPrompt(item: []const u8) bool {
     if (std.mem.indexOfScalar(u8, item[head.len..at], '"') != null) return false;
     const text = item[at + user.len ..];
     if (std.mem.startsWith(u8, text, "<environment_context>")) return false;
+    // `AGENTS_MD_FRAGMENT` in Codex's `context/user_instructions.rs`.
+    if (std.mem.startsWith(u8, text, instructions_head)) return false;
     return !std.mem.startsWith(u8, text, comptime escapeLiteral(summary_prefix ++ "\n"));
 }
 

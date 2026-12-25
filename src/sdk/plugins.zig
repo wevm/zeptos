@@ -6,6 +6,11 @@ const plugin = @import("plugin.zig");
 pub const WorkspaceOptions = struct {
     /// The directory the tools run in. Relative paths in tool calls resolve against it.
     root: []const u8,
+    /// Reads the rules and skills written for coding agents when a session opens, as `zeptos exec`
+    /// does: `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` files of `root`, of the directories above it,
+    /// and of the user's home directory, as `HOME` and `CODEX_HOME` of the client's `environ_map`
+    /// name it. The `plain` harness takes none.
+    rules: bool = false,
 };
 
 /// Returns a plugin that runs the harness's Read, Write, Edit, and Bash tools in `root`
@@ -13,7 +18,10 @@ pub const WorkspaceOptions = struct {
 /// directory.
 pub fn workspace(options: WorkspaceOptions) plugin.Plugin {
     std.debug.assert(options.root.len > 0);
-    return .{ .id = "workspace", .workspace = .{ .root = options.root } };
+    return .{ .id = "workspace", .workspace = .{
+        .root = options.root,
+        .rules = options.rules,
+    } };
 }
 
 /// The plugins a client gives each session unless its own plugins replace them, as the

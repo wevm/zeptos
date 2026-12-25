@@ -31,7 +31,8 @@ CONSTANTS
     Late,     \* an admission lands in a step after the lease was checked
     Bug
 
-Bugs == {"none", "unconfirmed", "confirm_first", "blind_server", "unmarked", "unread"}
+Bugs == {"none", "unconfirmed", "confirm_first", "blind_server", "unmarked", "unread",
+         "unplaced"}
 ASSUME /\ N \in 1..3 /\ P \in 1..3 /\ Refusals \in Nat /\ MaxBox \in Nat
        /\ Server \in BOOLEAN /\ Fence \in BOOLEAN /\ Leads \subseteq 1..P /\ Late \in BOOLEAN
        /\ Bug \in Bugs
@@ -160,11 +161,16 @@ Handle ==
     /\ UNCHANGED <<list, lease, mem, seen, sent, plan, current, gone>>
 
 \* A process that is the brain admits its input. The lease check and the admission are one step
-\* unless Late.
+\* unless Late. A late admission carries the position that its process had read, and the brain
+\* drops it once it claimed a message past that position. The process then checks again. Planted
+\* unplaced admits it whatever the brain claimed.
 Admit(p) ==
     /\ p \in Leads /\ plan[p] # 0 /\ (Late \/ lease = p \/ Bug = "unconfirmed")
-    /\ journal' = IF plan[p] \in Range(journal) THEN journal ELSE Append(journal, plan[p])
-    /\ Write(p, plan[p], "done") /\ plan' = [plan EXCEPT ![p] = 0]
+    /\ IF Late /\ Bug # "unplaced" /\ \E m \in (seen[p] + 1)..Len(box) : box[m].st # "queued"
+       THEN UNCHANGED <<list, mem, gone, journal>>
+       ELSE /\ journal' = IF plan[p] \in Range(journal) THEN journal ELSE Append(journal, plan[p])
+            /\ Write(p, plan[p], "done")
+    /\ plan' = [plan EXCEPT ![p] = 0]
     /\ UNCHANGED <<lease, seen, sent, current, box, refusals>>
 
 Next == \/ Succeed \/ Handle

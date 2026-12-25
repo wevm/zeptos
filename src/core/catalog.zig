@@ -1,382 +1,224 @@
-//! The provider catalog: each provider as data, with its base URL, the environment variables that
-//! override the base URL and hold the key, and one endpoint per wire protocol it serves, each with
-//! its path under the base URL and its auth rule. `resolve` routes a model on a provider to a
-//! harness and an endpoint. Pure: no I/O, no allocation. The engine never sees this module. A host
-//! reads it to pick the harness setting, the base URL, and the credential it sends.
+//! The provider catalog: each model vendor as data, with its base URL, the wire protocols it
+//! serves, the variables that hold its key, and its models' context windows. `Definition.route`
+//! picks the harness and the base URL of a model. Pure: no I/O, no allocation. The engine never
+//! sees this module. A host reads it to choose the harness setting, the base URL, and the
+//! credential it sends.
 //!
-//! The routing rule: a known Codex model (`codex.knownModel`) runs the codex harness over
-//! Responses, a known Claude model (`claude.knownModel`) runs the claude harness over Messages,
-//! and every other model runs the generic harness over Chat Completions. A known
-//! model on a provider without its protocol also runs generic. Every provider serves Chat
-//! Completions, which a comptime check holds, so `resolve` fails only on an unknown provider id.
-//! An endpoint names its protocol and its auth slot: a rule and an environment variable name,
-//! never a key.
+//! `providers.zig` holds the definitions, which `zig build providers` imports from the list pinned
+//! as `models` in `oracle.lock`. `tools/providers/vendors.zon` adds what the list leaves out, and
+//! names the providers that need more than a base URL and a key.
 //!
-//! A provider is built in only when an endpoint has a recorded exchange in `tests/fixtures` that
-//! replays cleanly (`recorded`). The others are listed with what they need, and `zeptos --provider`
-//! refuses an endpoint that has no recording. Endpoints and sources:
-//! - **anthropic.** Messages at `https://api.anthropic.com`, the key as `x-api-key`.
-//!   Recorded: the
-//!   exchanges in `tests/fixtures/anthropic`, which `tests/replay/cases.json` replays. Chat
-//!   Completions at `/v1` with a bearer key, Anthropic's OpenAI SDK compatibility layer
-//!   (https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk), is not
-//! recorded.
-//! - **openai.** Responses and Chat Completions at `https://api.openai.com/v1` with a bearer key.
-//!   Not recorded: it needs an HTTP Responses exchange
-//!   and a Chat Completions exchange recorded with an OpenAI key.
-//! - **google.** Gemini's OpenAI compatible endpoint,
-//! `https://generativelanguage.googleapis.com/v1beta/openai`,
-//!   bearer `GEMINI_API_KEY` (https://ai.google.dev/gemini-api/docs/openai). Not recorded: it needs
-//!   a Gemini API key.
-//! - **xai.** `https://api.x.ai/v1`, bearer `XAI_API_KEY`
-//!   (https://docs.x.ai/developers/model-capabilities/legacy/chat-completions). Not
-//!   recorded: it needs an xAI API key.
-//! - **openrouter.** `https://openrouter.ai/api/v1`, bearer `OPENROUTER_API_KEY`, as
-//!   https://openrouter.ai/docs/api_reference/overview documents. Not recorded: it needs an
-//!   OpenRouter key.
-//! - **vercel.** AI Gateway at `https://ai-gateway.vercel.sh`: Messages at the origin and Responses
-//!   at `/v1`, and Chat Completions at `/v1`
-//!   (https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions), bearer
-//!   `AI_GATEWAY_API_KEY`. Not recorded: it needs a gateway key.
-//! - **ollama.** `http://localhost:11434/v1` with no key. Recorded: `tests/fixtures/ollama`,
-//!   Ollama 0.40.16.
+//! The routing rule: a model runs over the protocol its definition lists for it, or else the
+//! provider's default, and the protocol picks the harness: Messages runs `claude`, Responses runs
+//! `codex`, and Chat Completions runs `generic`. A caller's own harness picks the protocol instead,
+//! so a provider that does not serve it has no route. An unknown model id has a route, since a
+//! provider may add models at any time.
 //!
-//! Differences from the oracles:
-//! - An unknown model runs the generic harness.
-//! - Each endpoint sends one auth header and the model id as given.
-//! - The catalog knows only which harness runs a model, not each model's efforts and windows.
+//! Zeptos never claims more for a provider than it has checked. `Definition.checked` says whether
+//! zeptos itself completed a recorded turn there, or only reads its recorded replies.
 const std = @import("std");
-const claude = @import("harness/claude.zig");
-const codex = @import("harness/codex.zig");
+
+pub const providers = @import("providers.zig");
 
 pub const Protocol =
     enum { @"anthropic-messages", @"openai-responses", @"openai-chat-completions" };
 
-/// The harnesses a model routes to. The `plain` harness is chosen only by name.
-pub const Harness = enum { claude, codex, generic };
+/// The harnesses a session runs a model on. `plain` sends Messages with no tools of its own, and
+/// is chosen only by name.
+pub const Harness = enum {
+    claude,
+    codex,
+    generic,
+    plain,
 
-/// How the key travels: `authorization: Bearer KEY`, `x-api-key: KEY`, or not at all.
-pub const Auth = enum { bearer, @"x-api-key", none };
-
-/// One wire protocol a provider serves.
-pub const Endpoint = struct {
-    protocol: Protocol,
-    /// Appended to the provider's base URL. The engine's request path follows it.
-    path: []const u8 = "",
-    auth: Auth,
-    /// The fixture under `tests/fixtures` that replays this endpoint's recorded exchange, or null.
-    recorded: ?[]const u8 = null,
+    /// The protocol the harness speaks.
+    pub fn protocol(self: Harness) Protocol {
+        return switch (self) {
+            .claude, .plain => .@"anthropic-messages",
+            .codex => .@"openai-responses",
+            .generic => .@"openai-chat-completions",
+        };
+    }
 };
 
-pub const Provider = struct {
-    id: []const u8,
+/// One wire protocol a provider serves beside its default one.
+pub const Endpoint = struct {
+    protocol: Protocol,
+    /// The URL the engine's request path is appended to.
     base_url: []const u8,
-    /// Variables that replace `base_url`, first set wins.
-    base_url_env: []const []const u8,
-    /// Variables that hold the key, first set wins. Empty for a provider that takes none.
-    key_env: []const []const u8,
-    endpoints: []const Endpoint,
-    /// What an endpoint without a recording needs before it is built in.
-    needs: []const u8 = "",
+};
 
-    pub fn endpoint(self: *const Provider, protocol: Protocol) ?Endpoint {
-        std.debug.assert(self.endpoints.len > 0);
-        for (self.endpoints) |e| if (e.protocol == protocol) {
-            // The path follows the base URL, so it is empty or starts a path segment.
-            if (e.path.len > 0) std.debug.assert(e.path[0] == '/');
-            return e;
-        };
+/// What a definition knows of one model.
+pub const Model = struct {
+    id: []const u8,
+    /// The context window in tokens, or 0 when it is unknown.
+    context_window: u32 = 0,
+    /// The protocol the model answers on. Null is the provider's default.
+    protocol: ?Protocol = null,
+};
+
+/// How far zeptos has checked a provider.
+pub const Checked = enum {
+    /// The definition exists.
+    listed,
+    /// Zeptos reads replies another client recorded there (`tests/fixtures/providers`).
+    replies,
+    /// Zeptos completed a turn there, which replays from a recording.
+    turn,
+};
+
+/// A model vendor as data.
+pub const Definition = struct {
+    /// The name a session picks the provider by, and the value of `zeptos exec --provider`.
+    id: []const u8,
+    /// The vendor's name in prose. Empty reads as `id`.
+    name: []const u8 = "",
+    /// The page that documents the vendor's models.
+    docs: []const u8 = "",
+    /// The URL the engine's request path is appended to: `/chat/completions`, `/responses`, or
+    /// `/v1/messages`. A `${NAME}` in it stands for a value of the caller's account.
+    base_url: []const u8,
+    /// The protocol `base_url` serves.
+    protocol: Protocol = .@"openai-chat-completions",
+    /// The other protocols the provider serves.
+    endpoints: []const Endpoint = &.{},
+    /// The variables that usually hold the key, first set wins. Empty for a provider without one.
+    key_env: []const []const u8 = &.{},
+    /// The vendor's own variable that replaces the base URL. Empty for most vendors.
+    base_url_env: []const u8 = "",
+    /// Models whose window or protocol is known.
+    models: []const Model = &.{},
+    /// More models, one a line: its id, its window, and the `word` of its protocol when it is not
+    /// the provider's default. The imported definitions use it, since 9,000 lines of text cost
+    /// less than as many structs.
+    model_lines: []const u8 = "",
+    checked: Checked = .listed,
+
+    /// The base URL that serves `protocol`, or null when the provider does not serve it.
+    pub fn baseUrl(self: *const Definition, protocol: Protocol) ?[]const u8 {
+        std.debug.assert(self.base_url.len > 0);
+        if (self.protocol == protocol) return self.base_url;
+        for (self.endpoints) |e| if (e.protocol == protocol) return e.base_url;
         return null;
     }
 
-    /// Built in: at least one endpoint replays a recorded exchange.
-    pub fn builtIn(self: *const Provider) bool {
-        std.debug.assert(self.endpoints.len > 0);
-        for (self.endpoints) |e| if (e.recorded != null) return true;
-        // A provider without a recording names what it needs to be built in.
-        std.debug.assert(self.needs.len > 0);
-        return false;
+    /// What the definition knows of the model `id`, or null.
+    pub fn model(self: *const Definition, id: []const u8) ?Model {
+        for (self.models) |m| if (std.mem.eql(u8, m.id, id)) return m;
+        var lines = std.mem.splitScalar(u8, self.model_lines, '\n');
+        while (lines.next()) |line| {
+            // The id ends at the space, so a longer id with this prefix does not match.
+            if (line.len <= id.len or line[id.len] != ' ') continue;
+            if (!std.mem.startsWith(u8, line, id)) continue;
+            // The lines are zeptos's own, so a malformed one is a bug.
+            return readModel(line).?;
+        }
+        return null;
+    }
+
+    /// Where a session sends the model `id`, on `harness` when the caller names one. Null when the
+    /// provider does not serve the harness's protocol.
+    pub fn route(self: *const Definition, id: []const u8, harness: ?Harness) ?Route {
+        std.debug.assert(self.id.len > 0);
+        const known = self.model(id);
+        const protocol = if (harness) |h| h.protocol() else if (known) |k|
+            k.protocol orelse self.protocol
+        else
+            self.protocol;
+        return .{
+            .base_url = self.baseUrl(protocol) orelse return null,
+            .context_window = if (known) |k| k.context_window else 0,
+            .harness = harness orelse switch (protocol) {
+                .@"anthropic-messages" => .claude,
+                .@"openai-responses" => .codex,
+                .@"openai-chat-completions" => .generic,
+            },
+        };
     }
 };
 
-pub const providers = [_]Provider{
-    .{
-        .id = "anthropic",
-        .base_url = "https://api.anthropic.com",
-        .base_url_env = &.{ "ZEPTOS_ANTHROPIC_BASE_URL", "ANTHROPIC_BASE_URL" },
-        .key_env = &.{ "ZEPTOS_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY" },
-        .endpoints = &.{
-            .{
-                .protocol = .@"anthropic-messages",
-                .auth = .@"x-api-key",
-                .recorded = "anthropic/hello.json",
-            },
-            .{ .protocol = .@"openai-chat-completions", .path = "/v1", .auth = .bearer },
-        },
-        .needs = "a Chat Completions exchange recorded with an Anthropic key",
-    },
-    .{
-        .id = "openai",
-        .base_url = "https://api.openai.com/v1",
-        .base_url_env = &.{ "ZEPTOS_OPENAI_BASE_URL", "OPENAI_BASE_URL" },
-        .key_env = &.{ "ZEPTOS_OPENAI_API_KEY", "OPENAI_API_KEY" },
-        .endpoints = &.{
-            .{ .protocol = .@"openai-responses", .auth = .bearer },
-            .{ .protocol = .@"openai-chat-completions", .auth = .bearer },
-        },
-        .needs = "Responses over HTTP and Chat Completions exchanges recorded with an OpenAI key",
-    },
-    .{
-        .id = "google",
-        .base_url = "https://generativelanguage.googleapis.com/v1beta/openai",
-        .base_url_env = &.{"ZEPTOS_GOOGLE_BASE_URL"},
-        .key_env = &.{ "ZEPTOS_GOOGLE_API_KEY", "GEMINI_API_KEY" },
-        .endpoints = &.{.{ .protocol = .@"openai-chat-completions", .auth = .bearer }},
-        .needs = "a Chat Completions exchange recorded with a Gemini API key",
-    },
-    .{
-        .id = "xai",
-        .base_url = "https://api.x.ai/v1",
-        .base_url_env = &.{"ZEPTOS_XAI_BASE_URL"},
-        .key_env = &.{ "ZEPTOS_XAI_API_KEY", "XAI_API_KEY" },
-        .endpoints = &.{.{ .protocol = .@"openai-chat-completions", .auth = .bearer }},
-        .needs = "a Chat Completions exchange recorded with an xAI API key",
-    },
-    .{
-        .id = "openrouter",
-        .base_url = "https://openrouter.ai/api/v1",
-        .base_url_env = &.{"ZEPTOS_OPENROUTER_BASE_URL"},
-        .key_env = &.{ "ZEPTOS_OPENROUTER_API_KEY", "OPENROUTER_API_KEY" },
-        .endpoints = &.{.{ .protocol = .@"openai-chat-completions", .auth = .bearer }},
-        .needs = "a Chat Completions exchange recorded with an OpenRouter key",
-    },
-    .{
-        .id = "vercel",
-        .base_url = "https://ai-gateway.vercel.sh",
-        .base_url_env = &.{"ZEPTOS_VERCEL_BASE_URL"},
-        .key_env = &.{ "ZEPTOS_VERCEL_API_KEY", "AI_GATEWAY_API_KEY" },
-        .endpoints = &.{
-            .{ .protocol = .@"anthropic-messages", .auth = .bearer },
-            .{ .protocol = .@"openai-responses", .path = "/v1", .auth = .bearer },
-            .{ .protocol = .@"openai-chat-completions", .path = "/v1", .auth = .bearer },
-        },
-        .needs = "Messages, Responses, and Chat Completions exchanges recorded with an AI " ++
-            "Gateway key",
-    },
-    .{
-        .id = "ollama",
-        .base_url = "http://localhost:11434/v1",
-        .base_url_env = &.{"ZEPTOS_OLLAMA_BASE_URL"},
-        .key_env = &.{},
-        .endpoints = &.{
-            .{
-                .protocol = .@"openai-chat-completions",
-                .auth = .none,
-                .recorded = "ollama/ping.json",
-            },
-        },
-    },
+/// Where a session sends a model's requests.
+pub const Route = struct {
+    base_url: []const u8,
+    /// Follows `base_url`, before the engine's request path. `rebase` sets it.
+    path: []const u8 = "",
+    /// The model's context window in tokens, or 0 when it is unknown.
+    context_window: u32,
+    harness: Harness,
+
+    /// Sends the requests to `own` in place of the vendor's servers. `own` replaces the URL the
+    /// definition has for its default protocol, so where the vendor serves the route's protocol at
+    /// another path, that path moves with it: with `https://api.example/v1` and
+    /// `https://api.example/anthropic`, `http://proxy/v1` serves Messages at
+    /// `http://proxy/anthropic`. A URL of another shape serves every protocol.
+    pub fn rebase(self: *Route, definition: *const Definition, own: []const u8) void {
+        std.debug.assert(self.path.len == 0);
+        const shared = common(definition.base_url, self.base_url);
+        const ending = definition.base_url[shared..];
+        const path = self.base_url[shared..];
+        self.base_url = own;
+        if (!std.mem.endsWith(u8, own, ending)) return;
+        self.base_url = own[0 .. own.len - ending.len];
+        self.path = path;
+    }
+
+    /// Whether the key travels as `authorization: Bearer KEY`, not as `x-api-key`.
+    pub fn bearer(self: Route) bool {
+        return self.harness.protocol() != .@"anthropic-messages";
+    }
 };
 
-comptime {
-    // The spec's fallback: every provider runs an unknown model generic over Chat Completions.
-    for (&providers) |*p| std.debug.assert(p.endpoint(.@"openai-chat-completions") != null);
+/// The length of the path segments two URLs start with in common.
+fn common(a: []const u8, b: []const u8) usize {
+    var at = std.mem.findDiff(u8, a, b) orelse return a.len;
+    std.debug.assert(at <= a.len and at <= b.len);
+    // A segment ends where each URL ends or a slash follows.
+    while (at > 0) : (at -= 1) {
+        if ((at == a.len or a[at] == '/') and (at == b.len or b[at] == '/')) break;
+    }
+    return at;
 }
 
-/// The provider with `id`, or null.
-pub fn find(id: []const u8) ?*const Provider {
-    for (&providers) |*p| if (std.mem.eql(u8, p.id, id)) {
-        std.debug.assert(p.base_url.len > 0);
-        std.debug.assert(p.base_url_env.len > 0);
-        return p;
+/// The word that stands for a protocol in a model's line.
+pub fn word(protocol: Protocol) []const u8 {
+    return switch (protocol) {
+        .@"anthropic-messages" => "messages",
+        .@"openai-responses" => "responses",
+        .@"openai-chat-completions" => "chat",
+    };
+}
+
+/// Reads one line of the form of `Definition.model_lines`, or null when it has another.
+pub fn readModel(line: []const u8) ?Model {
+    var parts = std.mem.splitScalar(u8, line, ' ');
+    const id = parts.first();
+    const window = parts.next() orelse return null;
+    const last = parts.next();
+    if (id.len == 0 or parts.next() != null) return null;
+    return .{
+        .id = id,
+        .context_window = std.fmt.parseInt(u32, window, 10) catch return null,
+        .protocol = if (last) |text| for (std.enums.values(Protocol)) |p| {
+            if (std.mem.eql(u8, word(p), text)) break p;
+        } else return null else null,
+    };
+}
+
+/// Ollama on this machine, which takes no key and lists no models: they are the ones it pulled.
+pub const ollama: Definition = .{
+    .id = "ollama",
+    .name = "Ollama",
+    .docs = "https://ollama.com/library",
+    .base_url = "http://localhost:11434/v1",
+    .checked = .turn,
+};
+
+/// The definition with `id`, or null.
+pub fn find(id: []const u8) ?*const Definition {
+    if (std.mem.eql(u8, id, ollama.id)) return &ollama;
+    for (&providers.all) |d| if (std.mem.eql(u8, d.id, id)) {
+        std.debug.assert(d.base_url.len > 0);
+        return d;
     };
     return null;
-}
-
-pub const Route = struct {
-    provider: *const Provider,
-    harness: Harness,
-    endpoint: Endpoint,
-};
-
-/// Routes `model` on the provider named `provider_id`. Unknown models run generic over Chat
-/// Completions.
-pub fn resolve(provider_id: []const u8, model: []const u8) error{UnknownProvider}!Route {
-    const provider = find(provider_id) orelse return error.UnknownProvider;
-    std.debug.assert(std.mem.eql(u8, provider.id, provider_id));
-    if (codex.known(model) != null) if (provider.endpoint(.@"openai-responses")) |e| return .{
-        .provider = provider,
-        .harness = .codex,
-        .endpoint = e,
-    };
-    if (claude.knownModel(model)) if (provider.endpoint(.@"anthropic-messages")) |e| return .{
-        .provider = provider,
-        .harness = .claude,
-        .endpoint = e,
-    };
-    const fallback = provider.endpoint(.@"openai-chat-completions").?;
-    std.debug.assert(fallback.protocol == .@"openai-chat-completions");
-    return .{ .provider = provider, .harness = .generic, .endpoint = fallback };
-}
-
-const testing = std.testing;
-
-/// The route's harness, protocol, and path, for comparing with a row written by hand.
-fn expectRoute(
-    provider: []const u8,
-    model: []const u8,
-    harness: Harness,
-    protocol: Protocol,
-    path: []const u8,
-    auth: Auth,
-) !void {
-    const route = try resolve(provider, model);
-    try testing.expectEqualStrings(provider, route.provider.id);
-    try testing.expectEqual(harness, route.harness);
-    try testing.expectEqual(protocol, route.endpoint.protocol);
-    try testing.expectEqualStrings(path, route.endpoint.path);
-    try testing.expectEqual(auth, route.endpoint.auth);
-}
-
-test "resolve routes known Claude and Codex models to their harness and every other model to generic" {
-    // A known Claude model, a dated one, and an alias zeptos does not expand.
-    try expectRoute(
-        "anthropic",
-        "claude-opus-5-5",
-        .claude,
-        .@"anthropic-messages",
-        "",
-        .@"x-api-key",
-    );
-    try expectRoute(
-        "anthropic",
-        "claude-haiku-4-5-20251001",
-        .claude,
-        .@"anthropic-messages",
-        "",
-        .@"x-api-key",
-    );
-    try expectRoute("anthropic", "opus", .generic, .@"openai-chat-completions", "/v1", .bearer);
-    // A Claude id the claude harness does not know, close to known ones.
-    try expectRoute(
-        "anthropic",
-        "claude-opus-4-1",
-        .generic,
-        .@"openai-chat-completions",
-        "/v1",
-        .bearer,
-    );
-    try expectRoute(
-        "anthropic",
-        "claude-opus-5-5-fast",
-        .generic,
-        .@"openai-chat-completions",
-        "/v1",
-        .bearer,
-    );
-    // Known Codex models, by slug and by short name.
-    try expectRoute("openai", "gpt-6.1-sol", .codex, .@"openai-responses", "", .bearer);
-    try expectRoute("openai", "luna", .codex, .@"openai-responses", "", .bearer);
-    try expectRoute("vercel", "gpt-6-astra", .codex, .@"openai-responses", "/v1", .bearer);
-    try expectRoute("vercel", "claude-sonnet-5-5", .claude, .@"anthropic-messages", "", .bearer);
-    // A known model on a provider without its protocol runs generic.
-    try expectRoute(
-        "openai",
-        "claude-opus-5-5",
-        .generic,
-        .@"openai-chat-completions",
-        "",
-        .bearer,
-    );
-    try expectRoute(
-        "anthropic",
-        "gpt-6.1-sol",
-        .generic,
-        .@"openai-chat-completions",
-        "/v1",
-        .bearer,
-    );
-    try expectRoute("ollama", "claude-opus-5-5", .generic, .@"openai-chat-completions", "", .none);
-    // An unknown model on each provider.
-    try expectRoute("openai", "gpt-4o", .generic, .@"openai-chat-completions", "", .bearer);
-    try expectRoute(
-        "google",
-        "gemini-3.5-flash",
-        .generic,
-        .@"openai-chat-completions",
-        "",
-        .bearer,
-    );
-    try expectRoute("xai", "grok-4.7", .generic, .@"openai-chat-completions", "", .bearer);
-    try expectRoute(
-        "openrouter",
-        "openai/gpt-5.2",
-        .generic,
-        .@"openai-chat-completions",
-        "",
-        .bearer,
-    );
-    try expectRoute(
-        "vercel",
-        "anthropic/claude-opus-5",
-        .generic,
-        .@"openai-chat-completions",
-        "/v1",
-        .bearer,
-    );
-    try expectRoute("ollama", "qwen2.5:0.5b", .generic, .@"openai-chat-completions", "", .none);
-    // Ids are exact: a typo, a case change, and a prefix are not providers.
-    try testing.expectError(error.UnknownProvider, resolve("olama", "qwen2.5:0.5b"));
-    try testing.expectError(error.UnknownProvider, resolve("OpenAI", "gpt-6.1-sol"));
-    try testing.expectError(error.UnknownProvider, resolve("open", "gpt-6.1-sol"));
-    try testing.expectError(error.UnknownProvider, resolve("", "gpt-6.1-sol"));
-}
-
-test "providers carry their base URL, variables, and recording" {
-    const rows = [_]struct { []const u8, []const u8, []const u8, ?[]const u8, bool }{
-        .{
-            "anthropic",
-            "https://api.anthropic.com",
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_BASE_URL",
-            true,
-        },
-        .{ "openai", "https://api.openai.com/v1", "OPENAI_API_KEY", "OPENAI_BASE_URL", false },
-        .{
-            "google",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
-            "GEMINI_API_KEY",
-            null,
-            false,
-        },
-        .{ "xai", "https://api.x.ai/v1", "XAI_API_KEY", null, false },
-        .{ "openrouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", null, false },
-        .{ "vercel", "https://ai-gateway.vercel.sh", "AI_GATEWAY_API_KEY", null, false },
-    };
-    try testing.expectEqual(rows.len + 1, providers.len);
-    for (rows) |row| {
-        const p = find(row[0]).?;
-        try testing.expectEqualStrings(row[1], p.base_url);
-        // The zeptos variable comes first, then the vendor's own.
-        try testing.expectEqual(2, p.key_env.len);
-        try testing.expect(std.mem.startsWith(u8, p.key_env[0], "ZEPTOS_"));
-        try testing.expectEqualStrings(row[2], p.key_env[1]);
-        try testing.expect(std.mem.startsWith(u8, p.base_url_env[0], "ZEPTOS_"));
-        if (row[3]) |vendor| try testing.expectEqualStrings(
-            vendor,
-            p.base_url_env[1],
-        ) else try testing.expectEqual(1, p.base_url_env.len);
-        try testing.expectEqual(row[4], p.builtIn());
-        // Every provider but ollama has an endpoint without a recording, so it names what it needs.
-        try testing.expect(p.needs.len != 0);
-    }
-    const ollama = find("ollama").?;
-    try testing.expectEqualStrings("http://localhost:11434/v1", ollama.base_url);
-    try testing.expectEqual(0, ollama.key_env.len);
-    try testing.expectEqualStrings(
-        "ollama/ping.json",
-        ollama.endpoint(.@"openai-chat-completions").?.recorded.?,
-    );
-    try testing.expect(ollama.builtIn());
-    try testing.expectEqual(null, ollama.endpoint(.@"anthropic-messages"));
 }

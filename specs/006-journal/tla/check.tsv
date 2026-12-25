@@ -49,3 +49,10 @@ Journal	journal-witness-turns-after-crash	WitnessTurnsAfterCrash
 Journal	journal-eager	-
 Journal	journal-mutation-eager-tool	IntentBeforeEffect
 Journal	journal-witness-eager	WitnessEager
+Ended	ended	-
+Ended	ended-mutation-no-report	EndRecoverable
+Ended	ended-mutation-report-every	EndsInOrder
+Ended	ended-mutation-record-early	EndRecoverable
+Ended	ended-mutation-unfenced	EndsInOrder
+Ended	ended-witness-reported	WitnessReported
+Ended	ended-witness-late	WitnessLate

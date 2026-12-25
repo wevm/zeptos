@@ -164,9 +164,19 @@
     {
       "id": "finish_open",
       "breaks": "J14",
-      "find": "    return mayBegin(state, false) and open(state.nests) == 0;",
+      "find": "    return mayBegin(state, false) and open(state.nests) == 0 and replayed(state);",
       "replace": "    return state.phase == .running and state.stage == .steps and state.cut == 0 and open(state.nests) == 0;",
       "unreachable": "the engine closes a turn only after every call of its last reply has an outcome: a tool batch is always followed by a model call, and a cancel abandons each open call before closeJournal, so mayFinish's settled check never decides. All 59 scenarios pass with it planted"
+    },
+    {
+      "id": "finish_unreplayed",
+      "breaks": "J14",
+      "find": "return r.step < state.step;",
+      "replace": "return true;",
+      "check": [
+        "test",
+        "-Dsdk-filter=a turn that ends while a restart replays"
+      ]
     },
     {
       "id": "next_turn_early",
@@ -323,11 +333,65 @@
       ]
     },
     {
+      "id": "reopen_reuses_cell_id",
+      "breaks": "J10",
+      "file": "src/engine.zig",
+      "find": "            for (self.history.items) |segment| top = @max(top, topCell(segment));\n",
+      "replace": "            if (self.history.items.len == 0) top = 1;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=cell-ids-reopen"
+      ]
+    },
+    {
+      "id": "cell_id_overflows",
+      "breaks": "J10",
+      "file": "src/engine.zig",
+      "find": "std.fmt.parseInt(u31, rest[0..end], 10) catch 0);\n    }\n    return top;",
+      "replace": "std.fmt.parseInt(u32, rest[0..end], 10) catch 0);\n    }\n    return top;",
+      "check": [
+        "scenarios",
+        "-Dscenario=cell-ids-reopen"
+      ]
+    },
+    {
+      "id": "nested_hides_outcome",
+      "breaks": "J5",
+      "find": "        if (r.type == .cancelling or r.kind == .nested) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k) continue;\n",
+      "replace": "        if (r.type == .cancelling) continue;\n        if (r.step - r.offset > k) break;\n        if (r.step != k or r.kind == .nested) continue;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-cell-batch-late"
+      ]
+    },
+    {
       "id": "eager_tool",
       "breaks": "J3",
       "find": "        .barrier = if (state.eager and b.kind.call()) 0 else state.made + 1,",
       "replace": "        .barrier = if (state.eager) 0 else state.made + 1,",
       "unreachable": "a tool step acts only on an acknowledgement, and both hosts store the reply before it and its intent in one append that succeeds or fails whole, as for act_before_intent"
+    },
+    {
+      "id": "no_report",
+      "breaks": "J17",
+      "file": "src/engine.zig",
+      "find": "if (self.last_end) |*end| if (end.known == known)",
+      "replace": "if (self.last_end) |*end| if (end.calls == std.math.maxInt(u32))",
+      "check": [
+        "scenarios",
+        "-Dscenario=store-fails-log-lost-end"
+      ]
+    },
+    {
+      "id": "forget_failure",
+      "breaks": "J17",
+      "file": "src/engine.zig",
+      "find": "        record.input = @backingInt(StoredEnd.Failure.of(self.ending.?.payload));\n",
+      "replace": "        record.input = 0;\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=store-fails-log-lost-cap"
+      ]
     }
   ]
 }

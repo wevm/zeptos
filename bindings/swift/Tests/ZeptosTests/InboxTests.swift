@@ -21,6 +21,62 @@ import Zeptos
     }
   }
 
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func stopsItsCallBeforeTheLeaseEndsAlthoughTheStoreNeverAnswers() async throws {
+    let work = "\(NSTemporaryDirectory())zeptos-inbox-\(UUID().uuidString)"
+    try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: work) }
+    let mock = try Scenario.Mock(fixture: "zeptos/crash-pid.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let memory = Store.memory()
+    let append = try #require(memory.appendFenced)
+    let network = Network()
+    let store = Store.from(
+      append: {
+        try await network.reach()
+        try await memory.append($0, $1, $2)
+      },
+      appendFenced: {
+        try await network.reach()
+        try await append($0, $1, $2, $3)
+      },
+      read: {
+        try await network.reach()
+        return try await memory.read($0, $1, $2)
+      })
+    let client = try Client.create(.init(
+      plugins: [try workspace(.init(root: work))],
+      providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))], store: store))
+    let leaseMs = 2000
+    let session = try await client.session.create(
+      .init(
+        id: "s1", inbox: true, leaseMs: leaseMs, model: "custom-claude", orchestration: "direct"))
+    _ = try await session.send(.init(prompt: "go", requestId: "r1"))
+    // `echo $$ > pid; sleep 30`.
+    let pidFile = "\(work)/pid"
+    #expect(try await SQLite.until { HandPlugins.read(pidFile).hasSuffix("\n") })
+    let pid = try #require(
+      Int32(HandPlugins.read(pidFile).trimmingCharacters(in: .whitespacesAndNewlines)))
+    try #require(pid > 0)
+    network.down = true
+    // Another process may take the lease this long after its last row.
+    let gone = try await SQLite.until(ms: leaseMs) { !SQLite.alive(pid) }
+    if !gone { kill(-pid, SIGKILL) }
+    #expect(gone)
+    await client.dispose()
+  }
+
+  /// A network that swallows each call once it is down, and fails it after 20 s.
+  @ZeptosActor private final class Network {
+    var down = false
+
+    func reach() async throws {
+      if !down { return }
+      try await Task.sleep(nanoseconds: 20_000_000_000)
+      throw CancellationError()
+    }
+  }
+
   @ZeptosActor private static func takeover(_ store: Store) async throws {
     let mock = try Scenario.Mock(fixture: "anthropic/hello.json", mode: "script", record: nil)
     defer { mock.close() }

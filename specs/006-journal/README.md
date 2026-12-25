@@ -179,12 +179,23 @@ keep any subset of its pages. The host therefore reads a bad frame by what follo
   host drops it, truncates the file and syncs.
 - **A valid frame follows.** An acknowledged append is damaged. The host refuses the file with
   `Corrupt`.
+- **The frame starts the file and holds a checkpoint.** The host refuses the file too. A
+  [checkpoint](#checkpoints) reaches the drive before the file has its name, so no crash cuts one. Most
+  sessions rest as one checkpoint, and dropping it would drop the whole session.
 
 `zeptos exec --resume ID --salvage` keeps the frames before the damage. It first copies the whole file
 to `<name>.corrupt`.
 
-The rule has one blind spot. A flipped bit in the last acknowledged append looks like a torn tail, and
-the host drops that append.
+The rule has two blind spots. A flipped bit in the last acknowledged append, other than such a
+checkpoint, looks like a torn tail, and the host drops that append. A torn append that lost its head and
+whose payload holds the bytes of a whole frame looks like damage, and the host refuses the file. Salvage
+then loses no acknowledged record. If the head survives, the host trusts its length and searches only
+after the payload.
+
+An open must not return a record that a power loss can still take. A process that died before its sync
+left the last frame in the page cache alone. A failed sync is worse, since the kernel marks the pages
+clean and a later sync skips them. The host therefore writes the last frame again, then syncs the file
+and its directory before `open` returns.
 
 ### Checkpoints
 
@@ -260,11 +271,29 @@ an edit in the [queue](../004-queue/README.md) stores every waiting request agai
 A steered or withdrawn request also stores a record before its sender reads a result. A restart
 therefore never runs a request that already ended.
 
+The event log gets a turn's end after the finished record, so a crash between the two leaves a turn
+that ended in the journal and never ended in the log. Every reader of the log would wait for it. On
+an open, the host looks up each end that the journal holds, and asks the engine to `report` the ones
+the log lacks. The engine reads the end back from the turn's stored replies and results: the
+outcome, the tokens and the structured output. A failure that no record explains reads `the turn
+ended before this model call replied`.
+
+A checkpoint drops the records that an end is read back from. A host therefore sends the journal's
+next record only once the log holds every end before it.
+
 ### Cancel and yield
 
 A **cancel** decides how the turn ends, and a crash must not undo that decision. The `cancelling` record
 goes out ahead of everything else. The calls then stop, and each open step receives an outcome without
 new work. A restart that finds the record ends the turn cancelled.
+
+The turn can also end while a restart still replays it. A `finished` record would then name a step
+before the last stored one, and no open could read the log. A cancel therefore takes the stored outcomes
+first and ends the turn at the first step without one. A failure in the turn's last tool batch begins the
+batch's other steps without acting, so each has its outcome before the finished record.
+
+A failure before a later model call, as when the host allows fewer calls, has no history for that call.
+The engine leaves the turn open and refuses more work until the next open, which goes on from the log.
 
 A **yield** stops the process and leaves the turn open for a later one. It waits for a **safe point**,
 where a model call may go out and all of these hold:
@@ -329,6 +358,7 @@ since a law can fail along separate paths.
 - **J14. A turn writes its finished record only once every step with an intent has its outcome.** Inv `OutcomeBeforeFinish`. Mutation `spec:outcome_before_finish`, `code:finish_open`. Test `lab:journal`.
 - **J15. Each turn reports its end once: the next turn begins only after the finished record of the turn before is stored.** Inv `TurnsInOrder`. Mutation `spec:next_turn_early`, `code:next_turn_early`. Test `scenario:two-turns`.
 - **J16. A request whose queued record the store holds runs as a turn, whatever crashes follow.** Property `QueuedRuns`. Mutation `spec:forget_queued`, `code:forget_queued`, and `code:replay_blocked`. Test `scenario:queue-restart`.
+- **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`. Status: pending jxom approval.
 
 J8 and J16 assume weak fairness: an action that stays possible eventually happens. The store
 acknowledges records, and a running process begins, acts, observes its cell and finishes. A crashed process
@@ -395,9 +425,15 @@ closing model call.
 
 No config violates a law. `journal-eager` leaves out J11 to J13, and it has one turn and no cell.
 
-The verdict table has 48 rows: 12 of these configs, 23 planted faults and 13 witnesses. A witness is a
+The verdict table has 48 rows of `Journal`: 12 of these configs, 23 planted faults and 13 witnesses. A witness is a
 state that TLC must reach, so a config cannot pass because nothing happens in it. `journal-cells-lab` has
 no row and serves only the lab.
+
+[Ended.tla](tla/Ended.tla) puts the event log beside the journal. A process may die between the
+finished record and the end event, and an append it sent may land after its death. `ended` checks J17
+over 633 states with three turns and three crashes. Four planted faults each violate it: a process that reports
+no lost end, one that reports every end again, one that stores the next record too early, and a log
+that takes an append at any row.
 
 ### Core and engine
 
@@ -405,8 +441,8 @@ The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edg
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 34 planted bugs: 20 in the core and 14 in the engine. The lab or a
-unit test catches each core bug. A scenario or simulation catches 25 of the 34. No host reaches the
+The [bug table](tla/mutations.json) holds 40 planted bugs: 22 in the core and 18 in the engine. The lab, a
+unit test or a host test catches each core bug. Host tests catch 31 of the 40. No host reaches the
 other nine, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen
@@ -418,7 +454,7 @@ The [store simulation](../../src/sim/store.zig) runs the real file code on a mod
 keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
 power losses, crashes, checkpoints and flipped bits.
 
-The gate runs 100 seeds and the full run 200. All ten [planted bugs](dst/store.mutations.json) fail it,
+The gate runs 200 seeds and the full run 2,000. All 17 [planted bugs](dst/store.mutations.json) fail it,
 such as a missing directory sync.
 
 The [sandbox simulation](../../src/sim/sandbox.zig) kills two brains in a row inside one script. Its 64
@@ -472,6 +508,6 @@ A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[An intent record separates a call that never ran from one with an unknown outcome](research/README.md)
+[Recovery of tool calls after a crash](research/README.md)
 
 [Specs](../README.md)
