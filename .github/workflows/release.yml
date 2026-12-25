@@ -304,8 +304,8 @@ jobs:
           retention-days: 1
 
   # The Zig package as a consumer fetches it: an archive of the release tree, filtered by
-  # `.paths`, which a fresh project depends on to build examples/basic.zig and run it against
-  # zeptos-mock. It fails when `.paths` leaves out a file the build reads.
+  # `.paths`, which a fresh project depends on to build examples/basic.zig and zeptos-mock, and to
+  # run one against the other. It fails when `.paths` leaves out a file the build reads.
   zig:
     name: Package · Zig
     needs: plan
@@ -341,8 +341,6 @@ jobs:
 
       - name: Run consumer
         run: |
-          "$ZIG" build --summary failures
-          mock=$PWD/zig-out/bin/zeptos-mock
           fixture=$PWD/tests/fixtures/anthropic/hello.json
           mkdir -p "$RUNNER_TEMP/consumer/src" && cp examples/basic.zig "$RUNNER_TEMP/consumer/src/main.zig"
           cd "$RUNNER_TEMP/consumer"
@@ -360,6 +358,7 @@ jobs:
                   .imports = &.{.{ .name = "zeptos", .module = zeptos.module("zeptos") }},
               }) });
               b.installArtifact(exe);
+              b.installArtifact(zeptos.artifact("zeptos-mock"));
           }
           EOF
           printf '.{\n    .name = .consumer,\n    .version = "0.0.0",\n    .fingerprint = 0x705b3727fb9cd81f,\n    .dependencies = .{},\n    .paths = .{""},\n}\n' > build.zig.zon
@@ -367,7 +366,7 @@ jobs:
           "$ZIG" build --summary failures
           mkfifo stdin
           sleep 300 > stdin &
-          "$mock" replay "$fixture" < stdin > mock.out &
+          zig-out/bin/zeptos-mock replay "$fixture" < stdin > mock.out &
           for _ in $(seq 1 50); do grep -q port mock.out && break; sleep 0.1; done
           port=$(jq -r .port mock.out)
           ZEPTOS_ANTHROPIC_BASE_URL="http://127.0.0.1:$port" ZEPTOS_ANTHROPIC_API_KEY=test \
