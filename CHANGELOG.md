@@ -1,0 +1,74 @@
+# Changelog
+
+## 0.0.6
+
+- Fixed the Zig host's sign-in, which lost a cancel that arrived while the browser opened.
+
+## 0.0.5
+
+- Added `wss://` addresses, host names, `headers`, and `caFile` to `hand()`, and the header `x-zeptos-hand-token` to hand servers.
+
+## 0.0.4
+
+- Added `workspace` and `idleMs` to `hand()`, which start a hand with the first tool call that needs it and let it go after a turn.
+
+- Cut the wait of `inbox.send` for an owner's answer from at least 100 ms to a few milliseconds.
+
+- Fixed a Zig server on macOS that crashed in a Debug build, or lost a connection in a release build, when a late cancel signal interrupted a connect.
+
+- Fixed a prompt that waited 30 s when it landed as the server's brain released the session.
+
+- Added `description` to `hand()`, which lets the model run heavy commands on that hand with the files of the session's workspace.
+
+- Added `max_connections` to the Zig `Server` and `--max-connections` to `zc serve`.
+
+- Improved `zc serve` and the Zig `Server`, which now write different sessions side by side and wake only a session's own readers.
+
+- Added `zeptos.Heap`, an allocator for Zig programs with many more threads than processors.
+
+- Added `store.Postgres` to the Zig SDK, on the same tables as `Store.postgres`.
+
+## 0.0.3
+
+- Sent `tool.call` and `tool.result` for each call a Code Mode cell makes, with its `exec` call's id as `parentCallId`, unless `nestedEvents` is `false`.
+
+## 0.0.2
+
+- Added `relay` in `zeptos/channels`, which carries live text and presence between devices through a store server.
+
+- Added `eagerCalls`, which sends a model call while its journal record is still being saved.
+
+- Added `hand({ connect })`, which takes a WebSocket the host opened, such as one to a container or a machine that dialed in.
+
+- Changed calls to one hand to run side by side in place of one at a time.
+
+- Added `meta` on `session.send` and `client.inbox.send`, a JSON object that `input.accepted` returns and the model never reads.
+
+- Fixed a resent prompt that was answered `existing` and never ran, when its first owner stopped after the event log named the request and before the journal held it.
+
+- Added the `server()` plugin, which serves a store through a web-standard `fetch` handler and runs a session when no device does, with `loopback` and `socket` in `zeptos/transports`.
+
+- Added shared sessions, which keep one session in sync on every device: `remote` and `channel` on `Client.create`, `Store.remote`, `session.pending()`, `client.session.list()`, and `client.follow` for an app's own logs.
+
+- Fixed `zc exec` and Zig sessions with an inbox, which answered no prompt or cancel from another process while the model sent nothing.
+
+- Added `zc serve`, the store server and its brain as a command.
+
+## 0.0.1
+
+- Gave Code Mode cells a sandbox with files under `/workspace`, a shell, and Python, and sent each command the sandbox cannot run to the workspace or a hand over a copy of its files, whose changes land back all or none.
+
+- Moved Code Mode cells to the brain with Zembed 0.38.1, exposed `operationId` and `fence` to actions, bound recovery to the workspace and `resourceId`, committed queue changes before acknowledgment, restored request and cell results without advancing replay on Zig session open, and prevented repeated hand calls after reply eviction.
+
+- Added `sandbox({ files })`, which starts each session's sandbox with files under `/workspace`, and declared the sandbox's tools in Code Mode's `exec` without a workspace.
+
+- Moved Code Mode's limits to a new `sandbox()` plugin that takes a Zembed image, gave each session its own sandbox, and made `codeMode()` and `sandbox()` default plugins.
+
+  ```diff
+  - codeMode({ interruptChecks, memoryBytes, module })
+  + codeMode(), sandbox({ image, interruptChecks, memoryBytes, module })
+  - import cell from 'zembed/zembed-core.wasm'
+  + import cell from 'zembed/zembed-core-py.wasm'
+  ```
+
+- Updated Code Mode to Zembed 0.22.0, so a cell that waits with no pending call and a resumed cell's stored values now work, and `audio()` and `notify()` no longer fail a cell.
