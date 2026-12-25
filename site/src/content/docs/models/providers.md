@@ -24,14 +24,27 @@ const session = await client.session.create({ model: 'openai/gpt-oss-120b', prov
 
 The model picks its protocol, and the protocol picks the harness: Messages runs `claude`, Claude Code's prompt and tools, Responses runs `codex`, Codex CLI's, and Chat Completions runs `generic`, a prompt and tools for any other model. A session's `harness` option overrides the choice. A session compacts at the context window the vendor lists for the model. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider.
 
-The command line reads the key from the vendor's variable, and prints one line on stderr when nobody has completed a turn there with zeptos:
+The command line reads the key from the vendor's variable, or from the file `zeptos login` saved for that vendor. It prints one line on stderr when nobody has completed a turn there with zeptos:
 
 ```sh
 # Each provider's id, how far zeptos has checked it, and the variable of its key
 zeptos providers
 
-# One request on Groq
-GROQ_API_KEY=… zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
+# Save Groq's key in ~/.zeptos/keys/groq, read from one line of stdin, and run a request on it
+zeptos login groq
+zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
+```
+
+`~/.zeptos/providers.json` adds providers to the command line, by id, each with the fields of `Provider.define`. `ACME_API_KEY` or `zeptos login acme` holds this one's key:
+
+```json
+{
+  "acme": {
+    "baseUrl": "https://api.acme.example/v1",
+    "keyEnv": ["ACME_API_KEY"],
+    "models": { "acme-large": { "contextWindow": 200000 } }
+  }
+}
 ```
 
 Examples: [`vendors.ts`](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/vendors.ts), [`vendors.zig`](https://github.com/wevm/zeptos/blob/main/examples/vendors.zig), and the [Swift example](https://github.com/wevm/zeptos/blob/main/bindings/swift/Examples/Vendors/main.swift).

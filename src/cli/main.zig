@@ -58,6 +58,7 @@
 //! - The replay applies whether or not stdout is a terminal.
 const std = @import("std");
 const core = @import("core");
+const providers = @import("providers.zig");
 const serve = @import("serve.zig");
 const sandbox = @import("sandbox");
 const engine = @import("engine");
@@ -174,11 +175,15 @@ const usage =
     \\                          <home>/chatgpt.json (--no-browser and --home as above)
     \\      --device              show a code to enter at auth.openai.com instead, which
     \\                          needs no local port
-    \\  login status            show which logins are saved
+    \\  login PROVIDER          save the key of a provider of `zeptos providers`, read from one
+    \\                          line of stdin, in <home>/keys/PROVIDER
+    \\  login status            show which logins and keys are saved
     \\  logout [claude|chatgpt] delete a saved login (default claude), revoking a Claude
     \\                          login's refresh token
+    \\  logout PROVIDER         delete a provider's saved key
     \\  providers               list the providers --provider takes, how far zeptos has checked
-    \\                          each, and the variable of its key
+    \\                          each, and the variable of its key. <home>/providers.json adds
+    \\                          more, by id, with the fields of Provider.define
     \\  version                 print the version
     \\
     \\environment:
@@ -199,7 +204,7 @@ const usage =
     \\  ZEPTOS_CHAT_BASE_URL or OPENAI_BASE_URL          default https://api.openai.com/v1
     \\  ZEPTOS_CHAT_API_KEY or OPENAI_API_KEY            sent as a bearer token when set
     \\  with --provider NAME: ZEPTOS_<NAME>_BASE_URL and ZEPTOS_<NAME>_API_KEY, then the
-    \\  vendor's own, which `zeptos providers` names
+    \\  vendor's own, which `zeptos providers` names, then the key `zeptos login NAME` saved
     \\  ZEPTOS_CONNECT_TIMEOUT_MS, ZEPTOS_FIRST_BYTE_TIMEOUT_MS, ZEPTOS_STALL_TIMEOUT_MS
     \\                                                  model call deadlines (default 30000,
     \\                                                  600000, 300000)
@@ -256,7 +261,15 @@ pub fn main(init: std.process.Init) !void {
         try out.flush();
         if (!ok) std.process.exit(1);
     } else if (std.mem.eql(u8, command, "providers")) {
-        try listProviders(out);
+        const options: Options = .{ .home = if (args.len == 4 and
+            std.mem.eql(u8, args[2], "--home")) args[3] else null };
+        const ok = providers.list(init, homePath(init, options), out) catch |err| switch (err) {
+            // The reader closed the pipe, as `head` does once it has its lines.
+            error.WriteFailed => std.process.exit(1),
+            else => return err,
+        };
+        out.flush() catch std.process.exit(1);
+        if (!ok) std.process.exit(1);
     } else if (std.mem.eql(u8, command, "login") or std.mem.eql(u8, command, "logout")) {
         const ok = try login(init, out, command, args[2..]);
         try out.flush();
@@ -845,12 +858,10 @@ fn exec(
         return false;
     };
     const env = init.environ_map;
-    const routed = if (options.provider) |id| (try routeProvider(
-        init.arena.allocator(),
-        env,
-        id,
-        options,
-    ) orelse return false) else null;
+    const routed = if (options.provider) |id| (try providers.route(init, homePath(init, options), id, .{
+        .harness = options.harness,
+        .model = options.model,
+    }) orelse return false) else null;
     const harness: ?[]const u8 = if (routed) |r| r.harness else options.harness orelse
         if (engine.serves(
             .generic,
@@ -1460,124 +1471,6 @@ fn exec(
     return ok;
 }
 
-/// What `--provider` picks from the catalog.
-const Routed = struct {
-    harness: []const u8,
-    provider: host_mod.net.Provider,
-    /// The model's window in tokens, or null when the catalog does not know it.
-    context_window: ?u32,
-};
-
-/// The harness and the provider that `--provider` picks from the catalog, or null after printing
-/// why it cannot.
-fn routeProvider(
-    arena: std.mem.Allocator,
-    env: *const std.process.Environ.Map,
-    id: []const u8,
-    options: Options,
-) !?Routed {
-    const model = options.model orelse {
-        std.debug.print("zeptos: --provider needs --model\n", .{});
-        return null;
-    };
-    const definition = core.catalog.find(id) orelse {
-        std.debug.print("zeptos: unknown provider {s}. zeptos providers lists them\n", .{id});
-        return null;
-    };
-    const harness: ?core.catalog.Harness = if (options.harness) |h|
-        std.meta.stringToEnum(core.catalog.Harness, h) orelse {
-            std.debug.print("zeptos: unknown harness {s}\n", .{h});
-            return null;
-        }
-    else
-        null;
-    var route = definition.route(model, harness) orelse {
-        std.debug.print(
-            "zeptos: {s} does not serve {t}, which the {t} harness speaks\n",
-            .{ id, harness.?.protocol(), harness.? },
-        );
-        return null;
-    };
-    const own = try variableOf(arena, id, "_BASE_URL");
-    if (env.get(own) orelse env.get(definition.base_url_env)) |url|
-        route.rebase(definition, url)
-    else
-        route.base_url = try expandUrl(arena, env, definition, route.base_url) orelse return null;
-    // A provider that names no key variable, such as Ollama, takes no key.
-    const key = if (definition.key_env.len == 0) "" else env.get(
-        try variableOf(arena, id, "_API_KEY"),
-    ) orelse for (definition.key_env) |name| {
-        if (env.get(name)) |value| break value;
-    } else "";
-    // A server on this machine may take none either, and any other needs one.
-    if (key.len == 0 and definition.key_env.len > 0 and
-        std.mem.startsWith(u8, route.base_url, "https://"))
-    {
-        std.debug.print("zeptos: {s} needs a key in {s}\n", .{ id, definition.key_env[0] });
-        return null;
-    }
-    switch (definition.checked) {
-        .listed => std.debug.print("zeptos: nobody has checked {s} with zeptos yet\n", .{id}),
-        .replies => std.debug.print(
-            "zeptos: {s} is checked against recorded replies, not a live turn\n",
-            .{id},
-        ),
-        .turn => {},
-    }
-    return .{
-        .harness = @tagName(route.harness),
-        .provider = .{
-            .base_url = route.base_url,
-            .base_path = route.path,
-            .api_key = key,
-            .bearer = route.bearer(),
-        },
-        .context_window = if (route.context_window > 0) route.context_window else null,
-    };
-}
-
-/// zeptos's own variable of a provider, such as `ZEPTOS_FIREWORKS_AI_API_KEY`.
-fn variableOf(arena: std.mem.Allocator, id: []const u8, suffix: []const u8) ![]const u8 {
-    std.debug.assert(id.len > 0);
-    const name = try std.mem.concat(arena, u8, &.{ "ZEPTOS_", id, suffix });
-    for (name) |*c| c.* = if (std.ascii.isAlphanumeric(c.*)) std.ascii.toUpper(c.*) else '_';
-    return name;
-}
-
-/// `url` with each `${NAME}` replaced by that variable, or null after naming one that is not set.
-fn expandUrl(
-    arena: std.mem.Allocator,
-    env: *const std.process.Environ.Map,
-    definition: *const core.catalog.Definition,
-    url: []const u8,
-) !?[]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    var rest = url;
-    while (std.mem.find(u8, rest, "${")) |at| {
-        const end = std.mem.findScalarPos(u8, rest, at, '}').?;
-        const name = rest[at + 2 .. end];
-        const value = env.get(name) orelse {
-            std.debug.print("zeptos: {s} needs {s}\n", .{ definition.id, name });
-            return null;
-        };
-        try out.appendSlice(arena, rest[0..at]);
-        try out.appendSlice(arena, value);
-        rest = rest[end + 1 ..];
-    }
-    try out.appendSlice(arena, rest);
-    return out.items;
-}
-
-/// Prints one line for each provider of the catalog: its id, how far zeptos has checked it, the
-/// variable of its key, and its name.
-fn listProviders(out: *std.Io.Writer) !void {
-    const catalog = core.catalog;
-    for ([_]*const catalog.Definition{&catalog.ollama} ++ catalog.providers.all) |d| {
-        const key = if (d.key_env.len > 0) d.key_env[0] else "-";
-        try out.print("{s: <26} {t: <8} {s: <36} {s}\n", .{ d.id, d.checked, key, d.name });
-    }
-}
-
 /// Takes the session's lease, or for `zeptos send` queues the prompt for the process that holds it.
 /// Returns null once this process holds the lease and runs the prompt itself. Otherwise prints
 /// the owner's answer, or why it cannot, and returns whether the command was accepted.
@@ -1887,11 +1780,18 @@ fn login(
         what,
         &.{ "claude", "anthropic" },
     )) .claude else if (oneOf(what, &.{ "chatgpt", "codex", "openai" })) .chatgpt else {
-        std.debug.print(
-            "zeptos: usage: zeptos login claude|chatgpt|status, zeptos logout [claude|chatgpt]\n",
-            .{},
-        );
-        return false;
+        const home = homePath(init, options) orelse {
+            std.debug.print("zeptos: HOME is not set, so pass --home DIR\n", .{});
+            return false;
+        };
+        if (manual or device or !browser) {
+            std.debug.print("zeptos: a provider's key takes no sign-in option\n", .{});
+            return false;
+        }
+        return if (logout)
+            providers.forgetKey(init, home, what, out)
+        else
+            providers.saveKey(init, home, what, out);
     };
     const home = homePath(init, options) orelse {
         std.debug.print("zeptos: HOME is not set, so pass --home DIR\n", .{});
@@ -1904,6 +1804,7 @@ fn login(
             if (!try showLogin(init, out, home, k)) return false;
         };
         if (!any) std.debug.print("zeptos: this build links no harness that signs in\n", .{});
+        try providers.listKeys(init, home, out);
         return any;
     }
     const k = kind.?;

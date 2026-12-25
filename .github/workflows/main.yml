@@ -347,6 +347,8 @@ jobs:
           - { name: login 2, packet: login, shard: 1/4 }
           - { name: login 3, packet: login, shard: 2/4 }
           - { name: login 4, packet: login, shard: 3/4 }
+          - { name: providers 1, packet: providers, shard: 0/2 }
+          - { name: providers 2, packet: providers, shard: 1/2 }
           - { name: hands 1, packet: hands, shard: 0/4 }
           - { name: hands 2, packet: hands, shard: 1/4 }
           - { name: hands 3, packet: hands, shard: 2/4 }

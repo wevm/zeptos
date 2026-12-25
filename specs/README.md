@@ -23,6 +23,7 @@ choices and reports the evidence.
 - [011 · Remote hands](011-hands/README.md) runs a tool call on another machine at most once across lost connections.
 - [012 · Delegated commands](012-delegate/README.md) sends a sandbox command to a hand and lands its file changes whole.
 - [013 · Shared login](013-login/README.md) lets processes rotate one refresh token without spending it twice.
+- [014 · Providers](014-providers/README.md) sends each vendor its own key and its own reasoning, and nobody else's.
 
 ---
 
