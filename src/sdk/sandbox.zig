@@ -437,8 +437,10 @@ fn run(
     payload: []const u8,
 ) error{OutOfMemory}!host.cell.Cells.Reply {
     const state: *State = @ptrCast(@alignCast(raw));
-    const request = core.json.parse(Request, arena, payload) catch
-        return failed(arena, "the cell operation is not JSON");
+    const request = core.json.parse(Request, arena, payload) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => failed(arena, "the cell operation is not JSON"),
+    };
     const id = request.slot.value;
     const fresh = request.source != null or request.thaw != null;
     if (fresh) {
@@ -487,7 +489,8 @@ fn run(
         .thawed = request.thaw != null or request.deterministic != null,
     }) catch |err| {
         if (find(state, id)) |i| drop(state, i);
-        if (err == error.OutOfMemory) return error.OutOfMemory;
+        // The report's writers fail only without memory.
+        if (err == error.OutOfMemory or err == error.WriteFailed) return error.OutOfMemory;
         return failed(arena, reason(@errorName(err)));
     };
 }

@@ -42,7 +42,7 @@ pub fn gatherIn(
             else => @tagName(builtin.os.tag),
         },
         .shell = if (env.get("SHELL")) |shell| std.fs.path.basename(shell) else "bash",
-        .os_version = osVersion(arena),
+        .os_version = try osVersion(arena),
         .date = try date(arena, io),
         .timezone = try timezone(arena, io, env),
     };
@@ -85,11 +85,11 @@ fn timezone(arena: std.mem.Allocator, io: std.Io, env: *const std.process.Enviro
 }
 
 /// `uname -sr`, such as `Linux 6.1.189+`.
-fn osVersion(arena: std.mem.Allocator) []const u8 {
+fn osVersion(arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
     const uts = std.posix.uname();
     const sysname = std.mem.sliceTo(&uts.sysname, 0);
     const release = std.mem.sliceTo(&uts.release, 0);
-    return arena.print("{s} {s}", .{ sysname, release }) catch "";
+    return arena.print("{s} {s}", .{ sysname, release });
 }
 
 /// Today's date as `YYYY-MM-DD`, in UTC until the host reads the time zone.

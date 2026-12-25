@@ -3227,6 +3227,7 @@ pub const Engine = struct {
                     if (!std.mem.eql(u8, key.scope, self.cell_scope.items))
                         return self.fail("the interrupted turn needs its original resource", .{});
                     self.openJournal(true);
+                    if (self.stopped) return;
                 }
                 if (!self.turnHook()) self.beginPrompt();
             },
@@ -4180,6 +4181,7 @@ pub const Engine = struct {
         const hand = request.hand;
         // Recovery can append interrupted receipts. Resolve a named hand before touching the log.
         if (!request.resumed or hand.len == 0) self.openJournal(request.resumed);
+        if (self.stopped) return;
         if (hand.len != 0) {
             self.phase = .selecting;
             self.waiting = self.nextId();
@@ -6428,7 +6430,7 @@ pub const Engine = struct {
             Nested,
             arena.allocator(),
             n.payload,
-        ) catch return self.fail("the cell sent a nested call the engine cannot read", .{});
+        ) catch |err| return self.nestUnread(err);
         self.segment.clearRetainingCapacity();
         self.writeNestHook(
             event,
@@ -6449,6 +6451,11 @@ pub const Engine = struct {
             .limit = 0,
         };
         self.sink.op(self.sink.ctx, &header, self.segment.items);
+    }
+
+    fn nestUnread(self: *Engine, err: json.ParseError) void {
+        if (err == error.OutOfMemory) return self.fail("out of memory for a nested call", .{});
+        self.fail("the cell sent a nested call the engine cannot read", .{});
     }
 
     fn writeNestHook(
@@ -6531,8 +6538,8 @@ pub const Engine = struct {
             self.fail("out of memory for a hook answer", .{});
             return true;
         } else .{};
-        const nested = json.parse(Nested, a, n.payload) catch {
-            self.fail("the cell sent a nested call the engine cannot read", .{});
+        const nested = json.parse(Nested, a, n.payload) catch |err| {
+            self.nestUnread(err);
             return true;
         };
         const name = nested.name.value;
@@ -6889,14 +6896,14 @@ pub const Engine = struct {
         while (self.held_nests.items.len > 0) {
             const held = self.held_nests.items[0];
             const slot = journal.mayNest(&self.jstate, held.step) orelse return;
-            self.beginStore() catch return self.fail("out of memory for a journal record", .{});
+            self.beginStore() catch return self.storeFailed("out of memory for a journal record");
             var id: [10]u8 = undefined;
             self.writeBytes(
                 std.fmt.bufPrint(&id, "{d}", .{held.cell}) catch unreachable,
-            ) catch return self.fail("out of memory for a journal record", .{});
+            ) catch return self.storeFailed("out of memory for a journal record");
             self.writeBytes(
                 held.payload,
-            ) catch return self.fail("out of memory for a journal record", .{});
+            ) catch return self.storeFailed("out of memory for a journal record");
             // A replay writes all four fields, each possibly empty, so the reader finds each in
             // place. Without one, an empty snapshot or output writes nothing.
             const replays = held.answers.len > 0 or held.start.len > 0;
@@ -6904,7 +6911,7 @@ pub const Engine = struct {
             for (fields, 0..) |field, i| {
                 if (!replays and (i >= 2 or field.len == 0)) continue;
                 self.writeBytes(field) catch
-                    return self.fail("out of memory for a journal record", .{});
+                    return self.storeFailed("out of memory for a journal record");
             }
             held.freeReplay(self.gpa);
             _ = self.held_nests.orderedRemove(0);
@@ -6961,7 +6968,8 @@ pub const Engine = struct {
         } else return false;
         const went_out = self.jnests[slot].phase == .act;
         self.beginStore() catch {
-            self.fail("out of memory for a journal record", .{});
+            // The cell loop asks for this while it walks the cell's calls, so the run must not end here.
+            self.storeFailed("out of memory for a journal record");
             return true;
         };
         self.sendStore(journal.step(&self.jstate, .{ .nest_cancel = @intCast(slot) }).append);
@@ -6986,7 +6994,8 @@ pub const Engine = struct {
         if (comptime !(serves(.codex) or serves(.claude))) return;
         while (true) switch (journal.step(&self.jstate, .recover)) {
             .append => |r| {
-                self.beginStore() catch return self.fail("out of memory for a journal record", .{});
+                self.beginStore() catch
+                    return self.storeFailed("out of memory for a journal record");
                 self.sendStore(r);
                 self.emitCutNest(r.input);
             },
@@ -7004,7 +7013,8 @@ pub const Engine = struct {
         }
         self.cell_loop.lost_below = @max(self.cell_loop.lost_below, top + 1);
         self.cell_loop.state.next_id = @max(self.cell_loop.state.next_id, top + 1);
-        self.collectThaws() catch return self.fail("out of memory for a cell", .{});
+        self.collectThaws() catch
+            return self.storeFailed("out of memory for a cell");
     }
 
     /// The text of `exec` or `wait` call `index`, which a crash cut off (J10): the crash text,
@@ -8265,7 +8275,8 @@ pub const Engine = struct {
             // J4: a tool call a crash cut off ends interrupted and never runs, each call of a batch
             // with its own record.
             .interrupted => |r| {
-                self.beginStore() catch return self.fail("out of memory for a journal record", .{});
+                self.beginStore() catch
+                    return self.storeFailed("out of memory for a journal record");
                 self.sendStore(r);
                 self.deferred = .{ .interrupted = self.callOfStep(r.step) };
             },

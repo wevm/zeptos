@@ -451,8 +451,8 @@ pub const Queue = struct {
     ) engine.Error!void {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        const call = parseCall(arena.allocator(), payload) catch
-            return e.complete(id, 1, "The tool call was not valid JSON.");
+        const call = parseCall(arena.allocator(), payload) catch |err|
+            return e.complete(id, 1, try callText(err));
         std.debug.assert(call.name.len > 0);
         const U = union(enum) { done: bool, tick: std.Io.Cancelable!void };
         var buffer: [2]U = undefined;
@@ -493,7 +493,10 @@ pub const Queue = struct {
     ) engine.Error!bool {
         var arena: std.heap.ArenaAllocator = .init(mcp.gpa);
         defer arena.deinit();
-        const call = parseCall(arena.allocator(), payload) catch return false;
+        const call = parseCall(arena.allocator(), payload) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => false,
+        };
         if (!mcp.has(call.name)) return false;
         const Answer = error{OutOfMemory}!@import("mcp.zig").Answer;
         const U = union(enum) { done: Answer, tick: std.Io.Cancelable!void };
@@ -635,10 +638,8 @@ pub fn handCell(
     var arena_state: std.heap.ArenaAllocator = .init(h.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const call = parseCall(arena, payload) catch |err| return e.complete(id, 1, switch (err) {
-        error.InvalidCall => "The tool call was not valid JSON.",
-        error.NoInput => "The tool call has no input.",
-    });
+    const call = parseCall(arena, payload) catch |err|
+        return e.complete(id, 1, try callText(err));
     const turn_id = try arena.print("{s}:{d}", .{ context.session_id, context.turn });
     const cell: core.remote.Operation.Cell = .{ .input = call.input, .harness = context.harness, .host_tools = if (host_tools) |t| t.names else &.{}, .context = .{
         .model = context.model,
@@ -871,8 +872,7 @@ pub const Remote = struct {
 fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
     const steps = core.offload;
     const arena = job.arena.allocator();
-    const call = parseCall(arena, job.payload) catch
-        return .{ .text = "The tool call was not valid JSON." };
+    const call = parseCall(arena, job.payload) catch |err| return .{ .text = try callText(err) };
     const input = try steps.Input.read(arena, call.input) orelse
         return .{ .text = steps.invalid_input };
     if (std.mem.eql(u8, input.hand, named.own)) return .{ .text = steps.own_hand };
@@ -921,10 +921,7 @@ fn handTool(
     payload: []const u8,
     asks: Hand.Options,
 ) engine.Error!RemoteResult {
-    const call = parseCall(arena, payload) catch |err| return .{ .text = switch (err) {
-        error.InvalidCall => "The tool call was not valid JSON.",
-        error.NoInput => "The tool call has no input.",
-    } };
+    const call = parseCall(arena, payload) catch |err| return .{ .text = try callText(err) };
     return handCall(arena, h, context, call, asks);
 }
 
@@ -1020,10 +1017,7 @@ pub const Calls = struct {
         const call = parseCall(
             arena.allocator(),
             payload,
-        ) catch |err| return e.complete(id, 1, switch (err) {
-            error.InvalidCall => "The tool call was not valid JSON.",
-            error.NoInput => "The tool call has no input.",
-        });
+        ) catch |err| return e.complete(id, 1, try callText(err));
         try calls.startCall(e, ws, id, call.name, call.input, call.id);
     }
 
@@ -1136,14 +1130,29 @@ pub const Call = struct {
     input: []const u8,
 };
 
-pub fn parseCall(arena: std.mem.Allocator, payload: []const u8) error{ InvalidCall, NoInput }!Call {
+pub const CallError = error{ InvalidCall, NoInput, OutOfMemory };
+
+/// The result of a call that `parseCall` could not read. Without memory the turn fails instead,
+/// since the model must not read that its call was wrong.
+pub fn callText(err: CallError) error{OutOfMemory}![]const u8 {
+    return switch (err) {
+        error.InvalidCall => "The tool call was not valid JSON.",
+        error.NoInput => "The tool call has no input.",
+        error.OutOfMemory => error.OutOfMemory,
+    };
+}
+
+pub fn parseCall(arena: std.mem.Allocator, payload: []const u8) CallError!Call {
     // `core.json.String` keeps std.json's f128 parser out of the binary.
     const Head = struct {
         id: core.json.String,
         name: core.json.String,
         operation_id: ?core.json.String = null,
     };
-    const head = core.json.parse(Head, arena, payload) catch return error.InvalidCall;
+    const head = core.json.parse(Head, arena, payload) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidCall,
+    };
     // The input goes to the tool as the model sent it, because the tool validates the exact
     // bytes (`1000.0` is an invalid Bash timeout). The engine writes it last, after the strings.
     const key = "\",\"input\":";
@@ -1275,10 +1284,7 @@ pub fn runTool(
     const call = parseCall(
         arena.allocator(),
         payload,
-    ) catch |err| return e.complete(id, 1, switch (err) {
-        error.InvalidCall => "The tool call was not valid JSON.",
-        error.NoInput => "The tool call has no input.",
-    });
+    ) catch |err| return e.complete(id, 1, try callText(err));
     try answer(e, ws, id, try ws.run(call.name, call.input, call.id));
 }
 
