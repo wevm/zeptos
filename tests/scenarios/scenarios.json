@@ -1759,6 +1759,166 @@
     ]
   },
   {
+    "name": "generic-reasoning",
+    "note": "A Chat Completions reply's reasoning, details, and signatures go back with it in the tool round, and after the session resumes from its journal. Another model reads none of them. The second reply ends without [DONE].",
+    "fixture": "zeptos/generic-reasoning.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Current weather for a city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "result": "18C"
+      }
+    ],
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "And Oslo?",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "settings": {
+          "model": "other-chat"
+        }
+      },
+      {
+        "send": {
+          "prompt": "And Bergen?",
+          "requestId": "r3"
+        }
+      },
+      {
+        "wait": "r3"
+      }
+    ]
+  },
+  {
+    "name": "generic-cut-call",
+    "note": "Two Chat Completions replies end before a finish reason, each after a tool call whose arguments parse: one closes its stream, and one sends [DONE]. Each turn fails, and neither call runs.",
+    "fixture": "zeptos/generic-cut-call.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Current weather for a city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "result": "18C"
+      }
+    ],
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "And Oslo?",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "generic-effort",
+    "note": "The session's effort reaches reasoning_effort, which a request without one leaves out.",
+    "fixture": "zeptos/generic-ping.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic",
+      "effort": "high"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "generic-retry-ms",
+    "note": "A Chat Completions 429 waits for its retry-after-ms, the form in which each host passes on a Retry-After date.",
+    "fixture": "zeptos/generic-retry-ms.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-tool-edges",
     "fixture": "zeptos/generic-tool-edges.json",
     "provider": "openaiCompatible",
@@ -6403,6 +6563,149 @@
     ]
   },
   {
+    "name": "defined-chat",
+    "note": "A provider made by `Provider.define` picks the harness: a model it does not list runs the generic harness over its Chat Completions.",
+    "fixture": "zeptos/generic-ping.json",
+    "provider": "acme",
+    "session": {
+      "id": "s",
+      "model": "custom-chat"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-messages",
+    "note": "A model its provider lists on Messages runs the claude harness, at the path that serves Messages.",
+    "fixture": "anthropic/hello.json",
+    "provider": "acme",
+    "session": {
+      "id": "s",
+      "model": "acme-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-responses",
+    "note": "A model its provider lists on Responses runs the codex harness.",
+    "fixture": "zeptos/codex-ping.json",
+    "provider": "acme",
+    "session": {
+      "id": "s",
+      "model": "acme-gpt"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-child-window",
+    "note": "An agent takes the window of its own model: 90,000 tokens compact `acme-claude-small`, and its parent `acme-claude-long` holds 1,000,000.",
+    "fixture": "zeptos/agents-child-window.json",
+    "mode": "script",
+    "concurrent": true,
+    "provider": "acme",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "acme-claude-long",
+      "maxDepth": 2
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-window",
+    "note": "The provider lists the model's window, so the session compacts as `generic-compact` does without naming one.",
+    "fixture": "zeptos/generic-compact.json",
+    "provider": "acme",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "acme-chat"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "defined-switch-window",
+    "note": "A switch takes the new model's window: `acme-long` would not compact here, and `acme-chat` does.",
+    "fixture": "zeptos/generic-compact.json",
+    "provider": "acme",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "acme-long"
+    },
+    "steps": [
+      {
+        "settings": {
+          "model": "acme-chat"
+        }
+      },
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-overflow",
     "note": "The provider refuses the second turn's request for its maximum context length, so the turn summarizes the first turn. fx's notes keep its prompt and reply verbatim inside their framing, so the summary is no smaller and the turn fails instead of retrying the same overflow (C19).",
     "fixture": "zeptos/generic-overflow.json",
@@ -10449,6 +10752,562 @@
     ]
   },
   {
+    "name": "reply-unknown-events",
+    "note": "An event, a content block and a delta of types the client does not know change nothing, and a text block of white space stays out of history, which the provider would refuse.",
+    "fixture": "zeptos/reply-unknown-events.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "codex-arguments-invalid",
+    "note": "Arguments that are not JSON reach neither the permit nor the tool. The first call's text would name another tool in the host's operation.",
+    "fixture": "zeptos/codex-arguments-invalid.json",
+    "provider": "openai",
+    "permissionMode": "ask",
+    "permit": "allow",
+    "parallelTools": true,
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-restart-2",
+    "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 2, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "command": "echo rewritten",
+                  "description": "Two"
+                }
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-restart-3",
+    "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 3, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "command": "echo rewritten",
+                  "description": "Two"
+                }
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-restart-4",
+    "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 4, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "command": "echo rewritten",
+                  "description": "Two"
+                }
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 4,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-restart-5",
+    "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 5, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "command": "echo rewritten",
+                  "description": "Two"
+                }
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 5,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-restart-6",
+    "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 6, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "command": "echo rewritten",
+                  "description": "Two"
+                }
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 6,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-restart-7",
+    "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 7, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "command": "echo rewritten",
+                  "description": "Two"
+                }
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 7,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "permit-restart",
+    "note": "A permit allows a call, and the session stops before the next model call. The session created on the same store asks no permit again.",
+    "fixture": "zeptos/bash-echo.json",
+    "permissionMode": "ask",
+    "permit": "allow",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "yield": true
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hook-post-restart",
+    "note": "PostToolUse hooks add a context to two results, and the journal store refuses the turn's finished record. The session created on the same store replays the turn and asks no hook again about a result the model read, although the hook would now replace it (K4).",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PostToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "Checked."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "Checked too."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": "asked again"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 7,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "rules-claude",
     "note": "The claude harness sends the user's and the project's rules and lists their skills in every request, the one after a summary included. CLAUDE.md imports a file, its front matter and comment are cut, AGENTS.md waits for a project without a CLAUDE.md, and a rule for some paths and a skill hidden from the model stay out.",
     "fixture": "zeptos/compact-auto.json",
@@ -10481,7 +11340,8 @@
       ".claude/skills/deploy/SKILL.md": "---\nname: ship\ndescription: >\n  Deploy the site\n  to staging\nwhen_to_use: after a merge\n---\nRun `make deploy`.\n",
       ".claude/skills/hidden/SKILL.md": "---\ndescription: Not listed\ndisable-model-invocation: true # Only by name.\n---\n",
       ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n",
-      "home/.claude/CLAUDE.md": "Answer in English.\n",
+      "home/.claude/CLAUDE.md": "\n    @none.md\n\nAnswer in English.\n",
+      "home/.claude/none.md": "Not imported.\n",
       "home/.claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: The user's deploy\n---\nDo it.\n",
       "home/.claude/skills/notes/SKILL.md": "# Take notes\n"
     },

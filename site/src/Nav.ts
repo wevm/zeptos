@@ -53,6 +53,7 @@ export const groups: readonly Group[] = [
   {
     pages: [
       page('models', 'Providers'),
+      page('models', 'Provider list'),
       page('models', 'Subscription plans'),
       page('models', 'Model switching'),
       page('models', 'Reasoning effort'),

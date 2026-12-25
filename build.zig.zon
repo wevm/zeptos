@@ -21,5 +21,6 @@
         "tools/mock",
         "LICENSE-MIT",
         "LICENSE-APACHE",
+        "THIRD_PARTY_NOTICES.md",
     },
 }

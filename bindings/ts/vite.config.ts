@@ -10,7 +10,8 @@ const src = Path.resolve(import.meta.dirname, 'src')
 /** The Vite Plus configuration of the package. */
 export default defineConfig({
   fmt: {
-    ignorePatterns: ['coverage/**', 'dist/**'],
+    // `zig build providers` writes the provider index, and `zig build tidy` checks its bytes.
+    ignorePatterns: ['coverage/**', 'dist/**', 'src/providers/index.ts'],
     printWidth: 100,
     semi: false,
     singleQuote: true,

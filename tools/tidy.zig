@@ -397,7 +397,9 @@ fn checkWorkflows(files: Workflows) usize {
                 continue;
             }
             problems += requireJob("verify.yml", files.verify, "spec lab -Dpackets=", name);
-            problems += requireJob("verify.yml", files.verify, "mutate -Dpackets=", name);
+            // A packet without a lab plants its bugs in `mutants` alone.
+            if (std.mem.indexOf(u8, line, ".labs = &.{}") == null)
+                problems += requireJob("verify.yml", files.verify, "mutate -Dpackets=", name);
             problems += requireJob("main.yml", files.main, "packet: ", name);
         }
         if (std.mem.startsWith(u8, after, ".seeds = ")) {

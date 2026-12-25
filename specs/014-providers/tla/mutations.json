@@ -1,0 +1,57 @@
+{
+  "about": "Planted bugs in the Chat Completions reducer, the engine, and the command line, one per law of specs/014-providers/README.md. Each must be caught by the integration check in its `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/core/protocol/openai_chat.zig",
+  "code": [
+    {
+      "id": "key_of_another",
+      "breaks": "V1",
+      "file": "src/cli/providers.zig",
+      "find": "&.{ home orelse return \"\", \"keys\", definition.id }",
+      "replace": "&.{ home orelse return \"\", \"keys\", \"groq\" }",
+      "check": [
+        "replay"
+      ]
+    },
+    {
+      "id": "echo_to_all",
+      "breaks": "V2",
+      "find": "        if (tag) |t| if (std.mem.eql(u8, run[0..t.len], t)) try out.raw(run[t.len..end]);\n",
+      "replace": "        if (tag) |t| try out.raw(run[t.len..end]);\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=generic-reasoning"
+      ]
+    },
+    {
+      "id": "echo_dropped",
+      "breaks": "V3",
+      "find": "        if (tag) |t| if (std.mem.eql(u8, run[0..t.len], t)) try out.raw(run[t.len..end]);\n",
+      "replace": "        if (tag) |t| if (t.len == 0) try out.raw(run[t.len..end]);\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=generic-reasoning"
+      ]
+    },
+    {
+      "id": "run_a_cut_call",
+      "breaks": "V4",
+      "file": "src/engine.zig",
+      "find": "                    self.chat_reducer.phase == .finished) return self.onChatEvent(\"[DONE]\");\n",
+      "replace": "                    self.chat_reducer.phase != .done) {\n                    self.chat_reducer.phase = .finished;\n                    return self.onChatEvent(\"[DONE]\");\n                }\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=generic-cut-call"
+      ]
+    },
+    {
+      "id": "done_ends_a_cut_call",
+      "breaks": "V4",
+      "find": "            if (self.phase != .finished) return error.IncompleteStream;\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=generic-cut-call"
+      ]
+    }
+  ]
+}

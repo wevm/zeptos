@@ -468,6 +468,8 @@ const CallHook = struct {
     raw: bool = false,
     /// The held result sends `tool.result`, as a result a replayed step takes does not.
     emit: bool = true,
+    /// The resumed log answers for the hooks and the permit, on the next `poll`.
+    logged: ?Verdict = null,
     parts: std.ArrayList(u8) = .empty,
 
     fn reset(self: *CallHook, gpa: std.mem.Allocator) void {
@@ -477,6 +479,13 @@ const CallHook = struct {
         self.* = .{};
     }
 };
+
+/// What a resumed turn's log says of a tool call that would meet its hooks or its permit again:
+/// it began, with its intent at this index, or it was denied.
+const Verdict = union(enum) { ran: u32, denied };
+
+/// The result text of a denied call whose denial came without a reason.
+const denied_text = "The user denied this tool call.";
 
 /// A Code Mode cell's nested call under hooks: the tool operation the cell waits on, the hook
 /// operation in flight for it, and the call, `{"id","name","input"}`, owned, until it ends.
@@ -872,6 +881,13 @@ pub const Engine = struct {
     model: []u8 = &.{},
     /// The model a `switch` named, owned, which the next run starts on.
     next_model: ?[]u8 = null,
+    /// The host's id of the provider `model` runs on. With the model it names who wrote a Chat
+    /// Completions reply, whose reasoning and signatures go back to no one else.
+    provider: []u8 = &.{},
+    /// The provider a `switch` named, owned, which starts with `next_model`.
+    next_provider: ?[]u8 = null,
+    /// The window a `switch` named, which starts with `next_model`. 0 is an unknown one.
+    next_window: ?u64 = null,
     /// A switch changed the model since the last prompt, so the next one names the new model.
     model_switched: bool = false,
     system: []u8 = &.{},
@@ -1317,9 +1333,11 @@ pub const Engine = struct {
         }
         self.requests.deinit(gpa);
         if (self.next_model) |model| gpa.free(model);
+        if (self.next_provider) |provider| gpa.free(provider);
         gpa.free(self.block_model);
         inline for (.{
             "model",
+            "provider",
             "system",
             "effort",
             "session_id",
@@ -1395,7 +1413,9 @@ pub const Engine = struct {
     /// again changes nothing, the edit id with other text is a `Conflict`, and a request that is
     /// not queued is `NotQueued`. It emits no event. `switch` sets `model` for the runs
     /// that start after it: at once between requests, and while one runs or waits, when the next
-    /// one begins.
+    /// one begins. `provider`, in `settings` or `switch`, is the host's id of the provider that
+    /// serves the model. A `switch` without one stays on the provider. A `switch` may name the
+    /// new model's `context_window_tokens`, 0 when it is unknown.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
         // `json.String` and `json.Uint` read only a string and plain digits. std.json's own
@@ -1414,6 +1434,7 @@ pub const Engine = struct {
             before: ?S = null,
             harness: ?S = null,
             model: ?S = null,
+            provider: ?S = null,
             system: ?S = null,
             max_tokens: ?json.Uint(u32) = null,
             effort: ?S = null,
@@ -1500,6 +1521,7 @@ pub const Engine = struct {
                 if (self.on(.generic)) try self.sizeChat();
                 inline for (.{
                     "model",
+                    "provider",
                     "system",
                     "effort",
                     "session_id",
@@ -1764,15 +1786,28 @@ pub const Engine = struct {
                             named,
                         )) named else return error.InvalidCommand,
                     };
-                    if (harness != self.harness) return self.convert(harness, model, .{
-                        // The texts of the old harness mean nothing on the new one.
-                        if (cmd.instructions) |s| s.value else "",
-                        if (cmd.skills) |s| s.value else "",
-                    });
+                    if (harness != self.harness) return self.convert(
+                        harness,
+                        model,
+                        if (cmd.provider) |p| p.value else null,
+                        if (cmd.context_window_tokens) |n| n.value else null,
+                        .{
+                            // The texts of the old harness mean nothing on the new one.
+                            if (cmd.instructions) |s| s.value else "",
+                            if (cmd.skills) |s| s.value else "",
+                        },
+                    );
                 }
                 const copy = try self.gpa.dupe(u8, model);
+                errdefer self.gpa.free(copy);
+                if (cmd.provider) |provider| {
+                    const provider_copy = try self.gpa.dupe(u8, provider.value);
+                    if (self.next_provider) |old| self.gpa.free(old);
+                    self.next_provider = provider_copy;
+                }
                 if (self.next_model) |old| self.gpa.free(old);
                 self.next_model = copy;
+                if (cmd.context_window_tokens) |n| self.next_window = n.value;
                 if (self.phase == .idle) self.takeModel();
             },
             .notice => {
@@ -2901,10 +2936,16 @@ pub const Engine = struct {
                 if (self.manual) self.beginManual() else self.begin();
                 continue;
             }
-            if (comptime serves(.claude)) if (self.phase == .tools) if (self.localCall()) |index| {
-                self.answerOutput(index);
+            if (self.phase == .tools) if (self.loggedCall()) |index| {
+                self.takeVerdict(index);
                 continue;
             };
+            if (comptime serves(.claude) or serves(.codex)) {
+                if (self.phase == .tools) if (self.localCall()) |index| {
+                    self.answerLocal(index);
+                    continue;
+                };
+            }
             if (comptime serves(.codex) or serves(.claude)) if (self.nest_replays.items.len > 0) {
                 self.replayNest(self.nest_replays.orderedRemove(self.nextReplay()));
                 continue;
@@ -2979,6 +3020,10 @@ pub const Engine = struct {
                     .{ .retryable = true, .timeout = status == 2, .unsent = false, .opened = true },
                     bytes,
                 );
+                // Some servers of Chat Completions close the stream after the finish reason and
+                // send no `[DONE]`. The reply is whole by then.
+                if (bytes.len == 0 and self.on(.generic) and
+                    self.chat_reducer.phase == .finished) return self.onChatEvent("[DONE]");
                 // Codex CLI names an early end `UnexpectedEnd` for both transports.
                 if (bytes.len == 0) return if (self.on(.codex))
                     self.attemptFailed(
@@ -2987,7 +3032,7 @@ pub const Engine = struct {
                         .{},
                     )
                 else if (self.on(.generic))
-                    // A stream that ends before `[DONE]` ends the turn without a retry.
+                    // A stream that ends before its finish reason ends the turn without a retry.
                     self.attemptFailed(.invalid, "Chat Completions stream ended before [DONE]", .{})
                 else
                     self.attemptFailed(
@@ -3725,6 +3770,13 @@ pub const Engine = struct {
         self.gpa.free(self.model);
         self.model = model;
         self.next_model = null;
+        if (self.next_provider) |provider| {
+            self.gpa.free(self.provider);
+            self.provider = provider;
+            self.next_provider = null;
+        }
+        if (self.next_window) |n| self.window_tokens = if (n == 0) null else n;
+        self.next_window = null;
     }
 
     /// Switches an idle session to `harness` and `model`. History holds the old harness's wire
@@ -3736,6 +3788,8 @@ pub const Engine = struct {
         self: *Engine,
         harness: Harness,
         model: []const u8,
+        provider: ?[]const u8,
+        window: ?u64,
         rules: [2][]const u8,
     ) Error!void {
         if (self.phase != .idle) return error.Busy;
@@ -3748,6 +3802,8 @@ pub const Engine = struct {
             harness != .codex) return error.InvalidCommand;
         const model_copy = try self.gpa.dupe(u8, model);
         errdefer self.gpa.free(model_copy);
+        const provider_copy = try self.gpa.dupe(u8, provider orelse self.provider);
+        errdefer self.gpa.free(provider_copy);
         const instructions = try self.gpa.dupe(u8, rules[0]);
         errdefer self.gpa.free(instructions);
         const skills = try self.gpa.dupe(u8, rules[1]);
@@ -3757,11 +3813,15 @@ pub const Engine = struct {
         const old_rules = [2][]u8{ self.instructions, self.skills };
         self.harness = harness;
         self.model = model_copy;
+        // The transcript below must fit the new model's window.
+        const old_window = self.window_tokens;
+        if (window orelse self.next_window) |n| self.window_tokens = if (n == 0) null else n;
         self.instructions = instructions;
         self.skills = skills;
         errdefer {
             self.harness = old_harness;
             self.model = old_model;
+            self.window_tokens = old_window;
             self.instructions = old_rules[0];
             self.skills = old_rules[1];
         }
@@ -3777,9 +3837,14 @@ pub const Engine = struct {
             try self.transcriptSegment(old_harness);
         errdefer comptime unreachable;
         self.gpa.free(old_model);
+        self.gpa.free(self.provider);
+        self.provider = provider_copy;
         for (old_rules) |text| self.gpa.free(text);
         if (self.next_model) |next| self.gpa.free(next);
         self.next_model = null;
+        if (self.next_provider) |next| self.gpa.free(next);
+        self.next_provider = null;
+        self.next_window = null;
         // History kept in place names no new model, so the next claude prompt does.
         self.model_switched = segment == null and self.prompts > 0;
         if (segment) |s| {
@@ -3963,9 +4028,16 @@ pub const Engine = struct {
         self.chat_log = chat_log;
     }
 
+    /// The tag of the provider and model the session runs on.
+    fn chatTag(self: *const Engine) chat.Tag {
+        std.debug.assert(self.on(.generic));
+        return chat.tagOf(self.provider, self.model);
+    }
+
     fn genericOptions(self: *const Engine) generic.Options {
         return .{
             .model = self.model,
+            .reader = self.chatTag(),
             .env = .{
                 .workdir = self.workdir,
                 .os_version = self.os_version,
@@ -3978,6 +4050,8 @@ pub const Engine = struct {
             .skills = self.skills,
             .system = self.system,
             .tools = self.harness_tools,
+            // The provider keeps its own default unless the caller set one.
+            .effort = if (self.effort_set) self.effort else "",
         };
     }
 
@@ -4724,6 +4798,13 @@ pub const Engine = struct {
             if (std.mem.eql(u8, self.reply.text(call.id), self.reply.text(earlier.id)))
                 return self.fail("invalid model stream: two tool calls share an id", .{});
         };
+        if (self.on(.generic) and self.chat_reducer.hasEcho()) {
+            self.reply.setEcho(&self.chat_reducer, self.chatTag()) catch |err|
+                return if (err == error.OutOfMemory)
+                    self.fail("out of memory for the reply", .{})
+                else
+                    self.fail("the reply exceeded {d} bytes", .{self.limits.reply_bytes});
+        }
         if (self.journal_on) {
             // The reply is the model step's result, which rides with the next record.
             self.beginStore() catch return self.fail("out of memory for a journal record", .{});
@@ -4920,23 +5001,28 @@ pub const Engine = struct {
         self.closeStream();
         self.phase = .tools;
         const n = self.reply.calls.items.len;
-        if (self.on(.codex)) self.resolveNamespaces() catch return self.fail(
-            "out of memory for a tool call",
-            .{},
-        );
+        // A failure below ends the batch, which answers each of its calls (T5).
+        @memset(self.calls[0..n], .{ .gated = false });
+        self.tool_reply = .init(self.calls[0..n], self.parallel_tools);
+        if (self.on(.codex)) {
+            self.resolveNamespaces() catch
+                return self.fail("out of memory for a tool call", .{});
+            self.checkArguments() catch
+                return self.fail("out of memory for a tool call", .{});
+        }
         const call_hooks = self.call_hooks[0..n];
         for (self.reply.calls.items, self.calls[0..n], call_hooks) |call, *state, *hook| {
             const info = self.toolInfo(self.reply.toolName(call));
             // An unknown tool is unsafe and, when asking, gated: the host decides what it does.
             const effect: claude.Effect = if (info) |i| i.effect else .external;
             if (comptime serves(.claude)) hook.reset(self.gpa);
+            hook.logged = null;
             hook.permit = (if (info) |i| i.gated else false) or
                 (self.permission_mode == .ask and effect != .none);
             // A batch holds more than one call only with `parallel_tools`. PreToolUse hooks answer
             // in the permit's place, before it.
-            state.* = .{ .gated = hook.permit or self.preHooked(call) };
+            state.gated = hook.permit or self.preHooked(call);
         }
-        self.tool_reply = .init(self.calls[0..n], self.parallel_tools);
         self.carryOut(tools.step(&self.tool_reply, .start));
     }
 
@@ -4965,20 +5051,124 @@ pub const Engine = struct {
         }
     }
 
+    /// Marks each call whose arguments are not one JSON value. The engine answers it, and no host
+    /// sees such text as JSON: `{},"name":"Bash"` would read as another tool than the one the
+    /// engine asked a permit for. Messages inputs are checked with their reply (`onFinished`), and
+    /// a freeform input is always a string.
+    fn checkArguments(self: *Engine) error{OutOfMemory}!void {
+        std.debug.assert(self.on(.codex));
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(self.gpa);
+        for (self.reply.calls.items) |*call| {
+            std.debug.assert(!call.malformed);
+            input.clearRetainingCapacity();
+            try self.writeInput(call.*, &input);
+            call.malformed = !try std.json.validate(self.gpa, input.items);
+        }
+    }
+
     /// Performs a `core.tools` plan: asks for permits, dispatches calls, and sends the results
     /// back once the reply is finished.
     fn carryOut(self: *Engine, plan: tools.Plan) void {
         // With `journal` set a call runs once its journal step lets it, from `pump`.
         for (plan.started_begin..plan.started_end) |i| switch (self.calls[i].phase) {
-            .permitting => if (self.preHooked(self.reply.calls.items[i])) self.askPreHook(
-                @intCast(i),
-            ) else self.dispatch(@intCast(i), .permit),
+            .permitting => self.askVerdict(@intCast(i)),
             .running => if (!self.journal_on) self.dispatch(@intCast(i), .tool),
             .waiting, .done => unreachable,
         };
         if (plan.run) |i| if (!self.journal_on) self.dispatch(i, .tool);
         if (plan.finished) return self.toolsFinished();
         if (self.journal_on) self.pump();
+    }
+
+    /// Asks for call `index`'s verdict: its PreToolUse hooks, or else its permit. A resumed turn
+    /// takes the verdict its log holds, since the hooks and the user answered before the crash,
+    /// and another answer now would leave the log's steps.
+    fn askVerdict(self: *Engine, index: u16) void {
+        const hook = &self.call_hooks[index];
+        hook.logged = self.verdictOf(index) catch
+            return self.fail("out of memory for a tool call", .{});
+        if (hook.logged != null) return;
+        if (self.preHooked(self.reply.calls.items[index])) return self.askPreHook(index);
+        self.dispatch(index, .permit);
+    }
+
+    /// The verdict the resumed log holds for call `index`, or null for none. A call that began
+    /// has an intent, which names its input, or holds the call when a PreToolUse hook replaced the
+    /// input. Calls begin in call order and a call waiting for its verdict holds back the ones
+    /// after it, so a later call's intent or a later model call's without this call's means it was
+    /// denied.
+    fn verdictOf(self: *Engine, index: u16) error{OutOfMemory}!?Verdict {
+        if (!self.journal_on or self.jlog.len == 0) return null;
+        std.debug.assert(self.jlog.len == self.jpayloads.len);
+        if (try self.intentOf(index)) |at| return .{ .ran = at };
+        if (self.laterCall()) return .denied;
+        for (index + 1..self.reply.calls.items.len) |later|
+            if (try self.intentOf(@intCast(later)) != null) return .denied;
+        // J12: after a cancel no one answers. The call's step finds no record and ends the turn.
+        return if (self.jstate.cancelling) .{ .ran = no_intent } else null;
+    }
+
+    /// Whether the resumed log holds a model call or a summary call after the step that comes next.
+    fn laterCall(self: *const Engine) bool {
+        for (self.jstate.log) |r| {
+            if (r.type == .intent and r.kind.call() and r.step >= self.jstate.step) return true;
+        }
+        return false;
+    }
+
+    /// `Verdict.ran` of a call without an intent.
+    const no_intent = std.math.maxInt(u32);
+
+    /// The index in the resumed log of the intent call `index` began with, or null.
+    fn intentOf(self: *Engine, index: u16) error{OutOfMemory}!?u32 {
+        try self.writeCall(self.reply.calls.items[index]);
+        const digest = std.hash.Fnv1a_64.hash(self.segment.items);
+        const head = self.segment.items[0..self.callHead(index)];
+        for (self.jlog, self.jpayloads, 0..) |r, stored, i| {
+            if (r.type != .intent or r.kind == .nested or r.kind.call()) continue;
+            const mine = if (stored.len > 0) std.mem.startsWith(u8, stored, head) else r.input == digest;
+            if (mine) return @intCast(i);
+        }
+        return null;
+    }
+
+    /// How many bytes of `writeCall`'s text come before call `index`'s input.
+    fn callHead(self: *const Engine, index: u16) u32 {
+        const call = self.reply.calls.items[index];
+        const fixed = "{\"id\":\"\",\"name\":\"\",\"input\":".len;
+        // Both lie in the reply, whose size is a u32.
+        return @intCast(fixed + self.reply.text(call.id).len + self.reply.toolName(call).len);
+    }
+
+    /// The first call of the batch whose verdict the log holds and `poll` has yet to take.
+    fn loggedCall(self: *const Engine) ?u16 {
+        for (self.call_hooks[0..self.reply.calls.items.len], 0..) |hook, i|
+            if (hook.logged != null) return @intCast(i);
+        return null;
+    }
+
+    /// Takes the verdict the log holds for call `index`. Its events went out before the restart.
+    fn takeVerdict(self: *Engine, index: u16) void {
+        const hook = &self.call_hooks[index];
+        const verdict = hook.logged.?;
+        hook.logged = null;
+        std.debug.assert(self.calls[index].phase == .permitting);
+        switch (verdict) {
+            .ran => |at| if (at != no_intent and self.jpayloads[at].len > 0) {
+                const stored = self.jpayloads[at];
+                const input = stored[self.callHead(index) .. stored.len - 1];
+                hook.input = self.gpa.dupe(u8, input) catch
+                    return self.fail("out of memory for a hook answer", .{});
+            },
+            // The next model step's stored history holds the reason the model read.
+            .denied => self.reply.setResult(index, denied_text) catch |err|
+                return self.resultFailed(err),
+        }
+        const allowed = verdict == .ran;
+        self.carryOut(
+            tools.step(&self.tool_reply, .{ .permitted = .{ .index = index, .allowed = allowed } }),
+        );
     }
 
     /// Begins the journal steps of the batch's calls that may run, in call order, so their
@@ -5075,9 +5265,8 @@ pub const Engine = struct {
     }
 
     /// The call's input as a JSON value. A Responses call's arguments are a string the model
-    /// filled, so they are written as the model wrote them, and a freeform input as a string. A
-    /// host reads text that is not JSON
-    /// as a failed call, since a tool fails on arguments it cannot parse.
+    /// filled, so they are written as the model wrote them. A freeform input goes as a string, and
+    /// so do arguments that are not JSON, which only the `tool.call` event shows.
     fn writeInput(
         self: *Engine,
         call: reply_mod.Call,
@@ -5089,7 +5278,7 @@ pub const Engine = struct {
         // `exec` is freeform also outside Code Mode, where a model that names it gets the
         // catalog's unknown tool text, as `Reply.writeOutputs` answers it as freeform.
         const name = self.reply.toolName(call);
-        if (std.mem.eql(u8, name, "apply_patch") or std.mem.eql(u8, name, "exec")) {
+        if (call.malformed or std.mem.eql(u8, name, "apply_patch") or std.mem.eql(u8, name, "exec")) {
             try out.append(self.gpa, '"');
             try out.appendSlice(self.gpa, self.reply.text(call.input));
             return out.append(self.gpa, '"');
@@ -5113,6 +5302,10 @@ pub const Engine = struct {
         self.writeCall(call.*) catch return self.fail("out of memory for a tool call", .{});
         call.op = self.nextId();
         if (kind == .tool) self.emitTool(call.*, .call, "", "");
+        if (call.malformed) {
+            call.local = true;
+            return;
+        }
         // The engine answers a `StructuredOutput` call on the next `poll`, so this plan's other
         // calls still start.
         if (kind == .tool and self.outputTool(self.reply.toolName(call.*))) {
@@ -5138,7 +5331,7 @@ pub const Engine = struct {
             .permitting => {
                 const allowed = status == 0;
                 if (!allowed) {
-                    const reason = if (bytes.len > 0) bytes else "The user denied this tool call.";
+                    const reason = if (bytes.len > 0) bytes else denied_text;
                     self.reply.setResult(index, reason) catch |err| return self.resultFailed(err);
                     self.emitTool(call, .result, "failed", reason);
                 }
@@ -5379,7 +5572,7 @@ pub const Engine = struct {
                 .permit,
             ) else self.denyCall(
                 index,
-                if (outcome.reason.len > 0) outcome.reason else "The user denied this tool call.",
+                if (outcome.reason.len > 0) outcome.reason else denied_text,
             ),
             .proceed => if (hook.permit) self.dispatch(
                 index,
@@ -5410,7 +5603,10 @@ pub const Engine = struct {
     /// and then becomes the call's result.
     fn finishCall(self: *Engine, index: u16, ok: bool, bytes: []const u8, how: Finish) void {
         const call = &self.reply.calls.items[index];
-        if (ok and self.hooked(.post_tool_use) and !self.outputTool(self.reply.toolName(call.*))) {
+        // A replayed result that a later model call sent waits for no hook, since that call's
+        // stored history holds the hooks' answer.
+        const waits = self.hooked(.post_tool_use) and !(self.journaling() and self.laterCall());
+        if (ok and waits and !self.outputTool(self.reply.toolName(call.*))) {
             const hook = &self.call_hooks[index];
             self.writeToolHook(
                 .post_tool_use,
@@ -5926,7 +6122,7 @@ pub const Engine = struct {
                 self.runNestHooked(index);
                 return true;
             }
-            self.endNest(index, 1, if (bytes.len > 0) bytes else "The user denied this tool call.");
+            self.endNest(index, 1, if (bytes.len > 0) bytes else denied_text);
             return true;
         }
         const event: hooks.Event = if (n.stage == .pre) .pre_tool_use else .post_tool_use;
@@ -5999,7 +6195,7 @@ pub const Engine = struct {
             } else self.endNest(
                 index,
                 1,
-                if (outcome.reason.len > 0) outcome.reason else "The user denied this tool call.",
+                if (outcome.reason.len > 0) outcome.reason else denied_text,
             ),
             .allow, .proceed => self.runNestHooked(index),
         }
@@ -6802,6 +6998,7 @@ pub const Engine = struct {
         if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{
             .status = self.http_status,
             .body = body,
+            .retry_after_ms = headerValue(head, "retry-after-ms"),
             .retry_after = headerValue(head, "retry-after"),
         } }, "Chat Completions HTTP {d}: {s}", .{ self.http_status, body });
         // The API refuses a server summary
@@ -6969,6 +7166,18 @@ pub const Engine = struct {
     fn localCall(self: *const Engine) ?u16 {
         for (self.reply.calls.items, 0..) |call, i| if (call.local) return @intCast(i);
         return null;
+    }
+
+    /// Answers a call that no host gets: malformed arguments, or a `StructuredOutput` call.
+    fn answerLocal(self: *Engine, index: u16) void {
+        std.debug.assert(self.phase == .tools);
+        std.debug.assert(self.reply.calls.items[index].local);
+        const call = &self.reply.calls.items[index];
+        if (comptime serves(.claude)) if (!call.malformed) return self.answerOutput(index);
+        std.debug.assert(call.malformed);
+        call.local = false;
+        call.op = 0;
+        self.onToolAnswer(index, 1, "The tool call was not valid JSON.");
     }
 
     /// Checks a `StructuredOutput` call's input against the schema and answers it as a tool
@@ -7555,6 +7764,16 @@ pub const Engine = struct {
                         self.history.items[self.mark..],
                     ) catch return self.storeFailed("out of memory for a journal record");
                     self.mark = @intCast(self.history.items.len);
+                } else if (self.phase == .tools) {
+                    // The input a PreToolUse hook replaced is nowhere else, and a resume runs no
+                    // hook again for a call that began.
+                    const index = self.callOfStep(r.step);
+                    if (self.call_hooks[index].input != null) {
+                        self.writeCall(self.reply.calls.items[index]) catch
+                            return self.storeFailed("out of memory for a journal record");
+                        self.store_buf.appendSlice(self.gpa, self.segment.items) catch
+                            return self.storeFailed("out of memory for a journal record");
+                    }
                 }
                 self.sendStore(r);
             },

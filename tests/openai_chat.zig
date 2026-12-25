@@ -12,6 +12,8 @@
 //! - The oracle's `MalformedChatCompletionsChunk` is `MalformedChunk`.
 //! - The oracle's `generation` and `provider_state` lines and its `reasoning` count are dropped,
 //!   and a count the oracle reports as null is 0.
+//! - The oracle refuses the streams in `accepted`, which real servers send, and the reducer reads
+//!   them. Their traces are written there by hand from the streams.
 //!
 //! Each body in `tests/oracle/fx/openai-chat/writer` is the oracle request for one
 //! conversation, and the writer must produce it byte for byte.
@@ -159,6 +161,23 @@ fn normalize(gpa: std.mem.Allocator, golden: []const u8) ![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
+/// Streams the oracle refuses and the reducer reads, with the trace each one holds.
+const accepted = std.StaticStringMap([]const u8).initComptime(.{
+    // Azure sends its prompt's filter results in a first chunk without a choice.
+    .{ "azure-prompt-filter-first.sse", "2 text \"Hi\"\nfinish stop\n" ++ no_usage },
+    // Cloudflare numbers its last chunk apart from the rest.
+    .{ "chunk-id-changes.sse", "1 text \"a\"\n2 text \"b\"\nfinish stop\n" ++ no_usage },
+    .{ "empty-choices-before-finish.sse", "1 text \"a\"\nfinish stop\n" ++ no_usage },
+    // DeepInfra and Mistral finish a reply that made calls with `stop`.
+    .{
+        "finish-stop-with-call.sse",
+        "call 0 id \"call_x\" name \"read_file\" arguments \"{}\"\nfinish tool_calls\n" ++ no_usage,
+    },
+    // Usage is a report beside the reply, so a sum that is off does not refuse it.
+    .{ "usage-total-mismatch.sse", "1 text \"a\"\nfinish stop\nusage input=10 output=2 cache_read=0\n" },
+});
+const no_usage = "usage input=0 output=0 cache_read=0\n";
+
 fn readFile(gpa: std.mem.Allocator, dir: []const u8, name: []const u8) ![]u8 {
     const path = try std.fs.path.join(gpa, &.{ dir, name });
     defer gpa.free(path);
@@ -204,7 +223,10 @@ test "every corpus stream reduces to its oracle trace, at every split point" {
             u8,
             &.{ name[0 .. name.len - ".sse".len], ".txt" },
         );
-        const expected = try normalize(gpa, try readFile(gpa, goldens_dir, golden_name));
+        const oracle = try normalize(gpa, try readFile(gpa, goldens_dir, golden_name));
+        const expected = accepted.get(name) orelse oracle;
+        // An entry of `accepted` that the oracle reads too would hide a difference.
+        if (accepted.has(name)) try testing.expect(std.mem.indexOf(u8, oracle, "error ") != null);
         const whole = try trace(gpa, body, body.len, body.len);
         if (!std.mem.eql(u8, expected, whole)) {
             failures += 1;

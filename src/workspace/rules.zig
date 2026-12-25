@@ -79,6 +79,8 @@ const max_files = 256;
 const max_imports = 4;
 /// Codex's bound on the levels below a skill root, which also bounds Claude Code's rules.
 const max_levels = 6;
+/// The names one load reads in directories, which also bounds a directory that links to itself.
+const max_names = 64 << 10;
 /// The directories one scan opens.
 const max_directories = 1024;
 const max_skills = 256;
@@ -180,6 +182,8 @@ const Reader = struct {
     seen: std.ArrayList([]const u8) = .empty,
     /// The bytes still to read of `max_read`.
     left: u32 = max_read,
+    /// The names still to read of `max_names`.
+    names_left: u32 = max_names,
 
     fn join(r: *Reader, parts: []const []const u8) Allocator.Error![]const u8 {
         assert(parts.len > 0);
@@ -257,6 +261,8 @@ const Reader = struct {
                 .not_found, .failed => continue,
             };
             for (names) |name| {
+                if (r.names_left == 0) break;
+                r.names_left -= 1;
                 if (name.len == 0 or name[0] == '.') continue;
                 const relative = if (at.path.len == 0) name else try r.join(&.{ at.path, name });
                 if (keep.matches(name)) {
@@ -353,11 +359,13 @@ const Claude = struct {
             const front = frontMatter(file);
             // A rule for some paths waits for a file on them, which zeptos does not track.
             if (front.head) |head| if (forSomePaths(head)) continue;
-            const body = trimmed(try withoutComments(r.arena, front.body));
+            // The indent of the first line decides whether it is code, so imports read it whole.
+            const text = try withoutComments(r.arena, front.body);
+            const body = trimmed(text);
             if (at.level == 0) held = body.len > 0;
             try c.write(at.path, origin, body);
             if (at.level == max_imports) continue;
-            const imports = try importsOf(r, at.path, body, origin == .user);
+            const imports = try importsOf(r, at.path, text, origin == .user);
             // The last pushed is read first, so an import's own imports follow it.
             var i = imports.len;
             while (i > 0) : (i -= 1) try pending.append(

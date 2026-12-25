@@ -419,7 +419,8 @@ pub fn classifyResponsesEvent(event: []const u8) Failure {
 
 /// Classifies a Chat Completions HTTP error status. A 429 and every 5xx but 501 and 505 are
 /// retried. A 429 whose body names `insufficient_quota` is a used-up quota, which is not retried.
-/// The wait is the `retry-after` header in whole seconds, and `x-should-retry` is not read.
+/// The wait is `retry-after-ms`, the form each host gives a `retry-after` date, then the
+/// `retry-after` header in whole seconds. `x-should-retry` is not read.
 pub fn classifyChatHttp(http: Http) Failure {
     const server_status = http.status >= 500 and http.status <= 599 and http.status != 501 and
         http.status != 505;
@@ -432,7 +433,7 @@ pub fn classifyChatHttp(http: Http) Failure {
         .unavailable
     else
         .server;
-    return .{ .kind = kind, .retry_after_ms = retryAfter(null, http.retry_after) };
+    return .{ .kind = kind, .retry_after_ms = retryAfter(http.retry_after_ms, http.retry_after) };
 }
 
 /// Whether the body's code is `insufficient_quota`. The code is the top-level `code`, else that

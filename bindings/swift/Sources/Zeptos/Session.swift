@@ -110,7 +110,8 @@ import Foundation
     public var compaction: Compaction?
     /// When the session yields, in ms since the epoch. @default no deadline
     public var deadline: Date?
-    /// The reasoning effort.
+    /// The reasoning effort, such as `high`. The provider decides which levels a model takes, and
+    /// nil keeps its default.
     public var effort: String?
     /// The default hand id. Required when the client offers multiple named hands.
     public var hand: String?
@@ -306,6 +307,9 @@ import Foundation
   var inbox:
     (claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void)?
   var known: (requests: Set<String>, steered: Set<String>)?
+  /// The context window of a model on the session's provider, or 0 when it is unknown. Nil when
+  /// the caller set the window or the provider has no definition.
+  var windowOf: ((String) -> Int)?
   var model: String
   var requests = Requests()
   var running: String?
@@ -338,12 +342,38 @@ import Foundation
     namespaces[id] as? Value
   }
 
+  /// `options` with the harness and context window its provider names for its model, and the route
+  /// they come from. A provider without a `route` changes nothing.
+  private static func route(_ client: Client, _ options: CreateOptions) throws
+    -> (CreateOptions, Provider.Route?)
+  {
+    let provider =
+      options.provider == nil
+      ? client.providers.first : client.providers.first { $0.id == options.provider }
+    guard let provider, let route = provider.route else { return (options, nil) }
+    guard let model = options.model else {
+      throw InvalidOptionError(
+        option: "model", reason: "needs to name a model of the `\(provider.id)` provider")
+    }
+    guard let target = route(model, options.harness) else {
+      throw InvalidOptionError(
+        option: "harness",
+        reason: "speaks a protocol that the `\(provider.id)` provider does not serve")
+    }
+    var routed = options
+    routed.harness = target.harness
+    return (routed, target)
+  }
+
   /// Creates a session on `client`, on its own engine. Opening the same id again returns the open
   /// session unless `resourceId` differs. Each plugin's `config` runs once.
-  public static func create(_ client: Client, _ options: CreateOptions = .init()) async throws
+  public static func create(_ client: Client, _ given: CreateOptions = .init()) async throws
     -> Session
   {
-    let id = options.id ?? randomUUID()
+    let id = given.id ?? randomUUID()
+    // An open or shared session keeps its own provider, so only a new one is routed.
+    let routes = client.sessions[id] == nil && client.options.remote == nil
+    let (options, route) = routes ? try Session.route(client, given) : (given, nil)
     func reuse(_ session: Session) throws -> Session {
       guard session.resourceId == options.resourceId else { throw CommandError(code: "unsupported") }
       return session
@@ -351,14 +381,15 @@ import Foundation
     if let open = client.sessions[id] { return try reuse(open) }
     if client.options.remote != nil { return try await share(client, options, id: id) }
 
-    let provider =
+    let chosen =
       options.provider == nil
       ? client.providers.first : client.providers.first { $0.id == options.provider }
-    guard let provider else {
+    guard let chosen else {
       throw options.provider == nil
         ? InvalidOptionError(option: "providers", reason: "needs at least one provider")
         : InvalidOptionError(option: "provider", reason: "names no provider of the client")
     }
+    let provider = route.map { chosen.at($0.baseUrl) } ?? chosen
 
     let leaseMs = options.leaseMs ?? InboxCore.defaultLeaseMs
     // A store the host passed may be shared with other processes, so the session holds its lease.
@@ -372,7 +403,8 @@ import Foundation
       leased
       ? try await InboxCore.acquire(leaseMs: leaseMs, sessionId: id, store: base) : nil
     if leased && owner == nil { throw LeaseHeldError(sessionId: id) }
-    let store = base.scoped(owner?.fence)
+    let scoped = base.scoped(owner?.fence)
+    let store = owner?.bounded(scoped) ?? scoped
     let journal: [String]
     let log: [String]
     do {
@@ -391,6 +423,11 @@ import Foundation
       id: id, client: client, model: options.model ?? "claude-opus-5-5",
       resourceId: options.resourceId, store: store)
     let state = OpenState(journaled: journal.count, written: log.count)
+    if let own = chosen.route, let route,
+      (given.compaction ?? client.options.compaction)?.windowTokens == nil
+    {
+      session.windowOf = { model in own(model, route.harness)?.contextWindow ?? 0 }
+    }
     // An owner answers a message that names a request the journal holds with it (X6).
     if owner != nil { session.known = ([], []) }
 
@@ -633,13 +670,23 @@ import Foundation
     if env == nil, let cells = rootCells { declared = try await CellModule.declarations(cells) }
     // A hand's files may be on another machine, where the workspace plugin does not read.
     let reads = harness != "plain" && defaultHand == nil
-    let rules = reads ? try await configured.workspace?.rules?(harness) : nil
+    let rules: Plugin.Workspace.Rules?
+    do {
+      rules = reads ? try await configured.workspace?.rules?(harness) : nil
+    } catch {
+      // The session never opens, so no later dispose releases its lease.
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw error
+    }
     func text(_ value: String?) -> JSON? { (value ?? "").isEmpty ? nil : .string(value!) }
     let opening: [(String, JSON?)] =
       [
         ("type", "settings"),
         ("harness", options.harness.map { .string($0) }),
         ("model", options.model.map { .string($0) }),
+        // Decides whose reasoning a request may hold. Every `openaiCompatible` has one id.
+        ("provider", .string("\(provider.id) \(provider.baseUrl)")),
         ("plan", provider.plan ? .bool(true) : nil),
         ("system", options.system.map { .string($0) }),
         ("max_tokens", options.maxTokens.map { .number(Double($0)) }),
@@ -830,9 +877,12 @@ import Foundation
       throw error
     }
 
+    let window = session.windowOf?(session.model) ?? 0
     let first = session.engine.command(
       .object(
         opening + [
+          // Each agent takes the window of its own model.
+          ("context_window_tokens", window > 0 ? .number(Double(window)) : nil),
           ("default_hand", defaultHand.map { .string($0) }),
           ("session_id", .string(id)), ("journal", .bool(true)),
           // Only the root session runs the client's hooks.
@@ -1499,7 +1549,13 @@ import Foundation
   public static func settings(_ session: Session, _ options: SettingsOptions) async throws {
     let state = try session.leading()
     guard let model = options.model else { return }
-    let status = state.engine.command(.object([("type", "switch"), ("model", .string(model))]))
+    let window = state.windowOf?(model)
+    let status = state.engine.command(
+      .object(
+        [
+          ("type", "switch"), ("context_window_tokens", window.map { .number(Double($0)) }),
+          ("model", .string(model)),
+        ].compactMap { name, value in value.map { (name, $0) } }))
     if status != "ok" { throw CommandError(code: status) }
   }
 
