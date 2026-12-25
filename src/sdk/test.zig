@@ -3103,6 +3103,49 @@ test "a cancel before the SessionStart hook answers leaves it due for the next p
     try testing.expect(std.mem.indexOf(u8, request, "Session context.") != null);
 }
 
+/// A permit that allows every call but a Write.
+fn permitNoWrite(_: ?*anyopaque, call: zeptos.plugin.ToolCall) ?[]const u8 {
+    return if (std.mem.eql(u8, call.name, "Write")) "Writes are closed." else null;
+}
+
+test "a permit refused for a nested call stops that call, not the cell it runs in" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var records = testing.tmpDir(.{});
+    defer records.cleanup();
+    const record = try records.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("zeptos/claude-cell.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+            .hook_event_name = "PreToolUse",
+            .permission_decision = .ask,
+        } } };
+        var callbacks: [1]zeptos.hooks.Callback = undefined;
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
+            .hooks = .{ .pre_tool_use = &hook.matchers(&callbacks) },
+            .permission_mode = .ask,
+            .permit = .{ .call = permitNoWrite },
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+        // The cell, and at least its Bash and its Write, met the hook.
+        try testing.expect(hook.asked >= 3);
+    }
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "notes.txt", .{}));
+    const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 1), .{});
+    try testing.expect(std.mem.indexOf(u8, request, "Writes are closed.") != null);
+}
+
 /// `store.Memory` that refuses one append to a journal, after `after` of them.
 const RefusesOnce = struct {
     memory: zeptos.store.Memory,

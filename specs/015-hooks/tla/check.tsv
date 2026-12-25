@@ -1,0 +1,18 @@
+# spec	config	expect	[deep]
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Hooks	hooks	-
+Hooks	hooks-calls	-
+Hooks	hooks-stop	-
+Hooks	hooks-mutation-session-every-turn	SessionOnce
+Hooks	hooks-mutation-blocked-prompt-sent	PromptPasses
+Hooks	hooks-mutation-stop-uncapped	StopsCapped
+Hooks	hooks-mutation-cancel-waits-for-hook	CancelEnds
+Hooks	hooks-mutation-lost-stop-answer	TurnEnds
+Hooks	hooks-mutation-allow-skips-permit	HookDecides
+Hooks	hooks-mutation-verdict-asked-again	AskedOnce
+Hooks	hooks-mutation-post-after-error	PostAfterOk
+Hooks	hooks-mutation-failed-hook-denies	FailedIsSilent
+Hooks	hooks-witness-denied-after-crash	WitnessDeniedAfterCrash
+Hooks	hooks-witness-post-again	WitnessPostAgain
+Hooks	hooks-witness-held-back	WitnessHeldBack
+Hooks	hooks-witness-cap-reached	WitnessCapReached

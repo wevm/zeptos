@@ -1,0 +1,78 @@
+{
+  "about": "Planted bugs in the Lean model of the merge. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/015-hooks/lean/Hooks.lean",
+  "code": [
+    {
+      "id": "loosest_wins",
+      "breaks": "decision_is_strictest",
+      "find": "if best.1.rank < n.decision.rank then",
+      "replace": "if n.decision.rank < best.1.rank then"
+    },
+    {
+      "id": "last_reason",
+      "breaks": "first_reason",
+      "find": "if best.1.rank < n.decision.rank then",
+      "replace": "if best.1.rank ≤ n.decision.rank then"
+    },
+    {
+      "id": "deny_keeps_input",
+      "breaks": "deny_has_no_input",
+      "find": "input := if decision = .deny then none else ns",
+      "replace": "input := ns"
+    },
+    {
+      "id": "last_input",
+      "breaks": "first_input",
+      "find": "else ns.findSome? (·.input)",
+      "replace": "else ns.reverse.findSome? (·.input)"
+    },
+    {
+      "id": "last_output",
+      "breaks": "first_output",
+      "find": "output := ns.findSome? (·.output)",
+      "replace": "output := ns.reverse.findSome? (·.output)"
+    },
+    {
+      "id": "one_context",
+      "breaks": "every_context",
+      "find": "contexts := ns.filterMap (·.context) }",
+      "replace": "contexts := (ns.filterMap (·.context)).take 1 }"
+    },
+    {
+      "id": "failed_hook_denies",
+      "breaks": "failed_is_silent",
+      "find": "if !a.ok then none else",
+      "replace": "if !a.ok then some { decision := .deny } else"
+    },
+    {
+      "id": "other_event_counts",
+      "breaks": "other_event_is_silent",
+      "find": "if s.named = .other then none else",
+      "replace": "if s.named = .other && a.top = .absent then none else"
+    },
+    {
+      "id": "session_blocks",
+      "breaks": "session_never_blocks",
+      "find": "def denies : Event → Bool\n  | .session => false\n  | _ => true",
+      "replace": "def denies : Event → Bool\n  | _ => true"
+    },
+    {
+      "id": "post_permits",
+      "breaks": "only_pre_permits",
+      "find": "def permits (e : Event) : Bool := e == .pre",
+      "replace": "def permits (e : Event) : Bool := e == .pre || e == .post"
+    },
+    {
+      "id": "stop_informs",
+      "breaks": "fields_follow_event",
+      "find": "def informs : Event → Bool\n  | .stop => false\n  | _ => true",
+      "replace": "def informs : Event → Bool\n  | _ => true"
+    },
+    {
+      "id": "empty_context",
+      "breaks": "no_empty_context",
+      "find": "then s.context.filter (· != 0) else none",
+      "replace": "then s.context else none"
+    }
+  ]
+}

@@ -41,6 +41,8 @@ const Packet = struct {
     integration: bool = false,
     /// The engine traces its core, and `tla` holds `Trace<Packet>.tla` and `trace.cfg`.
     traced: bool = false,
+    /// No core owns the chapter, so its lab imports the whole engine and drives it as a host does.
+    engine: bool = false,
 };
 
 /// One lab run: a config, and the lab's arguments after the graph.
@@ -138,6 +140,11 @@ const packets = [_]Packet{
     }, .integration = true },
     // Its laws span the Chat Completions reducer, the engine, and the host.
     .{ .name = "providers", .dir = "specs/014-providers", .labs = &.{}, .integration = true },
+    .{ .name = "hooks", .dir = "specs/015-hooks", .labs = &.{
+        .{ .config = "hooks-stop", .args = &.{} },
+        .{ .config = "hooks", .args = &.{} },
+        .{ .config = "hooks-calls", .args = &.{} },
+    }, .integration = true, .engine = true },
 };
 
 /// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
@@ -190,6 +197,14 @@ const lean_proofs = [_]Proof{
         .core = "src/workspace/record.zig",
         .bugs = "lean/record.mutations.json",
         .core_bugs = "lean/record.core.json",
+    },
+    .{
+        .name = "hooks",
+        .packet = "hooks",
+        .dir = "specs/015-hooks",
+        .core = "src/core/hooks.zig",
+        // The table in `tla` plants bugs in the engine, which the proof of the merge cannot show.
+        .core_bugs = "lean/core.mutations.json",
     },
 };
 
@@ -553,7 +568,7 @@ pub fn build(b: *std.Build) void {
                 .target = b.graph.host,
                 .optimize = .ReleaseSafe,
                 .imports = &.{
-                    .{ .name = packet.name, .module = b.createModule(.{ .root_source_file = b.path(b.fmt("src/core/{s}.zig", .{packet.name})), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+                    if (packet.engine) .{ .name = "engine", .module = labEngine(b) } else .{ .name = packet.name, .module = b.createModule(.{ .root_source_file = b.path(b.fmt("src/core/{s}.zig", .{packet.name})), .target = b.graph.host, .optimize = .ReleaseSafe }) },
                     .{ .name = "graph", .module = graph_mod },
                 },
             }),
@@ -1547,6 +1562,22 @@ fn tracedFamilies(b: *std.Build, families: Families, dir: []const u8) *std.Build
 /// and 17.7 KB in the others, and the stack comes first in memory, so an overflow traps. Zig's 1 MB
 /// default made most of each module's initial memory, which JavaScriptCore counts toward a collection.
 const wasm_stack_size = 256 << 10;
+
+/// The engine with every protocol family, built for the machine a lab runs on.
+fn labEngine(b: *std.Build) *std.Build.Module {
+    const host = b.graph.host;
+    const core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = host, .optimize = .ReleaseSafe });
+    return b.createModule(.{
+        .root_source_file = b.path("src/engine.zig"),
+        .target = host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{
+            .{ .name = "core", .module = core },
+            .{ .name = "families", .module = familiesModule(b, .{ .anthropic = true, .openai = true, .chat = true }) },
+            .{ .name = "cells", .module = cellsModule(b, core, host, .ReleaseSafe) },
+        },
+    });
+}
 
 /// The Code Mode cell loop (src/cells) over `core`.
 fn cellsModule(b: *std.Build, core: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {

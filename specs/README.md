@@ -14,6 +14,7 @@ choices and reports the evidence.
 - [005 · Compaction](005-compaction/README.md) replaces old history with a summary before the context window fills.
 - [006 · Journal](006-journal/README.md) records intents before effects so a restart repeats none of them.
 - [007 · Code Mode cells](007-cells/README.md) lets a script outlive the tool call that started it.
+- [015 · Hooks](015-hooks/README.md) asks the host's callbacks around a turn and reads their verdicts back from the log.
 
 ## Around the engine
 

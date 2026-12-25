@@ -1,0 +1,78 @@
+{
+  "about": "Planted bugs in src/core/hooks.zig. The differential test against the Lean model must catch each (tests/labs/model_check.sh).",
+  "file": "src/core/hooks.zig",
+  "code": [
+    {
+      "id": "loosest_wins",
+      "breaks": "decision_is_strictest",
+      "find": "if (@backingInt(n.decision) > @backingInt(outcome.decision)) {",
+      "replace": "if (@backingInt(n.decision) < @backingInt(outcome.decision)) {"
+    },
+    {
+      "id": "last_reason",
+      "breaks": "first_reason",
+      "find": "if (@backingInt(n.decision) > @backingInt(outcome.decision)) {",
+      "replace": "if (@backingInt(n.decision) >= @backingInt(outcome.decision)) {"
+    },
+    {
+      "id": "last_input",
+      "breaks": "first_input",
+      "find": "        outcome.updated_input = input;\n        break;\n",
+      "replace": "        outcome.updated_input = input;\n"
+    },
+    {
+      "id": "last_output",
+      "breaks": "first_output",
+      "find": "        outcome.updated_output = output;\n        break;\n",
+      "replace": "        outcome.updated_output = output;\n"
+    },
+    {
+      "id": "failed_hook_ends_merge",
+      "breaks": "failed_is_silent",
+      "find": "error.Invalid => continue,",
+      "replace": "error.Invalid => break,"
+    },
+    {
+      "id": "other_event_counts",
+      "breaks": "other_event_is_silent",
+      "find": "    )) return error.Invalid;\n",
+      "replace": "    )) return normal;\n"
+    },
+    {
+      "id": "session_blocks",
+      "breaks": "session_never_blocks",
+      "find": ".session_start => .{ .context = true },",
+      "replace": ".session_start => .{ .deny = true, .context = true },"
+    },
+    {
+      "id": "post_permits",
+      "breaks": "only_pre_permits",
+      "find": ".post_tool_use => .{ .deny = true, .output",
+      "replace": ".post_tool_use => .{ .deny = true, .allow = true, .output"
+    },
+    {
+      "id": "stop_informs",
+      "breaks": "fields_follow_event",
+      "find": ".stop => .{ .deny = true },",
+      "replace": ".stop => .{ .deny = true, .context = true },"
+    },
+    {
+      "id": "empty_context",
+      "breaks": "no_empty_context",
+      "find": "if (c.value.len > 0) normal.context",
+      "replace": "if (c.value.len < 1000) normal.context"
+    },
+    {
+      "id": "array_input",
+      "breaks": "deny_has_no_input",
+      "find": "        specific.updatedInput.bytes[0] == '{')",
+      "replace": "        specific.updatedInput.bytes[0] != 0)"
+    },
+    {
+      "id": "permission_reason_lost",
+      "breaks": "first_reason",
+      "find": "        if (specific.permissionDecisionReason) |r| normal.reason = r.value;\n",
+      "replace": ""
+    }
+  ]
+}
