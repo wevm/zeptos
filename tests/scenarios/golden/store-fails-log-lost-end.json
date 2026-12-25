@@ -476,8 +476,11 @@
   },
   {
    "requestId": "r1",
-   "status": "failed",
-   "error": "the event log lost the outcome of this request"
+   "status": "completed",
+   "message": "Done.",
+   "model": "claude-opus-5-5",
+   "inputTokens": 60,
+   "outputTokens": 23
   }
  ],
  "store": {
@@ -594,6 +597,20 @@
      "item_id": null,
      "phase": null,
      "text": "Done."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 6,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "claude-opus-5-5",
+     "usage": {
+      "input_tokens": 60,
+      "output_tokens": 23
+     }
     }
    }
   ]

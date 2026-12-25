@@ -271,6 +271,16 @@ an edit in the [queue](../004-queue/README.md) stores every waiting request agai
 A steered or withdrawn request also stores a record before its sender reads a result. A restart
 therefore never runs a request that already ended.
 
+The event log gets a turn's end after the finished record, so a crash between the two leaves a turn
+that ended in the journal and never ended in the log. Every reader of the log would wait for it. On
+an open, the host looks up each end that the journal holds, and asks the engine to `report` the ones
+the log lacks. The engine reads the end back from the turn's stored replies and results: the
+outcome, the tokens and the structured output. A failure that no record explains reads `the turn
+ended before this model call replied`.
+
+A checkpoint drops the records that an end is read back from. A host therefore sends the journal's
+next record only once the log holds every end before it.
+
 ### Cancel and yield
 
 A **cancel** decides how the turn ends, and a crash must not undo that decision. The `cancelling` record

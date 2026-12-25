@@ -275,6 +275,8 @@ type Internal = {
     | undefined
   /** Every request id the session's log names, and those steered into a turn, with `inbox`. */
   known: { requests: Set<string>; steered: Set<string> } | undefined
+  /** The last assistant message of each request the log has not ended. */
+  messages: Map<string, string>
   /** The model of the running request, or the last one to run, for the workspace and the tree. */
   model: string
   /** Looks up a request in the event log as it stood at open. */
@@ -434,7 +436,6 @@ export async function create<
     throw error
   })
   const { emit, emitter, journal } = opened
-  const messages = new Map<string, string>()
   let journaled = (opened.recovery?.journalFrom ?? 0) + journal.length
   /** Set once the store refused a journal append, after which no event joins the log. */
   let journalRefused = false
@@ -442,6 +443,10 @@ export async function create<
   let logFailed = false
   /** Log rows the engine published that no append took yet. */
   const unwritten: string[] = []
+  /** Settles once the log holds the last message or end the engine published. */
+  let ending: Promise<void> | undefined
+  /** Requests the journal ended, whose end the log lost with the process. */
+  const lost: string[] = []
   // An owner answers a message that names a request the journal holds with it (X6).
   const known = owner
     ? {
@@ -458,6 +463,7 @@ export async function create<
     emit,
     inbox: undefined,
     known,
+    messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
     prior: written ? opened.recovery?.request : undefined,
     requests: new Map(),
@@ -1113,10 +1119,20 @@ export async function create<
       const event = Event.fromWire(JSON.parse(json) as Event.Wire)
       if (restoring && (event.type === 'queued' || event.type === 'running'))
         lookup(state, event.requestId)
-      if (restoring && event.type === 'result') {
-        // A journaled withdrawal can outlive its event. Keep a more specific logged run end.
-        const prior = lookup(state, event.requestId)
-        if (!prior?.result) state.requests.set(event.requestId, ended(event, undefined))
+      if (
+        restoring &&
+        (event.type === 'result' || event.type === 'run.completed' || event.type === 'run.failed')
+      ) {
+        // The journal can hold an end that its event outlived. Keep the end the log has.
+        if (!lookup(state, event.requestId)?.result) {
+          lost.push(event.requestId)
+          state.requests.set(
+            event.requestId,
+            event.type === 'result'
+              ? ended(event, undefined)
+              : { requestId: event.requestId, result: undefined, status: 'running' },
+          )
+        }
         state.known?.requests.add(event.requestId)
         return
       }
@@ -1165,7 +1181,15 @@ export async function create<
             void dispose(session)
           }
         })
-      if (event.type === 'assistant.message') messages.set(event.requestId, event.payload.text)
+      if (
+        event.type === 'assistant.message' ||
+        event.type === 'result' ||
+        event.type === 'run.completed' ||
+        event.type === 'run.failed'
+      )
+        ending = state.writing
+      if (event.type === 'assistant.message')
+        state.messages.set(event.requestId, event.payload.text)
       if (!state.starts.has(event.requestId)) state.starts.set(event.requestId, event.seq)
 
       emit('events', [event])
@@ -1184,8 +1208,8 @@ export async function create<
       if (event.type !== 'run.completed' && event.type !== 'run.failed' && event.type !== 'result')
         return
       if (state.running === event.requestId) state.running = undefined
-      const request = ended(event, messages.get(event.requestId))
-      messages.delete(event.requestId)
+      const request = ended(event, state.messages.get(event.requestId))
+      state.messages.delete(event.requestId)
       // A request ends once the store holds its events. A log the store refused never holds them,
       // and the session closes, so a wait rejects as in the Zig SDK.
       if (!journalRefused)
@@ -1214,6 +1238,10 @@ export async function create<
       // records land only inside the lease's term, and the engine acts on them only when the term
       // still holds once they landed. Built-in stores also check ownership at commit.
       try {
+        // J15: a checkpoint drops the records that a lost end is read back from, so the journal goes
+        // on only once the log holds each end before it, and a finished turn's message.
+        if (ending) await ending
+        if (logFailed) throw new ClosedError()
         const before = owner?.hold()
         if (before) await before
         await store.append(`journal/${id}`, journaled, records.map(toBase64))
@@ -1262,6 +1290,8 @@ export async function create<
         })
       : status
   restoring = false
+  if (resumed === 'ok')
+    for (const requestId of lost) state.engine.command({ request_id: requestId, type: 'report' })
   if (resumed !== 'ok') {
     state.tree?.close()
     state.engine.close()
@@ -1351,6 +1381,7 @@ async function share(
     hands: new Map(),
     inbox: undefined,
     known: { requests: new Set(), steered: new Set() },
+    messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
     prior: undefined,
     requests: new Map(),
@@ -1880,18 +1911,17 @@ async function answerFor(
 
 /** Only the journal can revive a pending request. The log supplies earlier results. */
 function restoreResults(state: Internal, rows: readonly string[]) {
-  const logged = new Map<string, string>()
   for (const row of rows) {
     const event = Event.fromWire(JSON.parse(row) as Event.Wire)
     if (!state.starts.has(event.requestId)) state.starts.set(event.requestId, event.seq)
-    if (event.type === 'assistant.message') logged.set(event.requestId, event.payload.text)
+    if (event.type === 'assistant.message') state.messages.set(event.requestId, event.payload.text)
     if (event.type !== 'run.completed' && event.type !== 'run.failed' && event.type !== 'result')
       continue
     // The log names a request before the journal holds it, so only its end proves the record. The
     // engine names each open request it restores.
     state.known?.requests.add(event.requestId)
-    state.requests.set(event.requestId, ended(event, logged.get(event.requestId)))
-    logged.delete(event.requestId)
+    state.requests.set(event.requestId, ended(event, state.messages.get(event.requestId)))
+    state.messages.delete(event.requestId)
   }
 }
 

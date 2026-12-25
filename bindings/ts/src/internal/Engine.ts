@@ -68,6 +68,7 @@ export type Command = Readonly<Record<string, unknown>> & {
     | 'move'
     | 'notice'
     | 'replace'
+    | 'report'
     | 'resume'
     | 'send'
     | 'settings'
