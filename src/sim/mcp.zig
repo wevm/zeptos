@@ -427,8 +427,10 @@ fn checkWithdrawn(w: *World, s: *const Server) void {
         }
         const closes = s.http and (s.opening == .modern or s.opening == .garbled);
         const want = @intFromBool(call.given_up and !closes);
+        // The host may read the whole page that is no message just as the deadline ends the call.
+        const read = s.http and call.fault == .garbled;
         known += heard;
-        if (heard > want or (heard < want and !call.full)) w.fail(
+        if (heard > want or (heard < want and !call.full and !read)) w.fail(
             "M9: {s} heard {d} times, not {d}, that request {d} is over",
             .{ s.name, heard, want, call.id },
         );
