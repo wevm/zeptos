@@ -305,6 +305,61 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func aChildAnswersARequestWhoseLastMessageTheLogLost() async throws {
+    let mock = try Scenario.Mock(
+      fixture: "zeptos/agents-host-message.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let memory = Store.memory()
+    @ZeptosActor final class Log { var refuse = "" }
+    let log = Log()
+    let store = Store.from(append: { scope, expected, rows in
+      if scope == log.refuse, rows.contains(where: { $0.contains("Said bye.") }) {
+        // The journal gets every chance to go on before the row is lost.
+        for _ in 0..<1000 { await Task.yield() }
+        throw BaseError("The log is away.")
+      }
+      try await memory.append(scope, expected, rows)
+    }, read: memory.read)
+    func open(_ mock: Scenario.Mock) throws -> Client {
+      try Client.create(.init(
+        plugins: [try workspace(.init(root: "."))],
+        providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))], store: store))
+    }
+    let client = try open(mock)
+    let options = Session.CreateOptions(id: "root", maxDepth: 1, model: "custom-claude",
+      orchestration: "direct")
+    let session = try await client.session.create(options)
+    _ = try await session.send(.init(prompt: "ping", requestId: "go"))
+    try await session.settle()
+    let child = try #require(session.child.list().first)
+    // The store refuses the row, and the session closes before the journal ends the turn.
+    log.refuse = "log/\(child.sessionId)"
+    _ = try await session.child.send(id: 1, prompt: "Now say bye.", requestId: "lost")
+    do {
+      _ = try await session.child.wait(id: 1, requestId: "lost")
+      Issue.record("The session went on without its log.")
+    } catch is Session.ClosedError {}
+    await client.dispose()
+    log.refuse = ""
+
+    // Neither the log nor the journal has the answer, so the run asks the model again.
+    let again = try Scenario.Mock(
+      fixture: "zeptos/agents-host-message.json", mode: "script", record: nil)
+    defer { again.close() }
+    let next = try open(again)
+    let resumed = try await next.session.create(options)
+    let request = try await resumed.child.wait(id: 1, requestId: "lost")
+    // A fresh script answers the prompt with its first exchange for this agent.
+    #expect(request.result?.ok?.message == "Submitted.")
+    try await resumed.settle()
+    let events = try await resumed.child.history(id: 1).events
+    #expect(events.filter { $0.requestId == "lost" }.suffix(2).map(\.type)
+      == ["assistant.message", "run.completed"])
+    await next.dispose()
+    #expect(mock.refused.isEmpty && again.refused.isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func aRestartLogsTheEndOfAChildsTurnThatTheLogLost() async throws {
     let mock = try Scenario.Mock(
       fixture: "zeptos/agents-host-message.json", mode: "script", record: nil)

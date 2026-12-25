@@ -962,6 +962,105 @@ describe('sendChild', () => {
     await client.dispose()
   })
 
+  test('answers a child request whose last message the log lost in a crash', async () => {
+    const memory = Store.memory()
+    let refuse = ''
+    const store = Store.from({
+      async append(scope, expected, rows) {
+        if (scope === refuse && rows.some((row) => row.includes('Said bye.'))) {
+          // The journal gets every chance to go on before the row is lost.
+          for (let turn = 0; turn < 100; turn++)
+            await new Promise((resolve) => setImmediate(resolve))
+          throw new Error('Log unavailable.')
+        }
+        await memory.append(scope, expected, rows)
+      },
+      read: memory.read,
+    })
+    const { client, session } = await host({ script: 'agents-host-message.json', store })
+    refuse = `log/${session.child.list()[0]!.sessionId}`
+    const target = { id: 1, prompt: 'Now say bye.', requestId: 'lost' }
+    await session.child.send(target)
+    await expect(session.child.wait(target)).rejects.toThrow(Session.ClosedError)
+    await client.dispose()
+    refuse = ''
+    // Neither the log nor the journal has the answer, so the run asks the model again.
+    const server = await Replay.start({
+      fixture: 'zeptos/agents-host-message.json',
+      mode: 'script',
+    })
+    const next = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      store,
+    })
+    const resumed = await next.session.create({
+      id: session.id,
+      maxDepth: 2,
+      model: 'custom-claude',
+      orchestration: 'direct',
+    })
+    const { result } = await resumed.child.wait(target)
+    await resumed.settle()
+    const { events } = await resumed.child.history({ id: 1 })
+    const last = events.filter((event) => event.requestId === 'lost').slice(-2)
+    // A fresh script answers the prompt with its first exchange for this agent.
+    expect(result?.ok?.message).toBe('Submitted.')
+    expect(last.map((event) => event.type)).toStrictEqual(['assistant.message', 'run.completed'])
+    expect(last[0]).toMatchObject({ payload: { text: 'Submitted.' } })
+    await next.dispose()
+  })
+
+  test('waits for a lost end that a queued drive brings back', async () => {
+    const memory = Store.memory()
+    let refuse = true
+    const store = Store.from({
+      async append(scope, expected, rows) {
+        const log = scope.startsWith('log/') ? await memory.read(scope, 0, 256) : []
+        // Agent 2 ends while agent 1 still holds the file `a-busy`.
+        if (
+          refuse &&
+          log.some((row) => row.includes('PAR1ALLEL')) &&
+          !log.some((row) => row.includes('spawn_agent')) &&
+          rows.some((row) => row.includes('"type":"run.completed"'))
+        )
+          throw new Error('Log unavailable.')
+        await memory.append(scope, expected, rows)
+      },
+      read: memory.read,
+    })
+    const work = await directory('zeptos-tree-work-')
+    const server = await Replay.start({
+      fixture: 'zeptos/agents-drives-bound.json',
+      mode: 'script',
+    })
+    const open = (maxDrives: number) => {
+      const client = Client.create({
+        plugins: [workspace({ root: work })],
+        providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+        store,
+      })
+      return client.session.create({
+        id: 'queued',
+        maxDepth: 2,
+        maxDrives,
+        model: 'custom-claude',
+        orchestration: 'direct',
+      })
+    }
+    const session = await open(2)
+    await session.send({ prompt: 'ping' })
+    await expect(session.settle()).rejects.toThrow(Session.ClosedError)
+    await session.dispose()
+    refuse = false
+    const resumed = await open(1)
+    const ended = await resumed.child.wait({ id: 2, requestId: 'agent-task' })
+    expect(ended.status).toBe('completed')
+    await resumed.settle()
+    await resumed.dispose()
+    await Fs.rm(work, { force: true, recursive: true })
+  })
+
   test('marks a legacy journal partial even after later child events commit', async () => {
     const original = await host({ script: 'agents-host-message.json' })
     const id = original.session.id

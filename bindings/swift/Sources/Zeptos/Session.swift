@@ -791,6 +791,9 @@ import Foundation
             if stream == nil || !["assistant.delta", "tool.input.delta"].contains(event.type) {
               session.record(json, node: node, id: sessionId, state: current)
               log.observe(event, committing: session.writing, state: current)
+              if Session.endsRequest(event) || event.type == "assistant.message" {
+                current.ending = session.writing
+              }
               if Session.endsRequest(event) {
                 session.writing.then { _ in session.agents?.wake() }
               }
@@ -838,12 +841,13 @@ import Foundation
       // Appends run in order, each against the length it expects. X1: the records land only
       // inside the lease's term, and the engine acts on them only when the term still holds.
       do {
+        // J15: a checkpoint drops the records that a lost end is read back from, so the journal
+        // goes on only once the log holds each end before it, and a finished turn's message.
         if node != 0 {
           await session.saving.value
+          await current.ending?.value
           if let failure = session.storeFailure { throw failure }
         } else {
-          // J15: a checkpoint drops the records that a lost end is read back from, so the journal
-          // goes on only once the log holds each end before it, and a finished turn's message.
           await current.ending?.value
           if current.logFailed { throw session.storeFailure ?? ClosedError() }
         }
