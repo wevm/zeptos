@@ -243,11 +243,17 @@ const proved = [_]struct { name: []const u8, dir: []const u8, proofs: []const []
 /// Packets without a lab, since their model came before their core or a script carries it out. `spec`
 /// runs their verdict tables and `trace` checks their laws against the model. A core that lands with
 /// its lab, its code mutations and its tests moves the packet to `packets`.
-const models = [_]struct { name: []const u8, dir: []const u8 }{
+/// `tables` holds the planted bugs of a host that follows the model, which its simulation catches.
+const models = [_]struct { name: []const u8, dir: []const u8, tables: []const []const u8 = &.{} }{
     // Its steps are a shell script that no lab can walk. The offload sim runs it.
     .{ .name = "offload", .dir = "specs/017-offload" },
     .{ .name = "server", .dir = "specs/020-server" },
+    // The protocol of a host with no pure core. The mcp sim runs the host.
+    .{ .name = "mcp", .dir = "specs/019-mcp", .tables = &mcp_tables },
 };
+
+/// The planted bugs of the MCP client, its host, and the HTTP connections under it.
+const mcp_tables = [_][]const u8{ "specs/019-mcp/dst/mcp_client", "specs/019-mcp/dst/mcp_host", "specs/019-mcp/dst/mcp_dialer" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -677,6 +683,7 @@ pub fn build(b: *std.Build) void {
         const trace_run = parallel(b.addRunArtifact(trace_exe));
         trace_run.setCwd(b.path("."));
         trace_run.addArgs(&.{ model.dir, "--model" });
+        trace_run.addArgs(model.tables);
         trace.dependOn(&trace_run.step);
     }
 
@@ -722,6 +729,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
         // Each seed serves about 11 streams, once a byte at a time.
         .{ .name = "streams", .seeds = 3000, .gate_seeds = 100, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract } }, .tables = &.{ "specs/018-streams/dst/messages", "specs/018-streams/dst/responses", "specs/018-streams/dst/reply", "specs/018-streams/dst/engine" } },
+        // The native MCP client over pipes, processes, and HTTP on the sim's `std.Io`.
+        .{ .name = "mcp", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 150, .imports = &.{.{ .name = "host_mcp", .module = b.createModule(.{ .root_source_file = b.path("src/host/mcp.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) }} }) }}, .tables = &mcp_tables },
         .{ .name = "sandbox", .seeds = 64, .gate_seeds = 64, .mutate_seeds = 16, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },

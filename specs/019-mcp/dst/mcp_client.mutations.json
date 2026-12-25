@@ -1,0 +1,24 @@
+{
+  "about": "Planted bugs in src/mcp/client.zig that src/sim/mcp.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/mcp_check.sh to fail.",
+  "file": "src/mcp/client.zig",
+  "code": [
+    {
+      "id": "raw_line_break",
+      "breaks": "M3: a message holds no line break",
+      "find": "            for (call.arguments) |c| try w.writeByte(if (c == '\\n' or c == '\\r') ' ' else c);",
+      "replace": "            try w.writeAll(call.arguments);"
+    },
+    {
+      "id": "unended_event_lost",
+      "breaks": "M6: the last event of a body needs no blank line",
+      "find": "    framer.push(end) catch unreachable;\n",
+      "replace": ""
+    },
+    {
+      "id": "renamed_tool",
+      "breaks": "M1: a tool's own name reaches its server",
+      "find": "            try std.json.Stringify.encodeJsonString(call.name, .{}, w);",
+      "replace": "            try w.print(\"\\\"mcp-{s}\\\"\", .{call.name});"
+    }
+  ]
+}

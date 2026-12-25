@@ -1,0 +1,126 @@
+{
+  "about": "Planted bugs in src/host/mcp.zig that src/sim/mcp.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/mcp_check.sh to fail.",
+  "file": "src/host/mcp.zig",
+  "code": [
+    {
+      "id": "answer_of_another",
+      "breaks": "M1: a call returns the result its server gave that call",
+      "find": "            if (from == id) return protocol",
+      "replace": "            if (from == id or from > 0) return protocol"
+    },
+    {
+      "id": "exchange_unlocked",
+      "breaks": "M1: one call at a time reads a stdio server's answers",
+      "find": "        defer s.exchange.unlock(mcp.io);\n        try c.writeLine(mcp, body);",
+      "replace": "        s.exchange.unlock(mcp.io);\n        try c.writeLine(mcp, body);"
+    },
+    {
+      "id": "post_sent_again",
+      "breaks": "M2: a call that failed is not sent again",
+      "find": "        const answer = try c.post(mcp, arena, body, method, call);",
+      "replace": "        const answer = c.post(mcp, arena, body, method, call) catch\n            try c.post(mcp, arena, body, method, call);"
+    },
+    {
+      "id": "line_after_part",
+      "breaks": "M3: no line follows part of another",
+      "find": "            errdefer s.broken = rest.len < line.len;",
+      "replace": "            errdefer s.broken = false;"
+    },
+    {
+      "id": "no_fallback",
+      "breaks": "M4: a server that refuses discovery opens in the 2025 era",
+      "find": "            error.ServerRefused => null,\n            error.ConnectFailed => refused: {",
+      "replace": "            error.ServerRefused => return err,\n            error.ConnectFailed => refused: {"
+    },
+    {
+      "id": "no_second_start",
+      "breaks": "M4: a server that ends on discovery is started again",
+      "find": "                if (c.transport != .stdio) return err;\n",
+      "replace": "                if (c.next_id > 0) return err;\n"
+    },
+    {
+      "id": "silent_probe_fails",
+      "breaks": "M4: a server that never answers discovery opens in the 2025 era",
+      "find": "            error.TimedOut => if (c.transport == .stdio) null else return err,",
+      "replace": "            error.TimedOut => return err,"
+    },
+    {
+      "id": "never_initialized",
+      "breaks": "M4: the 2025 opening ends with its notification",
+      "find": "        try c.notify(mcp, a, \"notifications/initialized\");\n",
+      "replace": ""
+    },
+    {
+      "id": "first_page_only",
+      "breaks": "M4: every page of tools is offered",
+      "find": "            cursor = page.next orelse return tools.items;",
+      "replace": "            cursor = page.next;\n            if (cursor != null or cursor == null) return tools.items;"
+    },
+    {
+      "id": "session_forgotten",
+      "breaks": "M4: each request names the session its server gave",
+      "find": "            h.session = try mcp.arena.allocator().dupe(u8, header.value);",
+      "replace": "            _ = try mcp.arena.allocator().dupe(u8, header.value);"
+    },
+    {
+      "id": "read_unbounded",
+      "breaks": "M5: each read of a line has a deadline",
+      "find": "                mcp.io,\n                wait_ms,\n                takeLine,",
+      "replace": "                mcp.io,\n                wait_ms * 100_000,\n                takeLine,"
+    },
+    {
+      "id": "write_unbounded",
+      "breaks": "M5: each write of a line has a deadline",
+      "find": "            mcp.io,\n            mcp.read_ms,\n            Stdio.send,",
+      "replace": "            mcp.io,\n            mcp.read_ms * 100_000,\n            Stdio.send,"
+    },
+    {
+      "id": "head_unbounded",
+      "breaks": "M5: each response head has a deadline",
+      "find": "            mcp.io,\n            mcp.read_ms,\n            std.http.Client.Request.receiveHead,",
+      "replace": "            mcp.io,\n            mcp.read_ms * 100_000,\n            std.http.Client.Request.receiveHead,"
+    },
+    {
+      "id": "body_unbounded",
+      "breaks": "M5: each response body has a deadline",
+      "find": "            mcp.io,\n            mcp.read_ms,\n            std.Io.Reader.allocRemaining,",
+      "replace": "            mcp.io,\n            mcp.read_ms * 100_000,\n            std.Io.Reader.allocRemaining,"
+    },
+    {
+      "id": "stop_unbounded",
+      "breaks": "M5: a server that ignores the end of its stdin is killed",
+      "find": "            if (within(io, stop_ms, std",
+      "replace": "            if (within(io, stop_ms * 100_000, std"
+    },
+    {
+      "id": "broken_by_cancel",
+      "breaks": "M6: a cancel before a line's first byte leaves the server usable",
+      "find": "            errdefer s.broken = rest.len < line.len;",
+      "replace": "            errdefer s.broken = true;"
+    },
+    {
+      "id": "noise_fails_call",
+      "breaks": "M6: a line that is no message is skipped",
+      "find": "                error.InvalidMessage => continue,",
+      "replace": "                error.InvalidMessage => return error.InvalidMessage,"
+    },
+    {
+      "id": "refusal_unwritten",
+      "breaks": "M7: each request of a server is refused",
+      "find": "                try c.writeLine(mcp, &refusal);\n",
+      "replace": ""
+    },
+    {
+      "id": "server_left_running",
+      "breaks": "M8: each server ends with its client",
+      "find": "            .stdio => |*s| s.stop(io),",
+      "replace": "            .stdio => |*s| if (s.broken) s.stop(io),"
+    },
+    {
+      "id": "half_open_left_running",
+      "breaks": "M8: a server that did not open ends",
+      "find": "        errdefer c.close(mcp.io);\n",
+      "replace": ""
+    }
+  ]
+}

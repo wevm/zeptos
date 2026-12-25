@@ -1,0 +1,16 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Mcp	mcp	-
+Mcp	mcp-wide	-	deep
+Mcp	mcp-mutation-any-answer	OwnAnswer
+Mcp	mcp-mutation-resend	AtMostOnce
+Mcp	mcp-mutation-write-after-part	WholeLines
+Mcp	mcp-mutation-no-notification	InOrder
+Mcp	mcp-mutation-no-deadline	CallsEnd
+Mcp	mcp-mutation-unlocked	Usable
+Mcp	mcp-mutation-give-up-early	Usable
+Mcp	mcp-mutation-no-refusal	Refused
+Mcp	mcp-mutation-leave-running	NoneLeft
+Mcp	mcp-witness-late	WitnessLate
+Mcp	mcp-witness-second-start	WitnessSecondStart
+Mcp	mcp-witness-broken	WitnessBroken

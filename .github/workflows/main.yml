@@ -72,6 +72,7 @@ jobs:
           - journal-deep,journal-wide
           - journal-cells-lab
           - tree-kin,cells-wide,cells-deep
+          - mcp-wide
           - follow-pair-crash
           - follow-faults
           - follow-wide
@@ -114,7 +115,7 @@ jobs:
           - { os: ubuntu-24.04, platform: Linux }
           - { os: macos-15, platform: macOS }
           - { group: 1, sims: 'files,hands,sandbox,store,voice,tree' }
-          - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow,streams' }
+          - { group: 2, sims: 'engine,retry,login,inbox,inbox_log,follow,streams,mcp' }
     timeout-minutes: 20
 
     steps:
@@ -177,6 +178,9 @@ jobs:
           - { name: login 6, args: login 25000 5/8 }
           - { name: login 7, args: login 25000 6/8 }
           - { name: login 8, args: login 25000 7/8 }
+          - { name: mcp 1, args: mcp 15000 0/3 }
+          - { name: mcp 2, args: mcp 15000 1/3 }
+          - { name: mcp 3, args: mcp 15000 2/3 }
           - { name: offload 1, args: offload 1000 0/3 }
           - { name: offload 2, args: offload 1000 1/3 }
           - { name: offload 3, args: offload 1000 2/3 }

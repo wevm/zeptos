@@ -1,0 +1,12 @@
+{
+  "about": "Planted bugs in src/host/dialer.zig that src/sim/mcp.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/mcp_check.sh to fail.",
+  "file": "src/host/dialer.zig",
+  "code": [
+    {
+      "id": "cut_request_pooled",
+      "breaks": "M6: no request follows part of another on a connection",
+      "find": "    if (request.connection) |connection| connection.closing = true;\n",
+      "replace": ""
+    }
+  ]
+}
