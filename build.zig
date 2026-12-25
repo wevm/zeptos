@@ -172,6 +172,22 @@ const lean_proofs = [_]Proof{
         .bugs = "lean/memory.mutations.json",
         .core_bugs = "lean/memory.core.json",
     },
+    .{
+        .name = "delegate",
+        .packet = "delegate",
+        .dir = "specs/012-delegate",
+        .core = "src/core/delegate.zig",
+        // The table in `tla` also plants bugs in the engine and the sandbox.
+        .core_bugs = "lean/delegate.core.json",
+    },
+    .{
+        .name = "record",
+        .packet = "delegate",
+        .dir = "specs/012-delegate",
+        .core = "src/workspace/record.zig",
+        .bugs = "lean/record.mutations.json",
+        .core_bugs = "lean/record.core.json",
+    },
 };
 
 /// Packets without a lab, since their model came before their core or a script carries it out. `spec`

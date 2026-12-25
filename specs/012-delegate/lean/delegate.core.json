@@ -1,0 +1,66 @@
+{
+  "about": "Planted bugs in src/core/delegate.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/core/delegate.zig",
+  "code": [
+    {
+      "id": "resend",
+      "breaks": "G1",
+      "find": "            if (before != .based) return .none;",
+      "replace": "            if (before == .ran or before == .saved) return .none;"
+    },
+    {
+      "id": "late_reply",
+      "breaks": "G1",
+      "find": "            if (before != .sent) return .none;",
+      "replace": "            if (before != .sent and before != .unknown) return .none;"
+    },
+    {
+      "id": "answer_unsaved",
+      "breaks": "G2",
+      "find": "            state.phase = .ran;\n            return .save;",
+      "replace": "            state.phase = .saved;\n            state.stored = .result;\n            return .answer;"
+    },
+    {
+      "id": "save_twice",
+      "breaks": "G2",
+      "find": "            if (before != .ran) return .none;",
+      "replace": "            if (before != .ran and before != .saved) return .none;"
+    },
+    {
+      "id": "skip_interrupt",
+      "breaks": "G2",
+      "find": "            state.stored = .interrupted;\n            return .interrupt;",
+      "replace": "            state.stored = .interrupted;\n            return .none;"
+    },
+    {
+      "id": "conflict_ok",
+      "breaks": "G3",
+      "find": "                .conflict => .conflict,",
+      "replace": "                .conflict => .ok,"
+    },
+    {
+      "id": "land_twice",
+      "breaks": "G3",
+      "find": "            if (restart.settled != .none) {",
+      "replace": "            if (restart.settled == .ok) {"
+    },
+    {
+      "id": "apply_landed",
+      "breaks": "G3",
+      "find": "        .answered => return if (before == .saved) .apply else .none,",
+      "replace": "        .answered => return if (before == .saved or before == .landed) .apply else .none,"
+    },
+    {
+      "id": "stall_thaw",
+      "breaks": "G5",
+      "find": "            state.phase = .saved;\n            state.outcome = .none;\n            return .answer;",
+      "replace": "            state.phase = .saved;\n            state.outcome = .none;\n            return .none;"
+    },
+    {
+      "id": "stall_pass",
+      "breaks": "G5",
+      "find": "            state.phase = .idle;\n            state.outcome = .none;",
+      "replace": "            state.outcome = .none;"
+    }
+  ]
+}

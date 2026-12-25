@@ -223,6 +223,16 @@ result that lands again and an unknown outcome for a command that ran.
 The [lab](../../tests/labs/delegate_lab.zig) walks the core along every edge of both graphs and 1,000
 random walks of each. It compares the phase, the outcome and the journal's record.
 
+Two Lean files prove the laws without those bounds:
+
+- [Delegate.lean](lean/Delegate.lean) takes any files, any edits of the cell, any number of checkpoints and any number of crashes. `runs_once`, `saved_first`, `whole` and `newer_edit_stays` are G1 to G4. For G5, `owed_progresses` and `rank_falls` give the call at most five steps after the last crash. `merge_again` shows that a landing may repeat.
+- [Record.lean](lean/Record.lean) takes any base and any tree. `untouched`, `removed`, `written` and `replaced` are G6 at every path. The merge that reads the record is Zembed's, transcribed from its source.
+
+Each file holds an executable copy of the Zig code. One [lab](../../tests/labs/delegate_model_lab.zig)
+runs every sequence of four events and 2,000 longer runs through `step`. The
+[other](../../tests/labs/record_model_lab.zig) compares the record of 4,000 random trees over 14 paths.
+Seventeen planted faults in the copies each break a proof, and 19 in the Zig code each fail a lab.
+
 The [simulation](../../src/sim/delegate.zig) runs the real engine, journal, sandbox and hand server, and
 the commands are real Perl processes. A seed picks one of 8 crash settings, one of 4 cells and whether
 the checkpoint still loads. The first $8 \cdot 4 \cdot 2 = 64$ seeds cover each combination once.
@@ -244,7 +254,7 @@ add seeds that the cell deletes, edits and moves, and a command that deletes and
 
 These gaps remain:
 
-- **Files in the lab.** The lab reads the sandbox's files from the model. G3, G4 and G6 rest on Zembed's laws, the simulation and the scenarios.
+- **Zembed's merge.** The proofs state what `fs.apply` does with a path and do not run it. The simulation and the scenarios run it.
 - **An early answer.** If the engine answered a cell before the result was stored, no later effect would show it, since each one needs a later store. Only the lab catches that fault.
 - **A checkpoint that does not load.** The cell runs again from its recorded answers, which hold no files. A cell that used files can end with `the cell did not replay` and read no outcome. G1 still holds. A checkpoint over 8 MiB is never stored and takes the same path.
 - **Order after a restart.** A saved result can land before the cell repeats its own edit, so a conflict before the crash can become a success after it. The edit survives either way.
@@ -253,6 +263,9 @@ These gaps remain:
 ```sh
 # Model-check the chapter, walk its lab and plant the bugs that the lab sees.
 zig build spec lab trace mutate -Dpackets=delegate -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proofs, compare their models with the Zig code and plant bugs in both.
+zig build proofs -Dpackets=delegate -Dlean="$LEAN"
 
 # Run each planted bug that a host reaches against the simulation.
 zig build mutants -Dpackets=delegate
@@ -270,7 +283,7 @@ zig build sim -Dsim=delegate -Dseed=14
 - Sandbox in [Zig](../../src/sdk/sandbox.zig) (`writeBase`, `land`), [TypeScript](../../bindings/ts/src/internal/Cell.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Cell.swift)
 - [Engine](../../src/engine.zig): `saveReceipt`, `storedNest`, `withoutBase`
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [remote hands](../011-hands/README.md)
-- [Model verdicts](tla/check.tsv) and [planted bugs](tla/mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the code](tla/mutations.json) and [in the proofs](lean/mutations.json)
 
 jxom approved G1 to G5 on 2026-12-22. G6 waits for approval.
 A change to a law reopens its model, its code and its planted bugs.

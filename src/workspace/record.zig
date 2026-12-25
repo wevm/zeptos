@@ -10,7 +10,8 @@
 //!   made. A newer change of its mode in the sandbox would then conflict with a command that left
 //!   it alone.
 //!
-//! Law: `specs/012-delegate/README.md` (G6).
+//! Proof: `specs/012-delegate/lean/Record.lean`, for any base and any tree. Law:
+//! `specs/012-delegate/README.md` (G6).
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
