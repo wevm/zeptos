@@ -3355,6 +3355,47 @@ test "a cancel while a PostToolUse hook answers keeps the result the tool gave" 
     try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
 }
 
+test "a cancel while a turn takes its structured output from its log ends it cancelled" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    // The store took both results and refused the finished record, so the turn has its output and
+    // no step left.
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 5 };
+    defer disk.memory.deinit();
+    var hook: Answering = .{ .output = .{} };
+    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    var mock: Mock = try .start("zeptos/bash-structured-output.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
+        .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
+        .store = disk.store(),
+    });
+    defer client.deinit();
+    const opened: zeptos.Session.Options = .{
+        .id = "s1",
+        .model = "custom-claude",
+        .orchestration = .direct,
+        .output_schema =
+        \\{"type":"object","properties":{"city":{"type":"string"},"population":{"type":"integer"}}}
+        ,
+    };
+    {
+        const session = try client.session(opened);
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Capital of France?", .request_id = "r1" });
+        while (session.next() catch null) |_| {}
+    }
+    try testing.expectEqual(1, hook.asked);
+    const session = try client.session(opened);
+    defer session.deinit();
+    _ = try session.cancel(.{});
+    try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+}
+
 /// A permit that allows every call and counts them.
 fn permitCounted(ctx: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
     const asked: *u32 = @ptrCast(@alignCast(ctx.?));

@@ -4986,6 +4986,9 @@ pub const Engine = struct {
         std.debug.assert(self.state.phase == .holding);
         // The stream is done: release it before the host answers.
         self.closeStream();
+        // J12: a turn that holds with its structured output has no step left that would find its
+        // cancelling record, so it ends cancelled here.
+        if (!self.replaying() and self.journaling() and self.jstate.cancelling) return self.cancel();
         self.phase = .holding;
         // A resumed turn whose log goes on had something to report at this hold: it held with
         // notices or steers, or it sent an enforcement message or a Stop hook's reason. The next
