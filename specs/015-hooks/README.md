@@ -79,7 +79,11 @@ A PostToolUse block does not undo the call. Its reason joins the round's texts b
 ### What the model reads
 
 The contexts of `SessionStart` and `UserPromptSubmit` go into the turn's first request behind the
-prompt. A `Stop` block adds one user message with its reason. The texts of `PreToolUse` and
+prompt. A process that resumes the session runs its `SessionStart` hooks again, and the next prompt
+takes only the texts that history lacks, as in Claude Code 2.1.337. A text that a compaction
+summarized away is added again.
+
+A `Stop` block adds one user message with its reason. The texts of `PreToolUse` and
 `PostToolUse` wait for the round to end, and one message after the results holds them in call order.
 
 ### Failure
@@ -114,7 +118,8 @@ stored, the source is still `startup`.
 
 ## Laws and invariants
 
-`K` names the laws of **hooks**. K1 to K8 are state invariants, and K9 promises progress.
+`K` names the laws of **hooks**. K9 promises progress, and the others are state
+invariants.
 
 - **K1. SessionStart hooks answer at most once in a process, before its first new prompt goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`. Status: pending jxom approval.
 - **K2. UserPromptSubmit hooks answer before a turn's first model call, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`. Status: pending jxom approval.
@@ -125,6 +130,7 @@ stored, the source is still `startup`.
 - **K7. A failed hook denies nothing and adds nothing.** Inv `FailedIsSilent`. Mutation `spec:failed_hook_denies`, `code:failed_hook_denies`. Test `scenario:hook-fails`. Status: pending jxom approval.
 - **K8. A cancel ends the turn whichever hook it waits for, and a call whose tool answered keeps its result.** Inv `CancelEnds`. Mutation `spec:cancel_waits_for_hook`, `code:cancel_waits_for_hook`, `code:hook_cancel_unsent`, `code:held_result_lost`, `code:cancelled_replay_ends`. Test `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`, `zig:src/sdk/test.zig#a cancel while a PostToolUse hook answers keeps the result the tool gave`, `zig:src/sdk/test.zig#a turn cancelled while it takes its results from its log keeps them for the next prompt`. Status: pending jxom approval.
 - **K9. Every turn ends.** Property `TurnEnds` under weak fairness of the host's answers. Mutation `spec:lost_stop_answer`, `code:lost_stop_answer`. Test `scenario:hook-fails`. Status: pending jxom approval.
+- **K10. The model reads a SessionStart text once, however many processes add it.** Inv `SessionReadOnce`. Mutation `spec:session_context_again`, `code:session_context_again`. Test `scenario:hook-prompt-reopen`. Status: pending jxom approval.
 
 K9 assumes that the host answers every hook, permit and call. A hook's deadline in the host turns a
 callback that hangs into a failed one.
@@ -154,20 +160,21 @@ cancel and a crash at every step. The world answers each hook in every way its e
 
 | Config | Bounds | Result |
 | --- | --- | --- |
-| `hooks` | Every set of the three turn hooks, 2 prompts, 1 plain call, 1 block, 1 crash | 36,447 states, no violation |
+| `hooks` | Every set of the three turn hooks, 2 prompts, 1 plain call, 1 block, 1 crash | 33,514 states, no violation |
 | `hooks-calls` | Every set of the two tool hooks, both modes, both batch orders, 2 calls, 1 crash | 65,422 states, no violation |
 | `hooks-stop` | A Stop hook that may block 9 times, 1 crash | 101 states, no violation |
 
-Four witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
-hooks are asked again, a call held back behind another's verdict, and the eighth block. Nine planted
+Five witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
+hooks are asked again, a call held back behind another's verdict, the eighth block, and a
+SessionStart text that a second process adds. Ten planted
 faults in the model each violate their law.
 
 No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
-host does. It walks every edge of the three graphs, 275,046 in all. After each step it compares the
+host does. It walks every edge of the three graphs, 270,076 in all. After each step it compares the
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order.
 
-Nineteen planted faults in the engine each fail the integration test that their check names. The lab
+Twenty planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
 
 [Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:

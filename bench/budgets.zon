@@ -406,7 +406,9 @@
     // (2026-12-25, costs).
     // The model a restored history names, against the session's: 713,065 bytes, plus 256
     // (2026-12-25, model notice).
-    .wasm_bytes = 713_321,
+    // SessionStart texts that history holds stay out of a prompt: 713,419 bytes, plus 256
+    // (2026-12-25, session texts).
+    .wasm_bytes = 713_675,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -954,7 +956,9 @@
     // (2026-12-25, costs).
     // The model a restored history names, against the session's: 438,172 bytes, plus 256
     // (2026-12-25, model notice).
-    .wasm_anthropic_bytes = 438_428,
+    // SessionStart texts that history holds stay out of a prompt: 438,528 bytes, plus 256
+    // (2026-12-25, session texts).
+    .wasm_anthropic_bytes = 438_784,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
