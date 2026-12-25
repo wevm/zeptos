@@ -23,6 +23,16 @@
       ]
     },
     {
+      "id": "session_context_again",
+      "breaks": "K10",
+      "find": "            if (claude.holdsSessionText(self.history.items, list.items[from..]))\n",
+      "replace": "            if (false and claude.holdsSessionText(self.history.items, list.items[from..]))\n",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-prompt-reopen"
+      ]
+    },
+    {
       "id": "blocked_prompt_sent",
       "breaks": "K2",
       "find": "                if (outcome.decision == .deny) return self.failWith(\n",

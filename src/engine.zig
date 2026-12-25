@@ -4363,10 +4363,7 @@ pub const Engine = struct {
         switch (self.hooking) {
             .session_start => {
                 self.session_started = true;
-                self.writeContexts(
-                    &self.session_context,
-                    "SessionStart",
-                    "",
+                self.addSessionContexts(
                     outcome.contexts,
                 ) catch return self.fail("out of memory for a hook answer", .{});
                 if (self.hooked(.user_prompt_submit)) {
@@ -4435,6 +4432,22 @@ pub const Engine = struct {
         contexts: []const []const u8,
     ) error{OutOfMemory}!void {
         for (contexts) |context| try self.writeHookPart(list, .context, event, tool, context);
+    }
+
+    /// Keeps the SessionStart texts for the next prompt, without those that the history holds (K10).
+    /// A session that opened again runs its hooks again, and often reads the same text from them.
+    fn addSessionContexts(
+        self: *Engine,
+        contexts: []const []const u8,
+    ) error{OutOfMemory}!void {
+        const list = &self.session_context;
+        for (contexts) |context| {
+            const before = list.items.len;
+            try self.writeHookPart(list, .context, "SessionStart", "", context);
+            const from = before + if (before > 0) claude.hook_texts.separator.len else 0;
+            if (claude.holdsSessionText(self.history.items, list.items[from..]))
+                list.items.len = before;
+        }
     }
 
     /// Appends one hook text to `list`, escaped, after a blank line when `list` holds one.

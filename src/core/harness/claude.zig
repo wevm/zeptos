@@ -1383,16 +1383,41 @@ fn editTool(edit: *Edit, options: Options) void {
     edit.removeOnce(bash_first.dedicated_line);
 }
 
+/// Whether a SessionStart text of `history` is `part`, one hook text as `writeHookText` writes it.
+/// Claude Code 2.1.337 compares the texts too: a resumed session runs its SessionStart hooks again
+/// and adds only what the conversation lacks. A quote in a prompt is escaped, so only a message's
+/// own text matches `system_text`, and the session's texts open it.
+pub fn holdsSessionText(history: []const []const u8, part: []const u8) bool {
+    std.debug.assert(part.len > 0);
+    std.debug.assert(std.mem.startsWith(u8, part, hook_texts.context.parts[0]));
+    for (history) |segment| {
+        const at = std.mem.lastIndexOf(u8, segment, system_text) orelse continue;
+        var from = at + system_text.len;
+        while (std.mem.indexOfPos(u8, segment, from, part)) |found| {
+            const after = segment[found + part.len ..];
+            const opens = found == at + system_text.len or
+                std.mem.endsWith(u8, segment[0..found], hook_texts.separator);
+            const ends = std.mem.startsWith(u8, after, "\"") or
+                std.mem.startsWith(u8, after, hook_texts.separator);
+            if (opens and ends) return true;
+            from = found + 1;
+        }
+    }
+    return false;
+}
+
+/// How a system message with one text starts.
+const system_text = "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"";
+
 /// Whether the last environment message of `history` names a model other than `model`. A session
 /// may open again on another model, and no record says so. Quotes in a prompt are escaped, so only
-/// a message's own fields match `head`.
+/// a message's own fields match `system_text`.
 pub fn namesOtherModel(history: []const []const u8, model: []const u8) bool {
-    const head = "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"";
     var i: u32 = @intCast(history.len);
     while (i > 0) {
         i -= 1;
-        const at = std.mem.lastIndexOf(u8, history[i], head) orelse continue;
-        const text = history[i][at + head.len ..];
+        const at = std.mem.lastIndexOf(u8, history[i], system_text) orelse continue;
+        const text = history[i][at + system_text.len ..];
         const line = std.mem.indexOf(u8, text, model_line) orelse continue;
         const named = text[line + model_line.len ..];
         return !std.mem.startsWith(u8, named, model) or

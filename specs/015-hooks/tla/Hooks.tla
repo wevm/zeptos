@@ -2,7 +2,7 @@
 (***************************************************************************)
 (* The hooks of one session: where src/engine.zig asks the host's hooks,   *)
 (* what each answer does to the turn, and what a restart asks again.       *)
-(* Laws K1 to K9 of the chapter are the invariants and properties at the   *)
+(* Laws K1 to K10 of the chapter are the invariants and properties at the   *)
 (* end.                                                                    *)
 (*                                                                         *)
 (* An initial state picks the events the host has hooks for, the           *)
@@ -35,7 +35,7 @@ CONSTANTS
 
 Bugs == {"none", "session_every_turn", "blocked_prompt_sent", "allow_skips_permit",
          "verdict_asked_again", "post_after_error", "stop_uncapped", "failed_hook_denies",
-         "cancel_waits_for_hook", "lost_stop_answer"}
+         "cancel_waits_for_hook", "lost_stop_answer", "session_context_again"}
 Events == {"session", "prompt", "pre", "post", "stop"}
 PreAnswers  == {"none", "fail", "context", "input", "allow", "ask", "deny"}
 PostAnswers == {"none", "fail", "context", "output", "block"}
@@ -94,9 +94,14 @@ Init == /\ on \in Sets /\ ask \in Modes /\ par \in Overlaps
 \* What the turn waits for once SessionStart needs no answer.
 AfterSession == IF "prompt" \in on THEN "prompt" ELSE "call"
 
-\* The prompt joins history with the contexts that hooks added.
+Has(t, x) == \E i \in DOMAIN t : t[i] = x
+
+\* The prompt joins history with the contexts that hooks added. SessionStart says the same in each
+\* process, and history takes it once. Planted session_context_again adds it from each process.
 Begin(session, context) ==
-    hist' = hist \o <<"prompt">> \o (IF session THEN <<"session">> ELSE <<>>)
+    hist' = hist \o <<"prompt">>
+                 \o (IF session /\ (~Has(hist, "session") \/ Bug = "session_context_again")
+                     THEN <<"session">> ELSE <<>>)
                  \o (IF context THEN <<"context">> ELSE <<>>)
 
 \* Planted session_every_turn asks SessionStart before every prompt.
@@ -315,8 +320,6 @@ TypeOK == /\ on \subseteq Events /\ ask \in BOOLEAN /\ par \in BOOLEAN
           /\ st \in [Calls -> {"none", "waiting", "pre", "permit", "ready", "run", "stored", "post", "done"}]
           /\ (ph = "tools") = (\E i \in Calls : st[i] # "none")
 
-Has(t, x) == \E i \in DOMAIN t : t[i] = x
-
 \* K1. SessionStart answers at most once in a process, before the first new prompt goes on.
 SessionOnce == sessions <= 1 /\ (ph = "prompt" => started)
 \* K2. UserPromptSubmit answers before a turn's first call, and a blocked prompt sends none.
@@ -341,9 +344,15 @@ CancelEnds == cancelled => ph = "idle"
 \* K9. Every turn ends, when the host answers every hook, permit and call.
 TurnEnds == (ph # "idle") ~> (ph = "idle")
 
+\* K10. The model reads a SessionStart text once, however many processes add it.
+SessionReadOnce ==
+    \A i, j \in DOMAIN hist : hist[i] = "session" /\ hist[j] = "session" => i = j
+
 \* Witnesses: each must be violated, which shows that the design configs reach the path.
 WitnessDeniedAfterCrash == ~(crashes > 0 /\ \E i \in Calls : out[i] = "refuse" /\ permit[i] = "" /\ ph = "tools")
 WitnessPostAgain == ~(crashes > 0 /\ \E i \in Calls : st[i] = "post" /\ verdict[i] = "context")
 WitnessCapReached == blocks < Cap
 WitnessHeldBack == ~(\E i \in Calls : st[i] = "ready")
+\* A later process asked SessionStart again and history held its text already.
+WitnessSaidAgain == ~(crashes > 0 /\ sessions > 0 /\ said /\ Has(hist, "session"))
 =============================================================================

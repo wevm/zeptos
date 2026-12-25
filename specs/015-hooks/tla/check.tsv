@@ -12,7 +12,9 @@ Hooks	hooks-mutation-allow-skips-permit	HookDecides
 Hooks	hooks-mutation-verdict-asked-again	AskedOnce
 Hooks	hooks-mutation-post-after-error	PostAfterOk
 Hooks	hooks-mutation-failed-hook-denies	FailedIsSilent
+Hooks	hooks-mutation-session-context-again	SessionReadOnce
 Hooks	hooks-witness-denied-after-crash	WitnessDeniedAfterCrash
 Hooks	hooks-witness-post-again	WitnessPostAgain
 Hooks	hooks-witness-held-back	WitnessHeldBack
 Hooks	hooks-witness-cap-reached	WitnessCapReached
+Hooks	hooks-witness-said-again	WitnessSaidAgain
