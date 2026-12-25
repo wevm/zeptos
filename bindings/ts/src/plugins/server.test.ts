@@ -195,6 +195,39 @@ describe('server', () => {
     await brain.dispose()
   })
 
+  test('keeps 1,024 messages and 1 MiB for a reader of a topic that fell behind', async () => {
+    const brain = serve()
+    const call = (init: RequestInit) =>
+      brain.server.fetch(
+        new Request('http://brain.local/v1/channel/news', {
+          headers: { authorization: 'ana/viem' },
+          ...init,
+        }),
+      )
+    const lagging = async (messages: readonly string[]) => {
+      const reader = (await call({})).body!.getReader()
+      for (const body of messages) await call({ body, method: 'POST' })
+      // Each chunk of the body is one event, and the first is the ping that opens the stream.
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe(': ping\n\n')
+      const read: string[] = []
+      while (read.at(-1) !== messages.at(-1)) {
+        const event = new TextDecoder().decode((await reader.read()).value)
+        read.push(JSON.parse(event.slice('data: '.length)) as string)
+      }
+      await reader.cancel()
+      return read
+    }
+
+    const small = Array.from({ length: 1100 }, (_, i) => `${i}`)
+    expect(await lagging(small)).toStrictEqual(small.slice(-1024))
+    // Four of 256 KiB in UTF-8 fill 1 MiB, and one byte more leaves room for three.
+    const large = Array.from({ length: 6 }, (_, i) => `${i}-${'é'.repeat((128 << 10) - 1)}`)
+    expect(await lagging(large)).toStrictEqual(large.slice(-4))
+    const over = [...large.slice(1), `${large[0]}!`]
+    expect(await lagging(over)).toStrictEqual(over.slice(-3))
+    await brain.dispose()
+  })
+
   test('lands an append once when the network loses the request or its answer', async () => {
     const store = Store.memory()
     const http = await Http.serve(serve({ store }).server)
