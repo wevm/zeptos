@@ -6,12 +6,19 @@ import Network
 /// reads a chunked body that the server cut off as one that ended, and the engine classifies a
 /// cut stream apart from one that ended early. A redirect returns its own response, as
 /// `redirect: 'manual'` does. The engine's deadlines bound every request, so the client sets no
-/// timeout of its own. Each request opens its own connection and closes it at the end.
+/// timeout of its own.
+///
+/// A request takes an idle connection to the same origin before it opens one, so later requests
+/// save the TCP and TLS round trips. A connection closes after 4 s without a request, as in
+/// `src/sdk/remote.zig`, since Node's HTTP server closes one after 5 s. A request whose
+/// connection ends without an answer fails and is never sent again here, since the server may
+/// have run it.
 public func http(_ options: HTTP.Options = .init()) -> Transport {
   let fetch = options.fetch
+  let pool = HTTP.Pool()
   return Transport.from(type: "http") { request in
     if let fetch { return try await fetch(request) }
-    return try await HTTP.send(request)
+    return try await HTTP.send(request, pool: pool)
   }
 }
 
@@ -36,8 +43,50 @@ public enum HTTP {
     let shortMessage: String
   }
 
-  /// Sends `request` and returns once its head arrives.
-  @ZeptosActor static func send(_ request: Transport.Request) async throws -> Transport.Response {
+  /// The idle connections of one transport, each open to the origin it is named by.
+  final class Pool: @unchecked Sendable {
+    /// How long a connection waits for its next request, in seconds.
+    static let idleSeconds = 4.0
+    /// The most connections that wait. One past it closes at the end of its request.
+    private static let limit = 32
+
+    private let lock = NSLock()
+    private var idle: [(connection: Connection, since: ContinuousClock.Instant)] = []
+
+    /// Takes the connection to `origin` that was used last. The clock counts a device's sleep, which
+    /// a connection's own timer does not.
+    func take(_ origin: String) -> Connection? {
+      lock.lock()
+      defer { lock.unlock() }
+      guard let index = idle.lastIndex(where: { $0.connection.origin == origin }) else { return nil }
+      let (connection, since) = idle.remove(at: index)
+      if since.duration(to: .now) < .seconds(Self.idleSeconds) { return connection }
+      connection.close()
+      return nil
+    }
+
+    /// Keeps a connection whose response ended. Returns false when too many wait.
+    func park(_ connection: Connection) -> Bool {
+      lock.lock()
+      defer { lock.unlock() }
+      if idle.count >= Self.limit { return false }
+      idle.append((connection, .now))
+      return true
+    }
+
+    /// Forgets a connection that ended while it waited.
+    func drop(_ connection: Connection) {
+      lock.lock()
+      defer { lock.unlock() }
+      idle.removeAll { $0.connection === connection }
+    }
+  }
+
+  /// Sends `request` and returns once its head arrives. Without a pool, the request takes a
+  /// connection of its own.
+  @ZeptosActor static func send(_ request: Transport.Request, pool: Pool? = nil) async throws
+    -> Transport.Response
+  {
     guard let url = URL(string: request.url), let host = url.host,
       let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
     else { throw Failure(shortMessage: "The request URL is invalid: \(request.url)") }
@@ -53,30 +102,58 @@ public enum HTTP {
     for (name, value) in request.headers where name != "host" && name != "content-length" {
       head += "\(name): \(value)\r\n"
     }
-    head += "content-length: \(request.body.count)\r\nconnection: close\r\n\r\n"
+    head += "content-length: \(request.body.count)\r\n"
+    head += "connection: \(pool == nil ? "close" : "keep-alive")\r\n\r\n"
 
-    let connection = Connection(
-      host: host, port: UInt16(port), tls: scheme == "https",
-      bytes: Array(head.utf8) + request.body)
-    if request.signal.aborted { throw AbortError() }
-    let token = request.signal.onAbort { connection.cancel() }
-    defer { request.signal.removeListener(token) }
-    return try await connection.start()
+    let origin = "\(scheme)://\(host):\(port)"
+    let bytes = Array(head.utf8) + request.body
+    while true {
+      if request.signal.aborted { throw AbortError() }
+      let connection =
+        pool?.take(origin)
+        ?? Connection(
+          host: host, port: UInt16(port), tls: scheme == "https", origin: origin, pool: pool)
+      let exchange = Connection.Exchange()
+      let token = request.signal.onAbort { connection.cancel(exchange) }
+      defer { request.signal.removeListener(token) }
+      do { return try await connection.start(exchange, bytes) } catch is Connection.Ended {
+        // The connection ended before it took the request, so nothing of it left.
+        continue
+      }
+    }
   }
 
-  /// One request's connection: it writes the request, parses the head, and decodes the body into
-  /// a `Transport.Body`.
+  /// A connection, which carries one request at a time: it writes the request, parses the head, and
+  /// decodes the body into a `Transport.Body`. Then it waits in its pool for the next one.
   final class Connection: @unchecked Sendable {
+    /// One request and its response. A cancel names it, so a late one never ends the request after
+    /// it on the same connection.
+    final class Exchange: @unchecked Sendable { fileprivate var cancelled = false }
+
+    /// The connection ended before it took a request.
+    struct Ended: Error {}
+
+    /// The scheme, host, and port it is open to.
+    let origin: String
     private let connection: NWConnection
+    private let pool: Pool?
     private let queue = DispatchQueue(label: "zeptos.http")
-    private let request: [UInt8]
+    private var request: [UInt8] = []
     private var buffer: [UInt8] = []
+    private var exchange: Exchange?
     private var head: CheckedContinuation<Transport.Response, Error>?
     private var body: Transport.Body?
-    private var cancelled = false
+    /// The connection took its last request or ended.
+    private var closed = false
+    /// The server closed its side, or the response asks for a close.
+    private var last = false
+    /// The whole request was written.
+    private var sent = false
     /// The body's framing once the head is read.
     private var framing: Framing = .head
     private var chunkLeft = 0
+    /// How often the connection waited, which tells an old timer from the last one.
+    private var waits = 0
     /// This object while its connection runs, released once the connection is cancelled.
     private var retained: Connection?
 
@@ -85,7 +162,10 @@ public enum HTTP {
       case length(Int)
       case chunked(ChunkState)
       case close
+      /// The response failed, or its connection closes.
       case done
+      /// The response ended, and the connection waits for the next request.
+      case idle
     }
 
     private enum ChunkState {
@@ -95,7 +175,7 @@ public enum HTTP {
       case trailer
     }
 
-    init(host: String, port: UInt16, tls: Bool, bytes: [UInt8]) {
+    init(host: String, port: UInt16, tls: Bool, origin: String, pool: Pool?) {
       let parameters: NWParameters = tls ? .tls : .tcp
       if let tcp = parameters.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
         tcp.noDelay = true
@@ -103,17 +183,28 @@ public enum HTTP {
       connection = NWConnection(
         host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port) ?? 443,
         using: parameters)
-      request = bytes
+      self.origin = origin
+      self.pool = pool
     }
 
-    func start() async throws -> Transport.Response {
+    /// Sends a request and returns once its head arrives. Throws `Ended` when the connection ended
+    /// first.
+    func start(_ exchange: Exchange, _ bytes: [UInt8]) async throws -> Transport.Response {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
-          if self.cancelled {
-            continuation.resume(throwing: AbortError())
-            return
+          if exchange.cancelled {
+            self.close()
+            return continuation.resume(throwing: AbortError())
           }
+          if self.closed { return continuation.resume(throwing: Ended()) }
+          self.exchange = exchange
           self.head = continuation
+          self.body = nil
+          self.framing = .head
+          self.request = bytes
+          self.sent = false
+          // One that waited is open, and its receive still runs.
+          if self.retained != nil { return self.write() }
           self.connection.stateUpdateHandler = { [weak self] state in self?.changed(state) }
           // The connection holds this object until it ends.
           self.retained = self
@@ -122,27 +213,48 @@ public enum HTTP {
       }
     }
 
-    func cancel() {
+    func cancel(_ exchange: Exchange) {
       queue.async {
-        self.cancelled = true
+        exchange.cancelled = true
+        guard self.exchange === exchange else { return }
+        self.closed = true
         self.connection.cancel()
         self.fail(AbortError())
       }
     }
 
+    /// Ends the connection.
+    func close() {
+      queue.async {
+        self.closed = true
+        self.connection.cancel()
+      }
+    }
+
+    private func write() {
+      let exchange = exchange
+      connection.send(
+        content: Data(request),
+        completion: .contentProcessed { [weak self] error in
+          guard let self, self.exchange === exchange else { return }
+          self.sent = error == nil
+          if let error { self.fail(Failure(shortMessage: "\(error)")) }
+        })
+      request = []
+    }
+
     private func changed(_ state: NWConnection.State) {
       switch state {
       case .ready:
-        connection.send(
-          content: Data(request),
-          completion: .contentProcessed { [weak self] error in
-            if let error { self?.fail(Failure(shortMessage: "\(error)")) }
-          })
+        write()
         receive()
       case let .failed(error), let .waiting(error):
+        closed = true
         fail(Failure(shortMessage: "\(error)"))
         connection.cancel()
       case .cancelled:
+        closed = true
+        pool?.drop(self)
         retained = nil
       default: break
       }
@@ -153,6 +265,7 @@ public enum HTTP {
       // the head returned.
       connection.receive(minimumIncompleteLength: 1, maximumLength: 64 << 10) {
         data, _, complete, error in
+        self.last = self.last || complete || error != nil
         if let data, !data.isEmpty {
           self.buffer += data
           self.parse()
@@ -166,6 +279,8 @@ public enum HTTP {
           return
         }
         if case .done = self.framing { return }
+        // One that waits receives on, which reports its end.
+        if case .idle = self.framing { return self.receive() }
         // A body its reader has not drained holds the receive until a read resumes it.
         if let body = self.body, body.pause({ [weak self] in self?.queue.async { self?.receive() } }) {
           return
@@ -174,10 +289,30 @@ public enum HTTP {
       }
     }
 
+    /// The response ended as its framing says. The connection waits for the next request before the
+    /// reader learns of the end, so a request sent at once finds it.
+    private func finish() {
+      exchange = nil
+      if sent && !last && buffer.isEmpty && pool?.park(self) == true {
+        framing = .idle
+        waits += 1
+        let wait = waits
+        queue.asyncAfter(deadline: .now() + Pool.idleSeconds) { [weak self] in
+          if let self, case .idle = self.framing, self.waits == wait { self.close() }
+        }
+      } else {
+        framing = .done
+        close()
+      }
+      body?.end()
+    }
+
     /// The server closed the connection: the end of a body framed by close, or a cut.
     private func ended(error: NWError?) {
+      closed = true
       switch framing {
       case .done: return
+      case .idle: break
       case .close:
         framing = .done
         body?.end()
@@ -221,12 +356,7 @@ public enum HTTP {
           let take = min(left, buffer.count)
           body?.write(Array(buffer[..<take]))
           buffer.removeFirst(take)
-          if take == left {
-            framing = .done
-            body?.end()
-            connection.cancel()
-            return
-          }
+          if take == left { return finish() }
           framing = .length(left - take)
         case .close:
           if buffer.isEmpty { return }
@@ -236,6 +366,11 @@ public enum HTTP {
           if !chunk(state) { return }
         case .done:
           return
+        case .idle:
+          if buffer.isEmpty { return }
+          // The server answered no request.
+          framing = .done
+          return close()
         }
       }
     }
@@ -271,9 +406,7 @@ public enum HTTP {
         guard let end = find([13, 10]) else { return false }
         buffer.removeFirst(end + 2)
         if end == 0 {
-          framing = .done
-          body?.end()
-          connection.cancel()
+          finish()
           return false
         }
       }
@@ -298,20 +431,20 @@ public enum HTTP {
         connection.cancel()
         return
       }
-      let connection = self.connection
-      let queue = self.queue
-      let body = Transport.Body(onCancel: {
-        queue.async { connection.cancel() }
+      let exchange = self.exchange
+      let body = Transport.Body(onCancel: { [weak self] in
+        if let exchange { self?.cancel(exchange) }
       })
       self.body = body
+      last =
+        last || parts.first != "HTTP/1.1"
+        || headers.get("connection")?.lowercased().contains("close") == true
       if headers.get("transfer-encoding")?.lowercased().contains("chunked") == true {
         framing = .chunked(.size)
+      } else if status == 204 || status == 304 || length.flatMap({ Int($0) }) == 0 {
+        finish()
       } else if let length = length.flatMap({ Int($0) }) {
-        framing = length == 0 ? .done : .length(length)
-        if length == 0 { body.end() }
-      } else if status == 204 || status == 304 {
-        framing = .done
-        body.end()
+        framing = .length(length)
       } else {
         framing = .close
       }
