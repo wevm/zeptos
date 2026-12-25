@@ -15,6 +15,10 @@
 //! - **Spread.** The waits of one case take at least `min_distinct` values and span at least a
 //!   tenth of the floor, so the sessions of a 429 storm do not retry in the same millisecond
 //!   (F11).
+//! - **Lanes (R11).** Each seed takes two of the 162 errors that three providers can answer with:
+//!   a status, an `x-should-retry` and a body that names a used-up quota or none. The engine asks
+//!   for a wait or ends the run, as the table `ends` says, which was written from the providers'
+//!   documented rules and not from the core. 81 seeds cover every error.
 //!
 //! Usage: retry_sim [first_seed] [count], as `src/sim/engine.zig`.
 const std = @import("std");
@@ -45,11 +49,48 @@ const cases = [_]Case{
 const body = "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Number" ++
     " of request tokens has exceeded your per-minute rate limit.\"}}";
 
+const Lane = enum { claude, codex, generic };
+const statuses = [_]u16{ 404, 408, 409, 429, 500, 501, 503, 505, 529 };
+const verdicts = [_][]const u8{ "", "x-should-retry: true\n", "x-should-retry: false\n" };
+const errors_count = 3 * statuses.len * verdicts.len * 2;
+
+/// One error that a provider answers a model call with.
+const Fault = struct { lane: Lane, status: u16, verdict: u8, quota: bool };
+
+fn faultAt(index: u64) Fault {
+    const i = index % errors_count;
+    const rest = i / 6;
+    return .{
+        .lane = @fromBackingInt(@as(u2, @intCast(rest / statuses.len))),
+        .status = statuses[rest % statuses.len],
+        .verdict = @intCast(i / 2 % verdicts.len),
+        .quota = i % 2 == 1,
+    };
+}
+
+/// Whether the call ends at once. Messages and Responses obey the server's verdict. A status is
+/// transient by the table of the lane's client otherwise.
+fn ends(f: Fault) bool {
+    if (f.lane != .generic and f.verdict != 0) return f.verdict == 2;
+    if (f.status == 404) return true;
+    return switch (f.lane) {
+        .claude => false,
+        .codex => f.quota,
+        .generic => switch (f.status) {
+            408, 409, 501, 505 => true,
+            429 => f.quota,
+            else => false,
+        },
+    };
+}
+
 /// What one engine asked of the host, oldest first.
 const Host = struct {
     ops: [max_ops]OpHeader = undefined,
     len: u32 = 0,
     wait_ms: ?u64 = null,
+    /// The run ended.
+    ended: bool = false,
     failure: ?[]const u8 = null,
 
     fn onOp(ctx: ?*anyopaque, header: *const OpHeader, payload: []const u8) void {
@@ -71,17 +112,21 @@ const Host = struct {
     }
 
     fn onEmit(ctx: ?*anyopaque, event: []const u8) void {
-        _ = ctx;
+        const h: *Host = @ptrCast(@alignCast(ctx.?));
         std.debug.assert(event.len > 0);
+        if (std.mem.indexOf(u8, event, "\"run.failed\"") != null) h.ended = true;
     }
 };
 
-/// The wait one engine asks for after the 429, or the reason it asked for none.
+const Answer = struct { status: u16 = 429, head: []const u8, body: []const u8 = body };
+
+/// The wait one engine asks for after the answer to its first call, or null when the run ended.
 fn waitOf(
     gpa: std.mem.Allocator,
     seed: u32,
-    head: []const u8,
-) error{ OutOfMemory, Failed }!u64 {
+    lane: Lane,
+    answer: Answer,
+) error{ OutOfMemory, Failed }!?u64 {
     var host: Host = .{};
     const e = Engine.open(gpa, .{}, .{ .ctx = &host, .op = Host.onOp, .emit = Host.onEmit }) catch
         return error.OutOfMemory;
@@ -90,8 +135,8 @@ fn waitOf(
     const settings = std.fmt.bufPrint(
         &buf,
         "{{\"type\":\"settings\",\"workdir\":\"/w\",\"date\":\"2026-11-21\",\"session_id\":" ++
-            "\"s1\",\"retry_seed\":{d}}}",
-        .{seed},
+            "\"s1\",\"harness\":\"{t}\",\"retry_seed\":{d}}}",
+        .{ lane, seed },
     ) catch unreachable;
     e.command(settings) catch return error.Failed;
     e.command("{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"ping\"}") catch
@@ -99,13 +144,13 @@ fn waitOf(
     _ = e.poll();
     var at: u32 = 0;
     var sent_body = false;
-    while (host.wait_ms == null and host.failure == null) : (at += 1) {
+    while (host.wait_ms == null and !host.ended and host.failure == null) : (at += 1) {
         if (at >= host.len) return error.Failed;
         const op = host.ops[at];
         switch (op.kind) {
-            .fetch => e.complete(op.id, 429, head) catch return error.Failed,
+            .fetch => e.complete(op.id, answer.status, answer.head) catch return error.Failed,
             .read => {
-                const bytes: []const u8 = if (sent_body) "" else body;
+                const bytes: []const u8 = if (sent_body) "" else answer.body;
                 sent_body = true;
                 e.complete(op.id, 0, bytes) catch return error.Failed;
             },
@@ -113,12 +158,38 @@ fn waitOf(
         }
         _ = e.poll();
     }
-    std.debug.assert(host.failure == null or host.wait_ms == null);
-    return host.wait_ms orelse error.Failed;
+    if (host.failure != null) return error.Failed;
+    std.debug.assert(host.ended != (host.wait_ms != null));
+    return host.wait_ms;
+}
+
+/// R11: the engine waits exactly when the lane's table says that the error is transient.
+fn runFault(seed: u64, f: Fault) ?[]const u8 {
+    var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    defer _ = safe.deinit();
+    var head: [96]u8 = undefined;
+    const answer: Answer = .{
+        .status = f.status,
+        .head = std.fmt.bufPrint(&head, "content-type: application/json\n{s}", .{
+            verdicts[f.verdict],
+        }) catch unreachable,
+        .body = if (f.quota)
+            "{\"error\":{\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\"}}"
+        else
+            "{\"error\":{\"type\":\"api_error\",\"message\":\"try later\"}}",
+    };
+    const wait = waitOf(safe.allocator(), @truncate(seed), f.lane, answer) catch
+        return "an engine neither waited nor ended after an HTTP error (R11)";
+    if ((wait == null) == ends(f)) return null;
+    std.debug.print("the {t} harness got HTTP {d}, {s} quota {}\n", .{
+        f.lane, f.status, verdicts[f.verdict], f.quota,
+    });
+    return if (wait == null) "a transient error ended the call (R11)" else "a final error was retried (R11)";
 }
 
 fn runSeed(seed: u64) ?[]const u8 {
     for (cases) |case| if (runCase(seed, case)) |failure| return failure;
+    for (0..2) |i| if (runFault(seed, faultAt(seed * 2 + i))) |failure| return failure;
     return null;
 }
 
@@ -132,10 +203,9 @@ fn runCase(seed: u64, case: Case) ?[]const u8 {
     var waits: [sessions]u64 = undefined;
     for (&waits) |*wait| {
         const retry_seed = rng.random().int(u32);
-        wait.* = waitOf(safe.allocator(), retry_seed, case.head) catch |err| return switch (err) {
-            error.OutOfMemory => "out of memory",
-            error.Failed => "an engine asked for no wait after the 429",
-        };
+        const asked = waitOf(safe.allocator(), retry_seed, .claude, .{ .head = case.head }) catch
+            return "an engine asked for no wait after the 429";
+        wait.* = asked orelse return "an engine ended the call after the 429";
         if (wait.* < case.floor_ms) return "a wait is shorter than its floor (R3)";
         if (wait.* > top_ms) return "a wait is longer than its jittered floor (R3)";
     }
