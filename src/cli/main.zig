@@ -1253,7 +1253,10 @@ fn exec(
         .type = "settings",
         .harness = harness,
         .model = options.model,
-        .provider = options.provider orelse provider.base_url,
+        .provider = try init.arena.allocator().print(
+            "{s} {s}",
+            .{ options.provider orelse "", provider.base_url },
+        ),
         .max_tokens = options.max_tokens,
         .retry_seed = retry_seed,
         .context_window_tokens = if (routed) |r| r.context_window else null,

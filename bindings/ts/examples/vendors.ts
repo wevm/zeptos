@@ -24,8 +24,9 @@ const client = Client.create({
 const session = await client.session.create({ model: 'openai/gpt-oss-120b', provider: 'groq' })
 
 // The arguments run another model in its place.
-const [provider, model, prompt = 'ping'] = process.argv.slice(2)
-const chosen = provider && model ? await client.session.create({ model, provider }) : session
+const [vendor, model, prompt = 'ping'] = process.argv.slice(2)
+const provider = vendor === 'acme' ? 'acme' : 'groq'
+const chosen = model ? await client.session.create({ model, provider }) : session
 
 const finished = await chosen.wait(await chosen.send({ prompt }))
 if (finished.result?.ok) process.stdout.write(`${finished.result.ok.message}\n`)

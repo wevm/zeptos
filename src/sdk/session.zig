@@ -690,7 +690,6 @@ pub const Session = struct {
             .deadline_ms = options.deadline_ms,
             .mailbox = options.mailbox,
             .id = undefined,
-            .provider = provider.id,
             .provider_at = @intCast(at),
             .harness = runs.harness,
             .window_set = window_set,
@@ -719,6 +718,7 @@ pub const Session = struct {
         const data = self.data.allocator();
         self.id = if (options.id) |id| try data.dupe(u8, id) else try randomId(data, io);
         self.net.session = self.id;
+        self.provider = try identityOf(data, provider);
         // A plan's login authorizes every request, read and refreshed as `zeptos` reads it.
         const login: ?host.login.Source = if (provider.plan) |plan| .{
             .home = plan.home,
@@ -2232,6 +2232,7 @@ pub const Session = struct {
         const hands = self.hand != null or self.default_hand != null;
         if (hands and harness != .claude and harness != .codex) return error.HandUnavailable;
         var net: ?host.net.Net = null;
+        var identity: ?[]const u8 = null;
         var plan = self.plan;
         const providers = self.client.options.providers;
         const at = if (options.provider) |id| (for (providers, 0..) |p, i| {
@@ -2242,6 +2243,7 @@ pub const Session = struct {
         // A provider that serves several protocols may serve each at its own base URL.
         if (options.provider != null or (provider.definition != null and harness != self.harness)) {
             if (self.engine.phase != .idle) return error.Busy;
+            identity = try identityOf(self.data.allocator(), provider.*);
             net = .init(self.gpa, self.io, target.net);
             net.?.session = self.id;
             net.?.deadlines = self.client.options.deadlines;
@@ -2261,7 +2263,7 @@ pub const Session = struct {
             .type = "switch",
             .model = model,
             .harness = @tagName(harness),
-            .provider = options.provider,
+            .provider = identity,
             .context_window_tokens = self.windowOf(target),
         });
         // A login shapes each request, so the engine learns whether the new provider has one.
@@ -2301,6 +2303,13 @@ pub const Session = struct {
     fn windowOf(self: *const Session, target: Target) ?u32 {
         if (self.window_set) return null;
         return target.context_window;
+    }
+
+    /// The name the engine knows `provider` by, which decides whose reasoning a request may hold:
+    /// its id and its base URL, since every server of `openaiCompatible` has the same id.
+    fn identityOf(arena: std.mem.Allocator, provider: Provider) error{OutOfMemory}![]const u8 {
+        std.debug.assert(provider.id.len > 0);
+        return arena.print("{s} {s}", .{ provider.id, provider.base_url });
     }
 
     /// Sends the session's settings, and returns those an agent's session shares: without the

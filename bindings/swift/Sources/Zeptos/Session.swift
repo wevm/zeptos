@@ -676,7 +676,8 @@ import Foundation
         ("type", "settings"),
         ("harness", options.harness.map { .string($0) }),
         ("model", options.model.map { .string($0) }),
-        ("provider", .string(provider.id)),
+        // Decides whose reasoning a request may hold. Every `openaiCompatible` has one id.
+        ("provider", .string("\(provider.id) \(provider.baseUrl)")),
         ("plan", provider.plan ? .bool(true) : nil),
         ("system", options.system.map { .string($0) }),
         ("max_tokens", options.maxTokens.map { .number(Double($0)) }),
