@@ -91,6 +91,11 @@ pub const Options = struct {
     /// The hands summary `writeHands` wrote, sent as a developer message before the first
     /// prompt's developer context, or empty without a hand.
     hands: []const u8 = "",
+    /// The skills list and the `AGENTS.md` message, unescaped, or empty. Codex sends the first as
+    /// a developer message before the permissions and the second as a user message before the
+    /// environment.
+    skills: []const u8 = "",
+    instructions: []const u8 = "",
     /// A zeptos hand switch changes the environment without starting a new session.
     hand_switched: bool = false,
     /// Code Mode: the model calls tools from JavaScript cells through `exec` and `wait`, the
@@ -439,12 +444,24 @@ fn writeContext(out: *json.Out, options: Options, segment: u64, n: *u32) json.Er
         try itemEnd(out);
         try out.byte(',');
     }
+    if (options.skills.len > 0) {
+        try itemStart(out, options, segment, n, .developer);
+        try out.escaped(options.skills);
+        try itemEnd(out);
+        try out.byte(',');
+    }
     try itemStart(out, options, segment, n, .developer);
     try out.escaped("<permissions instructions>\n");
     try out.escaped(comptime replaceOnce(danger_full_access, "{{ network_access }}", "enabled"));
     try out.escaped(never ++ "</permissions instructions>");
     try itemEnd(out);
     try out.byte(',');
+    if (options.instructions.len > 0) {
+        try itemStart(out, options, segment, n, .user);
+        try out.escaped(options.instructions);
+        try itemEnd(out);
+        try out.byte(',');
+    }
     try itemStart(out, options, segment, n, .user);
     try writeEnvironment(out, options.env);
     try itemEnd(out);
@@ -505,7 +522,8 @@ pub fn nextItem(segment: []const u8, at: *u32) ?[]const u8 {
 }
 
 /// Whether `item` is a user prompt a summary keeps: a user message the harness wrote that is
-/// neither the environment nor an earlier summary, as Codex keeps only real user messages.
+/// neither the environment, the `AGENTS.md` message, nor an earlier summary, as Codex keeps only
+/// real user messages.
 pub fn keptPrompt(item: []const u8) bool {
     const head = "{\"type\":\"message\",\"id\":\"msg_";
     const user = "\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"";
@@ -515,6 +533,8 @@ pub fn keptPrompt(item: []const u8) bool {
     if (std.mem.indexOfScalar(u8, item[head.len..at], '"') != null) return false;
     const text = item[at + user.len ..];
     if (std.mem.startsWith(u8, text, "<environment_context>")) return false;
+    // `AGENTS_MD_FRAGMENT` in Codex's `context/user_instructions.rs`.
+    if (std.mem.startsWith(u8, text, "# AGENTS.md instructions")) return false;
     return !std.mem.startsWith(u8, text, comptime escapeLiteral(summary_prefix ++ "\n"));
 }
 

@@ -207,6 +207,11 @@ const examples: readonly {
     stdout: 'Hello from zeptos.\n',
   },
   {
+    file: 'examples/rules.ts',
+    fixture: 'anthropic/hello.json',
+    stdout: 'Hello from zeptos.\n',
+  },
+  {
     file: 'examples/channels.ts',
     fixture: 'anthropic/hello.json',
     serve: 'examples/shared-server.ts',

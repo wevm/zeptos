@@ -182,6 +182,8 @@ zw_result *zw_task_stop_prepare(zw_workspace *workspace, const uint8_t *input, u
 zw_result *zw_task_stop_finish(zw_workspace *workspace, const uint8_t *id, uint32_t end_kind,
                                int32_t end_value);
 zw_result *zw_bash_environment(const uint8_t *env, uint32_t len);
+zw_result *zw_rules(zw_workspace *workspace, uint32_t harness, const uint8_t *home,
+                    uint32_t home_len, const uint8_t *codex_home, uint32_t codex_home_len);
 const uint8_t *zw_result_text_ptr(const zw_result *result);
 uint32_t zw_result_text_len(const zw_result *result);
 uint32_t zw_result_is_error(const zw_result *result);

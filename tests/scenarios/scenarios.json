@@ -9850,5 +9850,173 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "rules-claude",
+    "note": "The claude harness sends the user's and the project's rules and lists their skills in every request, the one after a summary included. CLAUDE.md imports a file, its front matter and comment are cut, AGENTS.md waits for a project without a CLAUDE.md, and a rule for some paths and a skill hidden from the model stay out.",
+    "fixture": "zeptos/compact-auto.json",
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "compaction": {
+        "windowTokens": 200000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "workspace": {
+      "AGENTS.md": "Not read beside CLAUDE.md.\n",
+      "CLAUDE.md": "---\nowner: jane\n---\nRead @docs/style.md first.\n<!-- For people. -->\n\nThen ``cat @docs/none.md`` and `date.\n",
+      "docs/none.md": "Not imported.\n",
+      "docs/style.md": "Use tabs.\n",
+      ".claude/rules/tests.md": "Run `make test`.\n",
+      ".claude/rules/web.md": "---\npaths:\n  - \"web/**\"\n---\nNot read.\n",
+      ".claude/skills/deploy/SKILL.md": "---\nname: ship\ndescription: >\n  Deploy the site\n  to staging\nwhen_to_use: after a merge\n---\nRun `make deploy`.\n",
+      ".claude/skills/hidden/SKILL.md": "---\ndescription: Not listed\ndisable-model-invocation: true\n---\n",
+      ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n",
+      "home/.claude/CLAUDE.md": "Answer in English.\n",
+      "home/.claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: The user's deploy\n---\nDo it.\n",
+      "home/.claude/skills/notes/SKILL.md": "# Take notes\n"
+    },
+    "rules": true
+  },
+  {
+    "name": "rules-codex",
+    "note": "The codex harness sends the skills list and the AGENTS.md message in the session's context, and again after the compaction. AGENTS.override.md stands in for AGENTS.md, and a skill without a description stays out.",
+    "fixture": "zeptos/codex-compact-remote.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex",
+      "compaction": {
+        "windowTokens": 180000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "workspace": {
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "AGENTS.md": "Not read beside the override.\n",
+      "AGENTS.override.md": "Run `make test`.\n",
+      ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n",
+      ".agents/skills/web/deploy/SKILL.md": "---\nname: ship\ndescription: Deploy the site\n---\nDo it.\n",
+      ".agents/skills/bare/SKILL.md": "# Not listed\n",
+      "home/.codex/AGENTS.md": "Answer in English.\n",
+      "home/.codex/skills/notes/SKILL.md": "---\nname: notes\ndescription: Take notes\n---\nDo it.\n"
+    },
+    "rules": true
+  },
+  {
+    "name": "rules-generic",
+    "note": "The generic harness sends fx's rules format and Codex's skills list before the conversation, and again after the compaction.",
+    "fixture": "zeptos/generic-compact.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic",
+      "compaction": {
+        "windowTokens": 200000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "workspace": {
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "AGENTS.md": "Run `make test`.\n",
+      ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n",
+      "home/.zeptos/AGENTS.md": "Answer in English.\n"
+    },
+    "rules": true
+  },
+  {
+    "name": "rules-agents",
+    "note": "The agent the root spawns gets the same rules.",
+    "fixture": "zeptos/agents-spawn.json",
+    "mode": "script",
+    "concurrent": true,
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "maxDepth": 1
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "workspace": {
+      "AGENTS.md": "Run `make test`.\n"
+    },
+    "rules": true
+  },
+  {
+    "name": "rules-codex-overflow",
+    "note": "The local summary of the codex harness keeps real prompts, not the AGENTS.md message, and the next request sends that message once, in the new context.",
+    "fixture": "zeptos/codex-overflow.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ],
+    "workspace": {
+      "AGENTS.md": "Run `make test`.\n"
+    },
+    "rules": true
   }
 ]

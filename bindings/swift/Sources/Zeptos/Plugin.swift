@@ -183,6 +183,20 @@ public struct Plugin: Sendable {
       }
     }
 
+    /// The rules and skills of a workspace and its user, each in its harness's own text, or empty.
+    public struct Rules: Sendable {
+      /// The text of the `AGENTS.md` and `CLAUDE.md` files.
+      public var instructions: String
+      /// The list of the skills and their files.
+      public var skills: String
+
+      /// Creates the texts.
+      public init(instructions: String = "", skills: String = "") {
+        self.instructions = instructions
+        self.skills = skills
+      }
+    }
+
     /// One workspace call.
     public struct Call: Sendable {
       public var callId: String
@@ -218,6 +232,9 @@ public struct Plugin: Sendable {
     public var notices: (@ZeptosActor @Sendable (String) -> [String])?
     /// Stops the background work of `sessionId` that still runs.
     public var reap: (@ZeptosActor @Sendable (String) -> Void)?
+    /// Reads the rules and skills written for coding agents, as the named harness sends them. A
+    /// session calls it once, when it opens.
+    public var rules: (@ZeptosActor @Sendable (String) async throws -> Rules)?
 
     /// Creates a workspace.
     public init(
@@ -225,7 +242,8 @@ public struct Plugin: Sendable {
       run: @escaping @ZeptosActor @Sendable (Call) async throws -> (error: Bool, text: String),
       idle: (@ZeptosActor @Sendable (String, AbortSignal) async -> Bool)? = nil,
       notices: (@ZeptosActor @Sendable (String) -> [String])? = nil,
-      reap: (@ZeptosActor @Sendable (String) -> Void)? = nil
+      reap: (@ZeptosActor @Sendable (String) -> Void)? = nil,
+      rules: (@ZeptosActor @Sendable (String) async throws -> Rules)? = nil
     ) {
       self.environment = environment
       self.hand = hand
@@ -233,6 +251,7 @@ public struct Plugin: Sendable {
       self.idle = idle
       self.notices = notices
       self.reap = reap
+      self.rules = rules
     }
   }
 

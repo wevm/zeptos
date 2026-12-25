@@ -65,6 +65,8 @@ pub const Session = struct {
     /// A subscription login authorizes the requests, so the engine shapes them for it.
     plan: bool = false,
     workspace: ?host.workspace.Workspace,
+    /// The session reads the rules and skills of the workspace and the user.
+    rules: bool = false,
     /// Request ids, results, and the environment facts. Grows by one entry per request.
     data: std.heap.ArenaAllocator,
     requests: std.StringArrayHashMapUnmanaged(Request) = .empty,
@@ -705,6 +707,7 @@ pub const Session = struct {
             self.workspace.?.environ = client.options.environ_map;
             self.workspace.?.session = self.id;
             self.workspace.?.background = true;
+            self.rules = client.workspace.?.workspace.?.rules;
             self.workspace.?.codex = options.harness == .codex;
             if (options.harness == .codex) self.workspace.?.model = try data.dupe(
                 u8,
@@ -2176,7 +2179,16 @@ pub const Session = struct {
             };
         }
         errdefer if (net) |*n| n.deinit();
-        try self.command(.{ .type = "switch", .model = model, .harness = @tagName(harness) });
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const rules = try self.loadRules(arena.allocator(), harness);
+        try self.command(.{
+            .type = "switch",
+            .model = model,
+            .harness = @tagName(harness),
+            .instructions = rules.instructions,
+            .skills = rules.skills,
+        });
         // A login shapes each request, so the engine learns whether the new provider has one.
         if (plan != self.plan) try self.command(.{ .type = "settings", .plan = plan });
         if (net) |n| {
@@ -2190,6 +2202,22 @@ pub const Session = struct {
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
         if (hands) self.hand_context.harness = @tagName(harness);
+    }
+
+    /// The rules and skills `harness` sends, in `arena`, or none when the session reads none.
+    fn loadRules(
+        self: *Session,
+        arena: std.mem.Allocator,
+        harness: Harness,
+    ) error{OutOfMemory}!host.workspace.rules.Rules {
+        std.debug.assert(!self.rules or self.workspace != null);
+        if (!self.rules) return .{};
+        return self.workspace.?.loadRules(arena, switch (harness) {
+            .claude => .claude,
+            .codex => .codex,
+            .generic => .generic,
+            .plain => return .{},
+        });
     }
 
     /// Sends the session's settings, and returns those an agent's session shares: without the
@@ -2211,6 +2239,15 @@ pub const Session = struct {
         writeSettings(&shared.writer, self, options, facts, declared) catch
             return error.OutOfMemory;
         shared.writer.undo(1);
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const rules = try self.loadRules(arena.allocator(), options.harness);
+        if (rules.instructions.len + rules.skills.len > 0) {
+            const text = std.json.Stringify.valueAlloc(arena.allocator(), rules, .{}) catch
+                return error.OutOfMemory;
+            std.debug.assert(text[0] == '{');
+            shared.writer.print(",{s}", .{text[1 .. text.len - 1]}) catch return error.OutOfMemory;
+        }
         const prefix = try self.data.allocator().dupe(u8, shared.written());
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();

@@ -25,6 +25,7 @@ import type * as Fs from 'node:fs'
 import type * as Os from 'node:os'
 import type * as Path from 'node:path'
 import * as Errors from '../Errors.js'
+import type * as Plugin from '../Plugin.js'
 
 /** Node built-ins, loaded at call time so the package still imports in a browser. */
 type Node = { fs: typeof Fs; launch: Launch; os: typeof Os; path: typeof Path }
@@ -118,6 +119,11 @@ export type Workspace = {
    * when a turn ends. Each file ends with the killed line, and no notice follows.
    */
   reap(sessionId: string): void
+  /**
+   * Reads the rules and skills of the root and of the user's home directory, as `harness` sends
+   * them. `HOME` and `CODEX_HOME` name the user's files.
+   */
+  rules(harness: 'claude' | 'codex' | 'generic'): Plugin.Rules
 }
 
 type Exports = {
@@ -210,6 +216,14 @@ type Exports = {
   zw_task_stop_prepare(handle: number, inputPtr: number, inputLen: number): number
   zw_task_stop_finish(handle: number, id: number, endKind: number, endValue: number): number
   zw_bash_environment(ptr: number, len: number): number
+  zw_rules(
+    handle: number,
+    harness: number,
+    homePtr: number,
+    homeLen: number,
+    codexHomePtr: number,
+    codexHomeLen: number,
+  ): number
   zw_result_text_ptr(result: number): number
   zw_result_text_len(result: number): number
   zw_result_is_error(result: number): number
@@ -238,6 +252,9 @@ const flag = { capped: 16, cwd: 8, stderrCut: 4, stdoutCut: 2, timedOut: 1 } as 
 
 /** `zw_result_kind` values. */
 const kind = { command: 4, plan: 1, reply: 0, retry: 2, stop: 3 } as const
+
+/** `zw_rules` harnesses. */
+const rulesHarness = { claude: 0, codex: 1, generic: 2 } as const
 
 /** `zw_bash_finish` status kinds past those of a command that ran. */
 const status = { moved: 5, started: 4 } as const
@@ -782,6 +799,19 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
         // `stop` deletes a task only after its job closed, past this loop.
         for (const task of tasks.values())
           if (task.sessionId === sessionId && !task.stopping) void stop(task)
+      },
+      rules(harness) {
+        const home = encoder.encode(process.env.HOME ?? '')
+        const codexHome = encoder.encode(process.env.CODEX_HOME ?? '')
+        const text = take(
+          withBytes(home, (homePtr, homeLen) =>
+            withBytes(codexHome, (ptr, len) =>
+              module.zw_rules(handle, rulesHarness[harness], homePtr, homeLen, ptr, len),
+            ),
+          ),
+        )
+
+        return JSON.parse(text) as Plugin.Rules
       },
       async run(options) {
         const input = encoder.encode(options.input)

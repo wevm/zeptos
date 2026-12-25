@@ -117,6 +117,8 @@ export type Scenario = {
   trajectory?: boolean | undefined
   /** The MCP servers whose tools `tools` holds. */
   servers?: readonly { instructions?: string | undefined; name: string }[] | undefined
+  /** The workspace plugin's `rules`, with the workspace's `home` directory as the user's `HOME`. */
+  rules?: boolean | undefined
   /**
    * The store refuses `times` appends to scopes that start with `prefix` once `after` such appends
    * succeeded, or with `rows` once they wrote `after` rows, as a store that went away does.
@@ -212,6 +214,11 @@ export async function run(scenario: Scenario): Promise<unknown> {
   for (const [name, content] of Object.entries(scenario.workspace ?? {})) {
     await Fs.mkdir(Path.dirname(Path.join(workdir, name)), { recursive: true })
     await Fs.writeFile(Path.join(workdir, name), content)
+  }
+  // Scenarios run one at a time, so each sets the home directory its own session reads.
+  if (scenario.rules) {
+    delete process.env.CODEX_HOME
+    process.env.HOME = Path.join(workdir, 'home')
   }
 
   const server = await Replay.start({ fixture: scenario.fixture, mode: scenario.mode, record })
@@ -332,7 +339,9 @@ export async function run(scenario: Scenario): Promise<unknown> {
           ]
         : []),
       // A hand serves the workspace itself, so the root's files reach it through the hand.
-      ...(scenario.workspace && !scenario.hand ? [workspace({ root: workdir })] : []),
+      ...(scenario.workspace && !scenario.hand
+        ? [workspace({ root: workdir, rules: scenario.rules })]
+        : []),
       ...(scenario.mcp ? [mcp({ servers: mcpServers.map((entry) => entry.server) })] : []),
       ...(scenario.trajectory ? [trajectory()] : []),
       ...(specs.length > 0

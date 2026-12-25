@@ -102,6 +102,12 @@ pub const Options = struct {
     /// UserPromptSubmit hooks' added context, as `session_context`. The first prompt's environment
     /// message holds it before the date.
     prompt_context: []const u8 = "",
+    /// The rules of the user and the repository, and the list of their skills, unescaped. Both are
+    /// the last system blocks of every request, so a summary never drops them and a resumed
+    /// session reads the files again. Claude Code sends the rules as the first user message, and
+    /// a summary there would take them out of history.
+    instructions: []const u8 = "",
+    skills: []const u8 = "",
     /// The host's system prompt, unescaped, in place of Claude Code's captured blocks and their
     /// edits. Empty sends Claude Code's.
     system: []const u8 = "",
@@ -384,6 +390,10 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         try writeCodeEnvironment(out, options);
         try out.raw("\"}");
     }
+    for ([_][]const u8{ options.instructions, options.skills }) |text| if (text.len != 0) {
+        try out.byte(',');
+        try textBlock(out, text);
+    };
 
     try out.raw("],\"messages\":[");
     const messages_start: u32 = @intCast(out.len);

@@ -6,12 +6,20 @@ public enum Workspace {
   public struct Options: Sendable {
     /// The directory the tools run in. Relative paths in tool calls resolve against it.
     public var root: String
+    /// Whether each session reads the rules and skills written for coding agents when it opens,
+    /// as `zeptos exec` does: the `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` files of `root`, of the
+    /// directories above it, and of the user's home directory. The `plain` harness takes none.
+    /// @default false
+    public var rules: Bool
     /// Draw counted task ids, as the TypeScript tests pass the counted workspace module. Only
     /// tests set it, since a counted id repeats across processes.
     var counted = false
 
     /// Creates the options.
-    public init(root: String) { self.root = root }
+    public init(root: String, rules: Bool = false) {
+      self.root = root
+      self.rules = rules
+    }
   }
 
   /// What `workspace` throws when its root does not resolve.
@@ -83,6 +91,8 @@ public func workspace(_ options: Workspace.Options) throws -> Plugin {
     opened.host = host
     return host
   }
+  var read: (@ZeptosActor @Sendable (String) async throws -> Plugin.Workspace.Rules)?
+  if options.rules { read = { harness in try open().rules(harness) } }
   return Plugin.from(
     id: "workspace",
     config: { _ in
@@ -92,6 +102,7 @@ public func workspace(_ options: Workspace.Options) throws -> Plugin {
           run: { call in try await open().run(call) },
           idle: { sessionId, signal in await opened.host?.idle(sessionId, signal) ?? false },
           notices: { sessionId in opened.host?.notices(sessionId) ?? [] },
-          reap: { sessionId in opened.host?.reap(sessionId) }))
+          reap: { sessionId in opened.host?.reap(sessionId) },
+          rules: read))
     })
 }

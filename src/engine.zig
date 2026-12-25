@@ -947,6 +947,10 @@ pub const Engine = struct {
     /// The hands summary the codex harness sends before the first prompt, from `hand_name`,
     /// `hand_workspace`, and `hand_tools` in `settings`, or empty.
     hands_note: []u8 = &.{},
+    /// The rules of the user and the repository, and the skills they offer, in the harness's own
+    /// texts (`src/workspace/rules.zig`), or empty.
+    instructions: []u8 = &.{},
+    skills: []u8 = &.{},
     default_hand: []u8 = &.{},
     active_hand: []u8 = &.{},
     resource_id: []u8 = &.{},
@@ -1314,6 +1318,8 @@ pub const Engine = struct {
             "code_nested",
             "host_all_tools",
             "hands_note",
+            "instructions",
+            "skills",
             "default_hand",
             "active_hand",
             "resource_id",
@@ -1406,6 +1412,8 @@ pub const Engine = struct {
             relative_addressing: ?bool = null,
             orchestration: ?S = null,
             harness_tools: ?bool = null,
+            instructions: ?S = null,
+            skills: ?S = null,
             sandbox_tools: ?S = null,
             live_deltas: ?bool = null,
             tool_input_deltas: ?bool = null,
@@ -1484,6 +1492,8 @@ pub const Engine = struct {
                     "os_version",
                     "date",
                     "timezone",
+                    "instructions",
+                    "skills",
                 }) |name|
                     if (@field(cmd, name)) |value| try self.replace(
                         &@field(self, name),
@@ -1733,7 +1743,11 @@ pub const Engine = struct {
                             named,
                         )) named else return error.InvalidCommand,
                     };
-                    if (harness != self.harness) return self.convert(harness, model);
+                    if (harness != self.harness) return self.convert(harness, model, .{
+                        // The texts of the old harness mean nothing on the new one.
+                        if (cmd.instructions) |s| s.value else "",
+                        if (cmd.skills) |s| s.value else "",
+                    });
                 }
                 const copy = try self.gpa.dupe(u8, model);
                 if (self.next_model) |old| self.gpa.free(old);
@@ -2670,7 +2684,7 @@ pub const Engine = struct {
             std.mem.reverse([]const u8, kept.items);
             const options = self.codexOptions();
             const context = 16384 + self.workdir.len * 12 + self.timezone.len * 6 +
-                self.hands_note.len * 6;
+                self.contextBytes();
             try self.segment.ensureTotalCapacity(
                 self.gpa,
                 bytes + context +
@@ -3106,14 +3120,21 @@ pub const Engine = struct {
 
     /// The raw bytes of a top-level member of a command, or null when it has none.
     fn rawMember(arena: std.mem.Allocator, bytes: []const u8, name: []const u8) Error!?[]const u8 {
+        return findMember(arena, bytes, name) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidCommand,
+        };
+    }
+
+    fn findMember(arena: std.mem.Allocator, bytes: []const u8, name: []const u8) !?[]const u8 {
         var scanner: std.json.Scanner = .initCompleteInput(arena, bytes);
-        if ((scanner.next() catch return error.InvalidCommand) != .object_begin) return error.InvalidCommand;
-        while ((scanner.peekNextTokenType() catch return error.InvalidCommand) != .object_end) {
-            const found = nextKeyIs(&scanner, arena, name) catch return error.InvalidCommand;
+        if (try scanner.next() != .object_begin) return error.InvalidCommand;
+        while (try scanner.peekNextTokenType() != .object_end) {
+            const found = try nextKeyIs(&scanner, arena, name);
             // Peeking moves the cursor past the colon and whitespace to the value's first byte.
-            _ = scanner.peekNextTokenType() catch return error.InvalidCommand;
+            _ = try scanner.peekNextTokenType();
             const start = scanner.cursor;
-            scanner.skipValue() catch return error.InvalidCommand;
+            try scanner.skipValue();
             if (found) return bytes[start..scanner.cursor];
         }
         return null;
@@ -3690,7 +3711,12 @@ pub const Engine = struct {
     /// shape that holds its transcript (`transcript.zig`) after the new harness's context, as a
     /// session's first prompt carries it. With `journal` set a checkpoint that names the harness
     /// stores the new history in one record, so a crash leaves history in one shape or the other.
-    fn convert(self: *Engine, harness: Harness, model: []const u8) Error!void {
+    fn convert(
+        self: *Engine,
+        harness: Harness,
+        model: []const u8,
+        rules: [2][]const u8,
+    ) Error!void {
         if (self.phase != .idle) return error.Busy;
         // Agents run the root's settings, and a refused journal takes no more records.
         if (self.agents or (self.journal_on and self.broken != null)) return error.InvalidCommand;
@@ -3701,13 +3727,22 @@ pub const Engine = struct {
             harness != .codex) return error.InvalidCommand;
         const model_copy = try self.gpa.dupe(u8, model);
         errdefer self.gpa.free(model_copy);
+        const instructions = try self.gpa.dupe(u8, rules[0]);
+        errdefer self.gpa.free(instructions);
+        const skills = try self.gpa.dupe(u8, rules[1]);
+        errdefer self.gpa.free(skills);
         const old_harness = self.harness;
         const old_model = self.model;
+        const old_rules = [2][]u8{ self.instructions, self.skills };
         self.harness = harness;
         self.model = model_copy;
+        self.instructions = instructions;
+        self.skills = skills;
         errdefer {
             self.harness = old_harness;
             self.model = old_model;
+            self.instructions = old_rules[0];
+            self.skills = old_rules[1];
         }
         if (self.code_mode) try self.checkNested();
         if (self.on(.generic)) try self.sizeChat();
@@ -3721,6 +3756,7 @@ pub const Engine = struct {
             try self.transcriptSegment(old_harness);
         errdefer comptime unreachable;
         self.gpa.free(old_model);
+        for (old_rules) |text| self.gpa.free(text);
         if (self.next_model) |next| self.gpa.free(next);
         self.next_model = null;
         // History kept in place names no new model, so the next claude prompt does.
@@ -3770,7 +3806,7 @@ pub const Engine = struct {
             error.Corrupt => error.Corrupt,
         };
         const capacity = text.items.len * 6 + 64 + 16384 + self.workdir.len * 12 +
-            self.timezone.len * 6 + self.hands_note.len * 6 + self.session_context.items.len +
+            self.timezone.len * 6 + self.contextBytes() + self.session_context.items.len +
             self.prompt_context.items.len;
         const buffer = try self.gpa.alloc(u8, capacity);
         errdefer self.gpa.free(buffer);
@@ -3832,6 +3868,8 @@ pub const Engine = struct {
             .output_schema = self.output_schema,
             .session_context = self.session_context.items,
             .prompt_context = self.prompt_context.items,
+            .instructions = self.instructions,
+            .skills = self.skills,
             .system = self.system,
             .tools = self.harness_tools,
         };
@@ -3855,6 +3893,11 @@ pub const Engine = struct {
         try self.replace(&self.hands_note, out.written());
     }
 
+    /// The bytes the hosts' texts in the codex harness's context take, each escaped.
+    fn contextBytes(self: *const Engine) usize {
+        return (self.hands_note.len + self.instructions.len + self.skills.len) * 6;
+    }
+
     fn codexOptions(self: *const Engine) codex.Options {
         const known = codex.known(self.model);
         return .{
@@ -3872,6 +3915,8 @@ pub const Engine = struct {
             .host_tools = self.host_functions,
             .host_nested = self.code_nested[0..self.code_nested_direct],
             .hands = self.hands_note,
+            .instructions = self.instructions,
+            .skills = self.skills,
             .hand_switched = self.hand_switched,
             .code_mode = self.code_mode,
             .output_schema = self.output_schema,
@@ -3908,6 +3953,8 @@ pub const Engine = struct {
             },
             .ask = self.permission_mode == .ask,
             .host_tools = self.host_chat,
+            .instructions = self.instructions,
+            .skills = self.skills,
             .system = self.system,
             .tools = self.harness_tools,
         };
@@ -4245,7 +4292,7 @@ pub const Engine = struct {
 
     fn appendPrompt(self: *Engine) error{ OutOfMemory, Full }!void {
         const harness_bytes = if (self.on(.codex))
-            16384 + self.workdir.len * 12 + self.timezone.len * 6 + self.hands_note.len * 6
+            16384 + self.workdir.len * 12 + self.timezone.len * 6 + self.contextBytes()
         else if (self.on(.claude))
             8192 + self.session_context.items.len + self.prompt_context.items.len
         else

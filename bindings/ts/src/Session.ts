@@ -747,6 +747,11 @@ export async function create<
   const openCells = () => (sandbox ? Cell.sandbox(sandbox) : undefined)
 
   const compaction = options.compaction ?? shared.options.compaction
+  // A hand's files may be on another machine, where the workspace plugin does not read.
+  const rules =
+    harness === 'plain' || defaultHand !== undefined
+      ? undefined
+      : await configured.workspace?.rules?.(harness)
   // What every node of the session's tree shares, its session id and journal flag aside.
   const opening = {
     type: 'settings' as const,
@@ -801,6 +806,8 @@ export async function create<
           platform: environment.platform,
           shell: environment.shell,
           workdir: environment.workdir,
+          instructions: rules?.instructions || undefined,
+          skills: rules?.skills || undefined,
         }
       : {
           // Nothing could run the harness's own tools without a workspace, so it offers none.

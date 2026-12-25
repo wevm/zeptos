@@ -41,6 +41,8 @@ const Dir = std.Io.Dir;
 const File = std.Io.File;
 const Allocator = std.mem.Allocator;
 const tools = @import("workspace");
+/// The rules and skills a session reads (`Workspace.loadRules`).
+pub const rules = tools.rules;
 const core = @import("core");
 const engine = @import("engine");
 const spawn = @import("spawn.zig");
@@ -109,6 +111,31 @@ pub const Workspace = struct {
         self.reap();
         self.tools.deinit();
         self.* = undefined;
+    }
+
+    /// The rules and skills of the user and of `root`, as `harness` sends them, in `arena`. The
+    /// home directories come from `environ`, and without it only the project's files are read.
+    pub fn loadRules(
+        self: *Workspace,
+        arena: Allocator,
+        harness: rules.Harness,
+    ) error{OutOfMemory}!rules.Rules {
+        std.debug.assert(std.fs.path.isAbsolute(self.root));
+        const home = self.homeOf("HOME");
+        std.debug.assert(home.len == 0 or std.fs.path.isAbsolute(home));
+        return rules.load(arena, self.files(), .{
+            .root = self.root,
+            .home = home,
+            .codex_home = self.homeOf("CODEX_HOME"),
+            .harness = harness,
+        });
+    }
+
+    /// The absolute path in the environment's `name`, or empty.
+    fn homeOf(self: *const Workspace, name: []const u8) []const u8 {
+        const env = self.environ orelse return "";
+        const path = env.get(name) orelse return "";
+        return if (std.fs.path.isAbsolute(path)) path else "";
     }
 
     pub const Result = tools.Workspace.Result; // text owned by the caller, free with gpa

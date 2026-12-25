@@ -218,7 +218,9 @@
     // 15,851,600 at 8d43442f in CI (2026-12-24, commands on another hand).
     // Hands at `wss://` addresses, with headers and their own token: 15,896,912 bytes on an orb,
     // +5,760, plus 1 KiB (2026-12-24, private hand addresses).
-    .zeptos_bytes = 15_897_936,
+    // Rules and skills (`src/workspace/rules.zig`): 15,934,928 bytes on an orb, +38,016, plus 1 KiB
+    // (2026-12-25, rules and skills).
+    .zeptos_bytes = 15_935_952,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -318,7 +320,9 @@
     // (2026-12-24, nested events).
     // The `zeptos_*` exports in place of `zc_*`, and the generic harness's texts naming zeptos:
     // +37 bytes (2026-12-25, zc renamed to zeptos).
-    .wasm_bytes = 674_196,
+    // The `instructions` and `skills` settings and their place in each harness: +1,983 bytes
+    // (2026-12-25, rules and skills).
+    .wasm_bytes = 676_179,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -332,7 +336,9 @@
     // line ending rules inlined, 803 in `apply_patch`, and 177 in `isLetter`.
     // 260,160 bytes, +50,660, with `sh.command` (2026-12-22, the brain's sandbox): the
     // scratch tree's writer and walk, base64, and std.json's parse and write of the changes.
-    .workspace_wasm_bytes = 260_160,
+    // 280,778 bytes, +20,618, with `zw_rules` (2026-12-25, rules and skills): 18 KB of loader code and
+    // 2 KB of the texts around the rules. The insertion sort of its names saves 15 KB over the block sort.
+    .workspace_wasm_bytes = 280_778,
     // 119,578 bytes measured for zeptos-tree.wasm, the agent tree's semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it restores a saved tree (2026-11-19, durable
     // TypeScript trees): 90.6 KB of code, 4.1 KB of it `zt_restore`. +1.2%.
@@ -545,7 +551,8 @@
     // Nested events add 11,392 bytes, as zeptos_bytes above.
     // Sessions side by side: over the budget by 11,136 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
-    .zeptos_anthropic_bytes = 15_195_472,
+    // Rules and skills, as zeptos_bytes above.
+    .zeptos_anthropic_bytes = 15_215_440,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -687,7 +694,8 @@
     // Nested events add 11,136 bytes, as zeptos_bytes above.
     // Sessions side by side: over the budget by 10,240 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
-    .zeptos_openai_bytes = 15_421_264,
+    // Rules and skills, as zeptos_bytes above.
+    .zeptos_openai_bytes = 15_457_616,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -761,7 +769,8 @@
     // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
     // Nested events add 4,018 bytes, as wasm_bytes above.
     // The `zeptos_*` exports add 10 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 414_683,
+    // Rules and skills add 1,259 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 415_942,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -828,7 +837,8 @@
     // The sandbox's `exec` entry adds 1,197 bytes, as zeptos_bytes above.
     // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
     // Nested events add 4,241 bytes, as wasm_bytes above.
-    .wasm_openai_bytes = 493_042,
+    // Rules and skills add 1,120 bytes, as wasm_bytes above.
+    .wasm_openai_bytes = 494_162,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -924,7 +934,8 @@
     // `meta`, eager model calls, and parallel hand calls add 8,704 bytes, as zeptos_bytes above.
     // The wait for a silent model adds 6,016 bytes, as zeptos_bytes above.
     // The nested events option and event fields add 6,528 bytes. The events are compiled out.
-    .zeptos_chat_bytes = 1_810_512,
+    // Rules and skills, as zeptos_bytes above.
+    .zeptos_chat_bytes = 1_852_240,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -989,7 +1000,8 @@
     // `meta` and eager model calls add 3,048 bytes, as wasm_bytes above.
     // The nested events setting adds 143 bytes. The events are compiled out.
     // The `zeptos_*` exports and the generic texts naming zeptos add 61 bytes, as wasm_bytes above.
-    .wasm_chat_bytes = 216_262,
+    // Rules and skills add 1,202 bytes, as wasm_bytes above.
+    .wasm_chat_bytes = 217_464,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

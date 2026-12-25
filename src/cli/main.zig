@@ -106,6 +106,7 @@ const usage =
     \\                            (built in), openai, google, xai, openrouter, vercel
     \\      --permission-mode M   bypass (default) or ask
     \\      --parallel-tools      run a reply's tool calls together
+    \\      --no-rules            do not load AGENTS.md, CLAUDE.md, or skills
     \\      --max-depth N         let the model start agents up to N levels deep with
     \\                            the agent tree tools (claude or codex harness,
     \\                            default 0)
@@ -162,6 +163,7 @@ const usage =
     \\      --harness NAME        the brain's harness, claude (default) or codex
     \\      -m, --model MODEL     the brain's model
     \\      --orchestration MODE  as for exec
+    \\      --no-rules            as for exec
     \\      --max-connections N   the most connections open at once (default: 1024)
     \\      --no-brain            run no session, so one waits for a device that can
     \\  login claude            sign in to a Claude subscription in the browser and save the
@@ -307,6 +309,8 @@ const Options = struct {
     provider: ?[]const u8 = null,
     permission_mode: ?[]const u8 = null,
     parallel_tools: bool = false,
+    /// `--no-rules` clears it: the session reads no `AGENTS.md`, `CLAUDE.md`, or skill.
+    rules: bool = true,
     max_depth: u8 = 0,
     max_agents: u32 = 255,
     max_drives: u32 = 64,
@@ -387,6 +391,8 @@ fn parseOptions(args: []const []const u8, send: bool) error{InvalidArguments}!Op
             options.permission_mode = try value(args, &i);
         } else if (std.mem.eql(u8, arg, "--parallel-tools")) {
             options.parallel_tools = true;
+        } else if (std.mem.eql(u8, arg, "--no-rules")) {
+            options.rules = false;
         } else if (std.mem.eql(u8, arg, "--max-depth")) {
             options.max_depth = std.fmt.parseInt(
                 u8,
@@ -1245,6 +1251,11 @@ fn exec(
         init.io.random(&bytes);
         break :seed std.mem.readInt(u32, &bytes, .little);
     };
+    // A hand's workspace may be on another machine, where these files are not.
+    const rules_harness: ?host_mod.workspace.rules.Harness =
+        if (codex) .codex else if (generic) .generic else if (plain) null else .claude;
+    const rules: host_mod.workspace.rules.Rules = if (rules_harness != null and options.rules and
+        hand == null) try workspace.loadRules(init.arena.allocator(), rules_harness.?) else .{};
     try std.json.Stringify.value(.{
         .type = "settings",
         .harness = harness,
@@ -1275,6 +1286,8 @@ fn exec(
         .os_version = facts.os_version,
         .date = facts.date,
         .timezone = facts.timezone,
+        .instructions = if (rules.instructions.len > 0) rules.instructions else null,
+        .skills = if (rules.skills.len > 0) rules.skills else null,
     }, .{ .emit_null_optional_fields = false }, &shared.writer);
     shared.writer.undo(1);
     if (comptime engine.serves_mcp) if (mcp) |m| if (m.connections.len > 0) {
