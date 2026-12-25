@@ -7320,6 +7320,8 @@ const Brain = struct {
     const Start = struct {
         authorize: zeptos.server.Authorize = .{ .call = admit },
         brain: bool = true,
+        /// Resets the first connection once this many bytes of its request arrived. 0 keeps it.
+        cut_bytes: u32 = 0,
         max_connections: u32 = 1024,
         head_ms: u32 = 60_000,
         namespaces: []const []const u8 = &.{},
@@ -7354,7 +7356,19 @@ const Brain = struct {
         b.url = try std.fmt.bufPrint(&b.url_buffer, "http://127.0.0.1:{d}{s}", .{
             b.listener.socket.address.getPort(), o.path,
         });
-        b.task = try io.concurrent(zeptos.Server.serve, .{ &b.server, &b.listener });
+        b.task = try io.concurrent(serve, .{ b, o.cut_bytes });
+    }
+
+    fn serve(b: *Brain, cut_bytes: u32) error{ Canceled, AcceptFailed }!void {
+        if (cut_bytes > 0) {
+            const first = b.listener.accept(io) catch return error.AcceptFailed;
+            // A socket closed with bytes unread resets its connection.
+            defer first.close(io);
+            var buffer: [4096]u8 = undefined;
+            var reader = first.reader(io, &buffer);
+            reader.interface.discardAll(cut_bytes) catch return error.AcceptFailed;
+        }
+        return b.server.serve(&b.listener);
     }
 
     fn stop(b: *Brain) void {
@@ -7520,6 +7534,27 @@ test "a prompt queues once when an attempt lands after its retry was answered" {
     // A cancel names the same request and always queues.
     const cancel = "{\"request_id\":\"r1\",\"type\":\"cancel\"}";
     try testing.expectEqual(3, (try ana.send.?(ana.ctx, "s1", cancel, 0, a)).queued);
+}
+
+test "an append whose connection resets inside its body lands whole at its retry" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false, .cut_bytes = 64 << 10 });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // More than the socket's buffers hold, so the socket takes a part of the body.
+    var row: std.Io.Writer.Allocating = .init(arena.allocator());
+    try row.writer.writeAll("{\"text\":\"");
+    for (0..1_200_000) |i| try row.writer.print("{d} ", .{i});
+    try row.writer.writeAll("\"}");
+    try ana.append(ana.ctx, "app/a", 0, &.{ row.written(), "2" });
+    try expectRows(&.{ row.written(), "2" }, ana, "app/a");
 }
 
 fn add(store: zeptos.Store, scope: []const u8) zeptos.Store.Error!void {
