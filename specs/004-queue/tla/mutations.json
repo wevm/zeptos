@@ -50,6 +50,13 @@
       ]
     },
     {
+      "id": "steer_after_close",
+      "breaks": "Q5",
+      "find": "    return state.turn == .accepting and state.taken < state.steer_limit;\n",
+      "replace": "    return state.turn != .idle and state.taken < state.steer_limit;\n",
+      "check": ["scenarios", "-Dscenario=queue-closing"]
+    },
+    {
       "id": "run_cancelled",
       "breaks": "Q6",
       "find": "            const at = indexOf(state.queue[0..state.queued], id) orelse return .not_queued;\n            dequeue(state, at);\n            return .dequeued;",

@@ -11,6 +11,7 @@ Queue	queue-mutation-newest-first	StartsInOrder
 Queue	queue-mutation-resend-enqueues	OneSlotPerId
 Queue	queue-mutation-steer-and-run	PromptReadOnce
 Queue	queue-mutation-complete-with-pending	NoLostSteer
+Queue	queue-mutation-steer-after-close	NoLostSteer
 Queue	queue-mutation-run-cancelled	CancelledNeverRuns
 Queue	queue-mutation-no-cap	QueueBounded
 Queue	queue-mutation-stuck-after-finish	EveryRequestEnds
@@ -19,3 +20,4 @@ Queue	queue-witness-queue-full	WitnessQueueFull
 Queue	queue-mutation-no-steer-cap	SteersBounded
 Queue	queue-witness-steer-cap	WitnessSteerCap
 Queue	queue-witness-steer-past-full-queue	WitnessSteerPastFullQueue
+Queue	queue-witness-extra-call	WitnessExtraCall

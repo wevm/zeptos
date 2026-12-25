@@ -164,6 +164,7 @@ const lean_proofs = [_]Proof{
     .{ .name = "turn", .packet = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
     .{ .name = "tools", .packet = "tools", .dir = "specs/002-tools", .core = "src/core/tools.zig" },
     .{ .name = "retry", .packet = "retry", .dir = "specs/003-retry", .core = "src/core/retry.zig" },
+    .{ .name = "queue", .packet = "queue", .dir = "specs/004-queue", .core = "src/core/queue.zig" },
     .{ .name = "compaction", .packet = "compaction", .dir = "specs/005-compaction", .core = "src/core/compaction.zig" },
     .{ .name = "follow", .packet = "follow", .dir = "specs/009-follow", .core = "src/core/follow.zig" },
     .{ .name = "inbox", .packet = "inbox", .dir = "specs/008-inbox", .core = "src/core/inbox.zig" },

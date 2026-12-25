@@ -1,0 +1,78 @@
+{
+  "about": "Planted bugs in the Lean model of the queue. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/004-queue/lean/Queue.lean",
+  "code": [
+    {
+      "id": "start_while_running",
+      "breaks": "Q1",
+      "find": "    if s.turn ≠ .idle then (s, .none)\n    else match s.queue with",
+      "replace": "    match s.queue with"
+    },
+    {
+      "id": "newest_first",
+      "breaks": "Q2",
+      "find": "    else ({ s with queue := s.queue ++ [id] }, .none)\n  | .resend",
+      "replace": "    else ({ s with queue := id :: s.queue }, .none)\n  | .resend"
+    },
+    {
+      "id": "move_swaps",
+      "breaks": "Q2",
+      "find": "  | x :: xs => if x = b then id :: x :: xs else x :: insertBefore b id xs",
+      "replace": "  | x :: xs => if x = b then id :: xs ++ [x] else x :: insertBefore b id xs"
+    },
+    {
+      "id": "resend_enqueues",
+      "breaks": "Q3",
+      "find": "    if !wants || !decide (id ∈ s.queue) then (s, .none)",
+      "replace": "    if !wants || !decide (id ∈ s.queue) then ({ s with queue := s.queue ++ [id] }, .none)"
+    },
+    {
+      "id": "steer_and_run",
+      "breaks": "Q4",
+      "find": "  else (take { s with queue := s.queue.erase id } id, .steered)",
+      "replace": "  else (take s id, .steered)"
+    },
+    {
+      "id": "read_twice",
+      "breaks": "Q4",
+      "find": "({ s with pending := [] }, .read s.pending)",
+      "replace": "(s, .read s.pending)"
+    },
+    {
+      "id": "complete_with_pending",
+      "breaks": "Q5",
+      "find": "    else if s.pending = [] then ({ s with turn := .closing }, .complete)",
+      "replace": "    else if s.pending.length ≤ 1 then ({ s with turn := .closing }, .complete)"
+    },
+    {
+      "id": "run_cancelled",
+      "breaks": "Q6",
+      "find": "    else ({ s with queue := s.queue.erase id }, .dequeued)",
+      "replace": "    else (s, .dequeued)"
+    },
+    {
+      "id": "cap_off_by_one",
+      "breaks": "Q7",
+      "find": "    else if s.limit ≤ s.queue.length then (s, .queue_full)",
+      "replace": "    else if s.limit < s.queue.length then (s, .queue_full)"
+    },
+    {
+      "id": "stuck_after_finish",
+      "breaks": "Q8",
+      "find": "    else ({ s with pending := [], taken := 0, turn := .idle }, .none)",
+      "replace": "    else ({ s with pending := [], taken := 0, turn := .closing }, .none)"
+    },
+    {
+      "id": "steer_cap_off_by_one",
+      "breaks": "Q9",
+      "find": "decide (s.taken < s.steerLimit)",
+      "replace": "decide (s.taken ≤ s.steerLimit)"
+    },
+    {
+      "id": "wait_one_start_less",
+      "breaks": "Q8",
+      "find": "    (over started s es).length ≤ k := by",
+      "replace": "    (over started s es).length < k := by"
+    }
+  ]
+}
