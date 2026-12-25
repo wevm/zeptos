@@ -36,8 +36,12 @@ export type PendingRow =
 
 /** The brain on this device: a session on the remote store. */
 export type Brain = {
-  /** Admits an input into its journal. */
-  admit(command: Command): Promise<void>
+  /**
+   * Admits an input into its journal. Resolves false when the brain claimed a message past the
+   * first `after` rows of the inbox, which this device had not read, since that message may carry
+   * the same input (F7).
+   */
+  admit(command: Command, after: number): Promise<boolean>
   close(): Promise<void>
   /** Settles once the brain stopped, for any reason. */
   closed: Promise<void>
@@ -377,7 +381,7 @@ function sync(
    * Sends an input's message. Without a server to queue it, the append lands only when this device
    * read every row before it. A successor may have reported the input as refused already, so the
    * device's lease comes first (F7). One that takes the lease after that sends its message past
-   * `at`, so the append here conflicts, or the server finds that message.
+   * `at`, so the append here conflicts, or the server or this device's brain finds that message.
    */
   async function send(plan: Remote.Plan): Promise<boolean> {
     const at = device.inbox.length()
@@ -429,11 +433,12 @@ function sync(
       if (plan.kind === 'send') {
         if (!(await send(plan))) return false
       } else if (plan.kind === 'admit') {
+        const after = device.inbox.length()
         await owner.confirm()
         // The brain may stop meanwhile, which `hold` reports to the device.
         if (!brain) continue
         try {
-          await brain.admit(JSON.parse(plan.text) as Command)
+          if (!(await brain.admit(JSON.parse(plan.text) as Command, after))) return false
         } catch (error) {
           const code = (error as { code?: unknown }).code
           if (typeof code !== 'string') return false

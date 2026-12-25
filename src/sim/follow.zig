@@ -9,7 +9,8 @@
 //! it. A brain takes the lease with `Owner.acquire`, claims with `Owner.poll`, publishes
 //! `accepted` to the log before the journal holds the request, as the engine does, admits the
 //! request, answers, and runs its turn. Every journal and log append names the lease as its
-//! fence.
+//! fence. A device's brain runs on a task of its own and takes the device's inputs from the shipped
+//! `Mailbox`, as `src/sdk/shared.zig` runs it.
 //!
 //! The device is the shipped `Follower` of `src/sdk/follow.zig`, over the shipped core, inbox
 //! rows, leases, and `Store.Memory` with its fence. The brain's loop is this file's. A turn is a
@@ -28,7 +29,8 @@
 //! - Wall clocks skewed by an eighth of the term, and in some seeds stepped ahead by up to two
 //!   terms or back by up to an hour, past what the lease allows for.
 //! - A process whose clock steps past the term of its device's lease takes it while the device's
-//!   other process still syncs, up to ten times in some seeds.
+//!   other process still syncs, up to ten times in some seeds. The older process may then stay busy
+//!   for seconds with an input queued for its brain.
 //! - Refusals by the brain and by the server, and wakes that the server loses.
 //! - Streams of rows that end at any point, and outages of the log alone.
 //!
@@ -730,6 +732,73 @@ const Brain = struct {
     }
 };
 
+/// A device's brain on a task of its own, as `Shared` runs it: the follower queues inputs in its
+/// mailbox, and it takes them between two messages.
+const Led = struct {
+    brain: Brain,
+    mailbox: sdk.inbox.Mailbox,
+    task: Io.Future(void),
+    /// The brain stopped on its own.
+    ended: bool = false,
+
+    fn open(p: *Process) !?*Led {
+        const gpa = p.heap.allocator();
+        const io = p.w.sim.io();
+        const led = try gpa.create(Led);
+        led.* = .{
+            .brain = try Brain.open(p) orelse return null,
+            .mailbox = .init(gpa, io, .{ .ctx = null, .heard = unheard }),
+            .task = undefined,
+        };
+        led.task = try io.concurrent(run, .{led});
+        return led;
+    }
+
+    /// The follower looks at the mailbox in each of its passes.
+    fn unheard(_: ?*anyopaque) void {}
+
+    fn close(led: *Led) void {
+        led.mailbox.stop();
+        led.task.await(led.brain.p.w.sim.io());
+    }
+
+    fn run(led: *Led) void {
+        const p = led.brain.p;
+        const w = p.w;
+        while (!led.mailbox.stopped()) {
+            led.step() catch |err| {
+                w.note("d{d} stops as the brain: {t}", .{ p.device.?.number, err });
+                led.ended = true;
+                return;
+            };
+            w.sleep(1 + w.below(100));
+        }
+    }
+
+    fn step(led: *Led) !void {
+        const p = led.brain.p;
+        const busy = !p.w.calm and p.w.nowMs() < p.host.?.busy_until;
+        const owner = &led.brain.owner;
+        if (!busy) while (led.mailbox.take(owner.claimed)) |command|
+            led.mailbox.reply(try led.answer(command));
+        try led.brain.step();
+    }
+
+    fn answer(led: *Led, command: []const u8) !sdk.inbox.Answer {
+        const b = &led.brain;
+        const w = b.p.w;
+        const named = parse(Named, b.p.heap.allocator(), command) orelse {
+            w.fail("the device admits a command that does not read: {s}", .{command});
+            return .invalid_command;
+        };
+        if (b.holds(named.request_id)) return .existing;
+        if (!w.calm and w.chance(w.refusals)) return .queue_full;
+        try b.admit(named.request_id);
+        totals.direct += 1;
+        return .queued;
+    }
+};
+
 /// The server's fallback brain, from a wake until nothing is left.
 fn serve(p: *Process) void {
     const w = p.w;
@@ -752,11 +821,13 @@ const Host = struct {
     d: *Device,
     gpa: std.mem.Allocator,
     follower: sdk.follow.Follower = undefined,
-    brain: ?Brain = null,
+    brain: ?*Led = null,
     /// How much of the copy and the pending list the view saw.
     shown: u32 = 0,
     listed: ?u32 = null,
     streaming: bool = false,
+    /// Until when its sync waits on the network, and its brain works through its messages.
+    busy_until: i64 = 0,
 
     fn init(h: *Host, p: *Process) !void {
         const w = p.w;
@@ -815,44 +886,34 @@ const Host = struct {
     fn openBrain(ctx: ?*anyopaque) bool {
         const h = of(ctx);
         assert(h.brain == null);
-        h.brain = Brain.open(h.p) catch null;
+        h.brain = Led.open(h.p) catch null;
         return h.brain != null;
     }
 
     fn running(ctx: ?*anyopaque) bool {
-        return of(ctx).brain != null;
+        const h = of(ctx);
+        if (!h.brain.?.ended) return true;
+        h.brain.?.close();
+        h.brain = null;
+        return false;
     }
 
     fn closeBrain(ctx: ?*anyopaque) void {
         const h = of(ctx);
-        if (h.brain) |*brain| _ = brain.release();
+        const led = h.brain orelse return;
+        led.close();
         h.brain = null;
+        if (!led.ended) _ = led.brain.release();
     }
 
-    fn admit(ctx: ?*anyopaque, bytes: []const u8) sdk.follow.Admission {
+    fn admit(ctx: ?*anyopaque, command: []const u8, after: u32) sdk.follow.Admission {
         const h = of(ctx);
-        const w = h.w;
-        const brain = if (h.brain) |*brain| brain else return .waiting;
-        // An answer that takes a while, during which the follower goes on.
-        if (!w.calm and w.chance(64)) return .waiting;
-        const request = (parse(Named, h.gpa, bytes) orelse {
-            w.fail("the device admits a command that does not read: {s}", .{bytes});
-            return .waiting;
-        }).request_id;
-        if (brain.holds(request)) return .admitted;
-        if (!w.calm and w.chance(w.refusals)) return .{ .refused = "queue-full" };
-        brain.admit(request) catch |err| {
-            h.stop(@errorName(err));
-            return .waiting;
+        const led = h.brain.?;
+        const asked = led.mailbox.ask(command, after) catch return .waiting;
+        return switch (asked orelse return .waiting) {
+            .queued, .existing => .admitted,
+            else => .{ .refused = "queue-full" },
         };
-        totals.direct += 1;
-        return .admitted;
-    }
-
-    /// The brain closes, and the device follows from here on.
-    fn stop(h: *Host, reason: []const u8) void {
-        h.w.note("d{d} stops as the brain: {s}", .{ h.d.number, reason });
-        h.brain = null;
     }
 
     /// The user sends the next input.
@@ -898,10 +959,17 @@ const Host = struct {
     }
 
     fn step(h: *Host) !void {
+        while (!h.w.calm and h.w.nowMs() < h.busy_until) h.w.sleep(20);
         try h.submit();
         try h.stream();
         const synced = h.follower.owner != null;
         try h.follower.step();
+        // An input is queued for the brain, and the other process takes the device's lease.
+        const queued = if (h.brain) |led| led.mailbox.letters.items.len > 0 else false;
+        if (queued and h.w.overlaps > 0 and h.w.chance(64)) {
+            h.busy_until = h.w.nowMs() + 2000 + h.w.below(4000);
+            h.d.overtake_at = @min(h.d.overtake_at, h.w.nowMs());
+        }
         if (!synced and h.follower.owner != null) {
             if (h.d.synced_by != 0 and h.d.synced_by != h.p.number) totals.takeovers += 1;
             h.d.synced_by = h.p.number;
@@ -912,15 +980,12 @@ const Host = struct {
                 if (host.follower.owner == null) continue;
                 totals.overlaps += 1;
                 h.w.note("p{d} syncs beside p{d}", .{ h.p.number, other.number });
-                // Its clock is right again, so the session's lease still stands. The user types in
-                // the other process, which still believes that it syncs.
-                try setClock(h.w, h.p, h.d.skew_ms);
+                // The user types in the other process, which still believes that it syncs.
                 h.d.type_at = h.w.nowMs() + h.w.below(200);
                 h.d.typist = other.number;
                 h.d.overtake_at = h.w.nowMs() + 1000 + h.w.below(2000);
             }
         }
-        if (h.brain) |*brain| brain.step() catch |err| h.stop(@errorName(err));
     }
 };
 
@@ -939,6 +1004,12 @@ fn diskAppend(
     const p, const disk = diskOf(ctx);
     try disk.append(disk.ctx, scope, expected, rows);
     p.kept(scope, rows);
+    // The clock that took the device's lease is right again before the process reads the session's
+    // lease, which still stands.
+    const d = p.device.?;
+    const leases = std.mem.eql(u8, scope, "inbox/" ++ pending_scope);
+    if (leases and d.ahead_ms > 0 and p.clock_ms == d.skew_ms + d.ahead_ms)
+        setClock(p.w, p, d.skew_ms) catch return error.OutOfMemory;
 }
 
 fn diskFenced(
@@ -1327,6 +1398,9 @@ fn script(w: *World, disks: *[max_devices]Device) void {
     if (crowded) w.pending = 4;
     if (crowded) w.commands = true;
     if (crowded) w.crashes_left = 1;
+    if (crowded) w.poll_ms = 50 + w.below(500);
+    // Its brain outlives its slow calls.
+    if (crowded) w.lease_ms = 9000 + w.below(3000);
     // The older process acts on its lease until it renews it, after a third of the term.
     w.device_lease_ms = if (crowded) 9000 + w.below(3000) else w.lease_ms;
     const count = if (crowded) 1 else 1 + w.below(max_devices);

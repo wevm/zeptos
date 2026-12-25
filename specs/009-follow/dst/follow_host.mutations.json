@@ -25,6 +25,12 @@
       "breaks": "F7, the brain of a process admits an input after its successor reported it as refused",
       "find": "        if (!try f.confirm()) return false;\n        const brain = f.options.brain.?;",
       "replace": "        const brain = f.options.brain.?;"
+    },
+    {
+      "id": "admit_unplaced",
+      "breaks": "F7, a brain admits a queued input after it refused the message a successor sent for it",
+      "find": "brain.admit(brain.ctx, plan.text, after)",
+      "replace": "brain.admit(brain.ctx, plan.text, after | std.math.maxInt(u32))"
     }
   ]
 }

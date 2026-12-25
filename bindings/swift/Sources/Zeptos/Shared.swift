@@ -162,7 +162,9 @@ extension Session {
     live.pipe(brain, to: self)
     return Follow.Brain(
       session: brain,
-      admit: { command in
+      admit: { command, after in
+        // Nothing runs between this check and the engine's command, so no claim comes between.
+        if (brain.inbox?.claimed() ?? 0) > UInt64(after) { return false }
         _ = try await brain.send(
           SendOptions(
             attachments: (command["attachments"]?.array ?? []).map {
@@ -173,6 +175,7 @@ extension Session {
             hand: command["hand"]?.string, meta: command["meta"],
             prompt: command["text"]?.string ?? "", requestId: command["request_id"]?.string,
             steer: command["steer"]?.bool))
+        return true
       }, closed: closed)
   }
 

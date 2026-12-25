@@ -374,6 +374,8 @@ export type Claim = {
 export type Owner = {
   /** Writes the answer to a claimed message. Throws {@link LeaseLostError} once the lease is gone. */
   answer(claim: Claim, text: string): Promise<void>
+  /** The last message this process claimed, by its row's position plus one, or 0. */
+  readonly claimed: number
   /**
    * Holds the lease and reads the rows since the last read, so a lease that another process took
    * is known now and not at the next renewal. Throws {@link LeaseLostError} then.
@@ -493,6 +495,7 @@ export async function acquire(options: {
   let tookAt: Moment = renewed
   // No read yet. A process may be younger than the wait between two reads.
   let readAt = Number.NEGATIVE_INFINITY
+  let claimed = 0
   let lost = false
   let released = false
 
@@ -595,6 +598,9 @@ export async function acquire(options: {
       }
       log.answered()
     },
+    get claimed() {
+      return claimed
+    },
     confirm,
     existing: (known) => log.existing(known),
     fence: log.fence,
@@ -615,6 +621,7 @@ export async function acquire(options: {
           await log.readNew()
           continue
         }
+        claimed = Number(seq)
         // A withdraw that came first leaves the message to its sender (X2).
         const command = await log.claimed(seq)
         if (command !== undefined) return { command, seq }

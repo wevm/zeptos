@@ -265,6 +265,8 @@ type Internal = {
    */
   inbox:
     | {
+        /** The last message it claimed, by its row's position plus one, or 0. */
+        claimed(): number
         /** Releases the lease between two rounds unless a message waits or a turn is open. */
         quit(): Promise<boolean>
         release(): Promise<void>
@@ -1422,7 +1424,9 @@ async function lead(
       })
     })
     return {
-      async admit(command) {
+      async admit(command, after) {
+        // Nothing runs between this check and the engine's command, so no claim comes between.
+        if ((session[internal].inbox?.claimed() ?? 0) > after) return false
         const input = {
           attachments: command.attachments?.map((attachment) => ({
             data: attachment.data,
@@ -1441,6 +1445,7 @@ async function lead(
             throw new CommandError({ code: 'invalid-command' })
           throw error
         })
+        return true
       },
       close: () => dispose(session),
       closed,
@@ -1677,6 +1682,7 @@ function serveInbox(
     return [...requests.values()].some(open) || (tree !== undefined && !tree.quiet())
   }
   return {
+    claimed: () => owner.claimed,
     quit() {
       const quit = round.then(async () => {
         if (stopped || busy() || !(await owner.quit())) return false

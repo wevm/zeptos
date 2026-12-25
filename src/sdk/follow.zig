@@ -54,8 +54,10 @@ pub const Brain = struct {
     ctx: ?*anyopaque = null,
     /// Opens it. False when another process holds the lease or the store did not answer.
     open: *const fn (ctx: ?*anyopaque) bool,
-    /// Admits an engine `send` command into the journal, once for each request id.
-    admit: *const fn (ctx: ?*anyopaque, command: []const u8) Admission,
+    /// Admits an engine `send` command into the journal, once for each request id. Waits when the
+    /// brain claimed a message past the first `after` rows of the inbox, which this device had not
+    /// read, since that message may carry the same input (F7).
+    admit: *const fn (ctx: ?*anyopaque, command: []const u8, after: u32) Admission,
     running: *const fn (ctx: ?*anyopaque) bool,
     /// Stops it and waits until it stopped.
     close: *const fn (ctx: ?*anyopaque) void,
@@ -555,7 +557,7 @@ pub const Follower = struct {
     /// Whether this process still holds the device's lease, before an attempt that may run an
     /// input. A successor may have reported an input as refused already (F7). One that takes the
     /// lease after this sends its message past every inbox row this process read, so the append
-    /// here conflicts, or the server finds that message.
+    /// here conflicts, or the server or this device's brain finds that message.
     fn confirm(f: *Follower) Error!bool {
         f.owner.?.confirm(f.io) catch |err| {
             try f.lose(err);
@@ -567,9 +569,10 @@ pub const Follower = struct {
     /// Admits an input on the brain of this device. False when it goes again in a later pass.
     fn admit(f: *Follower, plan: remote.Plan) Error!bool {
         defer f.gpa.free(plan.text);
+        const after = f.device.log.length;
         if (!try f.confirm()) return false;
         const brain = f.options.brain.?;
-        switch (brain.admit(brain.ctx, plan.text)) {
+        switch (brain.admit(brain.ctx, plan.text, after)) {
             .waiting => return false,
             .admitted => try f.settle(try f.device.direct(plan.id)),
             .refused => |word| {
