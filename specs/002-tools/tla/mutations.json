@@ -50,6 +50,13 @@
       "unreachable": "the engine clears a call's op id on its first answer and drops an answer for a call that is done, two guards in series ahead of this one. The engine sim sends a duplicate answer to 1 in 20 tool calls, and with both engine guards removed by hand it still passes, because this guard holds, listed for jxom"
     },
     {
+      "id": "permit_answered_twice",
+      "breaks": "T3",
+      "find": "            // T4: an answer for a call that is not waiting for one changes nothing.\n            if (call.phase != .permitting) return .{};",
+      "replace": "            // T4: an answer for a call that is not waiting for one changes nothing.\n            if (call.phase != .permitting and call.phase != .running) return .{};",
+      "unreachable": "the engine clears a call's op id on its first answer, so a second permit answer matches no call. The engine sim answers permits twice"
+    },
+    {
       "id": "start_after_cancel",
       "breaks": "T5",
       "find": "            reply.cancelled = true;\n            for (reply.calls) |*call| if (call.phase != .done) {\n                call.phase = .done;\n                call.outcome = .interrupted;\n            };\n            reply.finished = true;\n            return .{ .finished = true };",

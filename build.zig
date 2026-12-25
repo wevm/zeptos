@@ -155,6 +155,7 @@ const Proof = struct {
 
 const lean_proofs = [_]Proof{
     .{ .name = "turn", .packet = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
+    .{ .name = "tools", .packet = "tools", .dir = "specs/002-tools", .core = "src/core/tools.zig" },
     .{ .name = "tree", .packet = "tree", .dir = "specs/010-tree", .core = "src/core/tree.zig" },
     .{
         .name = "hands",
