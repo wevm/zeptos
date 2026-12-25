@@ -21,6 +21,7 @@ const Header = engine_mod.OpHeader;
 /// The model's texts and what marks each in a request.
 const marks = [_]struct { []const u8, []const u8 }{
     .{ "prompt", "PROMPT" },
+    .{ "steer", "STEERED" },
     .{ "session", "SESSION-CONTEXT" },
     .{ "context", "SUBMIT-CONTEXT" },
     .{ "text", "REPLY-TEXT" },
@@ -225,6 +226,14 @@ fn play(w: *World, label: []const u8, from: graph.Node) Failure!void {
         try w.command(text);
         return w.settle();
     }
+    if (is(a.name, "Steer")) {
+        const text = try w.arena.print(
+            "{{\"type\":\"send\",\"request_id\":\"s{d}\",\"text\":\"STEERED\",\"steer\":true}}",
+            .{from.int("sent") + 1},
+        );
+        try w.command(text);
+        return w.settle();
+    }
     if (is(a.name, "Reply")) {
         w.body = try reply(w.arena, a.args[0][0] - '0');
         return w.answer("fetch", 200, "");
@@ -243,7 +252,9 @@ fn play(w: *World, label: []const u8, from: graph.Node) Failure!void {
 }
 
 fn hook(w: *World, a: Action) Failure!void {
-    const event = if (is(a.name, "Session")) "SessionStart -" else if (is(a.name, "Submit"))
+    const session = is(a.name, "Session") or is(a.name, "Resume");
+    const submit = is(a.name, "Submit") or is(a.name, "SteerHook");
+    const event = if (session) "SessionStart -" else if (submit)
         "UserPromptSubmit -"
     else if (is(a.name, "Stop"))
         "Stop -"
@@ -255,7 +266,7 @@ fn hook(w: *World, a: Action) Failure!void {
     if (is(says, "fail")) return w.answer(event, 1, "the hook process died");
     if (is(says, "none")) return w.answer(event, 0, "[]");
     const fields = if (is(says, "context")) try w.arena.print("\"additionalContext\":\"{s}\"", .{
-        if (is(a.name, "Session")) "SESSION-CONTEXT" else if (is(a.name, "Submit"))
+        if (session) "SESSION-CONTEXT" else if (submit)
             "SUBMIT-CONTEXT"
         else if (is(a.name, "PreHook")) "LEAD-CONTEXT" else "TAIL-CONTEXT",
     }) else if (is(says, "input"))
@@ -317,10 +328,13 @@ fn stream(o: *std.Io.Writer, calls: u8) std.Io.Writer.Error!void {
 fn differs(w: *World, node: graph.Node) error{OutOfMemory}!?[]const u8 {
     if (w.broken) |why| return why;
     const ph = node.get("ph");
+    // The run waits for a prompt's hooks with its round done.
+    const asks = is(ph, "steer") or is(ph, "resume");
+    if (asks != (w.engine.?.asked_len > 0)) return "whether a steer's hooks answer";
     if (is(ph, "idle") != (w.engine.?.phase == .idle)) return "whether the turn goes on";
     var want: std.ArrayList([]const u8) = .empty;
-    if (is(ph, "session")) try want.append(w.arena, "SessionStart -");
-    if (is(ph, "prompt")) try want.append(w.arena, "UserPromptSubmit -");
+    if (is(ph, "session") or is(ph, "resume")) try want.append(w.arena, "SessionStart -");
+    if (is(ph, "prompt") or is(ph, "steer")) try want.append(w.arena, "UserPromptSubmit -");
     if (is(ph, "stop")) try want.append(w.arena, "Stop -");
     if (is(ph, "call")) try want.append(w.arena, "fetch");
     for (0..graph.tupleLen(node.get("st"))) |i| {

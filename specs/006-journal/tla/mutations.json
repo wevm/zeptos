@@ -443,8 +443,8 @@
       "id": "steer_before_mark",
       "breaks": "J18",
       "file": "src/engine.zig",
-      "find": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.traceSync();\n        self.boundary(self.pendingSteers());\n    }\n\n    /// The estimates",
-      "replace": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.mark = @intCast(self.history.items.len);\n        self.traceSync();\n        self.boundary(self.pendingSteers());\n    }\n\n    /// The estimates",
+      "find": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.traceSync();\n        self.takeSteers(.boundary);\n    }\n\n    /// The estimates",
+      "replace": "        self.readSteers(held) catch return self.fail(\"out of memory for history\", .{});\n        self.mark = @intCast(self.history.items.len);\n        self.traceSync();\n        self.takeSteers(.boundary);\n    }\n\n    /// The estimates",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-steer-read"

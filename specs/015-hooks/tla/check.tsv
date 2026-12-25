@@ -3,8 +3,11 @@
 Hooks	hooks	-
 Hooks	hooks-calls	-
 Hooks	hooks-stop	-
+Hooks	hooks-steer	-
 Hooks	hooks-mutation-session-every-turn	SessionOnce
 Hooks	hooks-mutation-blocked-prompt-sent	PromptPasses
+Hooks	hooks-mutation-blocked-steer-sent	PromptPasses
+Hooks	hooks-mutation-steer-unasked	PromptPasses
 Hooks	hooks-mutation-stop-uncapped	StopsCapped
 Hooks	hooks-mutation-cancel-waits-for-hook	CancelEnds
 Hooks	hooks-mutation-lost-stop-answer	TurnEnds
@@ -20,3 +23,4 @@ Hooks	hooks-witness-post-again	WitnessPostAgain
 Hooks	hooks-witness-held-back	WitnessHeldBack
 Hooks	hooks-witness-cap-reached	WitnessCapReached
 Hooks	hooks-witness-said-again	WitnessSaidAgain
+Hooks	hooks-witness-all-blocked	WitnessAllBlocked

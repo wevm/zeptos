@@ -1,6 +1,6 @@
 # Hooks
 
-`hooks` takes Claude Code's hook callbacks for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SessionStart`, on the claude harness. Each returns Claude Code's hook output, and the strictest decision of the matching hooks wins:
+`hooks` takes Claude Code's hook callbacks for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SessionStart`, on the claude harness. Each returns Claude Code's hook output, and the strictest decision of the matching hooks wins. A `UserPromptSubmit` hook also answers for a prompt sent with `steer`, and one it blocks reaches no model:
 
 ```ts
 // A PreToolUse hook that adds context, and a PostToolUse hook that replaces the result

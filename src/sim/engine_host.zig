@@ -69,6 +69,8 @@ calls: std.StringHashMapUnmanaged(Call) = .empty,
 records: u32 = 0,
 /// Prompts whose UserPromptSubmit hook blocked them, by text.
 blocked: std.StringHashMapUnmanaged(void) = .empty,
+/// Prompts whose UserPromptSubmit hooks let them pass, by text.
+passed: std.StringHashMapUnmanaged(void) = .empty,
 /// SessionStart answered in this process.
 session: bool = false,
 /// The last hook or model call to answer was a Stop hook that let the turn end.
@@ -286,6 +288,8 @@ pub fn answer(host: *Host, r: std.Random, payload: []const u8, calm: bool) Answe
             host.blocked.put(host.arena, text, {}) catch return .{ .bytes = "[]" };
             return .{ .bytes = "[{\"decision\":\"block\",\"reason\":\"blocked by the sim\"}]" };
         }
+        const text = host.arena.dupe(u8, h.prompt) catch return .{ .bytes = "[]" };
+        host.passed.put(host.arena, text, {}) catch return .{ .bytes = "[]" };
         return plain(r, calm, "[{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptSubmit\"," ++
             "\"additionalContext\":\"prompt context\"}}]");
     }
@@ -443,6 +447,15 @@ pub fn emitted(host: *Host, name: []const u8, payload: std.json.Value) Result {
     return null;
 }
 
+/// K2: UserPromptSubmit hooks answer for each prompt that reaches a model, a steered one too.
+fn unasked(host: *Host, block: std.json.ObjectMap) Result {
+    if (!host.hooks.user_prompt_submit) return null;
+    const text = block.get("text") orelse return null;
+    if (text != .string or !std.mem.startsWith(u8, text.string, "prompt ")) return null;
+    if (host.passed.contains(text.string)) return null;
+    return host.fail("no UserPromptSubmit hook answered for \"{s}\" (K2)", .{text.string});
+}
+
 /// Checks the messages of a model call's request against what the host answered.
 pub fn request(host: *Host, arena: std.mem.Allocator, body: []const u8) error{OutOfMemory}!Result {
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{}) catch
@@ -456,6 +469,7 @@ pub fn request(host: *Host, arena: std.mem.Allocator, body: []const u8) error{Ou
             // The harness moves its cache markers along the messages.
             _ = block.object.orderedRemove("cache_control");
             if (host.resultOf(block.object)) |why| return why;
+            if (host.unasked(block.object)) |why| return why;
         };
         const text = try std.json.Stringify.valueAlloc(arena, message, .{});
         var blocked = host.blocked.keyIterator();

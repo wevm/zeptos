@@ -189,6 +189,24 @@
       "replace": "        std.debug.assert(system.len > 0);"
     },
     {
+      "id": "steer_hook_skipped",
+      "breaks": "UserPromptSubmit hooks answer for a prompt sent during a turn before a model reads it (specs/015-hooks K2)",
+      "find": "        if (steers.len == 0 or !self.hooked(.user_prompt_submit)) return self.tookSteers(then, steers);",
+      "replace": "        if (steers.len < 99) return self.tookSteers(then, steers);"
+    },
+    {
+      "id": "blocked_steer_sent",
+      "breaks": "a prompt sent during a turn that a hook blocked reaches no model (specs/015-hooks K2)",
+      "find": "            self.asked_len -= 1;\n            const rest = self.asked[self.asked_at..self.asked_len];\n            @memmove(rest, self.asked[self.asked_at + 1 ..][0..rest.len]);\n",
+      "replace": "            self.asked_at += 1;\n"
+    },
+    {
+      "id": "steer_before_session_hook",
+      "breaks": "a turn that a new process resumed asks its SessionStart hooks before a steer's (specs/015-hooks K1)",
+      "find": "        if (!self.session_started and self.hooked(.session_start)) {\n            _ = self.sendTurnHook(.session_start);\n            return;\n        }\n",
+      "replace": ""
+    },
+    {
       "id": "replay_cancel_leaves_permit",
       "breaks": "a cancel during a replay withdraws the permits the host still asks for",
       "find": "        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {\n            if (call.phase != .permitting or self.reply.calls.items[i].op == 0) continue;",

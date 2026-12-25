@@ -53,6 +53,26 @@
       ]
     },
     {
+      "id": "steer_hook_skipped",
+      "breaks": "K2",
+      "find": "        if (steers.len == 0 or !self.hooked(.user_prompt_submit)) return self.tookSteers(then, steers);",
+      "replace": "        if (steers.len < 99) return self.tookSteers(then, steers);",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-steer-block"
+      ]
+    },
+    {
+      "id": "steer_context_lost",
+      "breaks": "K2",
+      "find": "            if (request.context.len > 0) try claude.writeSteerContext(&out, request.context);\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=hook-steer"
+      ]
+    },
+    {
       "id": "ask_runs_in_bypass",
       "breaks": "K3",
       "find": "            .ask => if (self.permission_mode == .ask) self.dispatch(\n                index,\n                .permit,\n            ) else self.denyCall(\n                index,\n                if (outcome.reason.len > 0) outcome.reason else denied_text,\n            ),\n            .proceed => if (hook.permit)",

@@ -280,6 +280,15 @@ fn writePromptContexts(out: *json.Out, options: Options) json.Error!void {
     try out.raw("\"}]}");
 }
 
+/// What the UserPromptSubmit hooks added to a prompt sent during a turn, as the system message
+/// after it, as Claude Code 2.1.337 sends it. `context` is escaped.
+pub fn writeSteerContext(out: *json.Out, context: []const u8) json.Error!void {
+    std.debug.assert(context.len > 0);
+    try out.raw(",{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"");
+    try out.raw(context);
+    try out.raw("\"}]}");
+}
+
 /// Claude Code's background notification preamble, in front of every background notice the
 /// model sees.
 const notification_preamble = "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated " ++
