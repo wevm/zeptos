@@ -119,13 +119,13 @@
     {
       "id": "replaced_input_unrecorded",
       "breaks": "a resumed turn makes the steps its log holds, with the input a hook replaced (J6)",
-      "find": "                    if (self.call_hooks[index].input != null) {",
+      "find": "                    if (hook.input != null or hook.parts.items.len > 0) {",
       "replace": "                    if (false) {"
     },
     {
       "id": "resume_weighs_again",
       "breaks": "a resumed turn repeats its log's choice between a model call and a summary (J6)",
-      "find": ".logged = self.loggedChoice(),",
+      "find": ".logged = logged,",
       "replace": ".logged = .none,"
     },
     {
