@@ -452,12 +452,19 @@ pub fn main(init: std.process.Init) !void {
                     try bodyOf(arena, io, try arena.print("{s}/req-{d}.json", .{ record, i })),
                     .{ .ignore_unknown_fields = true },
                 );
-                // The first prompt is a user and an environment message, then the reply and
-                // `again`.
-                ok = std.mem.eql(u8, body.model, want) and body.messages.len == 2 + 2 * i;
+                // Each prompt is a user and an environment message, with a reply between them. The
+                // second environment message names the new model.
+                const last = try std.json.Stringify.valueAlloc(
+                    arena,
+                    body.messages[body.messages.len -| 1],
+                    .{},
+                );
+                const named = try arena.print("You are powered by the model {s}.", .{want});
+                ok = std.mem.eql(u8, body.model, want) and body.messages.len == 2 + 3 * i and
+                    std.mem.indexOf(u8, last, named) != null;
             };
             std.debug.print(
-                "{s} zeptos exec --resume with another -m sends that model\n",
+                "{s} zeptos exec --resume with another -m sends that model and names it\n",
                 .{if (ok) "ok  " else "FAIL"},
             );
             if (!ok) failures += 1;

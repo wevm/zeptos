@@ -1383,6 +1383,28 @@ fn editTool(edit: *Edit, options: Options) void {
     edit.removeOnce(bash_first.dedicated_line);
 }
 
+/// Whether the last environment message of `history` names a model other than `model`. A session
+/// may open again on another model, and no record says so. Quotes in a prompt are escaped, so only
+/// a message's own fields match `head`.
+pub fn namesOtherModel(history: []const []const u8, model: []const u8) bool {
+    const head = "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"";
+    var i: u32 = @intCast(history.len);
+    while (i > 0) {
+        i -= 1;
+        const at = std.mem.lastIndexOf(u8, history[i], head) orelse continue;
+        const text = history[i][at + head.len ..];
+        const line = std.mem.indexOf(u8, text, model_line) orelse continue;
+        const named = text[line + model_line.len ..];
+        return !std.mem.startsWith(u8, named, model) or
+            !std.mem.startsWith(u8, named[model.len..], model_end);
+    }
+    return false;
+}
+
+const model_line = "You are powered by the model ";
+/// The end of the model's line, as JSON writes it.
+const model_end = ".\\n\\n";
+
 /// Claude Code's `# Environment` message for a local workspace, already escaped into `out`.
 fn writeEnvironment(out: *json.Out, options: Options) json.Error!void {
     const env = options.env;
@@ -1416,7 +1438,7 @@ fn writeEnvironment(out: *json.Out, options: Options) json.Error!void {
         }
         try out.escaped("\n - " ++ untrusted ++ "\n\n");
     }
-    try out.escaped("You are powered by the model ");
+    try out.escaped(model_line);
     try out.escaped(options.model);
     try out.escaped(".\n\n");
     if (totalTokensReminder(options)) try out.escaped(total_tokens ++ "\n\n");
