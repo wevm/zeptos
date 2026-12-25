@@ -24,12 +24,28 @@ const acme = Provider.define({
   },
 })
 
-/** Runs `prompt` on `model` of `acme`, and returns each request's URL and key headers. */
-async function run(options: { baseUrl?: string; fixture: string; model: string }) {
+/** The same provider with its models one a line, as `zeptos/providers` writes them. */
+const lines = Provider.define({
+  baseUrl: 'https://acme.test/openai/v1',
+  endpoints: {
+    'anthropic-messages': 'https://acme.test/anthropic',
+    'openai-responses': 'https://responses.acme.test/v1',
+  },
+  id: 'lines',
+  models: 'first 200000 messages\nlast 128000 responses',
+})
+
+/** Runs `ping` on `model` of `acme`, or of `lines`, and returns each request's URL and key headers. */
+async function run(options: {
+  baseUrl?: string
+  define?: typeof acme | typeof lines
+  fixture: string
+  model: string
+}) {
   // A script answers at any path, and the URLs are what the tests compare.
   const server = await Replay.start({ fixture: options.fixture, mode: 'script' })
   const sent: { bearer: string | null; key: string | null; url: string }[] = []
-  const provider = acme({
+  const provider = (options.define ?? acme)({
     apiKey: () => 'sk-acme',
     baseUrl: options.baseUrl,
     transport: http({
@@ -106,6 +122,16 @@ describe('define', () => {
       'http://proxy.test/gateway/chat/completions',
       'http://proxy.test/gateway/v1/messages',
       'http://proxy.test/gateway/responses',
+    ])
+  })
+
+  test('the first and the last model of a string need no line break around them', async () => {
+    const [first] = await run({ define: lines, fixture: 'anthropic/hello.json', model: 'first' })
+    const [last] = await run({ define: lines, fixture: 'zeptos/codex-ping.json', model: 'last' })
+
+    expect([first?.url, last?.url]).toStrictEqual([
+      'https://acme.test/anthropic/v1/messages',
+      'https://responses.acme.test/v1/responses',
     ])
   })
 

@@ -246,11 +246,13 @@ function rebase(own: string, urls: { default: string; served: string }): string 
 function find(models: define.Options['models'], id: string): define.Model | undefined {
   if (typeof models !== 'string')
     return models && Object.hasOwn(models, id) ? models[id] : undefined
-  const at = models.indexOf(`\n${id} `)
+  // The first and the last line may lack the break that ends every other one.
+  const lines = `\n${models}\n`
+  const at = lines.indexOf(`\n${id} `)
   // An id with a line break names no model, and would match across lines.
   if (at < 0 || id.includes('\n')) return undefined
   const start = at + id.length + 2
-  const [window, word] = models.slice(start, models.indexOf('\n', start)).split(' ')
+  const [window, word] = lines.slice(start, lines.indexOf('\n', start)).split(' ')
   return { contextWindow: Number(window), protocol: word ? words[word] : undefined }
 }
 
