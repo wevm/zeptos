@@ -240,6 +240,16 @@
       ]
     },
     {
+      "id": "cancel_loses_nested_texts",
+      "breaks": "K12",
+      "find": "            self.nest_parts.items,\n        ) catch return self.fail(\"out of memory for history\", .{});\n        self.nest_parts",
+      "replace": "            if (goes_on) self.nest_parts.items else \"\",\n        ) catch return self.fail(\"out of memory for history\", .{});\n        self.nest_parts",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a cancel while the hook of a nested call"
+      ]
+    },
+    {
       "id": "cancel_loses_texts",
       "breaks": "K12",
       "find": "        const goes_on = plan.send or plan.hold;",
