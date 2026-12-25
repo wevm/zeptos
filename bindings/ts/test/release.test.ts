@@ -102,8 +102,14 @@ describe('release.ts', () => {
       git(['switch', '-q', '-'])
       expect(plan(['--write'])).toBe('')
 
+      // Docs, tests, and CI alone release nothing, and they stay out of the next release's notes.
       commit('docs: update the examples')
-      expect(plan(['--write'])).toBe('## 0.5.1\n\n- Updated the examples.\n')
+      commit('test(sdk): cover a late cancel')
+      commit('ci: split another job')
+      expect(plan(['--write'])).toBe('')
+
+      commit('build: raise the wasm budgets')
+      expect(plan(['--write'])).toBe('## 0.5.1\n\n- Raised the wasm budgets.\n')
       expect(Fs.readFileSync(file('CHANGELOG.md'), 'utf8')).toContain('## 0.5.0\n')
     } finally {
       Fs.rmSync(cwd, { recursive: true, force: true })
