@@ -124,11 +124,16 @@ device's lease again before each attempt that may run an input:
 
 1. It reads the inbox to position $n$ and plans a send or an admission.
 2. It reads the device's lease. If another process took it, the attempt ends here.
-3. It sends the message past position $n$.
+3. It sends the message past position $n$, or queues the input for its own brain with $n$.
 
 A successor that takes the lease after step 2 appends its own message at $n$ or later. The older
 process's append then conflicts, or the server finds the successor's message and queues no second
 one.
+
+The brain of the older process may refuse the successor's message while the input still waits in its
+queue. So it admits a queued input only if it claimed no message at $n$ or later. Otherwise it drops
+the input, and the process starts again at step 1. No claim comes between the check and the
+admission, so a later message finds the input in the journal.
 
 ### The fallback
 

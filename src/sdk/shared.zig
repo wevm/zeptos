@@ -743,10 +743,10 @@ pub const Shared = struct {
         return true;
     }
 
-    fn admit(ctx: ?*anyopaque, command: []const u8) follow.Admission {
+    fn admit(ctx: ?*anyopaque, command: []const u8, after: u32) follow.Admission {
         const s: *Shared = @ptrCast(@alignCast(ctx.?));
         const brain = s.brain.?;
-        const asked = brain.mailbox.ask(command) catch return .waiting;
+        const asked = brain.mailbox.ask(command, after) catch return .waiting;
         const answer = asked orelse return .waiting;
         return switch (answer) {
             .queued, .steered, .existing => .admitted,
