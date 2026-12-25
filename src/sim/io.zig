@@ -118,7 +118,7 @@ const Endpoint = union(enum) {
     closed,
 };
 
-pub const Move = enum { open, write };
+pub const Move = enum { open, write, sync };
 
 pub const Sim = struct {
     backing: Io.Threaded,
@@ -169,7 +169,7 @@ pub const Sim = struct {
     /// 0 for none.
     unlocked: u32 = 0,
     /// Hears the path of each file that a process opens, and the first bytes of each positional
-    /// write.
+    /// write, and each sync of a directory.
     moved: ?struct {
         ctx: *anyopaque,
         call: *const fn (*anyopaque, u32, Move, []const u8) void,
@@ -214,8 +214,8 @@ pub const Sim = struct {
             "netAccept",           "netConnectIp",         "netClose",              "netShutdown",    "processSpawn",
             "netLookup",           "netBindIp",            "netListenUnix",         "netConnectUnix", "netSocketCreatePair",
             "dirOpenDir",          "dirCreateDirPathOpen", "dirCreateFile",         "dirOpenFile",    "dirClose",
-            "fileWritePositional", "fileSetLength",        "fileReadPositional",    "dirRename",      "fileTryLock",
-            "childWait",           "childKill",
+            "fileWritePositional", "fileSetLength",        "fileReadPositional",    "dirRename",      "fileSync",
+            "fileTryLock",         "childWait",            "childKill",
         }) |name| @field(vtable, name) = @field(Impl, name);
         sim.vtable = vtable;
     }
@@ -1117,6 +1117,15 @@ const Impl = struct {
             new_dir,
             new_sub_path,
         );
+    }
+
+    /// Reports a directory's sync, which puts the names in it on the drive.
+    fn fileSync(userdata: ?*anyopaque, file: Io.File) Io.File.SyncError!void {
+        const sim = Sim.of(userdata);
+        try file.sync(sim.backing.io());
+        const stat = file.stat(sim.backing.io()) catch return error.InputOutput;
+        if (stat.kind != .directory) return;
+        if (sim.moved) |m| m.call(m.ctx, sim.current.process, .sync, "");
     }
 
     fn fileSetLength(
