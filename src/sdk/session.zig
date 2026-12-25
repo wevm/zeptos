@@ -804,8 +804,7 @@ pub const Session = struct {
         };
         errdefer {
             self.net.deinit();
-            self.data.deinit();
-            self.scratch.deinit();
+            self.freeQueues();
         }
         const data = self.data.allocator();
         self.id = if (options.id) |id| try data.dupe(u8, id) else try randomId(data, io);
@@ -985,7 +984,6 @@ pub const Session = struct {
         if (self.store) |store| {
             self.scope = try data.print("journal/{s}", .{self.id});
             self.log_scope = try data.print("log/{s}", .{self.id});
-            errdefer self.requests.deinit(gpa);
             try self.restoreRequests(store);
             // A saved tree comes back with its ids and results before the root resumes, and each
             // open child resumes from its journal, as `zeptos exec --resume` restores one.
@@ -1188,6 +1186,16 @@ pub const Session = struct {
             .codex,
         ) or engine.serves(.claude)) if (self.cells) |*c| c.deinit();
         if (self.owner) |*o| o.deinit(gpa);
+        self.freeQueues();
+        gpa.destroy(self);
+    }
+
+    /// Frees what the session queued and keeps, also when `open` fails after the engine resumed a
+    /// turn, whose events and operations no caller ever takes.
+    fn freeQueues(self: *Session) void {
+        const gpa = self.gpa;
+        std.debug.assert(self.op_head <= self.ops.items.len);
+        std.debug.assert(self.event_head <= self.events.items.len);
         for (self.ops.items[self.op_head..]) |op| op.free(gpa);
         self.ops.deinit(gpa);
         for (self.events.items[self.event_head..]) |bytes| gpa.free(bytes);
@@ -1202,7 +1210,6 @@ pub const Session = struct {
         self.requests.deinit(gpa);
         self.data.deinit();
         self.scratch.deinit();
-        gpa.destroy(self);
     }
 
     /// Closes the engine and stops the workspace commands that run. Later actions return
@@ -2124,6 +2131,11 @@ pub const Session = struct {
                 self.close();
                 return null;
             }
+            // So did a record it had no memory for, and its turn stays open for another session.
+            if (self.engine.stopped) {
+                self.close();
+                return error.Closed;
+            }
             if (try self.serveInbox(true)) continue;
             const next_child = self.nextChild() catch |err| {
                 self.close();
@@ -2139,6 +2151,7 @@ pub const Session = struct {
             if (self.agents) |t| if (try t.root().serve(self.engine) > 0) continue;
             _ = self.engine.poll();
             if (self.events.items.len != 0) continue;
+            if (self.engine.stopped and !self.engine.yielded) continue;
             if (self.op_head == self.ops.items.len) {
                 self.ops.clearRetainingCapacity();
                 self.op_head = 0;
@@ -2685,6 +2698,8 @@ pub const Session = struct {
     }
 
     fn command(self: *Session, value: anytype) Error!void {
+        // The engine stopped with its turn open, so the session is over once `next` runs.
+        if (self.engine.stopped) return error.Closed;
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
         std.json.Stringify.value(value, .{}, &bytes.writer) catch return error.OutOfMemory;
@@ -2997,12 +3012,8 @@ pub const Session = struct {
                     op.payload,
                     self.running orelse "",
                     self.id,
-                ) orelse
-                    return self.engine.complete(
-                        op.header.id,
-                        1,
-                        "The tool call was not valid JSON.",
-                    );
+                ) catch |err|
+                    return self.engine.complete(op.header.id, 1, try host.drive.callText(err));
                 if (op.header.kind == .permit) {
                     const permit = self.client.options.permit orelse
                         return self.engine.complete(
@@ -3481,8 +3492,8 @@ fn parseCall(
     payload: []const u8,
     request_id: []const u8,
     session_id: []const u8,
-) ?plugin.ToolCall {
-    const call = host.drive.parseCall(arena, payload) catch return null;
+) host.drive.CallError!plugin.ToolCall {
+    const call = try host.drive.parseCall(arena, payload);
     return .{
         .call_id = call.id,
         .operation_id = call.operation_id,

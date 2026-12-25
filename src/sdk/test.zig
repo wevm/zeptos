@@ -6655,21 +6655,185 @@ const SweepTurn = struct {
     code_mode: bool = false,
     store: bool = false,
     prompt: []const u8,
+    /// Every event has a hook, each call waits for a permit, and the permit denies `echo one`.
+    gated: bool = false,
+    /// A first process, whose allocations all succeed, runs the turn until its journal takes no
+    /// append after this many. The sweep then resumes the turn.
+    resumes: ?u32 = null,
+    /// A second prompt steers the turn.
+    steered: bool = false,
+    /// The session compacts after the turn.
+    compacts: bool = false,
+    output_schema: ?[]const u8 = null,
 };
 
-/// Runs `turn` on a client that allocates from `gpa`, against a fresh `zeptos-mock`. Returns
-/// normally when the turn completed, failed with an out of memory text, or closed the session,
-/// as a journal record that cannot be staged closes it, and `error.OutOfMemory` when a call
-/// returned it.
-fn sweepRun(gpa: std.mem.Allocator, turn: SweepTurn, work: []const u8) !void {
-    var mock: Mock = try .startIn(turn.mode, turn.fixture, null);
-    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
-    var memory: zeptos.store.Memory = .init(testing.allocator);
-    defer memory.deinit();
-    const provider = if (turn.openai)
-        zeptos.providers.openai(.{ .api_key = "sk-test", .base_url = mock.url() })
+/// A hook that adds context to every event and asks for a permit with a rewritten input.
+fn sweepHook(_: ?*anyopaque, input: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
+    if (std.mem.eql(u8, input.hook_event_name, "Stop")) return .{};
+    const pre = std.mem.eql(u8, input.hook_event_name, "PreToolUse");
+    const one = std.mem.indexOf(u8, input.tool_input, "echo one") != null;
+    return .{ .hook_specific_output = .{
+        .hook_event_name = input.hook_event_name,
+        .additional_context = "Context.",
+        .permission_decision = if (pre) .ask else null,
+        .updated_input = if (pre and !one and std.mem.eql(u8, input.tool_name, "Bash"))
+            "{\"command\":\"echo hooked\"}"
+        else
+            null,
+    } };
+}
+
+fn sweepPermit(_: ?*anyopaque, call: zeptos.plugin.ToolCall) ?[]const u8 {
+    return if (std.mem.indexOf(u8, call.input, "echo one") != null) "Not this one." else null;
+}
+
+/// `turn`, resumed after its journal took `after` appends.
+fn resumeAfter(turn: SweepTurn, after: u32) SweepTurn {
+    var later = turn;
+    later.resumes = after;
+    return later;
+}
+
+/// Fails one allocation, the one after `inner.fail_index` others, and allocates again after it.
+const FailsOnce = struct {
+    inner: std.testing.FailingAllocator,
+
+    fn allocator(self: *FailsOnce) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = resize,
+            .remap = remap,
+            .free = free,
+        } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        const failed = self.inner.has_induced_failure;
+        const result = self.inner.allocator().rawAlloc(len, alignment, ra);
+        if (!failed and self.inner.has_induced_failure)
+            self.inner.fail_index = std.math.maxInt(usize);
+        return result;
+    }
+
+    fn resize(
+        ctx: *anyopaque,
+        memory: []u8,
+        alignment: std.mem.Alignment,
+        len: usize,
+        ra: usize,
+    ) bool {
+        const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        return self.inner.allocator().rawResize(memory, alignment, len, ra);
+    }
+
+    fn remap(
+        ctx: *anyopaque,
+        memory: []u8,
+        alignment: std.mem.Alignment,
+        len: usize,
+        ra: usize,
+    ) ?[*]u8 {
+        const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        return self.inner.allocator().rawRemap(memory, alignment, len, ra);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        self.inner.allocator().rawFree(memory, alignment, ra);
+    }
+};
+
+/// Runs `turn` on a client that allocates from `gpa`, in a fresh repository under `dir` and against
+/// a fresh `zeptos-mock`. Returns the requests the mock took when the turn completed, and null when
+/// it failed with an out of memory text or closed the session, as a journal record that cannot be
+/// staged closes it. Returns `error.OutOfMemory` when a call reported it.
+fn sweepRun(
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    turn: SweepTurn,
+    dir: std.Io.Dir,
+) !?[]const u8 {
+    // A run must not find the files of the one before it. The rules and the skill are read.
+    try dir.deleteTree(io, "work");
+    try dir.deleteTree(io, "requests");
+    const skill = "work/.agents/skills/lint";
+    for ([_][]const u8{ "work/.git", skill, "requests" }) |path| try dir.createDirPath(io, path);
+    for ([_][2][]const u8{
+        .{ "work/CLAUDE.md", "Read @AGENTS.md\n" },
+        .{ "work/AGENTS.md", "Use tabs.\n" },
+        .{ skill ++ "/SKILL.md", "---\nname: lint\ndescription: Fix lint reports\n---\n" },
+    }) |file| try dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
+    const work = try dir.realPathFileAlloc(io, "work", arena);
+    const requests = try dir.realPathFileAlloc(io, "requests", arena);
+    var disk: RefusesOnce = .{
+        .memory = .init(testing.allocator),
+        .after = turn.resumes orelse std.math.maxInt(u32) - 1,
+    };
+    defer disk.memory.deinit();
+    {
+        var mock: Mock = try .startIn(turn.mode, turn.fixture, requests);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        if (turn.resumes != null) {
+            _ = try sweepProcess(testing.allocator, turn, mock.url(), disk.store(), work, .first);
+            try testing.expect(disk.appended > disk.after);
+        }
+        const process: SweepProcess = if (turn.resumes == null) .only else .resumes;
+        if (!try sweepProcess(gpa, turn, mock.url(), disk.store(), work, process)) return null;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    for (0..32) |index| {
+        const request = recorded(arena, requests, @intCast(index)) catch break;
+        const messages = request.object.get("messages") orelse request.object.get("input").?;
+        const text = try std.json.Stringify.valueAlloc(arena, messages, .{});
+        try out.appendSlice(arena, try steady(arena, text));
+        try out.append(arena, '\n');
+    }
+    try testing.expect(out.items.len > 0);
+    return out.items;
+}
+
+/// `text`, JSON, without what differs between two equal runs: a chunk's random id and the time that
+/// a call took.
+fn steady(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    while (at < text.len) {
+        const labels = [_][]const u8{ "Chunk ID: ", "Wall time: ", "Wall time ", "duration_ms\\\":" };
+        const label = for (labels) |label| {
+            if (std.mem.startsWith(u8, text[at..], label)) break label;
+        } else {
+            try out.append(arena, text[at]);
+            at += 1;
+            continue;
+        };
+        try out.appendSlice(arena, label);
+        at += label.len;
+        while (at < text.len and (std.ascii.isHex(text[at]) or text[at] == '.')) at += 1;
+    }
+    return out.items;
+}
+
+const SweepProcess = enum { only, first, resumes };
+
+/// One process of `turn`: the `first` stops where its store does, and a later one resumes it.
+/// Returns whether the turn, and the compaction after it, completed.
+fn sweepProcess(
+    gpa: std.mem.Allocator,
+    turn: SweepTurn,
+    url: []const u8,
+    store: zeptos.Store,
+    work: []const u8,
+    process: SweepProcess,
+) !bool {
+    const base = try testing.allocator.print("{s}/v1", .{url});
+    defer testing.allocator.free(base);
+    const provider = if (turn.harness == .generic)
+        zeptos.providers.openaiCompatible(.{ .api_key = "sk-test", .base_url = base })
+    else if (turn.openai)
+        zeptos.providers.openai(.{ .api_key = "sk-test", .base_url = url })
     else
-        zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() });
+        zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = url });
     var plugins_buffer: [2]zeptos.Plugin = undefined;
     var plugins: std.ArrayList(zeptos.Plugin) = .initBuffer(&plugins_buffer);
     if (turn.workspace) plugins.appendAssumeCapacity(
@@ -6678,56 +6842,141 @@ fn sweepRun(gpa: std.mem.Allocator, turn: SweepTurn, work: []const u8) !void {
     if (turn.code_mode) plugins.appendAssumeCapacity(
         zeptos.plugins.codeMode(),
     );
+    const matchers: []const zeptos.hooks.Matcher =
+        if (turn.gated) &.{.{ .hooks = &.{.{ .run = sweepHook }} }} else &.{};
     var client: zeptos.Client = try .init(
         gpa,
         io,
         .{
             .providers = &.{provider},
             .plugins = plugins.items,
-            .store = if (turn.store) memory.store() else null,
+            .store = if (turn.store) store else null,
+            .hooks = .{
+                .session_start = matchers,
+                .user_prompt_submit = matchers,
+                .pre_tool_use = matchers,
+                .post_tool_use = matchers,
+                .stop = matchers,
+            },
+            .permission_mode = if (turn.gated) .ask else .bypass,
+            .permit = if (turn.gated) .{ .call = sweepPermit } else null,
         },
     );
     defer client.deinit();
-    const session = try client.session(
-        .{ .id = "s1", .model = turn.model, .harness = turn.harness },
-    );
+    const session = try client.session(.{
+        .id = "s1",
+        .model = turn.model,
+        .harness = turn.harness,
+        .output_schema = turn.output_schema,
+        .orchestration = if (turn.gated and !turn.code_mode) .direct else null,
+    });
     defer session.deinit();
-    _ = session.send(.{ .prompt = turn.prompt, .request_id = "r1" }) catch |err| switch (err) {
-        error.Closed => return,
-        else => return err,
-    };
+    if (process != .resumes) {
+        _ = session.send(.{ .prompt = turn.prompt, .request_id = "r1" }) catch |err| switch (err) {
+            error.Closed => return false,
+            else => return err,
+        };
+        if (turn.steered) _ = session.send(.{
+            .prompt = "also this",
+            .request_id = "r2",
+            .steer = true,
+        }) catch |err| switch (err) {
+            error.Closed => return false,
+            else => return err,
+        };
+    }
+    if (process == .first) {
+        while (session.next() catch null) |_| {}
+        return false;
+    }
     const finished = session.wait("r1") catch |err| switch (err) {
-        error.Closed => return,
+        error.Closed => return false,
         else => return err,
     };
     switch (finished.status) {
         .completed => {},
-        .failed => if (std.mem.indexOf(u8, finished.result.?.err, "out of memory") == null) {
-            std.debug.print("the turn failed with {s}\n", .{finished.result.?.err});
+        .failed => {
+            // The transport names the error, and the engine has a text for each place.
+            const text = finished.result.?.err;
+            for ([_][]const u8{ "out of memory", "OutOfMemory" }) |known|
+                if (std.mem.indexOf(u8, text, known) != null) return false;
+            std.debug.print("the turn failed with {s}\n", .{text});
             return error.UnexpectedFailure;
         },
         else => return error.UnexpectedStatus,
     }
+    if (turn.compacts) _ = session.compact() catch |err| switch (err) {
+        error.Closed, error.CompactionFailed => return false,
+        else => return err,
+    };
+    return true;
+}
+
+/// Fails each allocation of `turn` once, one a run, until a run makes no more. A turn that still
+/// completes must have sent the requests of a run with memory: no swallowed failure may tell the
+/// model something else.
+fn sweepTurn(turn: SweepTurn) !void {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var kept: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer kept.deinit();
+    const whole = (try sweepRun(testing.allocator, kept.allocator(), turn, tmp.dir)).?;
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    var index: u32 = 0;
+    var failures: u32 = 0;
+    while (true) : (index += 1) {
+        _ = scratch.reset(.retain_capacity);
+        // Its own allocator for each run, so a leak names the allocation that failed. The stack
+        // traces of `testing.allocator` take most of a run's time.
+        var safe: std.heap.SafeAllocator = .init(
+            std.heap.page_allocator,
+            .{ .stack_trace_frames = 0 },
+        );
+        var once: FailsOnce = .{ .inner = .init(safe.allocator(), .{ .fail_index = index }) };
+        const result = sweepRun(once.allocator(), scratch.allocator(), turn, tmp.dir);
+        const leaks = safe.deinit();
+        const failure: ?anyerror = if (leaks > 0) error.Leaked else if (result) |sent| failed: {
+            const text = sent orelse break :failed null;
+            // A cell's file system reports its own failure to the cell, whatever caused it.
+            if (std.mem.indexOf(u8, text, "Script error:\\nStorage") != null) break :failed null;
+            const same = std.mem.findDiff(u8, whole, text) orelse break :failed null;
+            for ([_][]const u8{ whole, text }) |requests| std.debug.print("{s}\n", .{
+                requests[same -| 80..@min(requests.len, same + 160)],
+            });
+            break :failed error.OtherRequests;
+        } else |err| if (err == error.OutOfMemory) null else err;
+        if (failure) |err| {
+            failures += 1;
+            std.debug.print(
+                "{s} {any}: allocation {d} failing returned {t}\n",
+                .{ turn.fixture, turn.resumes, index, err },
+            );
+            if (once.inner.has_induced_failure)
+                std.debug.dumpStackTrace(&once.inner.getStackTrace());
+        }
+        if (!once.inner.has_induced_failure) break;
+    }
+    try testing.expectEqual(0, failures);
+    // Each turn allocates more than a few times, so the sweep reached the engine.
+    try testing.expect(index > 50);
 }
 
 test "a failed allocation at any point of a turn through the SDK is reported or propagated, and frees all it took" {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    try tmp.dir.createDir(io, "work", .default_dir);
-    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
-    // Rules and a skill to read, in a repository of their own.
-    const skill = "work/.agents/skills/lint";
-    for ([_][]const u8{ "work/.git", skill }) |dir| try tmp.dir.createDirPath(io, dir);
-    for ([_][2][]const u8{
-        .{ "work/CLAUDE.md", "Read @AGENTS.md\n" },
-        .{ "work/AGENTS.md", "Use tabs.\n" },
-        .{ skill ++ "/SKILL.md", "---\nname: lint\ndescription: Fix lint reports\n---\n" },
-    }) |file| try tmp.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
     // Every allocation of each kind of turn fails once in turn: text, a journaled Bash call, a
-    // journaled codex call, a Code Mode cell, and an automatic compaction.
+    // journaled codex call, a Code Mode cell, and an automatic compaction. Then hooks and permits
+    // around calls, live and resumed at each kind of record, and around a cell's nested calls. Then
+    // a cut-off cell, tools on Chat Completions, structured output, a steer, and a manual
+    // compaction.
+    const gated: SweepTurn = .{
+        .fixture = "zeptos/hook-restart.json",
+        .mode = "script",
+        .model = "custom-claude",
+        .workspace = true,
+        .store = true,
+        .gated = true,
+        .prompt = "say hi",
+    };
     const turns = [_]SweepTurn{
         .{ .fixture = "anthropic/hello.json", .model = "claude-opus-5-5", .prompt = "ping" },
         .{
@@ -6766,30 +7015,80 @@ test "a failed allocation at any point of a turn through the SDK is reported or 
             .store = true,
             .prompt = "go",
         },
+        gated,
+        resumeAfter(gated, 3),
+        resumeAfter(gated, 4),
+        resumeAfter(gated, 5),
+        .{
+            .fixture = "zeptos/claude-cell.json",
+            .mode = "script",
+            .model = "custom-claude",
+            .workspace = true,
+            .code_mode = true,
+            .store = true,
+            .gated = true,
+            .prompt = "say hi",
+        },
+        resumeAfter(.{
+            .fixture = "zeptos/codex-cell.json",
+            .mode = "script",
+            .openai = true,
+            .model = "custom-gpt",
+            .harness = .codex,
+            .workspace = true,
+            .code_mode = true,
+            .store = true,
+            .prompt = "say hi",
+        }, 4),
+        .{
+            .fixture = "zeptos/generic-tools.json",
+            .mode = "script",
+            .model = "custom-chat",
+            .harness = .generic,
+            .workspace = true,
+            .store = true,
+            .prompt = "say hi",
+        },
+        .{
+            .fixture = "zeptos/bash-structured-output.json",
+            .mode = "script",
+            .model = "custom-claude",
+            .workspace = true,
+            .store = true,
+            .output_schema =
+            \\{"type":"object","properties":{"city":{"type":"string"},"population":{"type":"integer"}}}
+            ,
+            .prompt = "Capital of France?",
+        },
+        .{
+            .fixture = "zeptos/queue-steer.json",
+            .mode = "script",
+            .model = "claude-opus-5-5",
+            .store = true,
+            .steered = true,
+            .prompt = "ping",
+        },
+        .{
+            .fixture = "anthropic/compact.json",
+            .mode = "script",
+            .model = "claude-opus-5-5",
+            .store = true,
+            .compacts = true,
+            .prompt = "ping",
+        },
     };
-    for (turns) |turn| {
-        var index: u32 = 0;
-        while (true) : (index += 1) {
-            var failing: std.testing.FailingAllocator = .init(
-                testing.allocator,
-                .{ .fail_index = index },
-            );
-            sweepRun(failing.allocator(), turn, work) catch |err| switch (err) {
-                error.OutOfMemory => continue,
-                else => {
-                    std.debug.print(
-                        "{s}: allocation {d} failing returned {t}\n",
-                        .{ turn.fixture, index, err },
-                    );
-                    std.debug.dumpStackTrace(&failing.getStackTrace());
-                    return err;
-                },
-            };
-            if (!failing.has_induced_failure) break;
+    // The turns share nothing, so they run side by side.
+    const Sweep = struct {
+        fn one(turn: SweepTurn, result: *anyerror!void) std.Io.Cancelable!void { // tidy: vtable
+            result.* = sweepTurn(turn);
         }
-        // Each turn allocates more than a few times, so the sweep reached the engine.
-        try testing.expect(index > 50);
-    }
+    };
+    var results: [turns.len]anyerror!void = @splat({}); // tidy: vtable
+    var group: std.Io.Group = .init;
+    defer group.cancel(io);
+    for (turns, &results) |turn, *result| try group.concurrent(io, Sweep.one, .{ turn, result });
+    try group.await(io);
+    for (results) |result| try result;
 }
 
 test "store history reads a private request after disposal without opening its session" {

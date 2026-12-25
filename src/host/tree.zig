@@ -1261,7 +1261,7 @@ pub const Handle = struct {
         const parsed = drive.parseCall(
             arena,
             payload,
-        ) catch return .{ .err = true, .text = "The tool call was not valid JSON." };
+        ) catch |err| return .{ .err = true, .text = try drive.callText(err) };
         var random: [16]u8 = undefined;
         t.io.random(&random);
         // The engine emits events while it takes the answer, and `onEmit` takes the mutex, so

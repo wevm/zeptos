@@ -880,7 +880,10 @@ pub const Loop = struct {
         cell.snapshot = &.{};
         if (status == 0 and json_end < bytes.len)
             cell.snapshot = try self.gpa.dupe(u8, bytes[json_end + 1 ..]);
-        const parsed: ?Report = json.parse(Report, a, bytes[0..json_end]) catch null;
+        const parsed: ?Report = json.parse(Report, a, bytes[0..json_end]) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        };
         const report = parsed orelse Report{};
         if (report.now) |now| cell.now = @max(cell.now, now.value);
         try self.keepAnswers(cell, report);
@@ -964,7 +967,10 @@ pub const Loop = struct {
                 continue;
             };
             const Described = struct { description: ?json.String = null };
-            const described = json.parse(Described, a, nested.input.value) catch Described{};
+            const described = json.parse(Described, a, nested.input.value) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => Described{},
+            };
             const owned = try self.gpa.dupe(u8, tool);
             const description: ?[]u8 = if (described.description) |d| self.gpa.dupe(
                 u8,
@@ -998,12 +1004,10 @@ pub const Loop = struct {
                 try appendJsonString(self.gpa, &self.segment, id.value);
             }
             try self.segment.print(self.gpa, ",\"input\":{s}}}", .{nested.input.value});
-            cell.nested.items[cell.nested.items.len - 1].op = self.sink.send(
-                self.sink.ctx,
-                .tool,
-                slot,
-                self.segment.items,
-            );
+            const op = self.sink.send(self.sink.ctx, .tool, slot, self.segment.items);
+            // Without memory for the call the run failed there, and its end dropped the cell.
+            if (self.state.slots[slot].id == 0) return;
+            cell.nested.items[cell.nested.items.len - 1].op = op;
         }
         // `clearTimeout`: the timer's wait stops, and its call settles with nothing to run.
         for (report.cleared) |id| for (cell.nested.items, 0..) |nested, n| {
