@@ -11757,5 +11757,58 @@
       ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n"
     },
     "rules": true
+  },
+  {
+    "name": "codex-switch-restart",
+    "note": "A switch to gpt-6.1-sol compacts by gpt-5.5 before the turn's first call, and the journal store refuses the append after that summary. The session reopens on gpt-5.5, which reads the old block. It takes the logged summary all the same, and the turn goes on (C18).",
+    "fixture": "zeptos/codex-switch-compaction.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "gpt-5.5",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "compact": true
+      },
+      {
+        "reopen": true
+      },
+      {
+        "settings": {
+          "model": "gpt-6.1-sol"
+        }
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r2"
+      }
+    ],
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 8,
+      "times": 1
+    }
   }
 ]
