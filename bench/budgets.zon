@@ -622,7 +622,10 @@
     // The anthropic family alone grew with zeptos_bytes above, plus 1 KiB (2026-12-25).
     // Rules and skills, as zeptos_bytes above.
     // Asking on the terminal, as zeptos_bytes above.
-    .zeptos_anthropic_bytes = 15_643_984,
+    // An orb measured 15,657,424 bytes at e6022be, 22,656 over the budget. The changes to the
+    // sandbox's seeded files, the silent store, and resumed turns raised only the other rows.
+    // Plus the 9,216 bytes of asking on the terminal and 1 KiB (2026-12-25).
+    .zeptos_anthropic_bytes = 15_667_664,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -1228,7 +1231,10 @@
     // 7,332 KB on an orb with the sandbox's larger binary (the brain's sandbox).
     // The brain's sandbox: CI read 7,228 and 7,592 KB for d1ac5b0's binary in two runs, so the
     // budget is the higher reading plus that spread (2026-12-22).
-    .zeptos_long_turn_rss_kb = 7_960,
+    // The index of providers and resumed turns: CI read 7,748 and 8,596 KB for 0c56c4e's binary in
+    // two runs, and an orb 7,768 KB at e6022be, so the budget is the higher reading plus that
+    // spread (2026-12-25).
+    .zeptos_long_turn_rss_kb = 9_444,
     // Median wall time of one codex turn with one `exec_command` on a warm `zeptos hand --listen`,
     // 3.88 ms here (2026-11-21, hand latency). Two delayed-ACK stalls took it to
     // 176.76 ms, and the brain's alone to about 50 ms, so 30 ms catches either on a slower CI.
