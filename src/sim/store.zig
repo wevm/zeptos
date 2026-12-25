@@ -37,8 +37,9 @@
 //! - **Corrupt is refused.** A flipped bit in any append but the last fails `open` with
 //!   `Corrupt`, returns no records, and leaves the file as it was. `salvage` then returns the
 //!   records before it and leaves the damaged file under `<name>.corrupt`. A flipped bit in the
-//!   last append reads as a cut append, which the store's format cannot tell apart. One in the
-//!   version refuses with `Unsupported`.
+//!   last append reads as a cut append, which the store's format cannot tell apart, except in a
+//!   checkpoint that starts the file: no crash cuts one. One in the version refuses with
+//!   `Unsupported`.
 //!
 //! A drive that acknowledges a sync and then loses it is left out: nothing in software recovers
 //! it. The files live under `/tmp/zeptos-sim-store-*`.
@@ -603,7 +604,11 @@ const World = struct {
             while (p < to) : (before += 1)
                 p += 4 + std.mem.readInt(u32, bytes[@intCast(p)..][0..4], .little);
         };
-        if (last and region != .magic) {
+        // No crash cuts a checkpoint's frame, so a bad one that starts the file is refused, unless
+        // the bit makes its record another type.
+        const checkpoint = index == 0 and journal_mod.isCheckpoint(w.durable.items[0]) and
+            at != frame + 12 + 4 + 12;
+        if (last and region != .magic and !checkpoint) {
             w.durable.shrinkRetainingCapacity(shrink(w, before));
             return w.reopen(&.{});
         }

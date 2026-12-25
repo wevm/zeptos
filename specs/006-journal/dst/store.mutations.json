@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/host/journal.zig that src/sim/store.zig must catch. The sim found keep_torn_tail, no_open_sync, no_open_dir_sync, no_tail_rewrite and search_payload in the code. tools/mutate.zig applies one at a time to a copy and requires src/sim/store_check.sh to fail.",
+  "about": "Planted bugs in src/host/journal.zig that src/sim/store.zig must catch. The sim found checkpoint_as_torn, keep_torn_tail, no_open_sync, no_open_dir_sync, no_tail_rewrite and search_payload in the code. tools/mutate.zig applies one at a time to a copy and requires src/sim/store_check.sh to fail.",
   "file": "src/host/journal.zig",
   "code": [
     {
@@ -97,6 +97,12 @@
       "breaks": "corrupt is refused: a file of a later version is read as version 0 and rewritten",
       "find": "                return error.Unsupported;\n",
       "replace": "                j.end = 0;\n"
+    },
+    {
+      "id": "checkpoint_as_torn",
+      "breaks": "corrupt is refused: a flipped bit in a checkpoint that starts the file drops the session",
+      "find": "    if (version == 1 and at == start and wasCheckpoint(bytes[at..])) return error.Corrupt;\n",
+      "replace": ""
     }
   ]
 }

@@ -19,7 +19,9 @@
 //!
 //! The cost of that rule: a flipped bit in the last answered append reads as a cut append, so
 //! `open` drops its entries. Telling the two apart needs a write after the last append, and the
-//! store has none.
+//! store has none. A checkpoint is the exception: its frame is synced before the rename that names
+//! the file, so no crash cuts it, and `open` refuses a bad one that starts the file with `Corrupt`.
+//! Most sessions rest as one checkpoint, and dropping it would drop the whole session.
 //!
 //! Durability: `append` writes every entry it is given with one positional write and then
 //! syncs the file once, and the drive loop answers the `store` operations only after the sync.
@@ -67,6 +69,18 @@ const checkpoint_type: u8 = 6;
 pub fn isCheckpoint(entry: []const u8) bool {
     return entry.len >= 16 and entry[12] == checkpoint_type and
         std.mem.allEqual(u8, entry[0..12], 0);
+}
+
+/// Whether the bad frame at the start of a file, `bytes` from its head on, begins with a checkpoint
+/// record. One flipped bit among the record's 12 zeros still reads as one. The type must match, since
+/// the types beside it start files whose first append a crash can cut.
+fn wasCheckpoint(bytes: []const u8) bool {
+    // The frame's head and the entry's length come before the record.
+    const at = 12 + 4;
+    if (bytes.len < at + 16) return false;
+    var flipped: u32 = 0;
+    for (bytes[at..][0..12]) |b| flipped += @popCount(b);
+    return flipped <= 1 and bytes[at + 12] == checkpoint_type;
 }
 
 /// The entries from the last checkpoint on, which a resume reads. The engine skips the earlier
@@ -145,7 +159,8 @@ pub const Journal = struct {
 
     pub const OpenError = error{
         OutOfMemory,
-        /// The file holds a frame the store never writes, followed by a valid one.
+        /// The file holds a frame the store never writes, followed by a valid one, or starts with
+        /// a checkpoint's bad frame.
         Corrupt,
         /// The file cannot be opened, read, or created.
         Unavailable,
@@ -555,6 +570,8 @@ fn parse(
         at = end;
     }
     if (salvage) return .{ .last = last, .end = at };
+    // `replace` syncs a checkpoint's frame before the file has its name, so no crash cut it.
+    if (version == 1 and at == start and wasCheckpoint(bytes[at..])) return error.Corrupt;
     // Only the last append can be cut, so a valid frame after a bad one means an answered
     // append went bad. A head whose CRC holds gives the frame's real length, so the search starts
     // after it: the payload may hold the bytes of a frame, as a tool result that printed a
