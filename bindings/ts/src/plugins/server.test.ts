@@ -169,6 +169,32 @@ describe('server', () => {
     }
   })
 
+  test('ends a stream that opened while the app revoked its caller', async () => {
+    let revoked = false
+    const asked: (() => void)[] = []
+    const brain = serve({
+      authorize: async (request, options) => {
+        const grant = revoked ? { forbidden: true as const } : await authorize(request, options)
+        // The app looks the grant up, and its answer arrives after the revocation.
+        if (options.action !== 'append' && !revoked)
+          await new Promise<void>((resolve) => asked.push(resolve))
+        return grant
+      },
+    })
+    const open = (path: string) =>
+      brain.server.fetch(
+        new Request(`http://brain.local/v1/${path}`, { headers: { authorization: 'ana/viem' } }),
+      )
+    const opening = [open('follow?scope=app/a'), open('channel/news')]
+    await expect.poll(() => asked.length).toBe(2)
+    revoked = true
+    brain.server.close({ caller: 'ana' })
+    for (const answer of asked) answer()
+    const statuses = (await Promise.all(opening)).map((response) => response.status)
+    expect(statuses).toStrictEqual([403, 403])
+    await brain.dispose()
+  })
+
   test('lands an append once when the network loses the request or its answer', async () => {
     const store = Store.memory()
     const http = await Http.serve(serve({ store }).server)

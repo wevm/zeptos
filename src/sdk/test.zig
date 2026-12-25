@@ -6128,6 +6128,56 @@ test "a stream delivers a scope's rows as they land until the app closes the cal
     try testing.expectEqualStrings("23", heard.text[0..heard.len]);
 }
 
+/// Looks a grant up and answers late, so the app may revoke it in between.
+const Gate = struct {
+    revoked: std.atomic.Value(bool) = .init(false),
+    asked: std.atomic.Value(u32) = .init(0),
+    go: std.atomic.Value(bool) = .init(false),
+
+    fn authorize(
+        ctx: ?*anyopaque,
+        headers: []const std.http.Header,
+        touched: zeptos.server.Touched,
+        arena: std.mem.Allocator,
+    ) zeptos.server.Grant {
+        const g: *Gate = @ptrCast(@alignCast(ctx.?));
+        if (g.revoked.load(.acquire)) return .forbidden;
+        _ = g.asked.fetchAdd(1, .acq_rel);
+        for (0..1000) |_| {
+            if (g.go.load(.acquire)) break;
+            io.sleep(.fromMilliseconds(5), .awake) catch break;
+        }
+        return Brain.admit(null, headers, touched, arena);
+    }
+};
+
+test "a stream that opens while the app closes its caller asks for the grant again" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var gate: Gate = .{};
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{
+        .authorize = .{ .ctx = &gate, .call = Gate.authorize },
+    });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var heard: Heard = .{};
+    var reader = try io.concurrent(Heard.follow, .{ &heard, ana, "app/a", 0 });
+    defer reader.cancel(io) catch {};
+    try Watched.until(&gate.asked, 1);
+    gate.revoked.store(true, .release);
+    brain.server.close(.{ .caller = "ana" });
+    gate.go.store(true, .release);
+    // The row lands after the app revoked the caller, so the stream must not carry it.
+    const inner = memory.store();
+    try inner.append(inner.ctx, "app/viem/a", 0, &.{"1"});
+    try testing.expectError(error.Unavailable, reader.await(io));
+    try testing.expect(!heard.stood);
+}
+
 test "a store server's fallback brain runs an input that no device runs, and frees the session" {
     keepCancels();
     var mock: Mock = try .start("anthropic/hello.json", null);

@@ -197,6 +197,8 @@ pub const Server = struct {
     connections: u32 = 0,
     /// The open streams, without the brains.
     streams: u32 = 0,
+    /// How often `close` ran, so a stream that opens meanwhile asks `authorize` again.
+    closes: u64 = 0,
     /// Who waits, by the hash of the place.
     listeners: [1024]?*Listener = @splat(null),
     indexes: std.StringHashMapUnmanaged(*Index) = .empty,
@@ -335,6 +337,19 @@ pub const Server = struct {
         };
     }
 
+    /// Whether a listener must end, without forgetting its news.
+    fn over(s: *Server, l: *const Listener) bool {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        return l.ended or s.stopping;
+    }
+
+    fn closed(s: *Server) u64 {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        return s.closes;
+    }
+
     fn report(s: *Server, err: Failure) void {
         if (err == error.Canceled) return;
         if (s.options.fail) |fail| fail(err);
@@ -348,10 +363,12 @@ pub const Server = struct {
     };
 
     /// Ends the open streams of a caller, for an app that revokes access. The app removes the
-    /// grant first, so the device's reconnect fails `authorize`. From any thread.
+    /// grant first, so the device's reconnect fails `authorize`. A stream that was admitted before
+    /// and opens now asks again. No row that lands after this reaches the caller. From any thread.
     pub fn close(s: *Server, options: CloseOptions) void {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
+        s.closes += 1;
         for (s.listeners) |first| {
             var it = first;
             while (it) |l| : (it = l.next) {
@@ -991,6 +1008,7 @@ const Call = struct {
             .body => |body| body,
             .refused => |word| return refuse(request, word),
         };
+        const closes = c.s.closed();
         const authorize = c.s.options.authorize;
         const grant = authorize.call(authorize.ctx, headers.items, body.touched, c.arena);
         switch (grant) {
@@ -999,6 +1017,8 @@ const Call = struct {
             .allowed => |allowed| return c.serve(request, .{
                 .body = body,
                 .caller = allowed.caller,
+                .closes = closes,
+                .headers = headers.items,
                 .route = route,
                 .space = .{ .server = c.s, .namespace = allowed.namespace },
             }),
@@ -1061,6 +1081,9 @@ const Call = struct {
     const Admitted = struct {
         body: Body,
         caller: []const u8,
+        /// `Server.closes` before `authorize` ran.
+        closes: u64,
+        headers: []const http.Header,
         route: rules.Route,
         space: Space,
     };
@@ -1107,8 +1130,7 @@ const Call = struct {
             .follow, .subscribe => {
                 if (touched.action == .follow and !try c.mayRead(a))
                     return refuse(request, "forbidden");
-                try c.stream(request, a);
-                return false;
+                return c.stream(request, a);
             },
             .not_found, .invalid, .socket => unreachable,
         }
@@ -1160,8 +1182,19 @@ const Call = struct {
         return (try a.space.read(name, .{ .from = at, .limit = 1 }, c.arena)).len == 0;
     }
 
+    /// Whether `authorize` still admits a stream that opened while the app closed one.
+    fn admits(c: *Call, a: Admitted) bool {
+        if (c.s.closed() == a.closes) return true;
+        const authorize = c.s.options.authorize;
+        return switch (authorize.call(authorize.ctx, a.headers, a.body.touched, c.arena)) {
+            .unauthorized, .forbidden => false,
+            .allowed => |allowed| std.mem.eql(u8, allowed.caller, a.caller) and
+                std.mem.eql(u8, allowed.namespace, a.space.namespace),
+        };
+    }
+
     /// Answers with server-sent events until the stream ends or its reader goes.
-    fn stream(c: *Call, request: *http.Server.Request, a: Admitted) !void {
+    fn stream(c: *Call, request: *http.Server.Request, a: Admitted) !bool {
         const s = c.s;
         const touched = a.body.touched;
         const topic = touched.action == .subscribe;
@@ -1177,6 +1210,8 @@ const Call = struct {
         // A topic starts at the messages after this moment.
         s.listen(&entry);
         defer s.unlisten(&entry);
+        // From here on `close` finds the stream.
+        if (!c.admits(a)) return refuse(request, "forbidden");
         var next: u32 = a.route.from;
         var buffer: [4096]u8 = undefined;
         var out = try request.respondStreaming(&buffer, .{ .respond_options = .{
@@ -1209,6 +1244,7 @@ const Call = struct {
             pinged_at = boot(s.io);
         }
         try out.end();
+        return false;
     }
 
     const Next = union(enum) { none, ended, data: []const u8 };
@@ -1220,6 +1256,8 @@ const Call = struct {
             const from = next.*;
             const all = try space.read(entry.stream.?.name, .{ .from = from, .limit = 256 }, arena);
             const rows = cut(all);
+            // A row may have landed after the app closed the caller.
+            if (c.s.over(entry)) return .ended;
             if (rows.len > 0) {
                 next.* += @intCast(rows.len);
                 const data = .{ .from = from, .rows = rows };
