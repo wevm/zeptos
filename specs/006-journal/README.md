@@ -459,6 +459,9 @@ seeds cover the 16 pairs of cuts around two nested calls and the 4 choices of us
   intent, and one without was denied when a later step has one. Neither model covers this rule, which the
   `hook-restart-*` scenarios test. No record holds a denial's reason, so after a crash the model can read
   a general text.
+- **What the model read.** The journal holds no digest of a file that the model read. After a restart a
+  Write no longer refuses a file that another program changed since its Read. The crash sweep found this
+  gap, which is open.
 - **Time.** A modeled act is instant, so a crash inside a command appears as a crash right after it.
 - **A cell that runs on.** `Journal.tla` lets the cell go on before its nested result is stored, and
   `Context.tla` ends a cut cell. The sandbox simulation and the cell scenarios run both together.

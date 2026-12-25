@@ -65,7 +65,7 @@
      {
       "id": "toolu_01Pause",
       "input": {
-       "command": "until [ -f sleeper-up ]; do sleep 0.1; done",
+       "command": "for i in $(seq 100); do [ -e sleeper-up ] && break; sleep 0.1; done",
        "description": "Pause"
       },
       "name": "Bash",

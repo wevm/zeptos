@@ -6,8 +6,12 @@
 //! A crash at an append leaves the append lost or landed. `src/sim/store.zig` shows that the
 //! native file keeps the same contract at every file operation of an append, so these two ends
 //! stand for them. From the crash on, the store refuses every append until the next session
-//! opens, as a dead process sends none. The inbox's lease rows are left out, since a second
-//! process waits for the first one's lease and the sweep runs both in one process.
+//! opens, as a dead process sends none. No crash cuts an inbox row, since a sender writes those
+//! too and `src/sim/inbox_log.zig` crashes at each of them. The next session waits until the dead
+//! one's lease ends, and a sender keeps waiting for its answer, as a second process does.
+//!
+//! A scenario that plants a failed append crashes after it, so its session starts three times. A
+//! scenario whose store never takes an append again is left out.
 //!
 //! The host then does what a client does after a restart: it sends each request again under its
 //! id, since a request whose record was lost ran nothing, and goes on with the step that failed.
@@ -37,6 +41,9 @@
 //! - A request whose finished record landed without its last event reports that its outcome was
 //!   lost, which equals any outcome. No record holds the text of some failures, so a failed turn may
 //!   then report a call without a reply.
+//! - A process keeps in memory what each file held when the model read it, so after a restart a Write
+//!   no longer refuses a file that another program changed since its Read. That gap is known
+//!   (`specs/006-journal`), and the refusal equals any result, with what the host says after it.
 //! - Token counts are not compared, since a turn counts the calls of its own process. Neither is
 //!   Codex's `turn_id`, which counts the turns of a process, nor the id of a cell, since a process
 //!   counts on from the ids that the history names.
@@ -63,6 +70,8 @@ pub const Probe = struct {
     dead: bool = false,
     crashed: bool = false,
     appends: u32 = 0,
+    /// The first append that the store itself refused, as a scenario with `storeFails` plants.
+    refused: ?u32 = null,
     /// The scope of the append that the process died at.
     scope: []const u8 = "",
     mutex: std.Io.Mutex = .init,
@@ -97,13 +106,16 @@ pub const Probe = struct {
         if (p.dead) return error.Unavailable;
         const index = p.appends;
         p.appends += 1;
-        const cut = p.cut orelse return p.inner.append(p.inner.ctx, scope, expected, rows);
-        if (p.crashed or index != cut.at)
-            return p.inner.append(p.inner.ctx, scope, expected, rows);
+        const at = if (p.cut) |cut| cut.at else index +| 1;
+        if (p.crashed or index != at)
+            return p.inner.append(p.inner.ctx, scope, expected, rows) catch |err| {
+                if (p.refused == null) p.refused = index;
+                return err;
+            };
         p.dead = true;
         p.crashed = true;
         p.scope = try p.arena.dupe(u8, scope);
-        if (cut.landed) try p.inner.append(p.inner.ctx, scope, expected, rows);
+        if (p.cut.?.landed) try p.inner.append(p.inner.ctx, scope, expected, rows);
         return error.Unavailable;
     }
 
@@ -121,6 +133,20 @@ pub const Probe = struct {
         const copies = try arena.alloc([]const u8, rows.len);
         for (rows, copies) |row, *copy| copy.* = try arena.dupe(u8, row);
         return copies;
+    }
+
+    /// The next request to compare with `request`. A planted failure that lost a reply sent its
+    /// request again, and the crash may have come before that, so such a repeat need not arrive.
+    fn pastRepeats(p: *const Probe, from: u32, request: Value) u32 {
+        std.debug.assert(from <= p.requests.len);
+        if (p.refused == null) return from;
+        var next = from;
+        while (next > 0 and next < p.requests.len) : (next += 1) {
+            if (same(p.requests[next], request) or
+                !same(p.requests[next], p.requests[next - 1])) break;
+        }
+        std.debug.assert(next <= p.requests.len);
+        return next;
     }
 
     pub fn ran(p: *Probe, name: []const u8, input: []const u8) error{OutOfMemory}!void {
@@ -193,6 +219,7 @@ pub fn differs(arena: std.mem.Allocator, whole: *const Probe, cut: *const Probe)
     if (whole.raced) return null;
     var next: u32 = 0;
     for (cut.requests, 0..) |request, i| {
+        next = whole.pastRepeats(next, request);
         if (next < whole.requests.len and same(whole.requests[next], request)) {
             next += 1;
             continue;
@@ -211,6 +238,7 @@ pub fn differs(arena: std.mem.Allocator, whole: *const Probe, cut: *const Probe)
             try difference(arena, whole.requests[@min(next, whole.requests.len - 1)], request),
         });
     }
+    next = whole.pastRepeats(next, .null);
     if (next < whole.requests.len) return try arena.print(
         "{d} of {d} requests arrived",
         .{ next, whole.requests.len },
@@ -287,6 +315,9 @@ const interrupted = [_][]const u8{
     "was lost when the host restarted",
 };
 
+/// What a Write says of a file that changed since the model read it.
+const stale = "File has been modified since read";
+
 fn isInterrupted(value: Value) bool {
     if (value != .string) return false;
     for (interrupted) |mark| if (std.mem.indexOf(u8, value.string, mark) != null) return true;
@@ -349,10 +380,10 @@ fn isHostText(o: std.json.ObjectMap) bool {
 }
 
 /// The first two values where `b` differs from `a`, or null. Once `b` holds an interrupted result,
-/// only what the model said is compared, since the host's texts follow from what each call did.
-/// The walk keeps its own stack.
+/// or `a` a refused Write, only what the model said is compared, since the host's texts follow from
+/// what each call did. The walk keeps its own stack.
 fn parts(a: Value, b: Value) ?[2]Value {
-    const loose = holdsInterrupted(b);
+    const loose = holdsInterrupted(b) or holds(a, isStale);
     var stack: [8192][2]Value = undefined;
     stack[0] = .{ a, b };
     var len: u32 = 1;
@@ -404,6 +435,14 @@ fn nextOf(items: []const Value, at: usize, loose: bool) usize {
 }
 
 fn holdsInterrupted(value: Value) bool {
+    return holds(value, isInterrupted);
+}
+
+fn isStale(value: Value) bool {
+    return value == .string and std.mem.indexOf(u8, value.string, stale) != null;
+}
+
+fn holds(value: Value, comptime matches: fn (Value) bool) bool {
     var stack: [8192]Value = undefined;
     stack[0] = value;
     var len: u32 = 1;
@@ -412,7 +451,7 @@ fn holdsInterrupted(value: Value) bool {
         const next: []const Value = switch (stack[len]) {
             .array => |items| items.items,
             .object => |o| o.values(),
-            .string => if (isInterrupted(stack[len])) return true else continue,
+            .string => if (matches(stack[len])) return true else continue,
             else => continue,
         };
         std.debug.assert(len + next.len <= stack.len);

@@ -108,7 +108,7 @@
      {
       "id": "toolu_02Wait",
       "input": {
-       "command": "until [ -e paused ]; do sleep 0.05; done",
+       "command": "for i in $(seq 100); do [ -e paused ] && break; sleep 0.1; done",
        "description": "Wait for the parent"
       },
       "name": "Bash",

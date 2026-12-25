@@ -378,12 +378,8 @@ const World = struct {
 
 /// Why the sweep leaves a scenario out, or null.
 fn unswept(scenario: Scenario) ?[]const u8 {
-    if (scenario.storeFails != null) return "it plants its own store failure";
-    // Their Bash calls poll for a file that a child writes, and a crash can cut its spawn off.
-    for ([_][]const u8{ "close", "interrupt", "message", "subtree" }) |name|
-        if (std.mem.startsWith(u8, scenario.name, "agents-") and
-            std.mem.eql(u8, scenario.name["agents-".len..], name)) return "its script waits";
-    for (scenario.steps) |step| if (step.inbox != null) return "its sender waits for the owner";
+    if (scenario.storeFails) |f| if (f.times == std.math.maxInt(u32))
+        return "its store never takes an append again";
     return null;
 }
 
@@ -406,6 +402,11 @@ fn sweepScenario(
         (scenario.hand != null and scenario.hand.?.lazy != null);
     for (scenario.steps) |step| {
         if (step.steer != null or step.compact != null or step.cancel != null) whole.raced = true;
+        // Its sender runs beside the session.
+        if (step.inbox) |sent| {
+            whole.raced = true;
+            try prompts.append(arena, try std.json.Stringify.valueAlloc(arena, sent.prompt, .{}));
+        }
         const send = step.send orelse continue;
         if (send.steer) whole.raced = true;
         try prompts.append(arena, try std.json.Stringify.valueAlloc(arena, send.prompt, .{}));
@@ -420,7 +421,12 @@ fn sweepScenario(
     var failed: u32 = 0;
     // The name's hash spreads one shard's crashes over each scenario's appends.
     const skew: u32 = @truncate(std.hash.Fnv1a_64.hash(scenario.name));
-    for (0..whole.appends * 2) |i| {
+    // The turn ended before the append to refuse, so the run is another scenario's.
+    if (scenario.storeFails != null and whole.refused == null) return .{ .crashes = 0, .failed = 0 };
+    // A scenario that plants a failed append crashes again after it. Other scenarios hold the
+    // crashes before it.
+    const first: u32 = if (whole.refused) |at| (at + 1) * 2 else 0;
+    for (first..@max(first, whole.appends * 2)) |i| {
         const index: u32 = @intCast(i);
         if ((index +% skew) % cuts[1] != cuts[0]) continue;
         var scratch: std.heap.ArenaAllocator = .init(world.gpa);
@@ -921,7 +927,7 @@ fn run(
         .rows = if (scenario.storeFails) |f| f.rows else false,
         .io = io,
     };
-    if (probe) |p| p.inner = memory.store();
+    if (probe) |p| p.inner = if (scenario.storeFails != null) failing.store() else memory.store();
     var hook_log: std.json.Array = .init(arena);
     const hooks: zeptos.Hooks = if (scenario.hooks) |h| try scenarioHooks(
         arena,
@@ -981,6 +987,8 @@ fn run(
             .window_tokens = c.windowTokens,
         } else null,
         .inbox = scenario.session.inbox,
+        // A sweep waits for a dead owner's lease once per crash.
+        .lease_ms = if (probe != null) 6_000 else zeptos.inbox.default_lease_ms,
         // The agents' events go to their embedded trajectories.
         .child_events = scenario.trajectory,
     };
@@ -1290,9 +1298,16 @@ const Run = struct {
         self.open = false;
         try restartMock(self.client.io, self.client.gpa, self.mock_url);
         probe.dead = false;
-        self.session = try self.client.session(self.options);
+        self.session = for (0..400) |_| {
+            break self.client.session(self.options) catch |err| {
+                // The dead process holds the inbox until its lease runs out.
+                if (err != error.LeaseHeld) return err;
+                try self.client.io.sleep(.fromMilliseconds(100), .awake);
+                continue;
+            };
+        } else return error.LeaseHeld;
         self.open = true;
-        for (self.sent.items) |s| try self.step(s);
+        for (self.sent.items) |s| try self.submit(s.send.?);
     }
 
     /// Runs what is left, then opens the session once more, which must have nothing to do.
@@ -1317,20 +1332,42 @@ const Run = struct {
             return error.EndedRequestRanAgain;
     }
 
+    fn submit(self: *Run, send: @typeInfo(@FieldType(Step, "send")).optional.child) !void {
+        const files = try self.arena.alloc(zeptos.Session.Attachment, send.attachments.len);
+        for (files, send.attachments) |*file, a|
+            file.* = .{ .media_type = a.mediaType, .data = a.data, .name = a.name };
+        _ = try self.session.send(.{
+            .prompt = send.prompt,
+            .request_id = send.requestId,
+            .steer = send.steer,
+            .hand = send.hand,
+            .attachments = files,
+            .meta = send.meta,
+        });
+    }
+
+    /// Runs an `inbox` step's sender beside the owner, as another process would, until it has its
+    /// answer. In a sweep the sender outlives an owner that dies, and the next owner answers it.
+    fn deliver(self: *Run, sent: *Sent) !void {
+        sent.done.store(false, .release);
+        var sender = try self.client.io.concurrent(Sent.run, .{sent});
+        defer sender.cancel(self.client.io);
+        while (!sent.done.load(.acquire)) {
+            if (self.probe) |p| if (p.dead) try self.revive();
+            const owner = self.session;
+            const event = if (owner.status == .closed) null else owner.next() catch |err| {
+                const died = if (self.probe) |p| p.dead else false;
+                if (err == error.Closed and died) continue;
+                return err;
+            };
+            if (event == null) try self.client.io.sleep(.fromMilliseconds(10), .awake);
+        }
+    }
+
     fn step(self: *Run, s: Step) !void {
         const session = self.session;
         if (s.send) |send| {
-            const files = try self.arena.alloc(zeptos.Session.Attachment, send.attachments.len);
-            for (files, send.attachments) |*file, a|
-                file.* = .{ .media_type = a.mediaType, .data = a.data, .name = a.name };
-            _ = try session.send(.{
-                .prompt = send.prompt,
-                .request_id = send.requestId,
-                .steer = send.steer,
-                .hand = send.hand,
-                .attachments = files,
-                .meta = send.meta,
-            });
+            try self.submit(send);
         } else if (s.wait) |id| {
             try self.results.append(try outcome(self.arena, try session.wait(id)));
         } else if (s.steer) |id| {
@@ -1357,8 +1394,6 @@ const Run = struct {
                 gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
             }
         } else if (s.inbox) |m| {
-            // The sender waits for the owner's answer, and the owner answers only while `next`
-            // runs, so the sender runs beside this loop as another process would.
             const files = try self.arena.alloc(zeptos.Session.Attachment, m.attachments.len);
             for (files, m.attachments) |*file, a|
                 file.* = .{ .media_type = a.mediaType, .data = a.data, .name = a.name };
@@ -1374,15 +1409,14 @@ const Run = struct {
                     .meta = m.meta,
                 },
             };
-            var sender = try self.client.io.concurrent(Sent.run, .{&sent});
-            while (!sent.done.load(.acquire)) {
-                if (session.status == .closed or
-                    try session.next() == null) try self.client.io.sleep(
-                    .fromMilliseconds(10),
-                    .awake,
-                );
-            }
-            sender.await(self.client.io);
+            const crashed = if (self.probe) |p| p.crashed else false;
+            try self.deliver(&sent);
+            // The owner died before it answered, and a client then sends the message again.
+            const died = if (self.probe) |p| p.crashed and !crashed else false;
+            if (died) switch (try sent.answer) {
+                .unowned, .withdrawn, .lost => try self.deliver(&sent),
+                else => {},
+            };
             var word: [32]u8 = undefined;
             var o: std.json.ObjectMap = .empty;
             try o.put(
@@ -1396,6 +1430,9 @@ const Run = struct {
         } else if (s.reopen != null) {
             session.deinit();
             self.open = false;
+            // The planted failure ended the process before it read its reply, as a crash does.
+            if (self.probe) |p| if (p.refused != null)
+                try restartMock(self.client.io, self.client.gpa, self.mock_url);
             self.session = try self.client.session(self.options);
             self.open = true;
         } else return error.EmptyStep;

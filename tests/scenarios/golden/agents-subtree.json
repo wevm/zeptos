@@ -3583,7 +3583,7 @@
          "id": "toolu_01Pause",
          "name": "Bash",
          "input": {
-          "command": "until [ -f sleeper-up ]; do sleep 0.1; done",
+          "command": "for i in $(seq 100); do [ -e sleeper-up ] && break; sleep 0.1; done",
           "description": "Pause"
          }
         }
@@ -4318,7 +4318,7 @@
          "id": "toolu_01Pause",
          "name": "Bash",
          "input": {
-          "command": "until [ -f sleeper-up ]; do sleep 0.1; done",
+          "command": "for i in $(seq 100); do [ -e sleeper-up ] && break; sleep 0.1; done",
           "description": "Pause"
          }
         }
@@ -5074,7 +5074,7 @@
          "id": "toolu_01Pause",
          "name": "Bash",
          "input": {
-          "command": "until [ -f sleeper-up ]; do sleep 0.1; done",
+          "command": "for i in $(seq 100); do [ -e sleeper-up ] && break; sleep 0.1; done",
           "description": "Pause"
          }
         }
@@ -5853,7 +5853,7 @@
          "id": "toolu_01Pause",
          "name": "Bash",
          "input": {
-          "command": "until [ -f sleeper-up ]; do sleep 0.1; done",
+          "command": "for i in $(seq 100); do [ -e sleeper-up ] && break; sleep 0.1; done",
           "description": "Pause"
          }
         }
@@ -6701,7 +6701,7 @@
     "fields": [
      "tool_use",
      " ",
-     "{\"type\":\"tool_use\",\"id\":\"toolu_01Pause\",\"name\":\"Bash\",\"input\":{\"command\":\"until [ -f sleeper-up ]; do sleep 0.1; done\",\"description\":\"Pause\"}"
+     "{\"type\":\"tool_use\",\"id\":\"toolu_01Pause\",\"name\":\"Bash\",\"input\":{\"command\":\"for i in $(seq 100); do [ -e sleeper-up ] && break; sleep 0.1; done\",\"description\":\"Pause\"}"
     ]
    },
    {
@@ -7002,7 +7002,7 @@
      "call_id": "toolu_01Pause",
      "tool": "Bash",
      "arguments": {
-      "command": "until [ -f sleeper-up ]; do sleep 0.1; done",
+      "command": "for i in $(seq 100); do [ -e sleeper-up ] && break; sleep 0.1; done",
       "description": "Pause"
      },
      "model_call_index": 1
