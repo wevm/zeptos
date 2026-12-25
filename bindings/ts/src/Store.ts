@@ -825,9 +825,9 @@ function snapshotRows(result: readonly Record<string, unknown>[]) {
 
 /**
  * Switches `database` to WAL mode. Two processes that switch one new file at once deadlock on
- * its lock, so SQLite fails one at once with SQLITE_BUSY and skips the busy handler. A new
- * attempt starts with no lock, waits out the other's switch, and finds the file in WAL mode.
- * Four writers on fresh files failed 3 of 120 opens without the retry.
+ * its lock, so SQLite fails one at once with SQLITE_BUSY and skips the busy handler. It does the
+ * same while another process writes. `BEGIN IMMEDIATE` does wait, up to the busy timeout, so each
+ * new attempt first waits there for the other process to end.
  */
 function walMode(database: sqlite.Database): void {
   for (let attempt = 1; ; attempt++) {
@@ -836,6 +836,8 @@ function walMode(database: sqlite.Database): void {
       return
     } catch (error) {
       if (attempt >= walAttempts || !isBusy(error)) throw error
+      database.exec('BEGIN IMMEDIATE')
+      database.exec('COMMIT')
     }
   }
 }

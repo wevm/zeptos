@@ -395,12 +395,37 @@ describe('sqlite', () => {
     })
   })
 
+  test('a store opens once another process ends its write, as an append does', async () => {
+    await withFile(async (file) => {
+      const other = new DatabaseSync(file)
+      other.exec('BEGIN IMMEDIATE')
+      const child = ChildProcess.spawn(process.execPath, [
+        '--import',
+        new URL('../scripts/internal/resolve.ts', import.meta.url).href,
+        Url.fileURLToPath(new URL('../test/SqliteWriter.ts', import.meta.url)),
+        file,
+        'log/a',
+        '1',
+      ])
+      let stderr = ''
+      child.stderr.on('data', (chunk: Buffer) => (stderr += chunk))
+      const code = exited(child, 20_000)
+      // The write goes on for 300 ms after the child begins to open the store.
+      await new Promise((resolve) => child.stdout.once('data', resolve))
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
+      other.exec('COMMIT')
+      other.close()
+      expect({ code: await code, stderr }).toStrictEqual({ code: 0, stderr: '' })
+      const store = Store.sqlite(new DatabaseSync(file))
+      expect(await store.read('log/a', 0, 10)).toStrictEqual(['row 0'])
+    })
+  })
+
   test('four processes open one new file and append at once, each waiting for the others', async () => {
     await withFile(async (file) => {
       // Each append holds the file's write lock while it commits, so another process's
       // `BEGIN IMMEDIATE` finds it held. Without a busy timeout it throws SQLITE_BUSY at once.
-      // The writers also switch the new file to WAL at once, which failed 3 of 120 opens with
-      // SQLITE_BUSY before the switch retried.
+      // The writers also switch the new file to WAL at once.
       const scopes = ['log/a', 'log/b', 'log/c', 'log/d']
       const writers = scopes.map((scope) => {
         const child = ChildProcess.spawn(process.execPath, [

@@ -3847,6 +3847,35 @@ test "a session past its deadline yields before its next call, and one opened ag
     try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, third, .{}));
 }
 
+test "a SQLite store opens once another connection ends its write" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const path = try arena.printSentinel("{s}/agent.db", .{dir}, 0);
+    var writer: sqlite3.Database = try .open(path);
+    defer writer.close();
+    const held = writer.sql();
+    try held.exec(held.ctx, "BEGIN IMMEDIATE");
+    const End = struct {
+        fn run(sql: zeptos.store.Sql) zeptos.Store.Error!void {
+            io.sleep(.fromMilliseconds(300), .awake) catch return error.Unavailable;
+            try sql.exec(sql.ctx, "COMMIT");
+        }
+    };
+    var end = try io.concurrent(End.run, .{held});
+    defer _ = end.cancel(io) catch {};
+    var database: sqlite3.Database = try .open(path);
+    defer database.close();
+    var sqlite: zeptos.store.Sqlite = try .init(database.sql());
+    try end.await(io);
+    const store = sqlite.store();
+    try store.append(store.ctx, "log/s", 0, &.{"one"});
+    try testing.expectEqual(1, (try store.read(store.ctx, "log/s", 0, 10, arena)).len);
+}
+
 test "a session in a SQLite file resumes on a new connection, and a writer with a stale length conflicts" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
