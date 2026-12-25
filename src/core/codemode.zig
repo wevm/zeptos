@@ -1272,3 +1272,174 @@ test "an image item is input_image in a Responses output and a base64 block in a
         try testing.expectEqualStrings(case.expected, out.items);
     }
 }
+
+/// Pieces of what a model or a nested call writes, for `fuzzOne`.
+const fuzz_pieces = [_][]const u8{
+    "// @exec: ",                          "\n",
+    "{",                                   "}",
+    ",",                                   "\"code\":\"text(1)\"",
+    "\"code\":\"// @exec: {}\\ntext(1)\"", "\"yield_time_ms\":",
+    "\"max_output_tokens\":",              "\"cell_id\":",
+    "\"terminate\":",                      "\"exit_code\":",
+    "true",                                "null",
+    "\"7\"",                               "10.0",
+    "9007199254740992",                    "-1",
+    "18446744073709551616",                "[{}]",
+    "Chunk ID: a\"b\n",                    "Wall time: ",
+    " seconds\n",                          "Process exited with code 0\n",
+    "Original token count: ",              "Output:\n",
+    "1_0",                                 "+1",
+    ".5",                                  "00.5",
+    "99999999999999999999",                "1844674407370955161.96",
+    "data:image/png;base64,iVBO",          "DATA:IMAGE/PNG;BASE64,iVBO",
+    "data:image/svg+xml;base64,PHN2",      "data:image/png;base64,ab==",
+    "https://a.b/c.png",                   "data:,x",
+    "\u{e9}",                              " ",
+};
+
+test "fuzz: arguments read as std.json reads them, and every output is content its API accepts" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: a pragma, a wait, a
+    // process call's text, one whose wall time passes every clock, and a cell that prints white
+    // space and an image of each kind.
+    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
+        fuzzEntry(&.{ 0, 2, 7, 15, 4, 8, 13, 3, 1, 5 }, &.{ 0, 2 }),
+        fuzzEntry(&.{ 2, 9, 14, 4, 10, 12, 4, 7, 15, 3 }, &.{ 1, 3 }),
+        fuzzEntry(&.{ 20, 21, 15, 22, 23, 24, 26, 1, 25, 38 }, &.{ 0, 0, 2 }),
+        fuzzEntry(&.{ 20, 21, 31, 22, 23, 24, 26, 1, 25 }, &.{ 0, 1, 2 }),
+        fuzzEntry(&.{39}, &.{ 0, 3 }),
+        fuzzEntry(&.{32}, &.{ 1, 3 }),
+        fuzzEntry(&.{33}, &.{ 1, 3 }),
+        fuzzEntry(&.{34}, &.{ 1, 2 }),
+        fuzzEntry(&.{35}, &.{ 1, 3 }),
+        fuzzEntry(&.{36}, &.{ 1, 3 }),
+    } });
+}
+
+/// A corpus entry as `fuzzOne` reads it: the count of pieces and each piece, then the count of
+/// steps and each step.
+fn fuzzEntry(comptime pieces: []const u8, comptime steps: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = "";
+        for ([_][]const u8{ pieces, steps }) |list| {
+            bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, list.len));
+            for (list) |item| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, item));
+        }
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var input: std.ArrayList(u8) = .empty;
+    const count = smith.valueRangeAtMost(u8, 0, 24);
+    for (0..count) |_| {
+        const piece = smith.valueRangeLessThan(u8, 0, fuzz_pieces.len);
+        try input.appendSlice(arena, fuzz_pieces[piece]);
+    }
+    const text = input.items;
+    try expectArguments(arena, text);
+
+    var steps: [8]u8 = undefined;
+    const used = smith.valueRangeAtMost(u8, 0, steps.len);
+    for (steps[0..used]) |*step| step.* = smith.valueRangeLessThan(u8, 0, 4);
+    // A host sends what a cell prints and what a call returns as JSON, so both are UTF-8.
+    if (!std.unicode.utf8ValidateSlice(text)) return;
+    for ([_][]const u8{ "input_text", "text" }) |item_type| {
+        try expectOutput(arena, item_type, text, steps[0..used]);
+    }
+}
+
+/// What `parseWait`, `parseExecArguments` and `parseSource` accept, against std.json's reader.
+fn expectArguments(arena: std.mem.Allocator, text: []const u8) !void {
+    var message: []const u8 = "";
+    const parsed: ?std.json.Value = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{
+        .duplicate_field_behavior = .use_last,
+        .parse_numbers = false,
+    }) catch null;
+    if (parseWait(arena, text, &message)) |wait| {
+        const id = parsed.?.object.get("cell_id").?;
+        const digits = if (id == .string) id.string else id.number_string;
+        try testing.expectEqual(try std.fmt.parseInt(u64, digits, 10), wait.id);
+        const terminate = parsed.?.object.get("terminate");
+        try testing.expectEqual(if (terminate) |t| t.bool else false, wait.terminate);
+    } else |_| try testing.expect(message.len > 0);
+    message = "";
+    if (parseExecArguments(arena, text, &message)) |source| {
+        const code = parsed.?.object.get("code").?.string;
+        try testing.expect(std.mem.endsWith(u8, code, source.code));
+        try testing.expect(source.yield_ms orelse 0 < 1 << 53);
+    } else |_| try testing.expect(message.len > 0);
+    message = "";
+    if (parseSource(arena, text, &message)) |source| {
+        try testing.expect(source.code.len > 0 and std.mem.endsWith(u8, text, source.code));
+        const pragma = std.mem.startsWith(u8, text, "// @exec:");
+        try testing.expectEqual(pragma, source.code.len < text.len);
+    } else |_| try testing.expect(message.len > 0);
+}
+
+/// The output of a cell that takes `steps`, each with `text`, as content of `item_type`.
+fn expectOutput(
+    arena: std.mem.Allocator,
+    item_type: []const u8,
+    text: []const u8,
+    steps: []const u8,
+) !void {
+    var o: Observation = .{ .item_type = item_type };
+    for (steps) |step| switch (step) {
+        0 => try o.text(arena, text),
+        1 => try o.image(arena, text, "high"),
+        2 => {
+            const value = try structured(arena, "exec_command", true, text);
+            if (value.json) |bytes| try testing.expect(try std.json.validate(arena, bytes));
+            const bash = try claudeValue(arena, "Bash", true, text);
+            if (bash.json) |bytes| try testing.expect(try std.json.validate(arena, bytes));
+            try o.returnedCall(arena, "Bash", value.json != null, value.exit_code, value.seconds, text);
+        },
+        else => {
+            var out: std.ArrayList(u8) = .empty;
+            const running: Running = .{ .name = "Read", .description = text, .started_ms = 1 };
+            try o.yield(arena, &out, 1, "0.1", &.{running}, 0);
+            try expectContent(arena, item_type, out.items);
+        },
+    };
+    var out: std.ArrayList(u8) = .empty;
+    try o.finish(arena, &out, .{ .failed = text }, "0.1", &.{ "b", "a", "b" });
+    try expectContent(arena, item_type, out.items);
+}
+
+fn expectContent(arena: std.mem.Allocator, item_type: []const u8, bytes: []const u8) !void {
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{});
+    if (value == .string) return testing.expect(value.string.len > 0);
+    try testing.expect(value.array.items.len > 0);
+    for (value.array.items) |item| {
+        const kind = item.object.get("type").?.string;
+        if (std.mem.eql(u8, kind, item_type)) {
+            const text = item.object.get("text").?.string;
+            const blank = std.mem.trim(u8, text, &std.ascii.whitespace).len == 0;
+            try testing.expect(!blank or std.mem.eql(u8, item_type, "input_text"));
+        } else if (std.mem.eql(u8, kind, "image")) {
+            const source = item.object.get("source").?.object;
+            try testing.expectEqualStrings("image/png", source.get("media_type").?.string);
+            try expectBase64(source.get("data").?.string);
+        } else {
+            try testing.expectEqualStrings("input_image", kind);
+            const url = item.object.get("image_url").?.string;
+            if (!std.ascii.startsWithIgnoreCase(url, "data:")) continue;
+            const head = "data:image/png;base64,";
+            try testing.expect(std.ascii.startsWithIgnoreCase(url, head));
+            try expectBase64(url[head.len..]);
+        }
+    }
+}
+
+/// std's decoder reads `data`.
+fn expectBase64(data: []const u8) !void {
+    const decoder = std.base64.standard.Decoder;
+    const out = try testing.allocator.alloc(u8, try decoder.calcSizeForSlice(data));
+    defer testing.allocator.free(out);
+    try decoder.decode(out, data);
+    try testing.expect(out.len > 0);
+}

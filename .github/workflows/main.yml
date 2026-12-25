@@ -262,6 +262,9 @@ jobs:
           - { name: remote digest, parsers: 'remote,digest', runs: 2500K }
           - { name: rules, parsers: rules, runs: 300K }
           - { name: schema retry websocket, parsers: 'schema,retry,websocket', runs: 2500K }
+          - { name: json attachments codemode, parsers: 'json,attachments,codemode', runs: 1M }
+          - { name: declaration mcp mcp_result, parsers: 'declaration,mcp,mcp_result', runs: 1M }
+          - { name: apply_patch tools voice net, parsers: 'apply_patch,tools,voice,net', runs: 1M }
     timeout-minutes: 20
 
     steps:

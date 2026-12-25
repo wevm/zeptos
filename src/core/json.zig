@@ -460,3 +460,117 @@ test "a raw field keeps any value's bytes, and null is a value, not an absent ke
     try std.testing.expectEqualStrings("\"s\\\"\"", got.d.bytes);
     try std.testing.expectEqualStrings("", got.e.bytes);
 }
+
+/// Pieces of a document for `fuzzOne`. A random text of them reaches the typed reader far more often than
+/// random bytes do.
+const fuzz_pieces = [_][]const u8{
+    "{",                  "}",           "[",                    "]",
+    ":",                  ",",           " ",                    "\n",
+    "\"type\"",           "\"text\"",    "\"count\"",            "\"flag\"",
+    "\"items\"",          "\"name\"",    "\"\\u0074ype\"",       "\"other\"",
+    "null",               "true",        "false",                "0",
+    "4294967295",         "4294967296",  "18446744073709551616", "1e3",
+    "-1",                 "01",          "1.0",                  "\"a\\nb\"",
+    "\"\\ud83d\\ude00\"", "\"\\ud800\"", "\"\xff\"",             "\"\x01\"",
+    "{\"type\":\"a\"",    "{\"name\":",  "\"items\":[",          "\"other\":{\"type\":[1]},",
+};
+
+test "fuzz: strings and typed objects read as std.json reads them" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: a whole object, a
+    // repeated key, a lone surrogate, a number past `u32`, and text with every kind of escape.
+    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
+        fuzzEntry("", &.{ 32, 5, 11, 4, 17, 5, 34, 33, 27, 1, 3, 1 }),
+        fuzzEntry("", &.{ 32, 5, 8, 4, 16, 1 }),
+        fuzzEntry("", &.{ 0, 8, 4, 29, 1 }),
+        fuzzEntry("", &.{ 32, 5, 10, 4, 21, 1 }),
+        fuzzEntry("a\"b\\c\n\x01\x7f\u{e9} and thirty-two plain bytes after", &.{17}),
+    } });
+}
+
+/// A corpus entry as `fuzzOne` reads it: a text, then the count of pieces and each piece.
+fn fuzzEntry(comptime text: []const u8, comptime pieces: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = std.mem.toBytes(std.mem.nativeToLittle(u32, text.len)) ++ text;
+        bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, pieces.len));
+        for (pieces) |p| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, p));
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var text_buffer: [256]u8 = undefined;
+    const text = text_buffer[0..smith.slice(&text_buffer)];
+    try expectEscaped(arena.allocator(), text);
+    try expectRead(arena.allocator(), text);
+
+    var document: std.ArrayList(u8) = .empty;
+    const count = smith.valueRangeAtMost(u8, 0, 40);
+    for (0..count) |_| {
+        const piece = smith.valueRangeLessThan(u8, 0, fuzz_pieces.len);
+        try document.appendSlice(arena.allocator(), fuzz_pieces[piece]);
+    }
+    try expectRead(arena.allocator(), document.items);
+}
+
+/// `text` as `Out` writes it, against std.json's writer, and in a buffer one byte too small.
+fn expectEscaped(arena: std.mem.Allocator, text: []const u8) !void {
+    const plain = for (text, 0..) |c, i| {
+        if (c < 0x20 or c == '"' or c == '\\') break i;
+    } else text.len;
+    try testing.expectEqual(plain, plainLen(text));
+    // std.json writes text that is no UTF-8 as an array of numbers.
+    if (!std.unicode.utf8ValidateSlice(text)) return;
+    const want = try std.json.Stringify.valueAlloc(arena, text, .{});
+    const buffer = try arena.alloc(u8, want.len + 1);
+    @memset(buffer, 0xaa);
+    var out: Out = .init(buffer[0..want.len]);
+    try out.string(text);
+    try testing.expectEqualStrings(want, out.written());
+    var short: Out = .init(buffer[0 .. want.len - 1]);
+    try testing.expectError(error.Full, short.string(text));
+    try testing.expectEqual(0xaa, buffer[want.len]);
+}
+
+/// `bytes` as `parse` reads them, against std.json's reader of the same type.
+fn expectRead(arena: std.mem.Allocator, bytes: []const u8) !void {
+    const Item = struct { name: String };
+    const T = struct {
+        type: String,
+        text: ?String = null,
+        count: ?Uint(u32) = null,
+        flag: bool = false,
+        items: ?[]const Item = null,
+    };
+    const theirs = std.json.parseFromSliceLeaky(T, arena, bytes, .{
+        .ignore_unknown_fields = true,
+        .max_value_len = @max(bytes.len, 1),
+    });
+    const ours = parse(T, arena, bytes);
+    const want = theirs catch {
+        // Both refuse the same documents. Which rule fails first can differ between them.
+        try testing.expect(std.meta.isError(ours));
+        return;
+    };
+    const got = try ours;
+    try testing.expectEqualDeep(want, got);
+
+    // A raw member keeps the bytes of its value, which read alone as the value read in place.
+    const RawType = struct { type: Raw = .{}, items: Raw = .{} };
+    const raw = try parse(RawType, arena, bytes);
+    const Value = std.json.Value;
+    const whole = try std.json.parseFromSliceLeaky(Value, arena, bytes, .{});
+    const kept = [_][]const u8{ raw.type.bytes, raw.items.bytes };
+    for ([_][]const u8{ "type", "items" }, kept) |name, member| {
+        const value = whole.object.get(name) orelse {
+            try testing.expectEqual(0, member.len);
+            continue;
+        };
+        const alone = try std.json.parseFromSliceLeaky(Value, arena, member, .{});
+        const a = try std.json.Stringify.valueAlloc(arena, value, .{});
+        const b = try std.json.Stringify.valueAlloc(arena, alone, .{});
+        try testing.expectEqualStrings(a, b);
+    }
+}

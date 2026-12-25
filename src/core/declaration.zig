@@ -683,3 +683,109 @@ fn resolve(root: Node, pointer: []const u8) ?Node {
     }
     return value;
 }
+
+const testing = std.testing;
+
+/// Pieces of a tool's input schema, for `fuzzOne`.
+const fuzz_pieces = [_][]const u8{
+    "{",                                                "}",
+    "[",                                                "]",
+    ",",                                                ":",
+    "\"type\":\"object\"",                              "\"type\":[\"string\",\"null\",3]",
+    "\"type\":\"array\"",                               "\"properties\":{",
+    "\"a\":",                                           "\"b (c\":",
+    "\"required\":[\"a\"]",                             "\"additionalProperties\":",
+    "\"items\":",                                       "\"prefixItems\":[",
+    "\"anyOf\":[",                                      "\"allOf\":[",
+    "\"oneOf\":[",                                      "\"enum\":[",
+    "\"const\":",                                       "\"$ref\":\"#\"",
+    "\"$ref\":\"#/$defs/a\"",                           "\"$ref\":\"#/$defs/%7E1/~1b\"",
+    "\"$defs\":{",                                      "\"$id\":\"x\"",
+    "\"description\":\"d\\n [e\"",                      "{\"type\":\"string\"}",
+    "{\"type\":\"number\",\"description\":\"n\\n (\"}", "true",
+    "false",                                            "null",
+    "-1.5e3",                                           "\"\\ud83d\\\"\"",
+    "\"\\u00e9\\\"\"",                                  "{\"$ref\":\"#\"}",
+};
+
+test "fuzz: a schema renders as one balanced declaration, or is refused where std.json refuses it" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: an object with a
+    // description, a union, a schema that refers to itself, and one that does not parse.
+    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
+        fuzzEntry(&.{ 0, 9, 10, 28, 4, 11, 27, 1, 4, 12, 1 }, "a_b__c"),
+        fuzzEntry(&.{ 0, 16, 27, 4, 35, 3, 4, 20, 34, 1 }, "9 lives"),
+        fuzzEntry(&.{ 0, 9, 10, 35, 4, 11, 35, 1, 4, 13, 35, 1 }, "tool__run"),
+        fuzzEntry(&.{ 0, 6 }, ""),
+    } });
+}
+
+/// A corpus entry as `fuzzOne` reads it: the count of pieces, each piece, and the tool's name.
+fn fuzzEntry(comptime pieces: []const u8, comptime name: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = &std.mem.toBytes(std.mem.nativeToLittle(u64, pieces.len));
+        for (pieces) |p| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, p));
+        bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u32, name.len)) ++ name;
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var schema: std.ArrayList(u8) = .empty;
+    const count = smith.valueRangeAtMost(u8, 0, 60);
+    for (0..count) |_| {
+        const piece = smith.valueRangeLessThan(u8, 0, fuzz_pieces.len);
+        try schema.appendSlice(arena, fuzz_pieces[piece]);
+    }
+    var name_buffer: [32]u8 = undefined;
+    const name = name_buffer[0..smith.slice(&name_buffer)];
+
+    const global = try globalName(arena, name);
+    try testing.expect(identifier(global) and isGlobalName(name, global));
+    try testing.expectEqual(std.mem.eql(u8, name, global), isGlobalName(name, name));
+    // The schema's 60 pieces nest less than `max_depth`, so only syntax refuses it.
+    const parses = std.json.validate(arena, schema.items) catch false;
+    var out: std.ArrayList(u8) = .empty;
+    appendDeclarationOf(arena, &out, name, schema.items, "unknown") catch |err| {
+        try testing.expectEqual(error.InvalidSchema, err);
+        return testing.expect(!parses);
+    };
+    try testing.expect(parses);
+    const head = "exec tool declaration:\n```ts\ndeclare const tools: { ";
+    try testing.expect(std.mem.startsWith(u8, out.items, head));
+    try testing.expect(std.mem.endsWith(u8, out.items, "): Promise<unknown>; };\n```"));
+    try testing.expect(out.items.len < max_bytes + name.len + 128);
+    try expectBalanced(out.items);
+}
+
+/// Requires each bracket outside a string and a comment to close in order.
+fn expectBalanced(text: []const u8) !void {
+    var open: [4096]u8 = undefined;
+    var depth: usize = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "//")) continue;
+        var quoted = false;
+        var i: usize = 0;
+        while (i < line.len) : (i += 1) switch (line[i]) {
+            '\\' => i += 1,
+            '"' => quoted = !quoted,
+            '{', '(', '[', '<' => |c| if (!quoted) {
+                open[depth] = c;
+                depth += 1;
+            },
+            '}', ')', ']', '>' => |c| if (!quoted) {
+                try testing.expect(depth > 0);
+                depth -= 1;
+                const pairs = "{}()[]<>";
+                try testing.expectEqual(pairs[std.mem.indexOfScalar(u8, pairs, c).? - 1], open[depth]);
+            },
+            else => {},
+        };
+        try testing.expect(!quoted);
+    }
+    try testing.expectEqual(0, depth);
+}

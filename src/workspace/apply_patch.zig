@@ -1309,3 +1309,174 @@ test "patch errors carry their texts" {
     try testing.expectEqualStrings("Success. Updated the following files:\nM a.txt\n", wrapped.ok);
     try testing.expectEqualStrings("uno\n", memory.file("/w/a.txt").?);
 }
+
+/// Lines of a patch and of a script around one, for `expectSound`.
+const fuzz_pieces = [_][]const u8{
+    "*** Begin Patch\n",               "*** End Patch\n",      "*** Add File: a\n",
+    "*** Add File: d/../b\n",          "*** Delete File: a\n", "*** Delete File: b\n",
+    "*** Update File: a\n",            "*** Update File: b\n", "*** Move to: c\n",
+    "*** Move to: a\n",                "*** End of File\n",    "@@\n",
+    "@@ one\n",                        " one\n",               "-one\n",
+    "-two\n",                          "+three\n",             "+\n",
+    "\n",                              " \n",                  "-\n",
+    " t\u{2010}o \u{201c}x\u{201d}\n", "-\xff\n",              "\r\n",
+    "<<'EOF'\n",                       "EOF\n",                "cd 'd' && apply_patch <<'EOF'\n",
+    "apply_patch <<EOF\n",             "+$x\n",                "echo done",
+};
+
+test "fuzz: a patch written from an edit makes that edit, and any other patch is all or nothing" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: three lines of which
+    // one stays, one goes, and one changes, then a patch of two files, a move onto its own path,
+    // and a script around a patch.
+    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
+        fuzzEntry(&.{ 3, 0, 0, 0, 0, 1, 3, 1, 2, 2, 1, 0, 1, 1, 1, 1, 0 }, &.{ 0, 2, 16, 5, 1 }),
+        fuzzEntry(&.{ 2, 0, 0, 0, 3, 0, 0, 1, 2, 1, 0, 0, 0 }, &.{ 0, 6, 9, 11, 14, 16, 1 }),
+        fuzzEntry(&.{ 0, 1, 0, 0 }, &.{ 0, 6, 12, 15, 16, 10, 7, 11, 13, 17, 1 }),
+        fuzzEntry(&.{ 0, 0, 0, 0 }, &.{ 26, 0, 6, 11, 14, 28, 1, 25, 29 }),
+    } });
+}
+
+/// A corpus entry as `fuzzOne` reads it: the edit's values, then the count of pieces and each.
+fn fuzzEntry(comptime edit: []const u8, comptime pieces: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = "";
+        for (edit ++ [_]u8{pieces.len} ++ pieces) |value| {
+            bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, value));
+        }
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try expectEdit(arena, smith);
+    var text: std.ArrayList(u8) = .empty;
+    const count = smith.valueRangeAtMost(u8, 0, 40);
+    for (0..count) |_| {
+        const piece = smith.valueRangeLessThan(u8, 0, fuzz_pieces.len);
+        try text.appendSlice(arena, fuzz_pieces[piece]);
+    }
+    try expectSound(arena, text.items);
+}
+
+/// Edits a file of unlike lines, writes the edit as a patch, and requires the patch to make it.
+fn expectEdit(arena: Allocator, smith: *testing.Smith) !void {
+    const Entry = struct { sign: u8, text: []const u8 };
+    // What a line of the file ends with, and how a patch may spell it.
+    const tails = [_][3][]const u8{
+        .{ "", "", " " },
+        .{ "  ", "  ", "" },
+        .{ " \u{201c}q\u{201d}\u{2014}", " \u{201c}q\u{201d}\u{2014}\t", " \"q\"-" },
+    };
+    var entries: std.ArrayList(Entry) = .empty;
+    var before: std.ArrayList(u8) = .empty;
+    var after: std.ArrayList(u8) = .empty;
+    const count = smith.valueRangeAtMost(u8, 0, 8);
+    var preferred: ?[]const u8 = null;
+    for (0..count) |i| {
+        const tail = tails[smith.valueRangeLessThan(u8, 0, tails.len)];
+        const spelled = tail[smith.valueRangeLessThan(u8, 0, 3)];
+        const last = i + 1 == count and smith.value(bool);
+        const ending: []const u8 = if (last) "" else if (smith.value(bool)) "\r\n" else "\n";
+        if (preferred == null and ending.len > 0) preferred = ending;
+        const first = preferred orelse "\n";
+        const line = try arena.print("L{d}{s}", .{ i, tail[0] });
+        try before.appendSlice(arena, try cat(arena, &.{ line, ending }));
+        const added = try arena.print("N{d}", .{i});
+        const operation = smith.valueRangeLessThan(u8, 0, 4);
+        if (operation >= 2) {
+            // 2 puts a line before this one, and 3 puts it in this one's place.
+            try entries.append(arena, .{ .sign = '+', .text = added });
+            try after.appendSlice(arena, try cat(arena, &.{ added, first }));
+        }
+        const kept = operation == 0 or operation == 2;
+        const text = try arena.print("L{d}{s}", .{ i, spelled });
+        try entries.append(arena, .{ .sign = if (kept) ' ' else '-', .text = text });
+        const own = if (ending.len == 0) first else ending;
+        if (kept) try after.appendSlice(arena, try cat(arena, &.{ line, own }));
+    }
+    if (smith.value(bool)) {
+        try entries.append(arena, .{ .sign = '+', .text = "tail" });
+        try after.appendSlice(arena, try cat(arena, &.{ "tail", preferred orelse "\n" }));
+    }
+    const whole = smith.value(bool);
+    const marked = smith.value(bool);
+
+    var patch: std.ArrayList(u8) = .empty;
+    try patch.appendSlice(arena, "*** Begin Patch\n*** Update File: a\n");
+    var open = false;
+    var changed = false;
+    for (entries.items, 0..) |entry, i| {
+        // A chunk holds the changed lines and one line on each side of them.
+        const near = entries.items[i -| 1..@min(i + 2, entries.items.len)];
+        const shown = for (near) |other| {
+            if (other.sign != ' ') break true;
+        } else false;
+        changed = changed or shown;
+        if (!whole and !shown) {
+            open = false;
+            continue;
+        }
+        if (!open) try patch.appendSlice(arena, "@@\n");
+        open = true;
+        try patch.print(arena, "{c}{s}\n", .{ entry.sign, entry.text });
+    }
+    if (!changed) return;
+    if (open and marked) try patch.appendSlice(arena, eof_marker ++ "\n");
+    try patch.appendSlice(arena, "*** End Patch\n");
+
+    var memory: Memory = try .init(testing.allocator);
+    defer memory.deinit();
+    try memory.put("/w/a", before.items);
+    const result = try apply(arena, memory.files(), patch.items, "/w");
+    try testing.expectEqualStrings("Success. Updated the following files:\nM a\n", result.ok);
+    try testing.expectEqualStrings(after.items, memory.file("/w/a").?);
+}
+
+fn cat(arena: Allocator, parts: []const []const u8) Allocator.Error![]const u8 {
+    return std.mem.concat(arena, u8, parts);
+}
+
+/// Applies `text` over two files. A refusal changes neither, and a success changes only the files
+/// its summary names.
+fn expectSound(arena: Allocator, text: []const u8) !void {
+    const names = [_][]const u8{ "a", "b", "c" };
+    const contents = [_]?[]const u8{ "one\ntwo\n\none\n", "one", null };
+    var memory: Memory = try .init(testing.allocator);
+    defer memory.deinit();
+    for (names, contents) |name, bytes| {
+        if (bytes) |b| try memory.put(try cat(arena, &.{ "/w/", name }), b);
+    }
+    const parsed = try heredoc(arena, text);
+    const patch = if (parsed) |p| switch (p) {
+        .patch => |h| patch: {
+            try testing.expect(std.mem.indexOf(u8, text, h.patch) != null);
+            try testing.expect(std.mem.endsWith(u8, std.mem.trim(u8, text, &std.ascii.whitespace), h.rest));
+            break :patch h.patch;
+        },
+        .refused => |why| return testing.expect(why.len > 0),
+    } else text;
+    const result = try apply(arena, memory.files(), patch, "/w");
+    for (names, contents) |name, bytes| {
+        const now = memory.file(try cat(arena, &.{ "/w/", name }));
+        const same = if (bytes == null or now == null)
+            bytes == null and now == null
+        else
+            std.mem.eql(u8, bytes.?, now.?);
+        switch (result) {
+            .failed => |why| {
+                try testing.expect(why.len > 0);
+                try testing.expect(same);
+            },
+            .ok => |summary| {
+                const moved = std.mem.indexOf(u8, patch, move_marker) != null;
+                const line = try cat(arena, &.{ " ", name, "\n" });
+                const named = std.mem.indexOf(u8, summary, line) != null;
+                try testing.expect(same or named or (now == null and moved));
+            },
+        }
+    }
+}

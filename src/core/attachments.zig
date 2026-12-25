@@ -290,3 +290,59 @@ test "base64 needs padding to a multiple of four and its own alphabet" {
     try testing.expectEqual(Kind.webp, kindOf("image/webp").?);
     try testing.expectEqual(null, kindOf("image/svg+xml"));
 }
+
+test "fuzz: base64 and blobs are read as std.base64 and the encoder define them" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: two files, data whose
+    // unused last bits are set, a blob cut inside a length, and one of an unknown kind.
+    var blob: [encodedLen(&sample)]u8 = undefined;
+    encode(&sample, &blob);
+    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
+        &(length(blob.len) ++ blob),
+        &(length(4) ++ "ab==".*),
+        &(length(36) ++ @as([36]u8, @splat(0))),
+        &(length(1) ++ [_]u8{9}),
+    } });
+}
+
+/// A length as `Smith` reads it before a slice.
+fn length(comptime n: u32) [4]u8 {
+    return std.mem.toBytes(std.mem.nativeToLittle(u32, n));
+}
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var input: [1024]u8 = undefined;
+    const bytes = input[0..smith.slice(&input)];
+
+    const decoder = std.base64.standard.Decoder;
+    const decoded: ?[]const u8 = decoded: {
+        const size = decoder.calcSizeForSlice(bytes) catch break :decoded null;
+        const out = try arena.alloc(u8, size);
+        decoder.decode(out, bytes) catch break :decoded null;
+        break :decoded out;
+    };
+    try testing.expectEqual(decoded != null and bytes.len > 0, validBase64(bytes));
+    if (validBase64(bytes)) {
+        var want: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(decoded.?, &want, .{});
+        try testing.expectEqual(want, digest(bytes));
+    }
+
+    var files: [max_count]Attachment = undefined;
+    const list = decode(bytes, &files) catch return;
+    const again = try arena.alloc(u8, encodedLen(list));
+    encode(list, again);
+    try testing.expectEqualSlices(u8, bytes, again);
+    const buffer = try arena.alloc(u8, overhead(list));
+    for ([_]*const fn (*json.Out, []const Attachment) json.Error!void{
+        writeMessages, writeResponses, writeChat,
+    }) |write| {
+        var out: json.Out = .init(buffer);
+        try write(&out, list);
+        const text = try std.mem.concat(arena, u8, &.{ "[", out.written(), "null]" });
+        const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
+        try testing.expectEqual(list.len + 1, value.array.items.len);
+    }
+}

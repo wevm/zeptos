@@ -678,3 +678,166 @@ test "memory: the child environment drops secrets and normalizes the terminal" {
     try testing.expectEqualStrings("SHELL", env.names[env.names.len - 1]);
     try testing.expectEqualStrings("/bin/bash", env.values[env.values.len - 1]);
 }
+
+/// Tool names for `fuzzTools`, those of each harness, and one no harness has.
+const fuzz_names = [_][]const u8{
+    "Read",      "Write",      "Edit",       "Bash",       "TaskStop", "read_file",
+    "edit_file", "write_file", "glob_files", "grep_files", "shell",    "exec_command",
+    "NoTool",
+};
+
+/// The keys the tools read, and one that none reads.
+const fuzz_keys = [_][]const u8{
+    "file_path",         "path",        "old_string",       "new_string",
+    "content",           "replace_all", "offset",           "limit",
+    "pages",             "pattern",     "command",          "timeout",
+    "run_in_background", "description", "task_id",          "shell_id",
+    "action",            "cwd",         "cmd",              "workdir",
+    "max_output_tokens", "start_line",  "line_count",       "edits",
+    "include",           "output_mode", "case_insensitive", "allow_large",
+    "literal",           "context",     "max_results",      "other",
+};
+
+const fuzz_values = [_][]const u8{
+    "\"a.txt\"",                                                                                   "\"sub\"",                                                                                  "\"sub/b.txt\"", "\"new/c.txt\"",
+    "\"../../x\"",                                                                                 "\"/w/a.txt\"",                                                                             "\"/\"",         "\"\"",
+    "\"a\\u0000b\"",                                                                               "\"bad.txt\"",                                                                              "\"one\"",       "\"\\n\"",
+    "\"\\ud83d\\ude00\"",                                                                          "\"**/*.txt\"",                                                                             "\"[a\"",        "\"{a,b\"",
+    "\"(\"",                                                                                       "\"run\"",                                                                                  "true",          "false",
+    "null",                                                                                        "0",                                                                                        "2",             "-1",
+    "1.5",                                                                                         "18446744073709551615",                                                                     "1e400",         "9007199254740993",
+    "[]",                                                                                          "{}",                                                                                       "[{}]",          "\"sleep 5; true\"",
+    "\"tail -f x &\"",                                                                             "\"1-2\"",                                                                                  "\"content\"",   "\"b12345678\"",
+    "[{\"old_string\":\"one\",\"new_string\":\"1\"},{\"old_string\":\"zz\",\"new_string\":\"\"}]", "\"apply_patch <<'EOF'\\n*** Begin Patch\\n*** Delete File: a.txt\\n*** End Patch\\nEOF\"",
+};
+
+test "fuzz: a tool call with any input answers in UTF-8, and one that fails changes no file" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: one call of each tool
+    // that works, a patch in front of a command, and one input of the wrong shape for each.
+    try testing.fuzz({}, fuzzTools, .{ .corpus = &.{
+        fuzzEntry(&.{ 3, 0, 1, 0, 0, 1, 2, 0, 0, 4, 10, 2, 3, 0, 0, 2, 10, 3, 11 }),
+        fuzzEntry(&.{ 2, 6, 2, 1, 0, 23, 36, 9, 2, 9, 10, 25, 34 }),
+        fuzzEntry(&.{ 2, 8, 1, 9, 13, 11, 1, 18, 37 }),
+        fuzzEntry(&.{ 2, 7, 2, 1, 3, 4, 12, 5, 3, 1, 9, 6, 22, 7, 25 }),
+        fuzzEntry(&.{ 4, 3, 1, 10, 31, 4, 1, 14, 35, 10, 2, 16, 17, 10, 32, 12, 0 }),
+        fuzzEntry(&.{ 4, 0, 1, 0, 28, 1, 1, 4, 22, 2, 1, 2, 20, 3, 1, 10, 29 }),
+    } });
+}
+
+/// A corpus entry as `fuzzTools` reads it: the count of calls, then the tool, the count of
+/// fields, and each field's key and value for each call.
+fn fuzzEntry(comptime numbers: []const u8) []const u8 {
+    const entry = comptime blk: {
+        var bytes: []const u8 = "";
+        for (numbers) |n| bytes = bytes ++ std.mem.toBytes(std.mem.nativeToLittle(u64, n));
+        break :blk bytes[0..bytes.len].*;
+    };
+    return &entry;
+}
+
+fn fuzzTools(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.memory.max_read = 64;
+    try f.memory.put("/w/a.txt", "one\ntwo\r\none\n");
+    try f.memory.put("/w/bad.txt", "ok\n\xff\n");
+    try f.memory.makeDirectory("/w/sub");
+    try f.memory.put("/w/sub/b.txt", "\u{1f600} one");
+
+    const calls = smith.valueRangeAtMost(u8, 0, 4);
+    for (0..calls) |_| {
+        const name = fuzz_names[smith.valueRangeLessThan(u8, 0, fuzz_names.len)];
+        var input: std.ArrayList(u8) = .empty;
+        try input.append(arena, '{');
+        const fields = smith.valueRangeAtMost(u8, 0, 5);
+        for (0..fields) |i| {
+            const key = fuzz_keys[smith.valueRangeLessThan(u8, 0, fuzz_keys.len)];
+            const value = fuzz_values[smith.valueRangeLessThan(u8, 0, fuzz_values.len)];
+            const comma = if (i == 0) "" else ",";
+            try input.print(arena, "{s}\"{s}\":{s}", .{ comma, key, value });
+        }
+        try input.append(arena, '}');
+
+        const before = try snapshot(arena, &f.memory);
+        const result = try runTool(arena, &f, name, input.items);
+        try testing.expect(std.unicode.utf8ValidateSlice(result.text));
+        try testing.expect(result.text.len > 0 or !result.is_error);
+        const writes = [_][]const u8{ "Write", "Edit", "write_file", "edit_file", "exec_command" };
+        const may_write = for (writes) |tool| {
+            if (std.mem.eql(u8, tool, name)) break true;
+        } else false;
+        if (may_write and !result.is_error) continue;
+        try testing.expectEqualStrings(before, try snapshot(arena, &f.memory));
+    }
+}
+
+/// One call as its harness's host makes it, where a command that would run answers its script.
+fn runTool(
+    arena: Allocator,
+    f: *Fixture,
+    name: []const u8,
+    input: []const u8,
+) !workspace.Workspace.Result {
+    const files = f.memory.files();
+    if (std.mem.eql(u8, name, "Bash")) {
+        const facts: workspace.TaskFacts = .{
+            .random = @splat(7),
+            .temp_dir = "/tmp",
+            .session = "s",
+            .call_id = "c",
+        };
+        var prepared = try f.ws.prepareBash(files, input, facts);
+        switch (prepared) {
+            .reply => |reply| return keep(arena, reply),
+            .retry => return error.TaskKept,
+            .plan => |*plan| {
+                defer plan.deinit();
+                return .{ .text = try arena.dupe(u8, plan.script), .is_error = false };
+            },
+        }
+    }
+    if (std.mem.eql(u8, name, "TaskStop")) {
+        const stop = try f.ws.prepareTaskStop(files, input);
+        // No task runs, so every stop is refused.
+        return keep(arena, stop.reply);
+    }
+    if (std.mem.eql(u8, name, "shell")) {
+        return switch (try workspace.generic.prepareShell(testing.allocator, arena, "/w", input)) {
+            .reply => |reply| keep(arena, reply),
+            .run => |run| .{ .text = try arena.dupe(u8, run.script), .is_error = false },
+        };
+    }
+    if (std.mem.eql(u8, name, "exec_command")) {
+        const codex = workspace.codex;
+        return switch (try codex.prepare(testing.allocator, arena, files, "/w", name, input)) {
+            .reply => |reply| keep(arena, reply),
+            .command => |command| .{
+                .text = try arena.dupe(u8, command.script),
+                .is_error = false,
+            },
+        };
+    }
+    if (std.mem.find(u8, name, "_") != null) {
+        return keep(arena, try workspace.generic.run(testing.allocator, files, "/w", name, input));
+    }
+    return keep(arena, try f.ws.run(files, name, input));
+}
+
+/// `result` with its text in `arena`.
+fn keep(arena: Allocator, result: workspace.Workspace.Result) !workspace.Workspace.Result {
+    defer testing.allocator.free(result.text);
+    return .{ .text = try arena.dupe(u8, result.text), .is_error = result.is_error };
+}
+
+/// Every path and its bytes.
+fn snapshot(arena: Allocator, memory: *const Memory) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (memory.entries.keys(), memory.entries.values()) |key, entry| {
+        try out.print(arena, "{s}\n{s}\n", .{ key, entry.bytes });
+    }
+    return out.items;
+}
