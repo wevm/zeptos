@@ -87,10 +87,16 @@
       "replace": "if (self.phase == .retrying or self.phase == .hooking or"
     },
     {
-      "id": "yield_drops_send",
-      "breaks": "a request sent while a yield waits for its stores survives the restart",
-      "find": " and !self.yield_asked) {\n                    // A hand",
-      "replace": ") {\n                    // A hand"
+      "id": "failed_batch_without_results",
+      "breaks": "contract: a run that fails during a batch still answers its calls",
+      "find": "        if (self.phase == .tools and !self.tool_reply.finished) {\n            _ = self.tstep(.cancel);",
+      "replace": "        if (false) {\n            _ = self.tstep(.cancel);"
+    },
+    {
+      "id": "unrun_calls_unanswered",
+      "breaks": "contract: the calls of a reply cut off by the output limit have results",
+      "find": "        if (calls > 0 and reason != .tool_calls) self.answerUnrun()",
+      "replace": "        if (false) self.answerUnrun()"
     },
     {
       "id": "ended_summary_falls_back",
@@ -99,16 +105,64 @@
       "replace": "if (self.cstate.phase == .compacting) _ = self.cstep(.failed);"
     },
     {
-      "id": "queued_cancel_hangs",
-      "breaks": "liveness: a run cancelled before the poll that begins it ends",
-      "find": "            (self.jstate.phase != .running or self.phase == .queued);",
-      "replace": "            (self.jstate.phase != .running);"
+      "id": "resume_asks_verdict_again",
+      "breaks": "asked once: a call that ran meets no hook and no permit again (K4)",
+      "find": "        if (try self.intentOf(index)) |at| return .{ .ran = at };\n",
+      "replace": ""
+    },
+    {
+      "id": "resume_forgets_denial",
+      "breaks": "asked once: a denied call stays denied across a crash (K4)",
+      "find": "        if (self.laterCall()) return .denied;\n",
+      "replace": ""
+    },
+    {
+      "id": "replaced_input_unrecorded",
+      "breaks": "a resumed turn makes the steps its log holds, with the input a hook replaced (J6)",
+      "find": "                    if (self.call_hooks[index].input != null) {",
+      "replace": "                    if (false) {"
+    },
+    {
+      "id": "resume_weighs_again",
+      "breaks": "a resumed turn repeats its log's choice between a model call and a summary (J6)",
+      "find": ".logged = self.loggedChoice(),",
+      "replace": ".logged = .none,"
+    },
+    {
+      "id": "failed_replay_keeps_step",
+      "breaks": "J7: the finished record of a turn that failed in its last replayed batch follows the log's steps",
+      "find": "        const plan = journal.step(&self.jstate, .skip);\n        std.debug.assert(plan == .none);\n",
+      "replace": ""
     },
     {
       "id": "overflow_stored_twice",
       "breaks": "a crash after a refused model call's record resumes from it",
       "find": "        if (self.journal_on and from == .provider) {",
       "replace": "        if (self.journal_on and (from == .provider or !self.replaying())) {"
+    },
+    {
+      "id": "session_hook_lost",
+      "breaks": "SessionStart runs again after a cancel ended the run before it answered (K1)",
+      "find": "        if (!self.session_started and self.hooked(.session_start))\n            return",
+      "replace": "        defer self.session_started = true;\n        if (!self.session_started and self.hooked(.session_start))\n            return"
+    },
+    {
+      "id": "yield_drops_send",
+      "breaks": "a request sent while a yield waits for its stores survives the restart",
+      "find": " and !self.yield_asked) {\n                    // A hand",
+      "replace": ") {\n                    // A hand"
+    },
+    {
+      "id": "queued_cancel_hangs",
+      "breaks": "liveness: a run cancelled before the poll that begins it ends",
+      "find": "            (self.jstate.phase != .running or self.phase == .queued);",
+      "replace": "            (self.jstate.phase != .running);"
+    },
+    {
+      "id": "resumed_cancel_hangs",
+      "breaks": "a resumed turn whose log ends with a cancel ends cancelled (J12)",
+      "find": "if (self.phase != .selecting and self.logGoesOn(.step)) return",
+      "replace": "if (self.phase != .selecting and self.replaying()) return"
     }
   ]
 }
