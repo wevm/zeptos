@@ -358,7 +358,9 @@ enum Scenario {
 
     let allow: @ZeptosActor @Sendable (Plugin.ToolCall) async throws -> String? = { _ in nil }
     let deadlines = scenario["deadlines"].map {
-      Client.Deadlines(attemptMs: $0["attemptMs"]?.number, stallMs: $0["stallMs"]?.number)
+      Client.Deadlines(
+        attemptMs: $0["attemptMs"]?.number, stallMs: $0["stallMs"]?.number,
+        toolMs: $0["toolMs"]?.number)
     }
     let client = try Client.Lite.create(
       .init(

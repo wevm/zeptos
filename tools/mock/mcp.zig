@@ -11,7 +11,8 @@
 //! A hand-written fixture can also make a server misbehave. An exchange's `raw` is sent byte for
 //! byte in place of messages, with the request's id for each `{id}` and the id before it for each
 //! `{previous}`, while `response` still tells whether an opening succeeded. Its `delay_ms` holds
-//! the answer back, and `exit` ends a stdio server after it.
+//! the answer back, and `exit` ends a stdio server after it. With `repeat` and `every_ms`, the bytes
+//! go out that often, that long apart.
 //!
 //! The eras follow the 2026-07-28 specification's version negotiation. A modern client sends
 //! `server/discover` first and `_meta` with the protocol version, client info, and capabilities
@@ -56,6 +57,9 @@ pub const Recorded = struct {
     /// The answer's bytes, with its placeholders, in place of `response` and `notifications`.
     raw: ?[]const u8,
     delay_ms: u32,
+    /// How often `raw` is sent, and how long after the last time.
+    repeat: u32,
+    every_ms: u32,
     /// Stdio: the server ends after the answer.
     exit: bool,
 };
@@ -112,10 +116,6 @@ fn loadOne(item: Value) LoadError!Recorded {
         .string => |text| text,
         else => return error.InvalidFixture,
     } else null;
-    const delay_ms: u32 = if (item.object.get("delay_ms")) |d| switch (d) {
-        .integer => |i| std.math.cast(u32, i) orelse return error.InvalidFixture,
-        else => return error.InvalidFixture,
-    } else 0;
     const exit = item.object.get("exit");
     std.debug.assert(method.len > 0);
     return .{
@@ -128,9 +128,17 @@ fn loadOne(item: Value) LoadError!Recorded {
         .status = status,
         .content_type = content_type,
         .raw = raw,
-        .delay_ms = delay_ms,
+        .delay_ms = try number(item, "delay_ms", 0),
+        .repeat = try number(item, "repeat", 1),
+        .every_ms = try number(item, "every_ms", 0),
         .exit = exit != null and exit.? == .bool and exit.?.bool,
     };
+}
+
+fn number(item: Value, key: []const u8, default: u32) LoadError!u32 {
+    const field = item.object.get(key) orelse return default;
+    if (field != .integer) return error.InvalidFixture;
+    return std.math.cast(u32, field.integer) orelse error.InvalidFixture;
 }
 
 fn string(value: Value, key: []const u8) LoadError![]const u8 {
@@ -179,6 +187,9 @@ pub const Reply = struct {
     raw: ?[]const u8 = null,
     /// How long to wait before the answer.
     delay_ms: u32 = 0,
+    /// How often to send `raw`, and how long to wait between two times.
+    repeat: u32 = 1,
+    every_ms: u32 = 0,
     /// Stdio: end the process after the answer.
     exit: bool = false,
     /// HTTP: the session the server names in `Mcp-Session-Id`.
@@ -246,6 +257,8 @@ pub fn answer(
         .messages = messages.items,
         .raw = raw,
         .delay_ms = recorded.delay_ms,
+        .repeat = recorded.repeat,
+        .every_ms = recorded.every_ms,
         .exit = recorded.exit,
         .session = session,
         .violations = violations.items,

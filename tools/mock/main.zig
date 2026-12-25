@@ -732,6 +732,21 @@ const Server = struct {
             "text/event-stream",
         );
         if (answer.delay_ms > 0) try s.io.sleep(.fromMilliseconds(answer.delay_ms), .awake);
+        const respond: std.http.Server.Request.RespondOptions = .{
+            .status = @fromBackingInt(@as(u10, @intCast(answer.status))),
+            .extra_headers = headers.items,
+        };
+        if (answer.repeat > 1) {
+            var chunk: [transfer_buffer_bytes]u8 = undefined;
+            var stream = try request.respondStreaming(&chunk, .{ .respond_options = respond });
+            for (0..answer.repeat) |i| {
+                if (i > 0) try s.io.sleep(.fromMilliseconds(answer.every_ms), .awake);
+                try stream.writer.writeAll(answer.raw orelse "");
+                try stream.flush();
+            }
+            try stream.end();
+            return true;
+        }
         var out: Io.Writer.Allocating = .init(arena);
         if (answer.raw) |raw| {
             try out.writer.writeAll(raw);
@@ -741,13 +756,7 @@ const Server = struct {
             // A JSON body holds one message, and the server sent its notifications only on streams.
             try out.writer.writeAll(answer.messages[answer.messages.len - 1]);
         }
-        try request.respond(
-            out.written(),
-            .{
-                .status = @fromBackingInt(@as(u10, @intCast(answer.status))),
-                .extra_headers = headers.items,
-            },
-        );
+        try request.respond(out.written(), respond);
         return true;
     }
 
@@ -1639,7 +1648,11 @@ fn mcpStdio(
         }
         if (reply.delay_ms > 0) try io.sleep(.fromMilliseconds(reply.delay_ms), .awake);
         if (reply.raw) |raw| {
-            try stdout.interface.writeAll(raw);
+            for (0..reply.repeat) |i| {
+                if (i > 0) try io.sleep(.fromMilliseconds(reply.every_ms), .awake);
+                try stdout.interface.writeAll(raw);
+                try stdout.interface.flush();
+            }
         } else for (reply.messages) |m| {
             try stdout.interface.writeAll(m);
             try stdout.interface.writeByte('\n');

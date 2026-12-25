@@ -7,7 +7,8 @@
 //! a line arrives in any pieces, a pipe can be full, and each deadline passes in virtual time.
 //!
 //! A server opens in either era, exits on `server/discover`, never answers it, or never opens. It
-//! then answers each call as its seed says: whole, in pieces, late, twice, after lines of no use,
+//! may write useless lines without end instead of an answer, to its opening or to a call. It
+//! answers each call as its seed says: whole, in pieces, late, twice, after lines of no use,
 //! after an answer to another request, after a request of its own, with an error, without the last
 //! line's break, or never. It may exit before or after an answer, stop reading for a while or for
 //! good, or stay when its stdin ends. The host cancels some calls midway.
@@ -67,6 +68,8 @@ const Opening = enum {
     dead,
     /// Never answers anything.
     mute,
+    /// Answers nothing and writes useless lines without end.
+    floods,
     /// Opens, then lists tools that are no array.
     garbled,
 
@@ -75,7 +78,7 @@ const Opening = enum {
             .modern, .refuses, .exits => null,
             .silent => if (http) error.TimedOut else null,
             .dead => error.ConnectFailed,
-            .mute => error.TimedOut,
+            .mute, .floods => error.TimedOut,
             .garbled => error.InvalidMessage,
         };
     }
@@ -99,12 +102,14 @@ const Fault = enum {
     stalls,
     /// Answers, then reads nothing more.
     hangs,
+    /// Writes useless lines past the call's deadline, and never an answer.
+    floods,
     garbled,
 
     /// Whether an answer to the call follows.
     fn answers(fault: Fault) bool {
         return switch (fault) {
-            .silent, .exits_before, .garbled => false,
+            .silent, .exits_before, .garbled, .floods => false,
             else => true,
         };
     }
@@ -155,7 +160,8 @@ const World = struct {
     arena: std.mem.Allocator,
     sim: *Sim,
     rng: std.Random.DefaultPrng,
-    read_ms: u64,
+    open_ms: u64,
+    call_ms: u64,
     /// Out of 256, how often a call meets a fault, and how often the host cancels one.
     faults: u8,
     cancels: u8,
@@ -280,6 +286,7 @@ fn onMessage(w: *World, s: *Server, stage: *Server.Stage, message: Value, out: a
     const name = method.string;
     w.note("{s} reads {s} {d}", .{ s.name, name, if (id) |n| n.integer else 0 });
     if (s.opening == .mute) return true;
+    if (s.opening == .floods) return flood(w, out, "", 60 * w.open_ms);
     if (std.mem.eql(u8, name, "tools/call")) {
         if (stage.* != .open) w.fail("M4: {s} read a call before it opened", .{s.name});
         return onCall(w, s, message, out);
@@ -424,6 +431,18 @@ fn strangerText(w: *World, s: *const Server, id: i64) []const u8 {
     );
 }
 
+/// Writes useless lines for `ms`, each long before a deadline since the last. False when the
+/// reader is gone.
+fn flood(w: *World, out: anytype, before: []const u8, ms: u64) bool {
+    const step = @min(w.open_ms, w.call_ms) / 4;
+    assert(step > 0);
+    for (0..ms / step) |_| {
+        w.sleep(step);
+        if (!put(w, out, w.print("{s}{s}\n", .{ before, uselessLine(w) }), false)) return false;
+    }
+    return true;
+}
+
 /// Answers one call over stdio. False when the server ends.
 fn onCall(w: *World, s: *Server, message: Value, out: anytype) bool {
     checkRefusals(w, s);
@@ -431,8 +450,8 @@ fn onCall(w: *World, s: *Server, message: Value, out: anytype) bool {
     const call = arrive(w, s, message) orelse return false;
     const fault = call.fault.?;
     switch (fault) {
-        .slow => w.sleep(w.below(w.read_ms / 2)),
-        .late => w.sleep(w.read_ms + 1 + w.below(w.read_ms / 4)),
+        .slow => w.sleep(w.below(w.call_ms / 2)),
+        .late => w.sleep(w.call_ms + 1 + w.below(w.call_ms / 4)),
         .noise => for (0..1 + w.below(3)) |_| {
             if (!put(w, out, w.print("{s}\n", .{uselessLine(w)}), false)) return false;
         },
@@ -446,6 +465,7 @@ fn onCall(w: *World, s: *Server, message: Value, out: anytype) bool {
         },
         .exits_before => return false,
         .silent => return true,
+        .floods => return flood(w, out, "", 2 * w.call_ms),
         .garbled => return put(w, out, "{\"jsonrpc\":\"2.0\",\"result\":\n", false),
         else => {},
     }
@@ -459,7 +479,7 @@ fn onCall(w: *World, s: *Server, message: Value, out: anytype) bool {
     if (fault == .twice and !put(w, out, text, false)) return false;
     // Without its break the last line ends with the process.
     if (fault != .unended) call.answered_ms = w.now();
-    if (fault == .stalls) w.sleep(w.read_ms * 3);
+    if (fault == .stalls) w.sleep(w.call_ms * 3);
     while (fault == .hangs) w.sleep(60_000);
     return fault != .unended and fault != .exits_after;
 }
@@ -493,7 +513,7 @@ fn serve(w: *World, s: *Server, stream: Io.net.Stream) void {
     const message = std.json.parseFromSliceLeaky(Value, w.arena, body, .{}) catch
         return w.fail("M3: {s} read a body that is not JSON: {s}", .{ s.name, body });
     respond(w, s, message, seen, .{ .writer = &writer });
-    w.sleep(w.below(2 * w.read_ms));
+    w.sleep(w.below(2 * w.call_ms));
 }
 
 const Headers = struct {
@@ -520,7 +540,8 @@ fn respond(w: *World, s: *Server, message: Value, seen: Headers, out: Socket) vo
         return w.fail("M7: an HTTP server read an answer", .{})).string;
     const id: i64 = if (message.object.get("id")) |n| n.integer else 0;
     w.note("{s} reads {s} {d}", .{ s.name, method, id });
-    if (s.opening == .mute) return w.sleep(4 * w.read_ms);
+    if (s.opening == .mute) return w.sleep(4 * w.open_ms);
+    if (s.opening == .floods) return respondFlood(w, out, 60 * w.open_ms);
     const modern = s.opening == .modern or s.opening == .garbled;
     const discovers = std.mem.eql(u8, method, "server/discover");
     if ((modern or discovers) and !std.mem.eql(u8, seen.method, method))
@@ -530,7 +551,7 @@ fn respond(w: *World, s: *Server, message: Value, seen: Headers, out: Socket) vo
             "{{\"supportedVersions\":[],\"instructions\":\"use {s}\"}}",
             .{s.name},
         ) });
-        if (s.opening == .silent) return w.sleep(4 * w.read_ms);
+        if (s.opening == .silent) return w.sleep(4 * w.open_ms);
         const status = if (s.opening == .exits) "400 Bad Request" else "404 Not Found";
         _ = put(w, out, w.print("HTTP/1.1 {s}\r\ncontent-length: 0\r\n\r\n", .{status}), true);
         return;
@@ -579,10 +600,11 @@ fn respondCall(w: *World, s: *Server, message: Value, id: i64, out: Socket) void
     const call = arrive(w, s, message) orelse return;
     const fault = call.fault.?;
     switch (fault) {
-        .slow => w.sleep(w.below(w.read_ms / 2)),
-        .late => w.sleep(w.read_ms + 1 + w.below(w.read_ms / 4)),
+        .slow => w.sleep(w.below(w.call_ms / 2)),
+        .late => w.sleep(w.call_ms + 1 + w.below(w.call_ms / 4)),
         .exits_before => return,
-        .silent => return w.sleep(4 * w.read_ms),
+        .silent => return w.sleep(4 * w.call_ms),
+        .floods => return respondFlood(w, out, 60 * w.call_ms),
         .garbled => {
             const page = "<html>down</html>";
             _ = put(w, out, w.print(
@@ -607,8 +629,15 @@ fn respondCall(w: *World, s: *Server, message: Value, id: i64, out: Socket) void
     });
     if (!put(w, out, head, true) or !put(w, out, body, true)) return;
     // A body that never ends holds its answer back, since the host reads it to its end.
-    if (fault == .stalls) return w.sleep(4 * w.read_ms);
+    if (fault == .stalls) return w.sleep(4 * w.call_ms);
     call.answered_ms = w.now();
+}
+
+/// Answers with an event stream that holds useless lines and does not end within `ms`.
+fn respondFlood(w: *World, out: Socket, ms: u64) void {
+    const head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n" ++
+        "content-length: 8000000\r\n\r\n";
+    if (put(w, out, head, true)) _ = flood(w, out, "data: ", ms);
 }
 
 /// `answer` as an event stream, with what the fault puts around it.
@@ -639,7 +668,8 @@ fn run(w: *World) void {
         }
         if (expected == null) expected = s.opening.failure(s.http);
     }
-    const mcp = host.Mcp.connect(w.gpa, io, configs[0..w.servers.len], null, w.read_ms) catch |err| {
+    const options: host.Mcp.Options = .{ .open_ms = w.open_ms, .call_ms = w.call_ms };
+    const mcp = host.Mcp.connect(w.gpa, io, configs[0..w.servers.len], options) catch |err| {
         if (expected == null or err != expected.?)
             w.fail("M4: the servers did not open: {t}, not {?t}", .{ err, expected });
         totals.unopened += 1;
@@ -689,7 +719,7 @@ fn checkEnded(w: *World) void {
 fn session(w: *World, mcp: *host.Mcp) void {
     const io = w.sim.io();
     for (0..1 + w.below(max_calls)) |_| {
-        w.sleep(w.below(w.read_ms / 2));
+        w.sleep(w.below(w.call_ms / 2));
         const s = &w.servers[w.below(w.servers.len)];
         const token = w.calls.items.len;
         const call = w.arena.create(Call) catch return;
@@ -713,7 +743,7 @@ fn session(w: *World, mcp: *host.Mcp) void {
         const cancels = w.rng.random().int(u8) < w.cancels;
         if (cancels) {
             // Some cancels come before the call's first byte.
-            w.sleep(if (w.rng.random().boolean()) w.below(3) else w.below(w.read_ms));
+            w.sleep(if (w.rng.random().boolean()) w.below(3) else w.below(w.call_ms));
             const begin = w.now();
             w.note("cancel call {d}", .{token});
             const answer = future.cancel(io) catch return w.fail("out of memory", .{});
@@ -734,9 +764,8 @@ fn checkAnswer(w: *World, call: *Call, answer: host.Answer) void {
     w.note("a call returns {s}", .{answer.text});
     const now = w.now();
     const s = w.servers[call.server];
-    // Its connect and send, its head, and its body each wait once.
-    if (s.http and now - call.started_ms > 3 * w.read_ms + slack_ms)
-        return w.fail("M5: a call over HTTP took {d} ms", .{now - call.started_ms});
+    if (now - call.started_ms > w.call_ms + slack_ms)
+        return w.fail("M5: a call took {d} ms", .{now - call.started_ms});
     if (!answer.failed) {
         totals.answered += 1;
         if (call.fault == .asks and !w.servers[call.server].http)
@@ -755,7 +784,7 @@ fn checkAnswer(w: *World, call: *Call, answer: host.Answer) void {
     totals.failed += 1;
     if (call.answered_ms) |at| if (now - at > slack_ms)
         return w.fail("M6: a call failed {d} ms after its answer: {s}", .{ now - at, answer.text });
-    if (now - call.started_ms >= w.read_ms) return;
+    if (now - call.started_ms >= w.call_ms) return;
     if (s.http) {
         if (call.fault == .exits_before or call.fault == .garbled) return;
     } else if (s.ended or w.mcp.?.connections[s.index].transport.stdio.broken) return;
@@ -782,7 +811,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         .index = @intCast(i),
         .name = ([_][]const u8{ "one", "two" })[i],
         .http = random.uintLessThan(u8, 3) == 0,
-        .opening = if (random.uintLessThan(u8, 12) == 0)
+        .opening = if (random.uintLessThan(u8, 8) == 0)
             random.enumValue(Opening)
         else
             ([_]Opening{ .modern, .refuses, .exits })[random.uintLessThan(u8, 3)],
@@ -794,7 +823,8 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         .arena = arena_state.allocator(),
         .sim = &sim,
         .rng = .init(seed +% 1),
-        .read_ms = 200 + random.uintLessThan(u64, 2000),
+        .open_ms = 200 + random.uintLessThan(u64, 2000),
+        .call_ms = 200 + random.uintLessThan(u64, 2000),
         .faults = if (random.uintLessThan(u8, 4) == 0) 0 else random.int(u8),
         .cancels = if (random.boolean()) 0 else random.uintAtMost(u8, 100),
         .servers = servers[0..count],
@@ -817,9 +847,8 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         _ = try sim.spawnProcess(http_process, accept, .{ &w, s, listener });
     };
     var future = try sim.spawnProcess(host_process, run, .{&w});
-    // Each opening takes at most 10 requests of 4 waits, and each call 8 waits behind others.
-    const requests = count * 10 + max_sessions * max_calls * 2;
-    const bound_ms = requests * 4 * w.read_ms + 60_000;
+    // Each opening sends at most 10 messages, and each call comes after a pause and may be canceled.
+    const bound_ms = count * 10 * w.open_ms + max_sessions * max_calls * 2 * w.call_ms + 60_000;
     while (!w.done and w.failure == null) {
         w.sleep(100);
         if (w.now() > bound_ms) w.fail("M5: the host has not ended after {d} ms", .{bound_ms});

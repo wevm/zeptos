@@ -63,28 +63,16 @@
       "replace": "            _ = try mcp.arena.allocator().dupe(u8, header.value);"
     },
     {
-      "id": "read_unbounded",
-      "breaks": "M5: each read of a line has a deadline",
-      "find": "                mcp.io,\n                wait_ms,\n                takeLine,",
-      "replace": "                mcp.io,\n                wait_ms * 100_000,\n                takeLine,"
+      "id": "request_unbounded",
+      "breaks": "M5: each request has a deadline",
+      "find": "            deadline_ms,\n            exchange,",
+      "replace": "            deadline_ms * 100_000,\n            exchange,"
     },
     {
-      "id": "write_unbounded",
-      "breaks": "M5: each write of a line has a deadline",
-      "find": "            mcp.io,\n            mcp.read_ms,\n            Stdio.send,",
-      "replace": "            mcp.io,\n            mcp.read_ms * 100_000,\n            Stdio.send,"
-    },
-    {
-      "id": "head_unbounded",
-      "breaks": "M5: each response head has a deadline",
-      "find": "            mcp.io,\n            mcp.read_ms,\n            std.http.Client.Request.receiveHead,",
-      "replace": "            mcp.io,\n            mcp.read_ms * 100_000,\n            std.http.Client.Request.receiveHead,"
-    },
-    {
-      "id": "body_unbounded",
-      "breaks": "M5: each response body has a deadline",
-      "find": "            mcp.io,\n            mcp.read_ms,\n            std.Io.Reader.allocRemaining,",
-      "replace": "            mcp.io,\n            mcp.read_ms * 100_000,\n            std.Io.Reader.allocRemaining,"
+      "id": "opening_unbounded",
+      "breaks": "M5: the opening has a deadline",
+      "find": "        else\n            mcp.open_ms;\n        // One",
+      "replace": "        else\n            mcp.open_ms * 100_000;\n        // One"
     },
     {
       "id": "stop_unbounded",
