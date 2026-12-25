@@ -1451,6 +1451,48 @@ test "a response head later than the first byte deadline is a timeout that is re
     );
 }
 
+test "a request cut off inside its body closes its connection, and the next one takes another" {
+    // The mock reads the first request's head only, so most of its body stays in the client.
+    var mock: Mock = try .start("zeptos/unread-body.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .deadlines = .{ .first_byte_ms = 20_000 },
+    });
+    defer client.deinit();
+    // The window holds the whole prompt, so the second request needs no summary.
+    const session = try client.session(.{
+        .model = "claude-opus-5-5",
+        .compaction = .{ .window_tokens = 1_000_000_000 },
+    });
+    defer session.deinit();
+    const prompt = try testing.allocator.alloc(u8, 16 << 20);
+    defer testing.allocator.free(prompt);
+    @memset(prompt, 'x');
+
+    _ = try session.send(.{ .prompt = prompt, .request_id = "r1" });
+    var canceler = try io.concurrent(cancelLater, .{session});
+    while (try session.next()) |_| {}
+    try canceler.await(io);
+    try testing.expectEqual(.cancelled, session.get("r1").?.status);
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r2" });
+    while (try session.next()) |event| if (event.payload == .model_attempt_retrying) {
+        std.debug.print("retried: {s}\n", .{event.payload.model_attempt_retrying.message});
+        return error.TestUnexpectedRetry;
+    };
+    try testing.expectEqualStrings(
+        "Hello from zeptos.",
+        session.get("r2").?.result.?.ok.message,
+    );
+}
+
+/// Cancels the running request once its body filled the socket's buffers.
+fn cancelLater(session: *zeptos.Session) !void {
+    try io.sleep(.fromMilliseconds(500), .awake);
+    std.debug.assert(session.get("r1") != null);
+    _ = try session.cancel(.{});
+}
+
 test "cancel after the retrying event ends the request without the wait or another attempt" {
     var mock: Mock = try .start("anthropic/server-error.json", null);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
