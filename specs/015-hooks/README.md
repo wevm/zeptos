@@ -103,6 +103,18 @@ never came. Claude Code 2.1.337 does both, as a run that was interrupted during 
 shows. The hooks around a cell's nested calls share one text for the round, and that text stays
 whole.
 
+### A prompt sent during a turn
+
+A steer joins the running turn at its next model call. Its UserPromptSubmit hooks answer there, once
+the round's results are in, one prompt after another. Claude Code 2.1.337 asks at the same point, as a
+run that sent a prompt during a Bash call shows. A block drops the prompt, and the turn goes on
+without it. A steer that ended a hold and is blocked leaves the turn to hold again. What the hooks add
+follows the prompt in a system message.
+
+A steer that comes while a hook answers is asked about in the same wait. The next intent counts every
+steer stored before it as read, so one left out would be lost in a crash. A process that resumed the
+turn asks its SessionStart hooks first.
+
 ### Restart
 
 The [journal](../006-journal/README.md) stores no record of a hook's answer. It stores what the answer
@@ -134,7 +146,7 @@ stored, the source is still `startup`.
 step, and the others are state invariants.
 
 - **K1. SessionStart hooks answer at most once in a process, before its first new prompt goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`. Status: pending jxom approval.
-- **K2. UserPromptSubmit hooks answer before a turn's first model call, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`. Status: pending jxom approval.
+- **K2. UserPromptSubmit hooks answer for each prompt before a model reads it, also for one sent during a turn, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `spec:blocked_steer_sent`, `spec:steer_unasked`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`, `code:steer_hook_skipped`, `code:steer_context_lost`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`, `scenario:hook-steer`, `scenario:hook-steer-block`. Status: pending jxom approval.
 - **K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that the mode does not ask for.** Inv `HookDecides`. Mutation `spec:allow_skips_permit`, `code:ask_runs_in_bypass`, `code:nested_ask_runs`, `code:nested_permit_ignored`. Test `scenario:hook-pre-ask-bypass`, `scenario:hook-cell-ask-bypass`, `scenario:hook-cell-ask`. Status: pending jxom approval.
 - **K4. No hook and no permit is asked again about a call whose verdict the log holds.** Inv `AskedOnce`. Mutation `spec:verdict_asked_again`, `code:verdict_asked_again`, `code:resume_forgets_denial`, `code:post_asked_again`, `code:verdict_of_earlier_reply`, `code:context_not_stored`. Test `scenario:hook-restart-4`, `scenario:hook-post-restart`, `scenario:hook-context-restart`, `zig:src/sdk/test.zig#a resumed turn asks about a call that has the id and the input of an earlier one`. Status: pending jxom approval.
 - **K5. PostToolUse hooks run only on a call that succeeded.** Inv `PostAfterOk`. Mutation `spec:post_after_error`, `code:post_after_error`. Test `scenario:hook-post-failed-tool`. Status: pending jxom approval.
@@ -177,18 +189,20 @@ cancel and a crash at every step. The world answers each hook in every way its e
 | `hooks` | Every set of the three turn hooks, 2 prompts, 1 plain call, 1 block, 1 crash | 33,514 states, no violation |
 | `hooks-calls` | Every set of the two tool hooks, both modes, both batch orders, 2 calls, 1 crash | 66,430 states, no violation |
 | `hooks-stop` | A Stop hook that may block 9 times, 1 crash | 101 states, no violation |
+| `hooks-steer` | Five sets of hooks, 2 prompts sent during 1 turn, 1 call, 1 block, 1 crash | 33,706 states, no violation |
 
-Five witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
-hooks are asked again, a call held back behind another's verdict, the eighth block, and a
-SessionStart text that a second process adds. Twelve planted
+Six witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
+hooks are asked again, a call held back behind another's verdict, the eighth block, a
+SessionStart text that a second process adds, and a turn that ends once a hook blocked the prompt that
+ended its hold. Fourteen planted
 faults in the model each violate their law.
 
 No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
-host does. It walks every edge of the three graphs, 270,988 in all. After each step it compares the
+host does. It walks every edge of the four graphs, 342,387 in all. After each step it compares the
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
-Twenty-eight planted faults in the engine each fail the integration test that their check names. The lab
+Thirty planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
 
 [Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:

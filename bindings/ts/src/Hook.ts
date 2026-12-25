@@ -31,7 +31,10 @@ export type Hooks = {
    * up to eight times a turn.
    */
   Stop?: readonly Matcher<'Stop'>[] | undefined
-  /** Before a turn's first model call. Blocks the turn or adds context. */
+  /**
+   * Before a model reads a prompt. Blocks the turn it would start, or drops a prompt sent with
+   * `steer`, or adds context.
+   */
   UserPromptSubmit?: readonly Matcher<'UserPromptSubmit'>[] | undefined
 }
 

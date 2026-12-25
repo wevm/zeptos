@@ -10,7 +10,8 @@
 (* for a permit in ask mode. The world answers each hook in every way its  *)
 (* event accepts, and a hook that dies, times out or writes no JSON        *)
 (* answers "fail". It also answers permits, runs calls, cancels, and       *)
-(* crashes the process.                                                    *)
+(* crashes the process. It also sends prompts during a turn, which join it *)
+(* at the next model call.                                                 *)
 (*                                                                         *)
 (* The journal (specs/006-journal) stores a record before its effect goes  *)
 (* out, so here a record and its effect are one step. A crash therefore    *)
@@ -31,26 +32,29 @@ CONSTANTS
     Blocks,      \* stops the world blocks in one turn
     Cap,         \* the engine's cap on blocked stops
     Crashes,
+    Steers,      \* prompts sent during a turn, in the session
     Bug
 
 Bugs == {"none", "session_every_turn", "blocked_prompt_sent", "allow_skips_permit",
          "verdict_asked_again", "denial_reason_lost", "post_after_error", "stop_uncapped",
          "failed_hook_denies", "cancel_waits_for_hook", "cancel_loses_texts", "lost_stop_answer",
-         "session_context_again"}
+         "session_context_again", "blocked_steer_sent", "steer_unasked"}
 Events == {"session", "prompt", "pre", "post", "stop"}
 PreAnswers  == {"none", "fail", "context", "input", "allow", "ask", "deny"}
 PostAnswers == {"none", "fail", "context", "output", "block"}
 
 ASSUME /\ Sets \subseteq SUBSET Events /\ Modes \subseteq BOOLEAN /\ Overlaps \subseteq BOOLEAN
        /\ Pre \subseteq PreAnswers /\ Post \subseteq PostAnswers /\ Bug \in Bugs
-       /\ {Turns, Rounds, N, Blocks, Cap, Crashes} \subseteq Nat /\ N >= 1
+       /\ {Turns, Rounds, N, Blocks, Cap, Crashes, Steers} \subseteq Nat /\ N >= 1
 
 Calls == 1..N
 
 VARIABLES
     on, ask, par,  \* the session's settings
     ph,            \* what the turn waits for: "idle" for a prompt, "session", "prompt" and "stop"
-                   \* for those hooks, "call" for a reply, "tools" for its calls
+                   \* for those hooks, "call" for a reply, "tools" for its calls, "steer" for
+                   \* the UserPromptSubmit hooks of a prompt sent during the turn, and "resume"
+                   \* for the SessionStart hooks before those
     turn, rounds,  \* prompts sent, and replies with calls so far
     started,       \* this process has its SessionStart answer
     said,          \* the SessionStart answer added a context that no prompt holds yet
@@ -64,6 +68,11 @@ VARIABLES
     blocks,        \* blocked stops in this turn
     hist,          \* the texts the model reads, in order
     crashes,
+    unread,        \* prompts sent during the turn that no model call took, the one asked about first
+    held,          \* the answers for those that passed and wait for the rest
+    owed,          \* prompts asked about since the last model call, which a restart asks about again
+    sent,          \* prompts sent during turns so far
+    closed,        \* a hold ended the turn, or asked its Stop hooks, so it takes no more
     \* History variables, which only the laws read.
     sessions,      \* SessionStart answers in this process
     pass,          \* the UserPromptSubmit answer of this turn
@@ -71,12 +80,14 @@ VARIABLES
     verdict,       \* each call's PreToolUse answer, or "" for none
     permit,        \* each call's permit answer, or "" for none
     again,         \* a hook or permit was asked about a call whose verdict the log holds
-    cancelled      \* a cancel came since the last prompt
+    cancelled,     \* a cancel came since the last prompt
+    unasked        \* a prompt sent during a turn reached a model unasked or blocked
 
 setup == <<on, ask, par>>
 perCall == <<st, out, lead, tail>>
 ghosts == <<sessions, pass, refused, verdict, permit, again>>
-vars == <<setup, ph, turn, rounds, started, said, perCall, blocks, hist, crashes, ghosts, cancelled>>
+steers == <<unread, held, owed, sent, closed, unasked>>
+vars == <<setup, steers, ph, turn, rounds, started, said, perCall, blocks, hist, crashes, ghosts, cancelled>>
 
 All(x) == [i \in Calls |-> x]
 NoCalls == /\ st' = All("none") /\ out' = All("") /\ lead' = All("") /\ tail' = All("")
@@ -88,6 +99,7 @@ Init == /\ on \in Sets /\ ask \in Modes /\ par \in Overlaps
         /\ blocks = 0 /\ hist = <<>> /\ crashes = 0
         /\ sessions = 0 /\ pass = "" /\ refused = FALSE /\ verdict = All("") /\ permit = All("")
         /\ again = FALSE /\ cancelled = FALSE
+        /\ unread = 0 /\ held = <<>> /\ owed = 0 /\ sent = 0 /\ closed = FALSE /\ unasked = FALSE
 
 ----------------------------------------------------------------------------
 \* The hooks before the first call.
@@ -113,8 +125,9 @@ Enter == /\ ph' = IF Asks THEN "session" ELSE AfterSession
 
 Prompt == /\ ph = "idle" /\ turn < Turns
           /\ turn' = turn + 1 /\ blocks' = 0 /\ pass' = "" /\ refused' = FALSE
-          /\ cancelled' = FALSE
+          /\ cancelled' = FALSE /\ closed' = FALSE
           /\ Enter
+          /\ UNCHANGED <<unread, held, owed, sent, unasked>>
           /\ UNCHANGED <<setup, rounds, perCall, crashes, sessions, verdict, permit, again>>
 
 \* K7: a failed hook answers as a hook with nothing to say.
@@ -124,18 +137,18 @@ Session(a) ==
     /\ IF ph' = "call" THEN Begin(a = "context", FALSE) /\ said' = FALSE
        ELSE said' = (a = "context") /\ UNCHANGED hist
     /\ UNCHANGED <<setup, turn, rounds, perCall, blocks, crashes, pass, refused, verdict, permit,
-                   again, cancelled>>
+                   again, cancelled, steers>>
 
 \* A block fails the turn, and the prompt joins no history. Planted blocked_prompt_sent sends it.
 Submit(a) ==
     /\ ph = "prompt" /\ a \in {"none", "fail", "context", "block"}
     /\ pass' = a
     /\ IF a = "block" /\ Bug # "blocked_prompt_sent"
-       THEN ph' = "idle" /\ UNCHANGED <<hist, said>>
-       ELSE ph' = "call" /\ Begin(said, a = "context") /\ said' = FALSE
+       THEN ph' = "idle" /\ unread' = 0 /\ UNCHANGED <<hist, said>>
+       ELSE ph' = "call" /\ Begin(said, a = "context") /\ said' = FALSE /\ UNCHANGED unread
     /\ refused' = (a = "block")
     /\ UNCHANGED <<setup, turn, rounds, started, perCall, blocks, crashes, sessions, verdict,
-                   permit, again, cancelled>>
+                   permit, again, cancelled, held, owed, sent, closed, unasked>>
 
 ----------------------------------------------------------------------------
 \* The hooks around a call.
@@ -164,26 +177,51 @@ Outs(o, i) == IF i > N THEN <<>> ELSE Seq1(o[i]) \o Outs(o, i + 1)
 Texts(l, t, i) == IF i > N THEN <<>> ELSE Seq1(l[i]) \o Seq1(t[i]) \o Texts(l, t, i + 1)
 Round(o, l, t) == hist \o Outs(o, 1) \o Texts(l, t, 1)
 
-\* The phases become s and the results o. Once every call is done the next model call goes out.
-Move(s, o, l, t, v, p) ==
-    LET next == Take(Pump(Admit(s))) IN
-    IF \A i \in Calls : s[i] \in {"none", "done"}
-    THEN /\ ph' = "call" /\ hist' = Round(o, l, t) /\ NoCalls
-    ELSE /\ st' = next /\ out' = o /\ lead' = l /\ tail' = t /\ verdict' = v /\ permit' = p
-         /\ UNCHANGED <<ph, hist>>
+\* The prompts sent during the turn, with their hooks' answers h, as the model reads them.
+RECURSIVE Joined(_)
+Joined(h) == IF h = <<>> THEN <<>>
+             ELSE <<"steer">> \o (IF h[1] = "context" THEN <<"context">> ELSE <<>>) \o Joined(Tail(h))
 
-\* A reply with n calls. One without ends the turn, unless Stop hooks answer first.
+\* What the turn waits for before a call takes the prompts sent during it. Planted steer_unasked
+\* asks no hook about them.
+AsksSteers == "prompt" \in on /\ Bug # "steer_unasked"
+Asking(fresh) == IF fresh THEN "steer" ELSE "resume"
+
+\* The phases become s and the results o. Once every call is done the next model call goes out with
+\* the n prompts sent during the round, whose hooks answer first. Fresh is whether
+\* this process has its SessionStart answer.
+MoveOn(s, o, l, t, v, p, n, fresh) ==
+    LET next == Take(Pump(Admit(s))) IN
+    IF (\A i \in Calls : s[i] \in {"none", "done"}) /\ (n = 0 \/ ~AsksSteers)
+    THEN /\ ph' = "call" /\ hist' = Round(o, l, t) \o Joined([i \in 1..n |-> "none"]) /\ NoCalls
+         /\ unread' = 0 /\ unasked' = (unasked \/ (n > 0 /\ "prompt" \in on))
+    ELSE /\ st' = next /\ out' = o /\ lead' = l /\ tail' = t /\ verdict' = v /\ permit' = p
+         /\ ph' = IF \A i \in Calls : s[i] \in {"none", "done"} THEN Asking(fresh) ELSE "tools"
+         /\ unread' = n /\ UNCHANGED <<hist, unasked>>
+Move(s, o, l, t, v, p) ==
+    MoveOn(s, o, l, t, v, p, unread, started) /\ UNCHANGED <<held, owed, sent, closed>>
+
+\* A turn with nothing left to do ends, unless Stop hooks answer first.
+End == IF "stop" \in on THEN "stop" ELSE "idle"
+
+\* A reply with n calls. One without holds: a prompt sent during the turn keeps it going, once its
+\* hooks let it pass, and a turn without one ends.
 Reply(n) ==
     /\ ph = "call" /\ n <= N /\ (n > 0 => rounds < Rounds)
     /\ IF n = 0
-       THEN /\ ph' = IF "stop" \in on THEN "stop" ELSE "idle"
-            /\ hist' = Append(hist, "text")
+       THEN /\ IF unread > 0 /\ ~AsksSteers
+               THEN /\ ph' = "call" /\ unread' = 0 /\ unasked' = (unasked \/ "prompt" \in on)
+                    /\ hist' = Append(hist, "text") \o Joined([i \in 1..unread |-> "none"])
+               ELSE /\ ph' = IF unread > 0 THEN Asking(started) ELSE End
+                    /\ hist' = Append(hist, "text") /\ UNCHANGED <<unread, unasked>>
+            /\ closed' = (closed \/ unread = 0)
             /\ UNCHANGED <<perCall, rounds, verdict, permit>>
        ELSE /\ ph' = "tools" /\ rounds' = rounds + 1 /\ out' = All("") /\ lead' = All("")
             /\ tail' = All("") /\ verdict' = All("") /\ permit' = All("") /\ UNCHANGED hist
             /\ st' = Pump(Admit([i \in Calls |-> IF i <= n THEN "waiting" ELSE "none"]))
+            /\ UNCHANGED <<unread, unasked, closed>>
     /\ UNCHANGED <<setup, turn, started, said, blocks, crashes, sessions, pass, refused, again,
-                   cancelled>>
+                   cancelled, held, owed, sent>>
 
 \* The strictest answer of the hooks decides in the permit's place. A call left to the permit asks
 \* for one only in ask mode, and a hook that asks in bypass mode denies, since nobody can answer.
@@ -238,8 +276,44 @@ Stop(a) ==
     /\ IF a = "block" /\ (blocks < Cap \/ Bug = "stop_uncapped")
        THEN ph' = "call" /\ blocks' = blocks + 1 /\ hist' = Append(hist, "feedback")
        ELSE ph' = "idle" /\ UNCHANGED <<blocks, hist>>
+    /\ owed' = 0
     /\ UNCHANGED <<setup, turn, rounds, started, said, perCall, crashes, sessions, pass, refused,
-                   verdict, permit, again, cancelled>>
+                   verdict, permit, again, cancelled, unread, held, sent, closed, unasked>>
+
+----------------------------------------------------------------------------
+\* Prompts sent during a turn.
+
+\* A running turn takes one until a hold ends it.
+InRound == \E i \in Calls : st[i] # "none"
+Steer == /\ ph # "idle" /\ ~closed /\ sent < Steers
+         /\ sent' = sent + 1 /\ unread' = unread + 1
+         /\ UNCHANGED <<setup, ph, turn, rounds, started, said, perCall, blocks, hist, crashes,
+                        ghosts, cancelled, held, owed, closed, unasked>>
+
+\* A process that resumed the turn asks SessionStart first.
+Resume(a) == /\ ph = "resume" /\ a \in {"none", "fail", "context"}
+             /\ ph' = "steer" /\ started' = TRUE /\ said' = (a = "context")
+             /\ sessions' = sessions + 1
+             /\ UNCHANGED <<setup, turn, rounds, perCall, blocks, hist, crashes, pass, refused,
+                            verdict, permit, again, cancelled, steers>>
+
+\* The hooks answer for each prompt in turn, also for one sent during the wait. A blocked one goes
+\* nowhere. Planted blocked_steer_sent sends it. After the last answer the next model call takes
+\* those that passed. A hold that has none left holds again and ends the turn.
+SteerHook(a) ==
+    /\ ph = "steer" /\ a \in {"none", "fail", "context", "block"}
+    /\ LET h == IF a = "block" /\ Bug # "blocked_steer_sent" THEN held ELSE Append(held, a) IN
+       IF unread > 1 THEN held' = h /\ UNCHANGED <<ph, hist, perCall, verdict, permit, closed, unasked>>
+       ELSE /\ held' = <<>> /\ unasked' = (unasked \/ Has(h, "block"))
+            /\ IF InRound
+               THEN ph' = "call" /\ hist' = Round(out, lead, tail) \o Joined(h) /\ NoCalls
+                    /\ UNCHANGED closed
+               ELSE /\ ph' = IF h = <<>> THEN End ELSE "call"
+                    /\ closed' = (h = <<>>) /\ hist' = hist \o Joined(h)
+                    /\ UNCHANGED <<perCall, verdict, permit>>
+    /\ unread' = unread - 1 /\ owed' = IF ph' = "steer" \/ ph' = "stop" THEN owed + 1 ELSE 0
+    /\ UNCHANGED <<setup, turn, rounds, started, said, blocks, crashes, sessions, pass, refused,
+                   again, cancelled, sent>>
 
 ----------------------------------------------------------------------------
 \* Cancel and crash.
@@ -253,16 +327,16 @@ Kept(i) == ~Open(i) /\ Bug # "cancel_loses_texts"
 Cancel ==
     /\ ph # "idle" /\ ~cancelled /\ cancelled' = TRUE
     /\ IF Bug = "cancel_waits_for_hook" /\ ph \in {"session", "prompt", "stop"}
-       THEN UNCHANGED <<ph, hist, perCall, verdict, permit>>
-       ELSE /\ ph' = "idle"
-            /\ IF ph = "tools"
+       THEN UNCHANGED <<ph, hist, perCall, verdict, permit, unread, held, owed>>
+       ELSE /\ ph' = "idle" /\ unread' = 0 /\ held' = <<>> /\ owed' = 0
+            /\ IF InRound
                THEN /\ hist' = Round([i \in Calls |-> IF Open(i) THEN "cut" ELSE out[i]],
                         [i \in Calls |-> IF Kept(i) THEN lead[i] ELSE ""],
                         [i \in Calls |-> IF Kept(i) THEN tail[i] ELSE ""])
                     /\ NoCalls
                ELSE UNCHANGED <<hist, perCall, verdict, permit>>
     /\ UNCHANGED <<setup, turn, rounds, started, said, blocks, crashes, sessions, pass, refused,
-                   again>>
+                   again, sent, closed, unasked>>
 
 \* The log holds the intent of a call that ran.
 Intent(i) == st[i] \in {"run", "post"} \/ out[i] \in {"ok", "output", "error", "unknown"}
@@ -286,24 +360,31 @@ Result(i) == CASE st[i] = "run" -> "unknown"
                [] OTHER -> ""
 
 \* The process dies, and a new one resumes the session. A turn whose first call never went out
-\* starts over with its hooks. Planted verdict_asked_again asks about every call again.
+\* starts over with its hooks. The log holds each prompt sent during the turn that no intent took, so
+\* its hooks answer again. Planted verdict_asked_again asks about every call again.
 Crash ==
     /\ crashes < Crashes /\ crashes' = crashes + 1
     /\ started' = ("session" \notin on) /\ said' = FALSE /\ sessions' = 0 /\ cancelled' = FALSE
+    /\ held' = <<>> /\ owed' = 0 /\ closed' = (closed /\ owed = 0)
     /\ IF ph \in {"session", "prompt"}
-       THEN /\ ph' = IF "session" \in on THEN "session" ELSE "prompt"
+       THEN /\ UNCHANGED <<unread, unasked>>
+            /\ ph' = IF "session" \in on THEN "session" ELSE "prompt"
             /\ pass' = "" /\ UNCHANGED <<hist, perCall, verdict, permit, again>>
        ELSE /\ UNCHANGED pass
-            /\ IF ph = "tools"
+            /\ IF InRound
                THEN LET s == [i \in Calls |-> IF Bug = "verdict_asked_again" /\ st[i] = "done"
                                               THEN "waiting" ELSE Restart(i)]
-                    IN /\ Move(s, [i \in Calls |-> Result(i)],
+                    IN /\ MoveOn(s, [i \in Calls |-> Result(i)],
                                [i \in Calls |-> IF Known(i) THEN lead[i] ELSE ""], All(""),
                                [i \in Calls |-> IF Known(i) THEN verdict[i] ELSE ""],
-                               [i \in Calls |-> IF Known(i) THEN permit[i] ELSE ""])
+                               [i \in Calls |-> IF Known(i) THEN permit[i] ELSE ""],
+                               unread + owed, started')
                        /\ again' = (again \/ \E i \in Calls : Known(i) /\ s[i] = "waiting")
-               ELSE UNCHANGED <<ph, hist, perCall, verdict, permit, again>>
-    /\ UNCHANGED <<setup, turn, rounds, blocks, refused>>
+               ELSE /\ ph' = IF ph \in {"steer", "resume"} \/ owed > 0 THEN Asking(started')
+                              ELSE ph
+                    /\ unread' = unread + owed
+                    /\ UNCHANGED <<hist, perCall, verdict, permit, again, unasked>>
+    /\ UNCHANGED <<setup, turn, rounds, blocks, refused, sent>>
 
 Done == ph = "idle" /\ turn = Turns /\ UNCHANGED vars
 
@@ -315,20 +396,27 @@ Answers == \/ \E a \in {"none", "fail", "context"} : Session(a)
                                \/ \E ok \in BOOLEAN : Ran(i, ok)
                                \/ \E a \in Post : PostHook(i, a)
            \/ \E a \in {"none", "fail", "block"} : Stop(a)
+           \/ \E a \in {"none", "fail", "context"} : Resume(a)
+           \/ \E a \in {"none", "fail", "context", "block"} : SteerHook(a)
 
-Next == Prompt \/ Answers \/ Cancel \/ Crash \/ Done
+Next == Prompt \/ Steer \/ Answers \/ Cancel \/ Crash \/ Done
 Spec == Init /\ [][Next]_vars /\ WF_vars(Answers)
 
 ----------------------------------------------------------------------------
 TypeOK == /\ on \subseteq Events /\ ask \in BOOLEAN /\ par \in BOOLEAN
-          /\ ph \in {"idle", "session", "prompt", "call", "tools", "stop"}
+          /\ ph \in {"idle", "session", "prompt", "call", "tools", "stop", "steer", "resume"}
+          /\ unread \in 0..Steers /\ sent \in 0..Steers /\ closed \in BOOLEAN
+          /\ Len(held) <= owed /\ owed + unread <= sent /\ (held # <<>> => ph \in {"steer", "resume"})
+          /\ (ph \in {"steer", "resume"} => unread > 0) /\ (ph = "idle" => unread = 0)
           /\ st \in [Calls -> {"none", "waiting", "pre", "permit", "ready", "run", "stored", "post", "done"}]
-          /\ (ph = "tools") = (\E i \in Calls : st[i] # "none")
+          /\ (ph = "tools" => InRound) /\ (InRound => ph \in {"tools", "steer", "resume"})
 
 \* K1. SessionStart answers at most once in a process, before the first new prompt goes on.
-SessionOnce == sessions <= 1 /\ (ph = "prompt" => started)
-\* K2. UserPromptSubmit answers before a turn's first call, and a blocked prompt sends none.
-PromptPasses == ph \in {"call", "tools", "stop"} /\ "prompt" \in on => pass \notin {"", "block"}
+SessionOnce == sessions <= 1 /\ (ph \in {"prompt", "steer"} => started)
+\* K2. UserPromptSubmit answers for a prompt before a model reads it, also for one sent during a turn,
+\* and a blocked one reaches none.
+PromptPasses == /\ ph \in {"call", "tools", "stop"} /\ "prompt" \in on => pass \notin {"", "block"}
+                /\ ~unasked
 \* K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that
 \* the mode does not ask for.
 HookDecides ==
@@ -363,7 +451,7 @@ DenialKept ==
 \* K12. A cancel keeps the hook texts of the calls that have a result.
 New == SubSeq(hist', Len(hist) + 1, Len(hist'))
 TextsKept ==
-    [][cancelled' /\ ~cancelled /\ ph = "tools" =>
+    [][cancelled' /\ ~cancelled /\ InRound =>
         \A i \in Calls : ~Open(i) =>
             /\ (lead[i] # "" => Has(New, lead[i]))
             /\ (tail[i] # "" => Has(New, tail[i]))]_vars
@@ -376,4 +464,6 @@ WitnessCapReached == blocks < Cap
 WitnessHeldBack == ~(\E i \in Calls : st[i] = "ready")
 \* A later process asked SessionStart again and history held its text already.
 WitnessSaidAgain == ~(crashes > 0 /\ sessions > 0 /\ said /\ Has(hist, "session"))
+\* Every prompt that ended a hold was blocked, and the turn ends.
+WitnessAllBlocked == ~(sent > 0 /\ ph = "idle" /\ closed /\ ~cancelled /\ ~Has(hist, "steer"))
 =============================================================================

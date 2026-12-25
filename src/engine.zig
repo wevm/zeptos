@@ -637,6 +637,8 @@ const Request = struct {
     /// Why a `dequeued` request failed before its turn stored a record, as the journal holds it,
     /// owned. Empty for one that was cancelled.
     failure: []u8 = &.{},
+    /// What the UserPromptSubmit hooks added to an unread steer, escaped and owned.
+    context: []u8 = &.{},
     /// The prompt's FNV-1a digest, which tells a resend from a conflict.
     digest: u64,
     state: enum { queued, started, steered, dequeued },
@@ -1192,6 +1194,12 @@ pub const Engine = struct {
     /// Steers read at the boundary where the running compaction started (C11).
     held: [queue.max_limit]queue.Id = undefined,
     held_len: u8 = 0,
+    /// Steers whose UserPromptSubmit hooks answer before the turn reads them (K2): the first
+    /// `asked_at` passed, and the one there waits for its answer. `asked_len` is 0 outside the wait.
+    asked: [queue.max_limit]queue.Id = undefined,
+    asked_at: u8 = 0,
+    asked_len: u8 = 0,
+    asked_then: Then = .call,
     round_reply: bool = false,
     /// The bytes of the last model request around its history segments, for the estimate after
     /// a compaction.
@@ -1353,6 +1361,7 @@ pub const Engine = struct {
             gpa.free(request.files);
             gpa.free(request.meta);
             gpa.free(request.failure);
+            gpa.free(request.context);
         }
         self.requests.deinit(gpa);
         if (self.next_model) |model| gpa.free(model);
@@ -2148,7 +2157,7 @@ pub const Engine = struct {
             self.segment.clearRetainingCapacity();
             try self.segment.ensureTotalCapacity(
                 self.gpa,
-                request.text.len * 6 + 64 + attachments.overhead(files),
+                request.text.len * 6 + request.context.len + 128 + attachments.overhead(files),
             );
             var out: json.Out = .init(self.segment.allocatedSlice());
             if (self.on(.codex))
@@ -2163,7 +2172,10 @@ pub const Engine = struct {
                 try chat.writeUserMessage(&out, request.text, files)
             else
                 try messages.writeUserMessage(&out, request.text, files);
+            if (request.context.len > 0) try claude.writeSteerContext(&out, request.context);
             try self.appendSegment(out.written());
+            self.gpa.free(request.context);
+            request.context = &.{};
             self.steers += 1;
             self.emit(
                 .{
@@ -2193,14 +2205,102 @@ pub const Engine = struct {
         return plan.read;
     }
 
+    /// What a turn does with the steers it takes.
+    const Then = enum {
+        /// They go into the next model call.
+        call,
+        /// They go into the call after a summary, which has its number already.
+        boundary,
+        /// They end a hold that has notices for the next call.
+        held,
+        /// They end a hold, and the turn holds again when none is left.
+        hold,
+    };
+
+    /// Takes the unread steers for `then`. UserPromptSubmit hooks answer for each first, in order
+    /// (K2). Claude Code 2.1.337 asks them for a prompt sent during a turn once the round's results
+    /// are in. A blocked one reaches no model, and the turn goes on without it.
+    fn takeSteers(self: *Engine, then: Then) void {
+        const steers = self.pendingSteers();
+        if (steers.len == 0 or !self.hooked(.user_prompt_submit)) return self.tookSteers(then, steers);
+        std.debug.assert(self.asked_len == 0);
+        @memcpy(self.asked[0..steers.len], steers);
+        self.asked_len = @intCast(steers.len);
+        self.asked_at = 0;
+        self.asked_then = then;
+        self.askSteer();
+    }
+
+    /// Asks for the steer at `asked_at`. A process that resumed this turn has not asked its
+    /// SessionStart hooks yet, and they go first (K1). The next prompt holds their texts.
+    fn askSteer(self: *Engine) void {
+        std.debug.assert(self.asked_at < self.asked_len);
+        if (!self.session_started and self.hooked(.session_start)) {
+            _ = self.sendTurnHook(.session_start);
+            return;
+        }
+        _ = self.sendTurnHook(.user_prompt_submit);
+    }
+
+    /// The hooks answered for the steer at `asked_at`. A steer that came during the wait is asked
+    /// about too, since the next intent counts every steer stored before it as read.
+    fn onSteerHook(self: *Engine, outcome: hooks.Outcome) void {
+        const known = self.asked[self.asked_at];
+        if (outcome.decision == .deny) {
+            self.asked_len -= 1;
+            const rest = self.asked[self.asked_at..self.asked_len];
+            @memmove(rest, self.asked[self.asked_at + 1 ..][0..rest.len]);
+        } else {
+            self.asked_at += 1;
+            var context: std.ArrayList(u8) = .empty;
+            defer context.deinit(self.gpa);
+            self.writeContexts(&context, "UserPromptSubmit", "", outcome.contexts) catch
+                return self.fail("out of memory for a hook answer", .{});
+            const request = &self.requests.items[known];
+            std.debug.assert(request.context.len == 0);
+            request.context = context.toOwnedSlice(self.gpa) catch
+                return self.fail("out of memory for a hook answer", .{});
+        }
+        // Q9 bounds the steers a turn takes, so all of them fit.
+        const more = self.pendingSteers();
+        @memcpy(self.asked[self.asked_len..][0..more.len], more);
+        self.asked_len += @intCast(more.len);
+        if (self.asked_at < self.asked_len) return self.askSteer();
+        const steers = self.asked[0..self.asked_len];
+        self.asked_len = 0;
+        self.tookSteers(self.asked_then, steers);
+    }
+
+    fn tookSteers(self: *Engine, then: Then, steers: []const queue.Id) void {
+        switch (then) {
+            .call => self.nextCall(steers),
+            .boundary => self.boundary(steers),
+            .held => self.onHeld(true, steers),
+            .hold => {
+                if (steers.len > 0) return self.onHeld(true, steers);
+                if (self.notices.items.len > 0) return self.endHold();
+                self.hold();
+            },
+        }
+    }
+
+    /// The estimate of `steers` with what their hooks added.
+    fn steerTokens(self: *const Engine, steers: []const queue.Id) u64 {
+        var tokens: u64 = 0;
+        for (steers) |known| {
+            const request = &self.requests.items[known];
+            tokens +|= estimateTokens(request.text) +| estimateTokens(request.context);
+        }
+        return tokens;
+    }
+
     /// The head of a round, before the turn's first call and before each later one: the
     /// compaction core sends the model call, or a summary call first. `steers` go into this call,
     /// or wait for the summary's commit (C11).
     fn boundary(self: *Engine, steers: []const queue.Id) void {
         // The core's cut indexes `history`, so it must count every segment (C3).
         if (self.cstate.phase == .tools) std.debug.assert(self.cstate.len == self.history.items.len);
-        var tokens: u64 = 0;
-        for (steers) |known| tokens +|= estimateTokens(self.requests.items[known].text);
+        const tokens = self.steerTokens(steers);
         const logged = self.loggedChoice();
         // The model or the provider may have changed since the log's summary was written, or the
         // provider wrote none, so the core asks as the first process did last (C16, C19).
@@ -2770,7 +2870,7 @@ pub const Engine = struct {
         self.held_len = 0;
         self.readSteers(held) catch return self.fail("out of memory for history", .{});
         self.traceSync();
-        self.boundary(self.pendingSteers());
+        self.takeSteers(.boundary);
     }
 
     /// The estimates the compaction core weighs a summary message `bytes` by: the request after
@@ -2780,10 +2880,7 @@ pub const Engine = struct {
         const summary = estimateTokens(bytes);
         var tokens: u64 = summary +| self.request_overhead / 4;
         for (self.history.items[s.cut..]) |segment| tokens +|= estimateTokens(segment);
-        var held: u64 = 0;
-        for (self.held[0..self.held_len]) |known| held +|= estimateTokens(
-            self.requests.items[known].text,
-        );
+        const held = self.steerTokens(self.held[0..self.held_len]);
         tokens +|= held;
         var replaced: u64 = 0;
         for (self.history.items[0..s.cut]) |segment| replaced +|= estimateTokens(segment);
@@ -2809,7 +2906,7 @@ pub const Engine = struct {
         // The steers join after `mark`, so the next model step's intent stores them.
         self.readSteers(held) catch return self.fail("out of memory for history", .{});
         self.traceSync();
-        self.boundary(self.pendingSteers());
+        self.takeSteers(.boundary);
     }
 
     /// Starts the manual compaction the `compact` command planned: one summary step over the
@@ -4329,7 +4426,11 @@ pub const Engine = struct {
             ),
             .user_prompt_submit => {
                 try self.segment.appendSlice(self.gpa, "\"prompt\":");
-                try appendJsonString(self.gpa, &self.segment, self.prompt);
+                const prompt = if (self.asked_len > 0)
+                    self.requests.items[self.asked[self.asked_at]].text
+                else
+                    self.prompt;
+                try appendJsonString(self.gpa, &self.segment, prompt);
                 try self.segment.append(self.gpa, '}');
             },
             .stop => {
@@ -4368,6 +4469,7 @@ pub const Engine = struct {
                 self.addSessionContexts(
                     outcome.contexts,
                 ) catch return self.fail("out of memory for a hook answer", .{});
+                if (self.asked_len > 0) return self.askSteer();
                 if (self.hooked(.user_prompt_submit)) {
                     _ = self.sendTurnHook(.user_prompt_submit);
                     return;
@@ -4375,6 +4477,7 @@ pub const Engine = struct {
                 self.beginPrompt();
             },
             .user_prompt_submit => {
+                if (self.asked_len > 0) return self.onSteerHook(outcome);
                 // Claude Code 2.1.337 sends no model call for a blocked prompt, and its result
                 // reads this text before the reason.
                 if (outcome.decision == .deny) return self.failWith(
@@ -4400,7 +4503,7 @@ pub const Engine = struct {
                 self.appendStopFeedback(
                     outcome.reason,
                 ) catch return self.fail("out of memory for history", .{});
-                self.nextCall(self.pendingSteers());
+                self.takeSteers(.call);
             },
             .pre_tool_use, .post_tool_use => unreachable,
         }
@@ -5151,8 +5254,10 @@ pub const Engine = struct {
             self.appendNotices(.hold, "") catch
                 return self.fail("out of memory for history", .{});
             // The turn goes on, so its steers stay open and go into the next call.
-            return self.onHeld(true, self.pendingSteers());
+            return self.takeSteers(.held);
         }
+        // K2: a steer whose hooks block it does not continue the turn, so they answer first.
+        if (self.inbox.pending > 0 and self.hooked(.user_prompt_submit)) return self.takeSteers(.hold);
         // Q5: the queue core looks at the pending steers and closes acceptance in one
         // step. Steers continue the turn as a notice does (`specs/004-queue`, Decisions).
         switch (queue.step(&self.inbox, .hold)) {
@@ -6164,7 +6269,7 @@ pub const Engine = struct {
         if (!goes_on) return;
         // L7: a round that brought the structured output holds instead of calling the model.
         if (plan.hold) return self.hold();
-        if (plan.send) self.nextCall(self.pendingSteers());
+        if (plan.send) self.takeSteers(.call);
     }
 
     /// A Code Mode `exec` or `wait` call, which the engine runs with the turn's cells.
@@ -7871,6 +7976,7 @@ pub const Engine = struct {
         // The run's operations are over, and their late answers are dropped.
         self.closeStream();
         self.waiting = 0;
+        self.asked_len = 0;
         for (self.reply.calls.items) |*call| call.op = 0;
         self.deferred = null;
         self.clearNotices();
@@ -7987,6 +8093,7 @@ pub const Engine = struct {
     fn release(self: *Engine, outcome: queue.Outcome, finished: bool) void {
         self.closeStream();
         self.waiting = 0;
+        self.asked_len = 0;
         for (self.reply.calls.items) |*call| call.op = 0;
         // A notice belongs to the run that queued it, so one left by a failed or cancelled run
         // never reaches the next.
@@ -8032,6 +8139,8 @@ pub const Engine = struct {
             request.files = &.{};
             self.gpa.free(request.meta);
             request.meta = &.{};
+            self.gpa.free(request.context);
+            request.context = &.{};
         };
         // The table holds fewer than `2 * request_window` requests past the oldest one in use,
         // and ids are `queue.Id`s, so its length fits a `u32`.
@@ -9293,6 +9402,7 @@ pub const Engine = struct {
             self.gpa.free(request.files);
             self.gpa.free(request.meta);
             self.gpa.free(request.failure);
+            self.gpa.free(request.context);
         }
         self.requests.clearRetainingCapacity();
         self.inbox = .{ .limit = self.inbox.limit };

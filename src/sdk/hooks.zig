@@ -23,7 +23,8 @@ const core = @import("core");
 pub const Hooks = struct {
     /// Once a session, before its first turn's first model call. Adds context.
     session_start: []const Matcher = &.{},
-    /// Before a turn's first model call. Blocks the turn or adds context.
+    /// Before a model reads a prompt. Blocks the turn it would start, or drops a prompt sent with
+    /// `steer`, or adds context.
     user_prompt_submit: []const Matcher = &.{},
     /// Before a tool call runs, in its permit's place. Allows, asks, denies, rewrites its input,
     /// or adds context. Calls nested in a Code Mode cell come here too.

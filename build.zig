@@ -143,6 +143,7 @@ const packets = [_]Packet{
     .{ .name = "providers", .dir = "specs/014-providers", .labs = &.{}, .integration = true },
     .{ .name = "hooks", .dir = "specs/015-hooks", .labs = &.{
         .{ .config = "hooks-stop", .args = &.{} },
+        .{ .config = "hooks-steer", .args = &.{} },
         .{ .config = "hooks", .args = &.{} },
         .{ .config = "hooks-calls", .args = &.{} },
     }, .integration = true, .engine = true },
