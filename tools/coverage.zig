@@ -112,7 +112,10 @@ fn runProgram(
     program: []const [:0]const u8,
 ) !void {
     const cwd = std.Io.Dir.cwd();
+    // A program that hangs, as kcov does when a child outlives the program it traces, ends as a
+    // failure. kcov writes what it measured when a signal stops it.
     var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(arena, &.{ "timeout", "--kill-after=60", "1200" });
     if (traced) try argv.appendSlice(arena, &.{
         options.kcov,
         "--skip-solibs",
@@ -318,6 +321,10 @@ fn report(
         "{s:<16} {d:>7} / {d:<7} {d:>6.2}%  ({d} files unseen, {d} runs failed, {s})\n",
         .{ "total", hit, lines, total, unseen.items.len, failed.items.len, summary },
     );
+    if (lines == 0) {
+        std.debug.print("FAIL kcov measured no line, so it traced no program\n", .{});
+        std.process.exit(1);
+    }
     if (total < floor) {
         std.debug.print(
             "FAIL line coverage {d:.2}% is below the floor {d:.2}%\n",

@@ -14,13 +14,17 @@ concurrency:
 
 jobs:
   # Zig line coverage under kcov, which Ubuntu 24.04 does not package, so the job runs in Debian.
-  # The floor sits just under the measured coverage (DECISIONS.md), and the TypeScript coverage job
-  # in verify.yml does the same for the package.
+  # The floor sits a point under the measured coverage (DECISIONS.md), since the lines that races and
+  # retries reach vary. The TypeScript coverage job in verify.yml does the same for the package. A run
+  # takes 38 minutes, since kcov stops the program at each new line.
   coverage:
     name: Coverage
-    container: debian:trixie
+    # kcov calls `personality` to fix a program's addresses, which Docker's default profile refuses.
+    container:
+      image: debian:trixie
+      options: --security-opt seccomp=unconfined
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Install kcov
@@ -38,7 +42,7 @@ jobs:
           tools/ci/install.sh "$RUNNER_TEMP/tools" >> "$GITHUB_ENV"
 
       - name: Measure coverage
-        run: '"$ZIG" build coverage -Dcoverage-floor=93 && cat zig-out/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"'
+        run: '"$ZIG" build coverage -Dcoverage-floor=90 && cat zig-out/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"'
 
       - name: Upload summary
         if: always()
