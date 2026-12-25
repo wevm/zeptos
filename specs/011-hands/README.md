@@ -313,6 +313,6 @@ A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[A bounded reply cache needs a third answer to a resumed call](research/README.md)
+[Remembering remote calls in bounded memory](research/README.md)
 
 [Specs](../README.md)

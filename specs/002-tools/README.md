@@ -258,6 +258,6 @@ a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[One journal intent at a time made a parallel batch serial](research/README.md)
+[Parallel tool calls with a durable record](research/README.md)
 
 [Specs](../README.md)

@@ -283,6 +283,6 @@ A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[A remote command's changes need the base they started from](research/README.md)
+[Merging the file changes of a remote command](research/README.md)
 
 [Specs](../README.md)

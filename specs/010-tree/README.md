@@ -368,6 +368,6 @@ and D-10 on 2026-11-23. A change to a law reopens its model, its code and its pl
 
 ### Research
 
-[A close can never reach its own caller](research/README.md)
+[Authority in a tree of agents](research/README.md)
 
 [Specs](../README.md)

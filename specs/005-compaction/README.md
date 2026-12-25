@@ -346,6 +346,6 @@ change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[A history cut in the wrong unit](research/README.md)
+[Cutting a conversation history for a summary](research/README.md)
 
 [Specs](../README.md)

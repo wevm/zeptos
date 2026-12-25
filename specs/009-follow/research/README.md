@@ -1,100 +1,142 @@
-# Two durable facts before a device forgets an input
+# Delivery of offline input to a shared session
 
-A user types on a phone and the text appears at once. It lives only on the phone until the remote
-store has it. At some moment the phone must delete its own copy, or it would send the text forever.
+A user can type on a phone without a network, and the text should appear at once. The phone keeps
+it until the server has it. If the phone deletes its copy too early, a crash elsewhere loses the
+input. If it sends the input again, the input may run twice.
 
-Delete too early and a crash elsewhere loses the input, or it vanishes from the screen. Two signals
-look like permission: the row in the shared log, and the brain's answer. Each is a different fact,
-and neither includes the other.
+This paper describes when the phone may delete its copy. It needs two independent confirmations,
+and with both the input runs once and stays visible throughout.
+
+## Introduction
+
+A session can be open on several **devices**. One process at a time runs the session, and this
+process is the **brain**. The other devices send their input to the brain and show the
+conversation.
+
+The server keeps two logs. The **journal** holds what a brain needs to resume the session. The
+**event log** holds what the devices show. Each device also stores a copy of the event log and a
+list of its **pending** inputs, which it still has to deliver.
+
+For each input, the brain writes a row to the event log, then a record to the journal, and then
+answers the device. The device could treat the row or the answer as permission to delete its copy:
 
 ```text
-The brain publishes the row, appends to the journal, then answers.
+       row in event log      record in journal      answer
+-------------|--------------------|-------------------|--------> time
 
-        row in log          journal append        answer
------------|--------------------|-------------------|---------> time
-           |   crash here:      |                   |
-           |   row, no journal  |                   |
+delete on the row
+  The device reads the row and deletes. The brain crashes before the record.
+  The screen shows an input that no brain will ever run.
 
-Drop on the row
-  phone  sees row, drops.  Brain crashes before the journal append.
-  result: the screen shows an input that no brain will ever run.   LOST
+delete on the answer
+  The device reads the answer and deletes. Its copy has no row yet.
+  The input vanishes from the screen and returns later.
 
-Drop on the answer, while the log's stream is behind
-  phone  reads answer, drops.  Its copy has no row yet.
-  result: the input disappears, and comes back later.              GAP
-
-Drop on both
-  phone  sees row, keeps.  Brain crashes.  No answer comes.
-  phone  sends again.  New brain: not in the journal, admits, answers.
-  result: runs once, and stays on the screen throughout.           OK
+delete on both
+  The device reads the row and keeps the input. The brain crashes.
+  The device sends the input again, and the next brain runs it.
 ```
 
-## The row runs ahead of the journal on purpose
+## Two confirmations
 
-The log could wait for the journal. The row would then prove both facts, and one signal would do.
+The row and the answer establish different facts. The answer follows the record, so it shows that
+the journal holds the input. The row in the device's copy shows that the user can see it.
 
-The engine emits the event when it accepts the input, and the host makes the journal record durable
-before it answers. An event that waited would delay each screen by one durable write. It would also
-couple two scopes that a store commits one at a time.
+**Proposition 1.** Suppose that a device deletes an input only after both facts. Then no crash of a
+brain loses the input, and it never vanishes from the device's screen.
 
-A row ahead of the journal costs one more flag per pending input. The device already waits for the
-answer, because the answer releases the next input.
+*Proof.* Before the deletion, the pending list holds the input on the device's own disk. The device
+shows it from there and can send it again. At the deletion, the journal holds the input, so every
+later brain finds it. The device's copy holds the row for the screen. ∎
 
-## A trace with a crash at the worst point
+The brain writes the row first so that every device shows an input without delay. In the opposite
+order, the row would imply the record, and one confirmation would suffice. Each screen would then
+wait for one more write to the database.
 
-The phone holds input 5 with request id `r5`. Brain A holds the lease with term 1, and the fallback
-B runs later with term 2.
+## Repeated delivery
 
-| Step | Pending list | Inbox | Journal | Log |
-| --- | --- | --- | --- | --- |
-| Phone stores and sends | `r5` | message 9 | | |
-| A claims, publishes the row | `r5`, shown | 9 claimed by term 1 | | `r5` |
-| A crashes, its term ends | `r5`, shown | 9 claimed, term 1 over | | `r5` |
-| Phone sends again | `r5`, shown | message 10, wakes B | | `r5` |
-| B admits and answers | `r5`, shown, answered | 10 answered | `r5` | `r5` |
-| Phone drops | empty | | `r5` | `r5` |
+A device that receives no answer sends its input again. Every input carries a **request id**, which
+stays the same.
 
-If A crashed after the journal append, B finds `r5` in the journal and answers `existing`. The phone
-acts the same in both cases.
+**Proposition 2.** If each brain checks the journal for the request id before it accepts an input,
+then the input enters the journal at most once.
 
-The trace depends on B's question. B asks the journal whether it knows `r5`. A brain that asked the
-log would answer `existing` in this trace, and the phone would drop an input that never ran.
+*Proof.* Records enter the journal in one order, and the store refuses an append from a brain that
+has not read the latest record. Suppose that a second record with the same id were accepted. Its
+brain would have read the first one, so its check would have found the id. ∎
 
-## A refusal has an age
+The check must use the journal and not the event log. The event log can name an input whose brain
+crashed before the record. A check against it would answer that the input is known, and nobody
+would run it.
 
-A refusal ends an input too, and it also needs the right evidence. Suppose message 9 was refused
-because the queue was full, and the phone's process stopped before it read that. Another process of
-the phone sent `r5` again as message 10, and it ran.
+## Example with a crash
 
-A third process that starts from the disk and finds message 9 reads a refusal for an input that
-already ran. The device therefore believes only messages that
-the present process sent and read back.
+The phone holds an input with the id `r5`. Brain A writes the row and then crashes. Brain B takes
+over later:
 
-The price is one extra message after a restart, which the journal answers with `existing`. The
-alternative is a list of all attempts on the disk, in the order of the inbox.
+| Step | Pending on the phone | Journal | Event log |
+| --- | --- | --- | --- |
+| The phone stores and sends the input | `r5` | | |
+| A writes the row | `r5`, visible | | `r5` |
+| A crashes | `r5`, visible | | `r5` |
+| The phone sends it again | `r5`, visible | | `r5` |
+| B writes the record and answers | `r5`, visible, answered | `r5` | `r5` |
+| The phone deletes its copy | | `r5` | `r5` |
 
-## What would change the recommendation
+If A had crashed after the record, B would find `r5` in the journal and answer `existing`. The
+phone acts the same in both cases.
 
-A store with one transaction over the journal and the log would let the row prove both facts. The
-[`Store`](../../../src/sdk/store.zig) contract asks for one scope per append, so that a file, a
-database and a remote server can all implement it.
+## Refused inputs
+
+A brain can also refuse an input, for example because its queue is full. The device then reports
+the refusal and deletes the input. This requires care after a restart.
+
+Suppose that a first attempt was refused, the phone's app stopped, and a second attempt succeeded.
+An app that starts again and reads the first answer would report a refusal for an input that ran. A
+device therefore believes only answers to messages that its present process sent.
+
+The cost is one more message after a restart, which the brain answers with `existing`.
+
+## Alternatives
+
+**Display after delivery.** The device could show an input once the server has it. It would then
+need no pending list. A phone without a network would accept nothing.
+
+**One transaction for both logs.** The row would then imply the record. The
+[store interface](../../../src/sdk/store.zig) covers one log per append, so that files, databases,
+and remote servers can all implement it.
+
+**Several inputs at once.** The device sends its inputs one at a time. A faster scheme could
+deliver them out of order after a crash, and the journal would need sequence numbers to detect
+that.
+
+## Limits
+
+**Side effects.** Proposition 2 concerns the journal. A brain that sleeps past its lease can still
+leave a tool running while another brain resumes the turn. The
+[inbox paper](../../008-inbox/research/README.md) describes that case.
+
+**Time.** The simulation shortens a turn to one wait and two rows. It does not measure how long a
+user waits.
+
+**Storage.** The simulated store lives in memory and never loses a confirmed row.
 
 ## Evidence
 
-**An old refusal.** On 2026-12-23, seed 7,196 of a run over 60,000 seeds read an old refusal after a
-restart, for an input that had run. The device now ignores messages of an earlier process. The model
-plants that fault as `trust_old` and the core as `old_message`, and both violate F7.
+**Old answers.** On 2026-12-23, one of 60,000 simulated runs read an old refusal after a restart,
+for an input that had run. Devices now ignore answers to an earlier process. The model and the core
+each keep the fault as a planted bug.
 
-**Two processes on one device.** On the same day, seeds with two processes per device found four
-faults in the shipped follower. That fault class is outside the model, which has one process per
-device. The [planted table](../dst/follow_device.mutations.json) keeps faults of the same class.
+**Two processes on one device.** On the same day, runs with two processes per device found four
+faults in the released code. The formal model has one process per device and could not find them.
+The [planted bugs](../dst/follow_device.mutations.json) keep faults of the same kind.
 
-**The log is not the journal.** Until 2026-12-23, owners in TypeScript and Swift answered `existing`
-from the event log and so lost a resent prompt. The scenario `inbox-resend-unjournaled` failed on
-that code and now runs on every binding. The model plants the fault as `existing_from_log`.
+**The wrong log.** Until 2026-12-23, brains in TypeScript and Swift checked the event log for known
+ids and so lost a repeated input. The scenario `inbox-resend-unjournaled` failed on that code and
+now runs on every binding.
 
 ```sh
-# The two early drops, the log as evidence and the old refusal each violate a law.
+# The two early deletions, the wrong log and the old refusal each violate a law.
 zig build spec -Dtla2tools="$TLA2TOOLS_JAR" -Drows=follow-mutation-drop-on-row,\
 follow-mutation-drop-on-answer,follow-mutation-existing-from-log,follow-mutation-trust-old
 
@@ -102,7 +144,3 @@ follow-mutation-drop-on-answer,follow-mutation-existing-from-log,follow-mutation
 zig build sim -Dsim=follow
 zig build mutate -Dpackets=sim-follow -Dtla2tools="$TLA2TOOLS_JAR"
 ```
-
-The simulated turn is a wait and two rows, and the store lives in memory. The evidence covers the
-order of rows and crashes. It does not cover the time that a user waits, or a store that loses a row
-it acknowledged.

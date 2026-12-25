@@ -309,12 +309,12 @@ fn checkProse(path: []const u8, text: []const u8) usize {
         if (fenced) continue;
         const prose = withoutCode(line);
         // Markdown drops the backslash of `\,` and `\;`, so GitHub showed a bare comma or semicolon
-        // in the formula. `\thinspace` and `\medspace` reach its math renderer whole.
-        for ([_][]const u8{ "\\,", "\\;" }) |space| {
+        // in the formula. Its math renderer shows `\medspace` as an error and accepts `\thinspace`.
+        for ([_][]const u8{ "\\,", "\\;", "\\medspace" }) |space| {
             if (std.mem.indexOf(u8, prose, space) != null) problems += report(
                 path,
                 number,
-                "\\thinspace or \\medspace in math",
+                "\\thinspace in math",
                 space,
             );
         }

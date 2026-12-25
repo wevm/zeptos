@@ -191,6 +191,6 @@ zig build sim
 
 ### Research
 
-[Model graphs, recorded traces and planted bugs as evidence for one kernel](research/README.md)
+[Verification of an agent kernel](research/README.md)
 
 [Specs](../README.md)

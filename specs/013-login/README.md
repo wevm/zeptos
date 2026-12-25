@@ -282,6 +282,6 @@ jxom approved G1 to G5 on 2026-11-19, and the restated G3 and G4, G6 and the loc
 
 ### Research
 
-[A lock cannot save the reply that never arrived](research/README.md)
+[Sharing a refresh token between processes](research/README.md)
 
 [Specs](../README.md)

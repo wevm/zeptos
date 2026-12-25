@@ -250,6 +250,6 @@ a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[The last steer a turn can accept](research/README.md)
+[Messages that arrive as a turn ends](research/README.md)
 
 [Specs](../README.md)

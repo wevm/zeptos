@@ -1,85 +1,117 @@
-# A waiting script needs an observed script ahead of it
+# Waiting for a free script slot
 
-One reply asks for nine scripts, and a turn may hold eight. The first eight start, run past their yield
-time and go on without an observer. The ninth waits for a slot.
+A model can start scripts that run on after the call that started them. Each running script holds
+memory, so a turn limits their number. A call that finds no free slot could wait for one, but some
+waits can never end.
 
-No slot can free. A yielded cell keeps its slot until a `wait` call, and the model cannot send one before
-the ninth call returns. Every part follows its own rule, and the turn still stops forever.
+This paper describes which calls may wait. It shows that every waiting call returns within a
+bounded time, and that a simpler rule would block a turn forever.
 
-```text
- Wait for any slot                      Wait while a cell has an observer
+## Introduction
 
- call 1..8  start, yield at 11 s        call 1..8  start, yield at 11 s
- call 9     waits for a slot            call 9     waits for a slot
-              |                                      |
-              v                                      v  last observer yields
-            slot needs a `wait`                    no observer is left
-              |                                      |
-              v                                      v
-            `wait` needs a new reply               refused with a reason
-              |                                      |
-              v                                      v
-            reply needs call 9  --+                reply 1 is complete
-              ^                   |                model sends `wait` or
-              +-------------------+                `terminate` in reply 2
-```
+In **Code Mode**, the model writes a script that calls tools. A running script is a **cell**. The
+model starts a cell with the call `exec`. If the script runs longer than a set **yield time**, the
+call returns and the cell runs on. A later `wait` call returns the rest.
 
-## A slot has two kinds of holder
+A call that currently waits for a cell's output is the **observer** of that cell. A cell without an
+observer still holds its slot. A turn has 8 slots.
 
-An observed cell holds its slot for a bounded time. Its script ends, and the slot is free, or its timer
-fires, and the observer leaves. Both events come without help from the model.
-
-An unobserved cell holds its slot until the model acts. During a reply's batch the model cannot act. A slot
-held this way is equal to no slot at all for the calls of the same batch.
-
-The rule reads directly from that split. A call may wait while an observed cell exists, and it is refused
-when the last one is gone. Each step of the argument uses only timers and reports, which the host supplies.
-
-## One trace with a limit of two
+All calls of one reply must return before the model can send another reply. Consider a reply that
+starts nine cells, and let the first eight run past their yield time:
 
 ```text
- time   slot 1        slot 2        line          event
- 0 s    A observed    B observed    C D           reply asks for A B C D
- 2 s    C observed    B observed    D             A ends, C takes its slot
- 11 s   C observed    B alone       D             B yields
- 13 s   C alone       B alone       D             C yields
- 13 s   C alone       B alone       -             D is refused
+wait for any slot                     wait only while a cell has an observer
+
+calls 1..8  start, yield at 11 s      calls 1..8  start, yield at 11 s
+call 9      waits for a slot          call 9      waits for a slot
+              |                                     |
+              v                                     v
+            a slot needs a `wait`                 no observer is left
+              |                                     |
+              v                                     v
+            `wait` needs a new reply              call 9 is refused
+              |                                     |
+              v                                     v
+            the reply needs call 9 -+             the reply is complete, and
+              ^                     |             the model can send `wait`
+              +---------------------+
 ```
 
-D waited 13 s although its own script never ran. C received a full yield time, since its timer started with
-its slot at 2 s. The oldest call always moves first, so a late short call cannot overtake a call that
-waited longer.
+On the left, each part waits for the next, and the turn never continues.
 
-The refusal is a result that the model can use. It names the limit and the remedy, and the model can
-decide which of B and C to stop.
+## The waiting rule
 
-## The price of the line
+The two kinds of cells release their slots differently. A cell with an observer does so without the
+model: its script ends, or a timer ends the observation. A cell without an observer keeps its slot
+until the model acts, and the model cannot act while the reply is open.
 
-A refusal at once is cheaper for the host and dearer for the model. The model must read the refusals and
-send the calls again, which costs a model call per round of eight.
+A call therefore waits only while some cell has an observer. When the last observer leaves, the
+waiting calls are refused, with a message that names the limit and the remedy. A free slot always
+goes to the call that waited longest.
 
-The line hides that cost inside one batch and shifts it to latency. The [bound](../README.md#the-line) on a
-wait is loose, since it assumes that each start waits a full yield time. Short scripts drain the line at the
-speed of their work.
+Let $y$ be the longest time that an observer may stay with its cell.
 
-A dynamic limit could follow the free memory of the host. It would also make the same reply succeed on one
-machine and fail on another, and a replay from the journal would meet a different line.
+**Proposition 1.** A call with $q$ waiting calls ahead of it starts or is refused within
+$(q + 1)y$.
 
-## What would change the design
+*Proof.* Consider the call at the head of the line. Every other call of the reply has started or
+stands behind it, so no new observer can appear before it moves. Each present observer leaves
+within $y$.
 
-If the model could send a `wait` while a batch is open, an unobserved cell would hold its slot no longer
-than an observed one. The refusal would then be unnecessary.
+If the script of one of them ends, a slot is free and the first call starts. Otherwise no observer
+is left, and the call is refused. The head of the line therefore moves within $y$. After $q$ moves
+the given call is the head. ∎
 
-If a script cost a few kilobytes instead of a heap of up to 64 MiB, the limit could exceed the width of any
-reply. The line would remain correct and stay empty.
+A reply with 64 calls starts 8 at once and leaves 55 ahead of the last one. With a yield time of 10
+s and 1 s of grace, the last call waits at most $56 \cdot 11 = 616$ s. Short scripts free their
+slots much sooner.
+
+## Example
+
+Suppose that a turn has two slots and a reply starts four cells. Script A ends after 2 s, and the
+others run for minutes:
+
+```text
+time    slot 1        slot 2        waiting   event
+0 s     A observed    B observed    C, D      the reply starts A, B, C, D
+2 s     C observed    B observed    D         A ends, and C takes its slot
+11 s    C observed    B alone       D         B yields
+13 s    C alone       B alone       none      C yields, and D is refused
+```
+
+C receives its full yield time, which starts with its slot. D is refused after 13 s, within the
+bound of 22 s for a call with one call ahead of it. The model then decides whether to stop B or C.
+
+## Alternatives
+
+**Refusal at once.** Every call past the limit could be refused immediately. This was the first
+design. The model must then send the refused calls again, which costs one more model call for each
+group of eight.
+
+**No limit.** Each cell may use 64 MiB of heap. The memory of a turn would then follow the number
+of calls in a reply.
+
+**A limit from free memory.** The host could admit more cells when memory allows. The same reply
+would then behave differently on two machines, and a replay after a crash could meet another line.
+
+## Limits
+
+**The number 8.** No measurement supports 8 as the best limit. It bounds the memory of a turn to
+512 MiB of heap, and has no other justification.
+
+**Timers.** Proposition 1 assumes that timers fire on time. A script that computes without a pause
+holds its host and delays them. Each script has a budget of compute steps, which bounds that delay.
+
+**The model.** TLC checks that every waiting call returns. The model has no clock, so the time in
+Proposition 1 rests on the proof alone.
 
 ## Evidence
 
-### The progress law rejects the endless wait
+### Planted faults
 
-The planted fault `wait_forever` removes the refusal. TLC reports a behavior in which a waiting call never
-returns, which violates C10. The fault `newest_first` offers a slot to the youngest call and violates C11. A
-witness confirms that the smallest config reaches a call in the line.
+The fault `wait_forever` removes the refusal, and TLC finds a call that never returns. The fault
+`newest_first` offers a slot to the latest call and breaks the order of the line. A third config
+confirms that the model reaches a waiting call at all.
 
 ```sh
 # Each row expects a violation. The build fails if TLC finds none.
@@ -89,24 +121,17 @@ zig build spec -Dtla2tools="$TLA2TOOLS_JAR" \
 
 ### Sixty-four scripts in one reply
 
-On 2026-12-11 a reply with 64 `exec` calls ran on the native host. With the immediate refusal and parallel
-tools, 56 of the 64 calls were refused, all but the first eight. With the line, all 64 ran.
+On 2026-12-11, a reply with 64 `exec` calls ran on the native host. With refusal at once, 56 of the
+64 calls were refused. With the line, all 64 ran.
 
-The control ran the same 64 calls one after another on the version before the change. Its median was
-347.0 ms, and the median with the line was 143.7 ms. The number of syncs fell from 136 to 73.
+The earlier version ran the same calls one after another in a median of 347.0 ms. The version with
+the line took 143.7 ms. It also made snapshots cheaper, so the times do not isolate the effect of
+the line.
 
-The comparison has a confounder. The same change also made snapshots cheaper and let stores share syncs, so
-the times do not isolate the line. The refusals do, since they depend on the limit alone.
-
-The scenario `claude-cells-queue` checks both sides of the rule on every binding. Ten calls in one reply
-all run, eight at a time. In a later turn eight cells yield, and the ninth call is refused.
+The scenario `claude-cells-queue` covers both outcomes on every binding. Ten calls in one reply all
+run, eight at a time. In a later turn, eight cells yield and the ninth call is refused.
 
 ```sh
 # Run the scenario on the Zig SDK against the recorded transcript.
 zig build scenarios -Dscenario=claude-cells-queue
 ```
-
-### What remains open
-
-No measurement supports 8 as the best limit. It bounds the memory of a turn and has no other
-justification. The model has no clock, so TLC proves that a wait ends within its bounds and not how soon.

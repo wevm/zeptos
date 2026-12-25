@@ -278,6 +278,6 @@ approval. A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[A waiting script needs an observed script ahead of it](research/README.md)
+[Waiting for a free script slot](research/README.md)
 
 [Specs](../README.md)
