@@ -194,18 +194,18 @@ pub const Token = [token_len]u8;
 
 /// Saves `record` as `name` in `dir` with mode 0600, through a temporary file of the holder
 /// `token` and a rename, so a reader sees the old login or the new one whole.
-pub fn save(
+fn save(
     io: std.Io,
     dir: std.Io.Dir,
     name: []const u8,
-    token: *const Token,
+    lock: Lock,
     record: Record,
 ) !void {
-    const reserved = try reserve(io, dir, name, token);
-    commit(io, dir, name, reserved, record) catch |err| {
-        discard(io, dir, reserved);
-        return err;
-    };
+    const reserved = try reserve(io, dir, name, &lock.token);
+    errdefer discard(io, dir, reserved);
+    // A sign-in that slept past its lease leaves the login to the lock's next owner.
+    if (!owns(io, lock, .stamp)) return error.LockLost;
+    try commit(io, name, lock, reserved, record);
 }
 
 /// A temporary file and its name, `<name>.<token>.tmp`. A holder that slept past its lease may
@@ -220,7 +220,7 @@ const leftover_ms = 10 * 60 * 1000;
 /// overwrites blocks the file already holds. Owned by the caller, who passes it to `commit` or
 /// `discard`. Deletes what holders that died left behind.
 fn reserve(io: std.Io, dir: std.Io.Dir, name: []const u8, token: *const Token) !Reserved {
-    sweep(io, dir, name);
+    sweep(io, dir, name, .leftover);
     var reserved: Reserved = undefined;
     const path = try std.fmt.bufPrint(&reserved.path, "{s}.{s}.tmp", .{ name, token });
     reserved.len = @intCast(path.len);
@@ -235,14 +235,16 @@ fn reserve(io: std.Io, dir: std.Io.Dir, name: []const u8, token: *const Token) !
 }
 
 /// Writes `record` into the reserved file, syncs it, and renames it to `name`. Closes the file on
-/// success.
+/// success. An earlier holder that wakes later finds its own temporary file gone, so it cannot
+/// rename an older login over this one. A holder that lost the lock itself deletes no other file.
 fn commit(
     io: std.Io,
-    dir: std.Io.Dir,
     name: []const u8,
+    lock: Lock,
     reserved: Reserved,
     record: Record,
 ) !void {
+    const dir = lock.dir;
     const file = reserved.file;
     var buffer: [record_bytes]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buffer);
@@ -262,7 +264,9 @@ fn commit(
     try file.writePositionalAll(io, w.buffered(), 0);
     try file.setLength(io, w.buffered().len);
     try file.sync(io);
-    try dir.rename(reserved.path[0..reserved.len], dir, name, io);
+    const path = reserved.path[0..reserved.len];
+    if (owns(io, lock, .stamp)) sweep(io, dir, name, .{ .except = path });
+    try dir.rename(path, dir, name, io);
     file.close(io);
 }
 
@@ -272,8 +276,13 @@ fn discard(io: std.Io, dir: std.Io.Dir, reserved: Reserved) void {
     dir.deleteFile(io, reserved.path[0..reserved.len]) catch {};
 }
 
-/// Deletes the temporary files of `name` that are older than `leftover_ms`.
-fn sweep(io: std.Io, dir: std.Io.Dir, name: []const u8) void {
+/// Deletes the temporary files of `name`: those older than `leftover_ms`, or all but one.
+fn sweep(
+    io: std.Io,
+    dir: std.Io.Dir,
+    name: []const u8,
+    which: union(enum) { leftover, except: []const u8 },
+) void {
     std.debug.assert(name.len > 0);
     var home = dir.openDir(io, ".", .{ .iterate = true }) catch return;
     defer home.close(io);
@@ -281,8 +290,14 @@ fn sweep(io: std.Io, dir: std.Io.Dir, name: []const u8) void {
     while (it.next(io) catch return) |entry| {
         if (!std.mem.startsWith(u8, entry.name, name)) continue;
         if (!std.mem.endsWith(u8, entry.name, ".tmp")) continue;
-        const stat = dir.statFile(io, entry.name, .{}) catch continue;
-        if (ageMs(io, stat.mtime) > leftover_ms) dir.deleteFile(io, entry.name) catch {};
+        const gone = switch (which) {
+            .leftover => blk: {
+                const stat = dir.statFile(io, entry.name, .{}) catch continue;
+                break :blk ageMs(io, stat.mtime) > leftover_ms;
+            },
+            .except => |path| !std.mem.eql(u8, entry.name, path),
+        };
+        if (gone) dir.deleteFile(io, entry.name) catch {};
     }
 }
 
@@ -378,10 +393,12 @@ pub const Login = struct {
                 break :blk machine.step(&state, .{ .read = saved });
             },
             .redeem => blk: {
-                // G6: a holder whose lock a waiter broke never reaches the issuer.
-                if (!owns(self.io, lock.?, .stamp)) break :blk machine.step(&state, .lock_lost);
+                // The file comes before the check, so a sign-out during a sleep between the two
+                // either deletes the file or fails the check.
                 reserved = reserve(self.io, self.dir, self.name, &lock.?.token) catch
                     break :blk machine.step(&state, .unreachable_issuer);
+                // G6: a holder whose lock a waiter broke never reaches the issuer.
+                if (!owns(self.io, lock.?, .stamp)) break :blk machine.step(&state, .lock_lost);
                 const event: machine.Event = if (self.redeem(arena, client, read.?)) |r| ok: {
                     got = r;
                     break :ok .{ .redeemed = tokenName(r.access_token) };
@@ -393,8 +410,9 @@ pub const Login = struct {
             },
             .save => blk: {
                 // A failed save keeps the new login in this process for the resend, since no other
-                // process can learn it (G3).
-                if (commit(self.io, self.dir, self.name, reserved.?, got.?)) |_| {
+                // process can learn it (G3). So does a save that a sign-in, a sign-out, or
+                // another refresh overtook, whose login stays as they left it.
+                if (commit(self.io, self.name, lock.?, reserved.?, got.?)) |_| {
                     reserved = null;
                 } else |_| {}
                 break :blk machine.step(&state, .saved);
@@ -1251,7 +1269,7 @@ fn finish(
     }
     const lock = try takeLock(io, dir, arena, source.name);
     defer unlock(io, lock);
-    save(io, dir, source.name, &lock.token, .{
+    save(io, dir, source.name, lock, .{
         .access_token = tokens.access_token.value,
         .refresh_token = tokens.refresh_token.value,
         .expires_at_ms = std.Io.Clock.real.now(io).toMilliseconds() + lifetime_ms,
@@ -1316,7 +1334,7 @@ fn finishChatGpt(
         account.value.len == 0) return error.IssuerUnreachable;
     const lock = try takeLock(io, dir, arena, source.name);
     defer unlock(io, lock);
-    save(io, dir, source.name, &lock.token, .{
+    save(io, dir, source.name, lock, .{
         .access_token = tokens.access_token.value,
         .refresh_token = tokens.refresh_token.value,
         .expires_at_ms = chatGptDeadline(arena, io, tokens.expires_in, tokens.access_token.value),
@@ -1342,6 +1360,8 @@ pub fn signOut(
         const lock = try takeLock(io, dir, arena, source.name);
         defer unlock(io, lock);
         const record = load(arena, io, dir, source.name) catch null;
+        // A refresh that slept past its lease then has nothing to save.
+        sweep(io, dir, source.name, .{ .except = "" });
         dir.deleteFile(
             io,
             source.name,
@@ -1610,11 +1630,13 @@ test "a saved login is written whole, with mode 0600, and reads back" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const io = std.testing.io;
+    const lock = try takeLock(io, tmp.dir, arena.allocator(), "claude.json");
+    defer unlock(io, lock);
     try save(
         io,
         tmp.dir,
         "claude.json",
-        &@as(Token, @splat('0')),
+        lock,
         .{ .access_token = "a-2", .refresh_token = "r-2", .expires_at_ms = 99 },
     );
     const bytes = try tmp.dir.readFileAlloc(io, "claude.json", arena.allocator(), .limited(1024));

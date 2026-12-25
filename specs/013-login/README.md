@@ -35,8 +35,11 @@ $HOME/.zeptos
 
 A login file has mode 0600 and at most 8,192 bytes. A save writes the temporary file and renames it,
 so a reader finds the old login or the new one, never a part. The temporary name holds the lock's
-token, so a holder back from a sleep cannot write into the file of the next holder. The next save
+token, so a holder back from a sleep cannot write into the file of the next holder. A reservation
 removes a temporary file older than 10 minutes, which a process that died left.
+
+A save and a sign-out also remove every other temporary file of the login first. A holder that slept
+past its lease then has nothing to rename, and the login stays as the newer action left it.
 
 `expires_at_ms` is the **refresh deadline**. It comes from the issuer's `expires_in`. A ChatGPT token
 without that field takes the expiry inside the token itself, and one with neither has no deadline.
@@ -128,9 +131,10 @@ A queue behind several slow issuer calls can still exceed 30 s, and the waiter t
 
 ### The order around the redemption
 
-A holder that rotates checks and stamps the lock, reserves the temporary file, redeems, then commits
+A holder that rotates reserves the temporary file, checks and stamps the lock, redeems, then commits
 by rename. The reservation writes 8,192 bytes and syncs them, so a full disk fails the refresh
-before it spends the token.
+before it spends the token. It comes before the check. A sign-out during a sleep between the two
+either removes the file or takes the lock.
 
 If the save fails after all, the process still resends with the new tokens. The request can succeed,
 although the saved login now holds a spent refresh token.
@@ -254,13 +258,14 @@ The [simulation](../../src/sim/login.zig) runs the real host code with up to fiv
 HTTP issuer. It delays, fails, drops and never sends replies, and it kills processes at any file or
 socket call. It pauses a process at any of these calls for longer than its lease, and one process in
 some seeds takes no `flock`, as Node and Swift do. In a part of those, each holder sleeps until its
-lock goes stale and wakes as the other process breaks it. A full run takes 4,000 seeds and the gate 700.
-It catches [14 planted bugs](dst/login.mutations.json).
+lock goes stale and wakes as the other process breaks it. In a tenth of the seeds a user signs out
+while a holder sleeps, and the login must stay gone. A full run takes 4,000 seeds and the gate 700.
+It catches [16 planted bugs](dst/login.mutations.json).
 
 These parts have no check, or only a weaker one:
 
 - **Two breakers without `flock`.** The simulation runs at most one, since the known gap above fails with two.
-- **A save after a long pause.** A holder that sleeps between its redemption and its save can write over a newer sign-in, or bring back a login that a sign-out deleted.
+- **A pause inside a save.** A holder checks its lock before it removes the other temporary files. If it sleeps past its lease between the two, it can remove the file of the lock's next owner, whose new login then lives in that process alone.
 - **The `flock` of a paused holder.** The kernel keeps it, so a native waiter fails after 30 s. Only a Node or Swift process can break that lease, although the model lets any waiter do so.
 - **The issuer.** The model's issuer accepts each token once. Whether a real one tolerates reuse for a while is outside this chapter.
 
