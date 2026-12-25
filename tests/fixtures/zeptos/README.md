@@ -17,6 +17,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `bash-echo.json`: a Bash `echo hi` tool call, then the text `Done.` twice (the second is a spare reply).
 - `bash-count.json`: `bash-echo.json` with the command `echo ran >> runs; cat runs`, whose result counts its runs, twice, then the text `Done.`. Built with a string replace of `bash-echo.json` and a copy of its first exchange.
 - `bash-moved.json`: a foreground Bash `echo start; sleep 2; echo end` with a `timeout` of 1000 ms, which zeptos moves to the background, then `Waiting.`, `Done.`, and `Done.`.
+- `serve-crash.json`: the first and the last exchange of `claude-cell.json` with a cell that runs the Bash calls `echo one >> runs; sleep 0.05` and `echo two >> runs; sleep 0.05` in turn, each exchange with `repeat`. A request without a `tool_result` gets the cell, and any other gets the text, so one mock serves every session and restart of the crash check. Built with a Python script.
 - `bash-background-round.json`: a background Bash `sleep 1; echo bg; exit 3` with the description `Wait <then> fail`, then a foreground `sleep 3; echo fg` during which it ends, then `Done.` twice.
 - `bash-background-steer.json`: a background Bash `sleep 30; echo late`, then `Waiting.`, then `Steered.`, for a steer that ends the hold.
 - `bash-background-limit.json`: one reply with two background commands, `echo bye; kill -TERM $$` and 400 lines then `sleep 5` with a `timeout` of 2000 ms, then `Waiting.` twice and `Done.` twice.

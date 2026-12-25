@@ -749,10 +749,14 @@ pub fn main(init: std.process.Init) !void {
             );
             defer mock.stop(io);
             const url = try arena.print("http://127.0.0.1:{d}", .{mock.port});
+            const crashes = try std.fs.path.join(arena, &.{ fixtures, "zeptos/serve-crash.json" });
+            var storm = try Mock.startArgs(io, &.{ mock_path, "script", crashes });
+            defer storm.stop(io);
+            const storm_url = try arena.print("http://127.0.0.1:{d}", .{storm.port});
             const ok = try serve.check(arena, .{
                 .io = io,
                 .environ = init.environ_map,
-                .paths = .{ .zeptos = zeptos_path, .provider = url },
+                .paths = .{ .zeptos = zeptos_path, .provider = url, .storm = storm_url },
             });
             std.debug.print(
                 "{s} zeptos serve answers a prompt and keeps its store through a crash\n",
