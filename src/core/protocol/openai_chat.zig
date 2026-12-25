@@ -278,8 +278,10 @@ pub const Reducer = struct {
     /// fragment continues the open detail when `continues` says so, and else opens the next.
     fn acceptDetail(self: *Reducer, wire: Part) Error!void {
         if (!self.continues(wire)) {
-            try self.closeDetailText();
-            if (self.detail.opened) try self.detailRaw("},");
+            if (self.detail.opened) {
+                try self.closeDetailText();
+                try self.detailRaw("},");
+            }
             const kind = filled(wire.type) orelse "";
             self.detail = .{ .opened = true, .index = uint(wire.index) };
             self.detail.kind = try self.detailKey(kind);
@@ -298,11 +300,15 @@ pub const Reducer = struct {
         std.debug.assert(detail.opened);
         if (filled(wire.id)) |id| if (detail.id.len == 0) {
             detail.id = try self.detailKey(id);
-            try self.detailMember("id", id);
+            // The text stays open for its next piece, so a member that arrives during it waits.
+            if (detail.streaming != null) detail.late_id = true else try self.detailMember("id", id);
         };
         if (filled(wire.format)) |format| if (!detail.has.contains(.format)) {
             detail.has.insert(.format);
-            try self.detailMember("format", format);
+            if (detail.streaming != null)
+                detail.late_format = try self.detailKey(format)
+            else
+                try self.detailMember("format", format);
         };
         try self.detailText(.text, wire.text);
         try self.detailText(.summary, wire.summary);
@@ -348,8 +354,17 @@ pub const Reducer = struct {
     }
 
     fn closeDetailText(self: *Reducer) Error!void {
-        if (self.detail.streaming != null) try self.detailRaw("\"");
+        if (self.detail.streaming == null) return;
+        try self.detailRaw("\"");
+        const late = self.detail;
         self.detail.streaming = null;
+        self.detail.late_id = false;
+        self.detail.late_format = .{};
+        // The keys live in the log, which these only append to.
+        if (late.late_id) try self.detailMember("id", late.id.of(self.buffers.log));
+        if (late.late_format.len > 0)
+            try self.detailMember("format", late.late_format.of(self.buffers.log));
+        std.debug.assert(self.detail.streaming == null);
     }
 
     fn detailMember(self: *Reducer, comptime name: []const u8, bytes: []const u8) Error!void {
@@ -408,11 +423,20 @@ pub const Reducer = struct {
             var records = self.logOf(.details, message_slot);
             while (records.next()) |bytes| try out.raw(bytes);
             if (self.detail.streaming != null) try out.byte('"');
+            if (self.detail.late_id) try member(out, "id", self.detail.id.of(self.buffers.log));
+            if (self.detail.late_format.len > 0)
+                try member(out, "format", self.detail.late_format.of(self.buffers.log));
             try out.raw("}]");
         }
         try self.writeExtras(out, message_slot);
         for (0..self.call_count) |slot| try self.writeExtras(out, @intCast(slot));
         std.debug.assert(out.len - before > 1 + tag.len);
+    }
+
+    fn member(out: *json.Out, comptime name: []const u8, bytes: []const u8) json.Error!void {
+        try out.raw(",\"" ++ name ++ "\":\"");
+        try out.escaped(bytes);
+        try out.byte('"');
     }
 
     fn writeExtras(self: *const Reducer, out: *json.Out, slot: u16) json.Error!void {
@@ -662,6 +686,9 @@ const Detail = struct {
     has: std.EnumSet(DetailField) = .empty,
     /// The field whose string is open.
     streaming: ?DetailField = null,
+    /// Members that arrived while the string was open, which follow it.
+    late_id: bool = false,
+    late_format: Span = .{},
 };
 
 /// Names the provider and model that wrote a reply. What a reply echoes, such as a signature,

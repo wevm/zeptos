@@ -77,6 +77,20 @@
         "format": "f1",
         "text": "Look up Paris.",
         "signature": "c2ln"
+       },
+       {
+        "type": "reasoning.text",
+        "index": 1,
+        "text": "Then report.",
+        "id": "d1",
+        "format": "f2"
+       },
+       {
+        "type": "reasoning.text",
+        "index": 2,
+        "text": "Done.",
+        "id": "d2",
+        "format": "f2"
        }
       ],
       "tool_calls": [
@@ -151,6 +165,20 @@
         "format": "f1",
         "text": "Look up Paris.",
         "signature": "c2ln"
+       },
+       {
+        "type": "reasoning.text",
+        "index": 1,
+        "text": "Then report.",
+        "id": "d1",
+        "format": "f2"
+       },
+       {
+        "type": "reasoning.text",
+        "index": 2,
+        "text": "Done.",
+        "id": "d2",
+        "format": "f2"
        }
       ],
       "tool_calls": [

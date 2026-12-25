@@ -2129,7 +2129,8 @@ pub const Session = struct {
     /// and the queue stay. On the `claude` harness, the next prompt carries the environment
     /// message again, naming the new model.
     ///
-    /// Another `harness` needs an idle session and returns `error.Busy` otherwise. History,
+    /// Another `harness` or `provider` needs an idle session and returns `error.Busy` otherwise,
+    /// since a running turn's requests carry what only its provider may read. History,
     /// written in the old harness's wire shape, becomes one message that holds its transcript,
     /// without reasoning or images, and a journaled session stores it in one checkpoint. A
     /// session reopened on that store names the new harness, since the old one's resume returns
@@ -2156,6 +2157,7 @@ pub const Session = struct {
         var net: ?host.net.Net = null;
         var plan = self.plan;
         if (options.provider) |id| {
+            if (self.engine.phase != .idle) return error.Busy;
             const providers = self.client.options.providers;
             const at = for (providers, 0..) |p, i| {
                 if (std.mem.eql(u8, p.id, id)) break i;

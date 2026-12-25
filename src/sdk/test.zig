@@ -448,6 +448,45 @@ test "an openaiCompatible session runs the generic harness over Chat Completions
     );
 }
 
+test "another provider waits for the turn, and never reads the reasoning written for the first" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var first: Mock = try .start("zeptos/generic-reasoning.json", null);
+    defer first.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var second: Mock = try .start("zeptos/generic-ping.json", record);
+    defer second.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{ .providers = &.{
+        zeptos.providers.openaiCompatible(.{ .id = "a", .base_url = first.url() }),
+        zeptos.providers.openaiCompatible(.{ .id = "b", .base_url = second.url() }),
+    } });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-chat", .harness = .generic });
+    defer session.deinit();
+    const b: zeptos.Session.SettingsOptions = .{
+        .harness = .generic,
+        .model = "custom-chat",
+        .provider = "b",
+    };
+    const request = try session.send(.{ .prompt = "Weather in Paris?" });
+    // The tool round still goes to `a`, so the switch is refused until the turn ends.
+    while (try session.next()) |event| if (event.payload == .tool_call) break;
+    try testing.expectError(error.Busy, session.settings(b));
+    const sunny = try session.wait(request.id);
+    try testing.expectEqualStrings("Sunny.", sunny.result.?.ok.message);
+
+    try session.settings(b);
+    const pong = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    try testing.expectEqualStrings("pong", pong.result.?.ok.message);
+    const messages = (try recorded(arena, record, 0)).object.get("messages").?.array.items;
+    for (messages) |message| for ([_][]const u8{
+        "reasoning", "reasoning_content", "reasoning_details",
+    }) |name| try testing.expect(message.object.get(name) == null);
+}
+
 /// The path and headers of the `index`th request the mock recorded in `dir`.
 fn head(
     arena: std.mem.Allocator,
