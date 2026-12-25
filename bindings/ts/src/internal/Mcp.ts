@@ -12,8 +12,8 @@
  * silent for `probeMs` keeps its process. Both then open in the 2025 era.
  *
  * Two differences from the native host: a call sends the input as `JSON.stringify` writes it,
- * since a plugin receives the parsed input. A deadline bounds only the requests that open a
- * server, since the session's own signal ends a call.
+ * since a plugin receives the parsed input. A deadline here bounds only the messages that open a
+ * server, since the client's `deadlines.toolMs` ends a call through its signal.
  * @module
  */
 import type * as FsPromises from 'node:fs/promises'
@@ -28,7 +28,7 @@ const maxPages = 64
 const maxTools = 1024
 /** The most servers a session opens, `max_servers`. */
 const maxServers = 32
-/** The longest wait for each answer that opens a server, `default_read_ms`. */
+/** The deadline of each message that opens a server, `default_open_ms`. */
 const openMs = 300_000
 /** How long an exited server's stdout may still deliver an answer. */
 const exitMs = 100
@@ -149,7 +149,7 @@ type PageTool = {
 type Transport = {
   close(): void
   /** Sends a notification. */
-  notify(body: string, method: string): Promise<void>
+  notify(options: { body: string; method: string; signal: AbortSignal }): Promise<void>
   /** Sends request `id` and returns its response, or null when the server refused it. */
   request(options: {
     body: string
@@ -332,17 +332,12 @@ async function open(client: Client, server: Server): Promise<Connection> {
       era = 1
       const opened = await request('initialize')
       if (opened?.result === undefined) throw new ConnectError({ reason: 'server-refused' })
-      await transport.notify(
-        client.message({
-          a: '',
-          b: '',
-          era,
-          id: -1,
-          method: 'notifications/initialized',
-          params: 0,
-        }),
-        'notifications/initialized',
-      )
+      const method = 'notifications/initialized'
+      await transport.notify({
+        body: client.message({ a: '', b: '', era, id: -1, method, params: 0 }),
+        method,
+        signal: AbortSignal.timeout(openMs),
+      })
       return client.instructions(opened.result)
     })()
 
@@ -461,8 +456,8 @@ function stdio(client: Client, server: Server): Transport {
       const timer = setTimeout(() => child.kill('SIGKILL'), stopMs)
       child.once('exit', () => clearTimeout(timer))
     },
-    async notify(body) {
-      write(body)
+    async notify(options) {
+      write(options.body)
     },
     request(options) {
       return new Promise<Message>((resolve, reject) => {
@@ -527,8 +522,8 @@ function http(client: Client, server: Server): Transport {
     }).catch(failed)
     const named = response.headers.get('mcp-session-id')
     if (named !== null) session = named
-    const text = await response.text().catch(failed)
-    if (text.length > maxMessageBytes) throw new ConnectError({ reason: 'invalid-message' })
+    const text = await read(response).catch(failed)
+    if (text === undefined) throw new ConnectError({ reason: 'invalid-message' })
     return {
       contentType: response.headers.get('content-type') ?? '',
       status: response.status,
@@ -538,8 +533,8 @@ function http(client: Client, server: Server): Transport {
 
   return {
     close() {},
-    async notify(body, method) {
-      await post({ body, method })
+    async notify(options) {
+      await post(options)
     },
     async request(options) {
       const answer = await post(options)
@@ -551,6 +546,28 @@ function http(client: Client, server: Server): Transport {
       if (answer.status >= 400) return null
       throw new ConnectError({ reason: 'invalid-message' })
     },
+  }
+}
+
+/**
+ * The text of a response's body, or `undefined` once it passes `maxMessageBytes`. A server may
+ * write without end, so the rest of a longer body is not read.
+ */
+async function read(response: Response): Promise<string | undefined> {
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const bytes = new TextDecoder()
+  let length = 0
+  let text = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return text + bytes.decode()
+    length += value.length
+    if (length > maxMessageBytes) {
+      await reader.cancel()
+      return undefined
+    }
+    text += bytes.decode(value, { stream: true })
   }
 }
 

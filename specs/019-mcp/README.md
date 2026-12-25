@@ -126,16 +126,16 @@ servers run as processes with bounded pipes or listen for HTTP. Bytes arrive in 
 answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 22
 [planted bugs](dst): 18 in the host, 3 in the client and 1 in the HTTP connections.
 
-Five scenarios hold faulty servers against each host, which must send equal requests:
+Seven scenarios hold faulty servers against each host, which must send equal requests:
 
 - faults over [stdio](../../tests/fixtures/mcp/faulty-stdio.json) and [HTTP](../../tests/fixtures/mcp/faulty-http.json)
 - useless lines without an answer over [stdio](../../tests/fixtures/mcp/flood-stdio.json) and [HTTP](../../tests/fixtures/mcp/flood-http.json)
+- answers without an end over [stdio](../../tests/fixtures/mcp/endless-stdio.json) and [HTTP](../../tests/fixtures/mcp/endless-http.json)
 - [an exit on discovery](../../tests/fixtures/mcp/strict-stdio.json)
 
 The gaps are:
 
 - The model covers stdio. The simulation alone checks HTTP.
-- The TypeScript and Swift hosts send `notifications/initialized` over HTTP without a deadline.
 - A server with a full stdout and a client with a long call can wait for each other until the call's deadline.
 - The client sends no `notifications/cancelled`, so the server may finish a canceled call.
 - The simulation drives the native host. The TypeScript and Swift hosts run the scenarios.
