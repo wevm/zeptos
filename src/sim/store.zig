@@ -2,29 +2,43 @@
 //! holds every session's records and an agent tree's log, one seed per run.
 //!
 //! The journal runs on a `std.Io` that keeps a model of the drive beside the real files: what
-//! each file held at its last sync, and which file the journal's name pointed to at the last
-//! sync of its directory. The real files are the page cache. A power loss replaces each file
-//! with what the drive could hold: the synced bytes, with each 32-byte page of an unsynced write
-//! kept or lost on its own, and the length of either. So a cut write comes back cut short,
-//! extended with zeros, or with its pages out of order, as ext4 and XFS allow.
+//! each file holds on the drive, and which file the journal's name points to there. The real
+//! files are the page cache. A power loss replaces each file with what the drive could hold:
+//! the synced bytes, with each 32-byte page of an unsynced write kept or lost on its own, and
+//! the length of either. So a cut write comes back cut short, extended with zeros, or with its
+//! pages out of order, as ext4 and XFS allow. A rename without a directory sync leaves either
+//! file under the name.
+//!
+//! A sync that fails writes nothing, and the page cache then counts the pages as clean, as Linux
+//! does (Rebello et al., "Can Applications Recover from fsync Failures?", 2020). A later sync
+//! succeeds without them until a write makes them dirty again.
 //!
 //! Each run appends batches of records of random sizes through `Journal.append`, some holding an
-//! engine checkpoint, which restarts the file. Between appends it injects these faults:
-//! - **Power loss during an append.** One of the append's syncs fails and commits nothing, and
-//!   the power goes. The batch was never acknowledged.
-//! - **Power loss.** The power goes between appends.
-//! - **Crash.** The process restarts with nothing lost.
-//! - **Flipped bit.** A byte of the file changes, as a bad sector returns.
+//! engine checkpoint, which restarts the file, and some the bytes of a journal. Between appends
+//! it injects these faults:
+//! - **Death at an operation.** The process dies at the Nth write, truncation, sync, create, or
+//!   rename of an append or of an open, a write cut short at any byte. The power goes with it or
+//!   stays on.
+//! - **Failed sync.** One sync fails, and the host starts again.
+//! - **Full disk.** A write stops short with `NoSpaceLeft`, in an append or in an open.
+//! - **Power loss** and **crash** between appends.
+//! - **Flipped bit.** A bit changes in the file's name or version, or in a frame's length, either
+//!   CRC, an entry's length, or an entry's bytes.
 //! - **Version 0.** A run may start from a file in the format before the header.
 //!
 //! After each fault the journal is opened again, as a restarted host does, and checked:
 //! - **Durable.** Every acknowledged record comes back, in order, byte for byte. After a
-//!   checkpoint, the records from it on.
-//! - **Torn is not corrupt.** After a power loss the journal opens. It holds the acknowledged
-//!   records, and the unacknowledged batch whole or not at all.
+//!   checkpoint, the records from it on. A record that an `open` returned counts as acknowledged,
+//!   since the host acts on it.
+//! - **Torn is not corrupt.** After every fault but a flipped bit the journal opens. It holds the
+//!   acknowledged records, and the unacknowledged batch whole or not at all. One tail is
+//!   refused: a torn append whose head is lost and whose entries hold the bytes of a whole frame.
+//!   Salvage then loses no acknowledged record.
 //! - **Corrupt is refused.** A flipped bit in any append but the last fails `open` with
-//!   `Corrupt` and returns no records. `salvage` then returns the records before it. A flipped
-//!   bit in the last append reads as a cut append, which the store's format cannot tell apart.
+//!   `Corrupt`, returns no records, and leaves the file as it was. `salvage` then returns the
+//!   records before it and leaves the damaged file under `<name>.corrupt`. A flipped bit in the
+//!   last append reads as a cut append, which the store's format cannot tell apart. One in the
+//!   version refuses with `Unsupported`.
 //!
 //! A drive that acknowledges a sync and then loses it is left out: nothing in software recovers
 //! it. The files live under `/tmp/zeptos-sim-store-*`.
@@ -43,41 +57,72 @@ const max_actions = 120;
 const page = 32;
 const name = "s.journal";
 
-/// The drive's model. Its `Io` passes every call to the real one and records syncs and renames.
+/// What the drive and the page cache hold of one file.
+const Inode = struct {
+    /// The bytes on the drive.
+    durable: []u8 = &.{},
+    /// The page cache's bytes once the file lost its name to a rename, which the real file no
+    /// longer shows.
+    orphan: ?[]u8 = null,
+    /// Pages that a failed sync left clean in the cache and unwritten on the drive.
+    skipped: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
+
+    fn deinit(n: *Inode, gpa: std.mem.Allocator) void {
+        gpa.free(n.durable);
+        if (n.orphan) |b| gpa.free(b);
+        n.skipped.deinit(gpa);
+    }
+};
+
+/// The drive's model. Its `Io` passes every call to the real one, records what reaches the drive,
+/// and injects the faults.
 const Disk = struct {
     gpa: std.mem.Allocator,
     real: Io,
     dir: Io.Dir = undefined,
     vtable: Io.VTable,
-    /// What each inode held at its last sync.
-    durable: std.AutoHashMapUnmanaged(u64, []u8) = .empty,
-    /// What an inode that lost its name to a rename held in the page cache.
-    orphans: std.AutoHashMapUnmanaged(u64, []u8) = .empty,
+    inodes: std.AutoHashMapUnmanaged(u64, Inode) = .empty,
     /// The inode the journal's name pointed to at the last sync of its directory.
     named: ?u64 = null,
+    /// When above 0, the operation that brings it to 0 kills the process: the operation fails, a
+    /// write after a part of its bytes, and so does every later one.
+    die_in: u32 = 0,
+    dead: bool = false,
     /// When above 0, the sync that brings it to 0 fails and commits nothing.
-    fail_in: u32 = 0,
+    fail_sync_in: u32 = 0,
+    /// The bytes a full disk still takes, or null for a disk with room.
+    room: ?u64 = null,
+    rng: std.Random = undefined,
+    /// Mutating operations since `ops` was last set to 0.
+    ops: u32 = 0,
 
     fn init(gpa: std.mem.Allocator, real: Io) Disk {
         var vtable = real.vtable.*;
         vtable.fileSync = sync;
         vtable.dirRename = rename;
+        vtable.fileWritePositional = write;
+        vtable.fileSetLength = setLength;
+        vtable.dirCreateFile = createFile;
         return .{ .gpa = gpa, .real = real, .vtable = vtable };
     }
 
     fn deinit(d: *Disk) void {
         d.clear();
-        d.durable.deinit(d.gpa);
-        d.orphans.deinit(d.gpa);
+        d.inodes.deinit(d.gpa);
     }
 
     fn clear(d: *Disk) void {
-        var it = d.durable.valueIterator();
-        while (it.next()) |v| d.gpa.free(v.*);
-        d.durable.clearRetainingCapacity();
-        it = d.orphans.valueIterator();
-        while (it.next()) |v| d.gpa.free(v.*);
-        d.orphans.clearRetainingCapacity();
+        var it = d.inodes.valueIterator();
+        while (it.next()) |n| n.deinit(d.gpa);
+        d.inodes.clearRetainingCapacity();
+    }
+
+    /// Ends every fault, as a restarted process on a disk with room does.
+    fn restart(d: *Disk) void {
+        d.die_in = 0;
+        d.dead = false;
+        d.fail_sync_in = 0;
+        d.room = null;
     }
 
     fn io(d: *Disk) Io {
@@ -88,6 +133,16 @@ const Disk = struct {
         return @ptrCast(@alignCast(userdata));
     }
 
+    /// Counts one mutating operation. True when the process dies in it.
+    fn dies(d: *Disk) bool {
+        if (d.dead) return true;
+        d.ops += 1;
+        if (d.die_in == 0) return false;
+        d.die_in -= 1;
+        d.dead = d.die_in == 0;
+        return d.dead;
+    }
+
     fn readAll(d: *Disk, file: Io.File) ![]u8 {
         const size = try file.length(d.real);
         const bytes = try d.gpa.alloc(u8, @intCast(size));
@@ -96,10 +151,14 @@ const Disk = struct {
         return bytes;
     }
 
-    fn put(d: *Disk, map: *std.AutoHashMapUnmanaged(u64, []u8), ino: u64, bytes: []u8) !void {
-        const slot = try map.getOrPut(d.gpa, ino);
-        if (slot.found_existing) d.gpa.free(slot.value_ptr.*);
-        slot.value_ptr.* = bytes;
+    fn inode(d: *Disk, ino: u64) *Inode {
+        const slot = d.inodes.getOrPut(d.gpa, ino) catch @panic("out of memory");
+        if (!slot.found_existing) slot.value_ptr.* = .{};
+        return slot.value_ptr;
+    }
+
+    fn inodeOf(d: *Disk, file: Io.File) *Inode {
+        return d.inode((file.stat(d.real) catch unreachable).inode);
     }
 
     /// The inode the journal's name points to in the page cache, or null.
@@ -108,22 +167,98 @@ const Disk = struct {
         return stat.inode;
     }
 
+    fn createFile(
+        userdata: ?*anyopaque,
+        dir: Io.Dir,
+        path: []const u8,
+        options: Io.Dir.CreateFileOptions,
+    ) Io.File.OpenError!Io.File {
+        const d = of(userdata);
+        if (d.dies()) return error.SystemResources;
+        const file = try d.real.vtable.dirCreateFile(d.real.userdata, dir, path, options);
+        // Every page of a truncated file is written again before a sync counts on it.
+        if (options.truncate) d.inodeOf(file).skipped.clearRetainingCapacity();
+        return file;
+    }
+
+    fn write(
+        userdata: ?*anyopaque,
+        file: Io.File,
+        header: []const u8,
+        data: []const []const u8,
+        splat: usize,
+        offset: u64,
+    ) Io.File.WritePositionalError!usize {
+        const d = of(userdata);
+        assert(data.len > 0);
+        assert(splat == 1);
+        var bytes: std.ArrayList(u8) = .empty;
+        defer bytes.deinit(d.gpa);
+        bytes.appendSlice(d.gpa, header) catch return error.SystemResources;
+        for (data) |part| bytes.appendSlice(d.gpa, part) catch return error.SystemResources;
+        const killed = !d.dead and bytes.items.len > 0 and d.dies();
+        if (d.dead and !killed) return error.InputOutput;
+        const most = if (d.room) |left| @min(left, bytes.items.len) else bytes.items.len;
+        // A kernel may take any part of a write, and the caller writes the rest.
+        const n = if (killed)
+            d.rng.uintAtMost(u64, most)
+        else if (most > 0 and d.rng.uintLessThan(u8, 4) == 0)
+            1 + d.rng.uintLessThan(u64, most)
+        else
+            most;
+        if (n > 0) {
+            file.writePositionalAll(d.real, bytes.items[0..@intCast(n)], offset) catch
+                return error.InputOutput;
+            const node = d.inodeOf(file);
+            var at = offset / page;
+            while (at * page < offset + n) : (at += 1) _ = node.skipped.swapRemove(at);
+        }
+        if (d.room) |*left| left.* -= n;
+        if (killed) return error.InputOutput;
+        if (n == 0 and bytes.items.len > 0) return error.NoSpaceLeft;
+        return @intCast(n);
+    }
+
+    fn setLength(userdata: ?*anyopaque, file: Io.File, length: u64) Io.File.SetLengthError!void {
+        const d = of(userdata);
+        if (d.dies()) return error.InputOutput;
+        return file.setLength(d.real, length);
+    }
+
     fn sync(userdata: ?*anyopaque, file: Io.File) Io.File.SyncError!void {
         const d = of(userdata);
-        if (d.fail_in > 0) {
-            d.fail_in -= 1;
-            if (d.fail_in == 0) return error.InputOutput;
-        }
+        if (d.dies()) return error.InputOutput;
         const stat = file.stat(d.real) catch return error.InputOutput;
+        const fails = d.fail_sync_in == 1;
+        d.fail_sync_in -|= 1;
         if (stat.kind == .directory) {
+            if (fails) return error.InputOutput;
             // The real sync too, which refuses a handle a directory sync cannot use.
             try d.real.vtable.fileSync(d.real.userdata, file);
             d.named = d.current();
             return;
         }
-        const bytes = d.readAll(file) catch return error.InputOutput;
-        d.put(&d.durable, stat.inode, bytes) catch return error.InputOutput;
-        if (d.orphans.fetchRemove(stat.inode)) |kv| d.gpa.free(kv.value);
+        const cached = d.readAll(file) catch return error.InputOutput;
+        const node = d.inode(stat.inode);
+        if (fails) {
+            defer d.gpa.free(cached);
+            var at: u64 = 0;
+            while (at * page < cached.len) : (at += 1) {
+                const from = at * page;
+                const to = @min(from + page, cached.len);
+                if (to <= node.durable.len and
+                    std.mem.eql(u8, cached[from..to], node.durable[from..to])) continue;
+                node.skipped.put(d.gpa, at, {}) catch return error.InputOutput;
+            }
+            return error.InputOutput;
+        }
+        // The pages that a failed sync left clean stay as the drive has them.
+        for (node.skipped.keys()) |at| for (at * page..(at + 1) * page) |i| {
+            if (i >= cached.len) break;
+            cached[i] = if (i < node.durable.len) node.durable[i] else 0;
+        };
+        d.gpa.free(node.durable);
+        node.durable = cached;
     }
 
     fn rename(
@@ -134,12 +269,13 @@ const Disk = struct {
         new: []const u8,
     ) Io.Dir.RenameError!void {
         const d = of(userdata);
+        if (d.dies()) return error.SystemResources;
         // The file the rename unlinks keeps its cached bytes until a power loss decides.
         if (new_dir.openFile(d.real, new, .{})) |f| {
             defer f.close(d.real);
-            const ino = (f.stat(d.real) catch unreachable).inode;
-            const bytes = d.readAll(f) catch unreachable;
-            d.put(&d.orphans, ino, bytes) catch unreachable;
+            const node = d.inodeOf(f);
+            if (node.orphan) |b| d.gpa.free(b);
+            node.orphan = d.readAll(f) catch unreachable;
         } else |_| {}
         return old_dir.rename(old, new_dir, new, d.real);
     }
@@ -149,44 +285,57 @@ const Disk = struct {
         const f = try d.dir.openFile(d.real, name, .{});
         defer f.close(d.real);
         const ino = (try f.stat(d.real)).inode;
-        try d.put(&d.durable, ino, try d.readAll(f));
+        const node = d.inode(ino);
+        const bytes = try d.readAll(f);
+        d.gpa.free(node.durable);
+        node.durable = bytes;
+        node.skipped.clearRetainingCapacity();
         d.named = ino;
+    }
+
+    /// The bytes the drive may hold of file `ino` after a power loss.
+    fn image(d: *Disk, ino: u64, rng: std.Random) ![]u8 {
+        const node = d.inode(ino);
+        const cached = if (d.current() == ino) cached: {
+            const f = try d.dir.openFile(d.real, name, .{});
+            defer f.close(d.real);
+            break :cached try d.readAll(f);
+        } else try d.gpa.dupe(u8, node.orphan orelse node.durable);
+        defer d.gpa.free(cached);
+        const len = if (rng.boolean()) node.durable.len else cached.len;
+        const out = try d.gpa.alloc(u8, len);
+        var at: u64 = 0;
+        while (at < len) : (at += page) {
+            const written = rng.boolean();
+            for (at..@min(at + page, len)) |i| {
+                const old = if (i < node.durable.len) node.durable[i] else 0;
+                out[i] = if (written and i < cached.len) cached[i] else old;
+            }
+        }
+        return out;
     }
 
     /// Replaces the journal file with what the drive holds after a power loss.
     fn powerLoss(d: *Disk, rng: std.Random) !void {
-        d.fail_in = 0;
-        const image: ?[]u8 = if (d.named) |ino| image: {
-            const durable: []const u8 = d.durable.get(ino) orelse &.{};
-            const cached = if (d.current() == ino) cached: {
-                const f = try d.dir.openFile(d.real, name, .{});
-                defer f.close(d.real);
-                break :cached try d.readAll(f);
-            } else try d.gpa.dupe(u8, d.orphans.get(ino) orelse durable);
-            defer d.gpa.free(cached);
-            const len = if (rng.boolean()) durable.len else cached.len;
-            const out = try d.gpa.alloc(u8, len);
-            var at: u64 = 0;
-            while (at < len) : (at += page) {
-                const written = rng.boolean();
-                for (at..@min(at + page, len)) |i| {
-                    const old = if (i < durable.len) durable[i] else 0;
-                    out[i] = if (written and i < cached.len) cached[i] else old;
-                }
-            }
-            break :image out;
-        } else null;
-        defer if (image) |b| d.gpa.free(b);
+        d.restart();
+        // A rename that no directory sync followed may have reached the drive or not.
+        const ino = if (rng.boolean()) d.named else d.current() orelse d.named;
+        const bytes: ?[]u8 = if (ino) |i| try d.image(i, rng) else null;
+        defer if (bytes) |b| d.gpa.free(b);
         d.dir.deleteFile(d.real, name) catch {};
-        d.dir.deleteFile(d.real, name ++ ".tmp") catch {};
+        // The temporary file keeps any bytes, which the next checkpoint must not trip over.
+        if (rng.boolean()) d.dir.deleteFile(d.real, name ++ ".tmp") catch {};
         d.clear();
         d.named = null;
-        if (image) |b| {
+        if (bytes) |b| {
             try d.dir.writeFile(d.real, .{ .sub_path = name, .data = b });
             try d.settle();
         }
     }
 };
+
+/// A fault that stops an append or an open, and what follows it.
+const Fault = enum { killed, power, sync, full };
 
 const World = struct {
     gpa: std.mem.Allocator,
@@ -221,25 +370,87 @@ const World = struct {
     }
 
     /// Opens the journal as a restarted host does and requires `durable`, or what it becomes
-    /// with `pending`, a batch the store never acknowledged, applied.
+    /// with `pending`, a batch the store never acknowledged, applied. A fault may stop that open
+    /// first, and the host then starts once more.
     fn reopen(w: *World, pending: []const []const u8) !void {
+        const r = w.rng.random();
         w.close();
+        w.disk.restart();
+        if (r.uintLessThan(u8, 4) == 0) {
+            const fault = r.enumValue(Fault);
+            w.inject(fault);
+            var entries: std.ArrayList([]u8) = .empty;
+            defer entries.deinit(w.gpa);
+            if (Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .create, &entries)) |opened| {
+                // The fault came too late, so what this open returned holds.
+                w.journal = opened;
+                w.disk.restart();
+                defer for (entries.items) |e| w.gpa.free(e);
+                return w.check(@ptrCast(entries.items), pending);
+            } else |err| {
+                w.note("  {t} stops an open: {t}", .{ fault, err });
+                totals.stopped_opens += 1;
+                if (entries.items.len != 0) return w.fail("a failed open returned records", .{});
+                if (err == error.Corrupt and !try w.tailHoldsFrame())
+                    return w.fail("a stopped open reads as corrupt", .{});
+            }
+            if (fault == .power) try w.disk.powerLoss(r);
+            w.disk.restart();
+        }
         var entries: std.ArrayList([]u8) = .empty;
         defer {
             for (entries.items) |e| w.gpa.free(e);
             entries.deinit(w.gpa);
         }
         w.journal = Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .create, &entries) catch |err| {
+            if (err == error.Corrupt and try w.tailHoldsFrame()) return w.salvageTail(pending);
             return w.fail(
                 "the journal does not open after {d} durable records: {t}",
                 .{ w.durable.items.len, err },
             );
         };
+        return w.check(@ptrCast(entries.items), pending);
+    }
+
+    /// Whether the file's bad tail lost its head and holds the bytes of a whole frame. The store
+    /// then refuses the file, since it cannot tell that frame from an acknowledged append.
+    fn tailHoldsFrame(w: *World) !bool {
+        const bytes = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
+        defer w.gpa.free(bytes);
+        var at: u64 = 8;
+        while (at + 12 <= bytes.len) {
+            const head = bytes[@intCast(at)..][0..12];
+            if (std.hash.Crc32.hash(head[0..8]) != std.mem.readInt(u32, head[8..12], .little))
+                return std.mem.indexOf(u8, bytes[@intCast(at)..], &embeddedFrame()) != null;
+            const end = at + 12 + std.mem.readInt(u32, head[0..4], .little);
+            if (end > bytes.len) return false;
+            const crc = std.hash.Crc32.hash(bytes[@intCast(at + 12)..@intCast(end)]);
+            if (crc != std.mem.readInt(u32, head[4..8], .little)) return false;
+            at = end;
+        }
+        return false;
+    }
+
+    /// Salvages a file whose bad tail holds a frame, which loses no acknowledged record.
+    fn salvageTail(w: *World, pending: []const []const u8) !void {
+        totals.refused_tails += 1;
+        var entries: std.ArrayList([]u8) = .empty;
+        defer {
+            for (entries.items) |e| w.gpa.free(e);
+            entries.deinit(w.gpa);
+        }
+        w.journal = Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .salvage, &entries) catch |err|
+            return w.fail("salvage of a torn tail failed with {t}", .{err});
+        return w.check(@ptrCast(entries.items), pending);
+    }
+
+    /// Requires `got`, the records an open returned, and counts them as durable.
+    fn check(w: *World, got: []const []const u8, pending: []const []const u8) !void {
         w.journal.?.checkpoints = true;
-        const got: []const []const u8 = @ptrCast(entries.items);
         w.note("  reopened with {d} records, {d} durable", .{ got.len, w.durable.items.len });
         if (same(got, w.durable.items)) return;
         if (pending.len > 0) {
+            totals.kept_pending += 1;
             const from = journal_mod.fromCheckpoint(pending);
             if (holdsCheckpoint(pending)) {
                 if (same(got, from)) return w.setDurable(from);
@@ -251,6 +462,16 @@ const World = struct {
             "{d} records came back, {d} were durable and {d} pending, and they differ",
             .{ got.len, w.durable.items.len, pending.len },
         );
+    }
+
+    /// Arms `fault` for the next append or open, at a random operation of it.
+    fn inject(w: *World, fault: Fault) void {
+        const r = w.rng.random();
+        switch (fault) {
+            .killed, .power => w.disk.die_in = 1 + r.uintLessThan(u32, 7),
+            .sync => w.disk.fail_sync_in = 1 + r.uintLessThan(u32, 3),
+            .full => w.disk.room = r.uintLessThan(u64, 600),
+        }
     }
 
     fn batch(w: *World, out: *std.ArrayList([]u8)) !void {
@@ -271,7 +492,12 @@ const World = struct {
             if (checkpoint == i) {
                 @memset(entry[0..12], 0);
                 entry[12] = 6;
-            } else if (entry.len >= 16 and journal_mod.isCheckpoint(entry)) entry[12] = 0;
+            } else if (entry.len >= 16 and journal_mod.isCheckpoint(entry)) {
+                entry[12] = 0;
+            } else if (entry.len >= 40 and r.uintLessThan(u8, 4) == 0) {
+                entry[20..40].* = embeddedFrame();
+                totals.embedded += 1;
+            }
             try out.append(w.gpa, entry);
         }
         // A batch holds one to three records.
@@ -295,24 +521,26 @@ const World = struct {
             records.deinit(w.gpa);
         }
         switch (r.uintLessThan(u8, 10)) {
-            0...4 => {
+            0...3 => {
                 try w.batch(&records);
                 try w.journal.?.append(@ptrCast(records.items));
                 w.note("append {d} records", .{records.items.len});
                 try w.appended(@ptrCast(records.items));
             },
-            5, 6 => {
-                // One of the append's syncs fails: the file's, the new file's, or the directory's.
+            4...6 => {
                 try w.batch(&records);
-                w.disk.fail_in = 1 + r.uintLessThan(u32, 3);
+                const fault = r.enumValue(Fault);
+                w.inject(fault);
                 const acked = if (w.journal.?.append(@ptrCast(records.items))) true else |_| false;
-                w.note("power loss during an append of {d} records, acknowledged: {}", .{
+                w.note("{t} during an append of {d} records, acknowledged: {}", .{
+                    fault,
                     records.items.len,
                     acked,
                 });
+                if (!acked) totals.stopped_appends += 1;
                 if (acked) try w.appended(@ptrCast(records.items));
                 w.close();
-                try w.disk.powerLoss(r);
+                if (fault == .power) try w.disk.powerLoss(r);
                 try w.reopen(if (acked) &.{} else @ptrCast(records.items));
             },
             7 => {
@@ -329,63 +557,173 @@ const World = struct {
         }
     }
 
-    /// Flips a bit of the file. A flip in any append but the last is refused and salvaged, and
-    /// one in the last drops it.
+    /// Flips a bit in one region of the file. A flip in any append but the last is refused and
+    /// salvaged, one in the last drops it, and one in the header refuses the file.
     fn flip(w: *World) !void {
         const r = w.rng.random();
         w.close();
+        w.disk.restart();
         const bytes = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
         defer w.gpa.free(bytes);
         if (bytes.len <= 8) return w.reopen(&.{});
-        const at = 8 + r.uintLessThan(u64, bytes.len - 8);
-        // The frames, read by hand before the flip: the records before the flipped one, and
-        // whether it is the last.
-        var frame: u64 = 8;
-        var before: u64 = 0;
-        while (true) {
-            const end = frame + 12 + std.mem.readInt(u32, bytes[frame..][0..4], .little);
-            if (at < end) break;
-            var p = frame + 12;
-            while (p < end) : (before += 1) p += 4 + std.mem.readInt(u32, bytes[p..][0..4], .little);
-            frame = end;
+        // The frames, read by hand before the flip.
+        var starts: std.ArrayList(u64) = .empty;
+        defer starts.deinit(w.gpa);
+        var end: u64 = 8;
+        while (end < bytes.len) {
+            try starts.append(w.gpa, end);
+            end += 12 + std.mem.readInt(u32, bytes[@intCast(end)..][0..4], .little);
         }
-        const last = frame + 12 + std.mem.readInt(u32, bytes[frame..][0..4], .little) == bytes.len;
-        bytes[at] ^= @as(u8, 1) << r.int(u3);
+        assert(end == bytes.len);
+        const region = r.enumValue(Region);
+        const index = r.uintLessThan(u64, starts.items.len);
+        const last = index + 1 == starts.items.len;
+        const frame = starts.items[@intCast(index)];
+        const stop = if (last) bytes.len else starts.items[@intCast(index + 1)];
+        const at = switch (region) {
+            .magic => r.uintLessThan(u64, 7),
+            .version => 7,
+            .length => frame + r.uintLessThan(u64, 4),
+            .payload_crc => frame + 4 + r.uintLessThan(u64, 4),
+            .head_crc => frame + 8 + r.uintLessThan(u64, 4),
+            .entry_length => frame + 12 + r.uintLessThan(u64, 4),
+            .entry => frame + 12 + r.uintLessThan(u64, stop - frame - 12),
+        };
+        totals.flips[@backingInt(region)] += 1;
+        bytes[@intCast(at)] ^= @as(u8, 1) << r.int(u3);
         try w.disk.dir.writeFile(w.disk.real, .{ .sub_path = name, .data = bytes });
         try w.disk.settle();
-        w.note("flip a bit at byte {d} of {d}, in the last append: {}", .{ at, bytes.len, last });
-        if (last) {
+        w.note("flip a bit of the {t} at byte {d} of {d}", .{ region, at, bytes.len });
+        if (region == .version) return w.refuseVersion(bytes);
+        // The records before the damage.
+        var before: u64 = 0;
+        if (region != .magic) for (starts.items[0..@intCast(index)]) |start| {
+            const to = start + 12 + std.mem.readInt(u32, bytes[@intCast(start)..][0..4], .little);
+            var p = start + 12;
+            while (p < to) : (before += 1)
+                p += 4 + std.mem.readInt(u32, bytes[@intCast(p)..][0..4], .little);
+        };
+        if (last and region != .magic) {
             w.durable.shrinkRetainingCapacity(shrink(w, before));
             return w.reopen(&.{});
         }
+        try w.refused(bytes, error.Corrupt);
+        return w.salvage(bytes, before);
+    }
+
+    /// Requires `open` to refuse the file with `expected`, to return no records, and to leave the
+    /// file's `bytes` as they were.
+    fn refused(w: *World, bytes: []const u8, expected: Journal.OpenError) !void {
         var entries: std.ArrayList([]u8) = .empty;
         defer entries.deinit(w.gpa);
         if (Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .open, &entries)) |opened| {
             var j = opened;
             j.deinit();
             for (entries.items) |e| w.gpa.free(e);
-            return w.fail("a flipped bit at byte {d} of {d} was not refused", .{ at, bytes.len });
-        } else |err| if (err != error.Corrupt) return w.fail(
-            "a flipped bit failed open with {t}, not Corrupt",
-            .{err},
+            return w.fail("a flipped bit was not refused", .{});
+        } else |err| if (err != expected) return w.fail(
+            "a flipped bit failed open with {t}, not {t}",
+            .{ err, expected },
         );
         if (entries.items.len != 0) return w.fail(
             "a refused open returned {d} records",
             .{entries.items.len},
         );
-        // Salvage keeps the records before the flipped append.
-        w.journal = Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .salvage, &entries) catch |err|
-            return w.fail("salvage failed with {t}", .{err});
+        const left = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
+        defer w.gpa.free(left);
+        if (!std.mem.eql(u8, left, bytes)) w.fail("a refused open changed the file", .{});
+    }
+
+    /// A file of another version is refused and kept, whatever the mode. The bit flips back.
+    fn refuseVersion(w: *World, bytes: []u8) !void {
+        try w.refused(bytes, error.Unsupported);
+        var entries: std.ArrayList([]u8) = .empty;
+        defer entries.deinit(w.gpa);
+        if (Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .salvage, &entries)) |opened| {
+            var j = opened;
+            j.deinit();
+            return w.fail("a salvage opened a file of another version", .{});
+        } else |err| if (err != error.Unsupported) return w.fail("salvage failed with {t}", .{err});
+        bytes[7] = 1;
+        try w.disk.dir.writeFile(w.disk.real, .{ .sub_path = name, .data = bytes });
+        try w.disk.settle();
+        return w.reopen(&.{});
+    }
+
+    /// Salvage keeps the `before` records in front of the damage and the damaged file's bytes
+    /// under `<name>.corrupt`. A fault may stop it, and the next one finishes.
+    fn salvage(w: *World, bytes: []const u8, before: u64) !void {
+        const r = w.rng.random();
+        if (w.failure != null) return;
+        var entries: std.ArrayList([]u8) = .empty;
+        defer {
+            for (entries.items) |e| w.gpa.free(e);
+            entries.deinit(w.gpa);
+        }
+        const fault: ?Fault = if (r.boolean()) r.enumValue(Fault) else null;
+        if (fault) |f| w.inject(f);
+        w.journal = Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .salvage, &entries) catch |err| again: {
+            if (fault == null) return w.fail("salvage failed with {t}", .{err});
+            w.note("  {t} stops a salvage: {t}", .{ fault.?, err });
+            totals.stopped_salvages += 1;
+            if (fault.? == .power) try w.disk.powerLoss(r);
+            w.disk.restart();
+            break :again Journal.open(
+                w.gpa,
+                w.disk.io(),
+                w.disk.dir,
+                name,
+                .salvage,
+                &entries,
+            ) catch |second| return w.fail("a second salvage failed with {t}", .{second});
+        };
+        w.disk.restart();
         w.journal.?.checkpoints = true;
-        defer for (entries.items) |e| w.gpa.free(e);
         w.durable.shrinkRetainingCapacity(shrink(w, before));
         w.note("  salvaged {d} records", .{entries.items.len});
         if (!same(@ptrCast(entries.items), w.durable.items)) return w.fail(
             "salvage returned {d} records, {d} came before the damage",
             .{ entries.items.len, before },
         );
+        const copy = try w.disk.dir.readFileAlloc(
+            w.disk.real,
+            name ++ ".corrupt",
+            w.gpa,
+            .limited(64 << 20),
+        );
+        defer w.gpa.free(copy);
+        if (!std.mem.eql(u8, copy, bytes)) w.fail("salvage kept other bytes than the damaged", .{});
     }
 };
+
+/// Where a bit flips.
+const Region = enum { magic, version, length, payload_crc, head_crc, entry_length, entry };
+
+/// What every seed of a run did, printed at the end so a change that stops reaching a path shows.
+var totals: struct {
+    stopped_appends: u64 = 0,
+    stopped_opens: u64 = 0,
+    stopped_salvages: u64 = 0,
+    kept_pending: u64 = 0,
+    embedded: u64 = 0,
+    refused_tails: u64 = 0,
+    flips: [std.enums.values(Region).len]u64 = @splat(0),
+} = .{};
+
+/// The bytes of a whole frame, as a tool result that printed a journal holds.
+fn embeddedFrame() [20]u8 {
+    var out: [20]u8 = undefined;
+    out[12..].* = .{ 4, 0, 0, 0, 1, 2, 3, 4 };
+    writeHead(out[0..12], 8, std.hash.Crc32.hash(out[12..]));
+    return out;
+}
+
+/// Writes the head of a frame whose payload has length `len` and CRC `crc`.
+fn writeHead(head: *[12]u8, len: u32, crc: u32) void {
+    std.mem.writeInt(u32, head[0..4], len, .little);
+    std.mem.writeInt(u32, head[4..8], crc, .little);
+    std.mem.writeInt(u32, head[8..12], std.hash.Crc32.hash(head[0..8]), .little);
+}
 
 /// Frees the durable records from `keep` on and returns `keep`.
 fn shrink(w: *World, keep: u64) u64 {
@@ -421,9 +759,7 @@ fn legacy(w: *World) !void {
     };
     for (records.items) |e| {
         var head: [12]u8 = undefined;
-        std.mem.writeInt(u32, head[0..4], @intCast(e.len), .little);
-        std.mem.writeInt(u32, head[4..8], std.hash.Crc32.hash(e), .little);
-        std.mem.writeInt(u32, head[8..12], std.hash.Crc32.hash(head[0..8]), .little);
+        writeHead(&head, @intCast(e.len), std.hash.Crc32.hash(e));
         try bytes.appendSlice(w.gpa, &head);
         try bytes.appendSlice(w.gpa, e);
     }
@@ -447,6 +783,7 @@ fn runSeed(gpa: std.mem.Allocator, real: Io, root: Io.Dir, seed: u64, trace: boo
     defer disk.deinit();
     disk.dir = dir;
     var w: World = .{ .gpa = gpa, .disk = &disk, .rng = .init(seed), .trace = trace };
+    disk.rng = w.rng.random();
     defer {
         w.close();
         for (w.durable.items) |d| gpa.free(d);
@@ -493,6 +830,22 @@ pub fn main(init: std.process.Init) !void {
             if (!survey) std.process.exit(1);
         }
     }
-    std.debug.print("store sim: {d} seeds from {d}, {d} failures\n", .{ seeds, first, failures });
+    std.debug.print(
+        "store sim: {d} seeds from {d}, {d} failures ({d} stopped appends, {d} of an " ++
+            "unacknowledged batch kept, {d} stopped opens, {d} stopped salvages, {d} entries that " ++
+            "hold a frame, {d} torn tails refused for one, flips by region {any})\n",
+        .{
+            seeds,
+            first,
+            failures,
+            totals.stopped_appends,
+            totals.kept_pending,
+            totals.stopped_opens,
+            totals.stopped_salvages,
+            totals.embedded,
+            totals.refused_tails,
+            totals.flips,
+        },
+    );
     if (failures != 0) std.process.exit(1);
 }
