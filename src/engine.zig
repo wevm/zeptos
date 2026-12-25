@@ -1413,13 +1413,13 @@ pub const Engine = struct {
     /// whole history between requests under its `request_id`, which starts on the next `poll`.
     /// `replace` sets a queued request's `text` once per `edit_id`: the same edit
     /// again changes nothing, the edit id with other text is a `Conflict`, and a request that is
-    /// not queued is `NotQueued`. It emits no event. `report`, after a `resume`, emits the stored end
-    /// of `request_id` again, for a host whose log lost it with the process: the last finished
-    /// turn's, or that of a request that never ran. `switch` sets `model` for the runs
-    /// that start after it: at once between requests, and while one runs or waits, when the next
-    /// one begins. `provider`, in `settings` or `switch`, is the host's id of the provider that
-    /// serves the model. A `switch` without one stays on the provider. A `switch` may name the
-    /// new model's `context_window_tokens`, 0 when it is unknown.
+    /// not queued is `NotQueued`. It emits no event. `report`, after a `resume`, emits the stored
+    /// end of `request_id` again, for a host whose log lost it with the process: that of the last
+    /// finished turn, with the `model` that the host's log names, or that of a request that never
+    /// ran. `switch` sets `model` for the runs that start after it: at once between requests, and
+    /// while one runs or waits, when the next one begins. `provider`, in `settings` or `switch`,
+    /// is the host's id of the provider that serves the model. A `switch` without one stays on the
+    /// provider. A `switch` may name the new model's `context_window_tokens`, 0 when it is unknown.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
         // `json.String` and `json.Uint` read only a string and plain digits. std.json's own
@@ -1698,6 +1698,7 @@ pub const Engine = struct {
                     const next = self.seq;
                     for (self.requests.items, 0..) |_, known| self.reportStored(
                         @intCast(known),
+                        self.model,
                     ) catch continue;
                     for (self.inbox.queue[0..self.inbox.queued]) |known|
                         self.emitFor(self.requests.items[known].id, .queued);
@@ -1707,7 +1708,8 @@ pub const Engine = struct {
             // J15: the journal holds an end that the host's log lost with the process.
             .report => {
                 const id = (cmd.request_id orelse return error.InvalidCommand).value;
-                try self.reportStored(self.findRequest(id) orelse return error.InvalidCommand);
+                const known = self.findRequest(id) orelse return error.InvalidCommand;
+                try self.reportStored(known, if (cmd.model) |m| m.value else self.model);
             },
             .replace => {
                 const id = (cmd.request_id orelse return error.InvalidCommand).value;
@@ -2078,10 +2080,14 @@ pub const Engine = struct {
 
     /// Reports the end of `known` that the journal holds: the last finished turn's, or that of a
     /// request that ended outside a turn. `error.InvalidCommand` for any other request.
-    fn reportStored(self: *Engine, known: queue.Id) error{InvalidCommand}!void {
+    fn reportStored(
+        self: *Engine,
+        known: queue.Id,
+        model: []const u8,
+    ) error{InvalidCommand}!void {
         const request = &self.requests.items[known];
         if (self.last_end) |*end| if (end.known == known)
-            return self.emitFor(request.id, end.report(self.model));
+            return self.emitFor(request.id, end.report(model));
         if (request.state != .steered and request.state != .dequeued) return error.InvalidCommand;
         self.reportEnd(known);
     }
@@ -7682,7 +7688,10 @@ pub const Engine = struct {
             self.history.items[self.mark..],
         ) catch return self.storeFailed("out of memory for a journal record");
         const plan = journal.step(&self.jstate, .finish);
-        self.sendStore(plan.append);
+        var record = plan.append;
+        // J15: replies do not show every failure, and no fold reads this record's input.
+        record.input = @backingInt(StoredEnd.Failure.of(self.ending.?.payload));
+        self.sendStore(record);
         self.mark = @intCast(self.history.items.len);
     }
 
@@ -9260,6 +9269,7 @@ pub const max_resume_bytes: u64 = 256 << 20;
 const request_window: u32 = 1024;
 const capped_format = "the turn reached its model call limit ({d})";
 const unreplied_text = "the turn ended before this model call replied";
+const lost_text = "the turn failed, and its reason was lost with the process that ran it";
 
 /// A record as the `store` operation carries it, little endian: input u64, step u32, type u8,
 /// kind u8, and the step's offset in its batch, u16.
@@ -9271,15 +9281,30 @@ fn encodeRecord(record: journal.Record, out: *[16]u8) void {
     std.mem.writeInt(u16, out[14..16], record.offset, .little);
 }
 
-/// The end of a finished turn, read back from its records. The finished record keeps no end, so a
-/// failure whose text only the process knew reads as the turn that `endUnreplied` ends.
+/// The end of a finished turn, read back from its records. The finished record holds only whether
+/// the turn failed, so a failure whose text no other record holds reads as `lost_text`.
 const StoredEnd = struct {
+    /// The `input` of a finished record, which was 0 for every end before it held this.
+    const Failure = enum(u64) {
+        none = 0,
+        failed = 1,
+        /// The turn reached its limit of model calls.
+        capped = 2,
+        _,
+
+        fn of(payload: events.Payload) Failure {
+            if (payload != .run_failed or payload.run_failed.status != .failed) return .none;
+            const code = payload.run_failed.code orelse return .failed;
+            return if (std.mem.eql(u8, code, "model_calls")) .capped else .failed;
+        }
+    };
+
     known: queue.Id,
     cancelled: bool,
     input_tokens: u64 = 0,
     output_tokens: u64 = 0,
     calls: u32 = 0,
-    last: enum { completed, tools, stopped, unreplied } = .unreplied,
+    last: enum { completed, tools, stopped, unreplied, failed, capped } = .unreplied,
     /// The failure that the last reply gave the turn, if it gave one.
     message: std.ArrayList(u8) = .empty,
     output: std.ArrayList(u8) = .empty,
@@ -9305,6 +9330,7 @@ const StoredEnd = struct {
         record: journal.Record,
         payload: []const u8,
     ) Error!void {
+        if (record.type == .finished) return end.takeFailure(engine, @fromBackingInt(record.input));
         if (record.type != .result) return;
         switch (record.kind) {
             .model => {
@@ -9331,6 +9357,17 @@ const StoredEnd = struct {
         }
     }
 
+    fn takeFailure(end: *StoredEnd, engine: *Engine, failure: Failure) Error!void {
+        // Older records do not name a limit that the turn's last tool calls reached.
+        const capped = failure == .capped or
+            (failure == .none and end.last == .tools and end.calls >= engine.limits.model_calls);
+        if (capped) {
+            end.message.clearRetainingCapacity();
+            try end.message.print(engine.gpa, capped_format, .{end.calls});
+            end.last = .capped;
+        } else if (failure != .none and end.last == .completed) end.last = .failed;
+    }
+
     fn takeReply(end: *StoredEnd, engine: *Engine, step: u32, payload: []const u8) Error!void {
         const gpa = engine.gpa;
         const reply = &engine.reply;
@@ -9351,8 +9388,6 @@ const StoredEnd = struct {
         end.message.clearRetainingCapacity();
         if (end.last == .stopped)
             try end.message.print(gpa, "model stopped with {s}", .{stored.raw});
-        if (end.last == .tools and end.calls >= engine.limits.model_calls)
-            try end.message.print(gpa, capped_format, .{engine.limits.model_calls});
         if (engine.on(.codex) and engine.output_schema.len > 0) {
             try engine.textOutput();
             end.output.clearRetainingCapacity();
@@ -9380,12 +9415,15 @@ const StoredEnd = struct {
             .output_tokens = end.output_tokens,
             .output = end.output.items,
         } };
-        const failed = end.message.items.len > 0 and end.last != .unreplied;
         return .{ .run_failed = .{
             .status = .failed,
             .model = model,
-            .message = if (failed) end.message.items else unreplied_text,
-            .code = if (failed and end.last == .tools) "model_calls" else null,
+            .message = switch (end.last) {
+                .stopped, .capped => end.message.items,
+                .tools, .unreplied => unreplied_text,
+                .completed, .failed => lost_text,
+            },
+            .code = if (end.last == .capped) "model_calls" else null,
         } };
     }
 };

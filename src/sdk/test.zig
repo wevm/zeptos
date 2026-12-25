@@ -2900,6 +2900,91 @@ fn untilClosed(session: *zeptos.Session) !void {
     while (true) while (try session.next()) |_| {};
 }
 
+/// A store that refuses the first end of a turn in the event log, and notes a journal record that
+/// lands after it while the log still lacks that end.
+const Endless = struct {
+    inner: zeptos.Store,
+    refused: bool = false,
+    ended: bool = false,
+    early: bool = false,
+
+    fn store(e: *Endless) zeptos.Store {
+        return .{ .ctx = e, .append = append, .read = read };
+    }
+
+    fn append(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+    ) zeptos.Store.Error!void {
+        const e: *Endless = @ptrCast(@alignCast(ctx.?));
+        if (std.mem.startsWith(u8, scope, "log/") and
+            std.mem.indexOf(u8, rows[0], "\"type\":\"run.completed\"") != null)
+        {
+            e.ended = e.refused;
+            e.refused = true;
+            if (!e.ended) return error.Unavailable;
+        }
+        if (std.mem.startsWith(u8, scope, "journal/") and e.refused and !e.ended) e.early = true;
+        return e.inner.append(e.inner.ctx, scope, expected, rows);
+    }
+
+    fn read(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        from: u32,
+        limit: u32,
+        arena: std.mem.Allocator,
+    ) zeptos.Store.Error![]const []const u8 {
+        const e: *Endless = @ptrCast(@alignCast(ctx.?));
+        return e.inner.read(e.inner.ctx, scope, from, limit, arena);
+    }
+};
+
+test "a session stores no checkpoint before its log holds the end a crash lost" {
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var endless: Endless = .{ .inner = memory.store() };
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{},
+        .store = endless.store(),
+    });
+    defer client.deinit();
+    {
+        const session = try client.session(.{
+            .id = "s1",
+            .model = "custom-claude",
+            .orchestration = .direct,
+        });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        try testing.expectError(error.Closed, untilClosed(session));
+        try testing.expect(endless.refused);
+    }
+
+    const session = try client.session(.{
+        .id = "s1",
+        .model = "custom-claude",
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    // The new harness's history lands in a checkpoint, which drops the turn's records.
+    try session.settings(.{ .harness = .plain, .model = "custom-claude" });
+    try testing.expect(endless.ended);
+    try testing.expect(!endless.early);
+    while (try session.next()) |_| {}
+    try testing.expectEqual(.completed, session.get("r1").?.status);
+    // The log holds the end once: `next` stores no event again that a record waited for.
+    var ends: u32 = 0;
+    for (memory.scopes.get("log/s1").?.items) |row|
+        ends += @intFromBool(std.mem.indexOf(u8, row, "\"type\":\"run.completed\"") != null);
+    try testing.expectEqual(1, ends);
+}
+
 test "a session opened again on its store resumes, and a tool call a crash cut off ends interrupted" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
