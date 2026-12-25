@@ -230,6 +230,8 @@ pub fn apply(
     const Operation = union(enum) {
         write: struct { path: []const u8, bytes: []const u8 },
         delete: []const u8,
+        /// A file that a later write replaces, so the patch fails here when none is there.
+        replaced: []const u8,
     };
     var operations: std.ArrayList(Operation) = .empty;
     var added: std.ArrayList([]const u8) = .empty;
@@ -239,7 +241,7 @@ pub fn apply(
         .add => |h| {
             try contents.put(arena, h.path, h.contents.items);
             // An Add File after a Delete File of the same target replaces it: one write, reported
-            // as modified, with the delete dropped.
+            // as modified.
             const target = try normalizePath(arena, try resolve(arena, directory, h.path));
             const replaced = for (deleted.items, 0..) |path, i| {
                 if (std.mem.eql(
@@ -250,18 +252,14 @@ pub fn apply(
             } else null;
             if (replaced) |i| {
                 _ = deleted.orderedRemove(i);
-                // Operations come one per hunk of a patch under 4 GiB.
-                var k: u32 = 0;
-                while (k < operations.items.len) {
-                    const op = operations.items[k];
-                    if (op == .delete and std.mem.eql(
-                        u8,
-                        try normalizePath(arena, try resolve(arena, directory, op.delete)),
-                        target,
-                    )) {
-                        _ = operations.orderedRemove(k);
-                    } else k += 1;
-                }
+                for (operations.items) |*op| if (op.* == .delete and std.mem.eql(
+                    u8,
+                    try normalizePath(arena, try resolve(arena, directory, op.delete)),
+                    target,
+                )) {
+                    const deletes = op.delete;
+                    op.* = .{ .replaced = deletes };
+                };
                 try modified.append(arena, h.path);
             } else try added.append(arena, h.path);
             try operations.append(
@@ -322,8 +320,12 @@ pub fn apply(
                 },
             }
         },
-        .delete => |path| {
+        .delete, .replaced => |path| {
             const target = try resolve(arena, directory, path);
+            if (operation == .replaced) {
+                const found = try files.stat(arena, target, false);
+                if (found == .ok and found.ok.kind != .directory) continue;
+            }
             switch (try files.remove(arena, target)) {
                 .ok => {},
                 else => |o| return .{
