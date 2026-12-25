@@ -383,6 +383,8 @@ const World = struct {
 fn unswept(scenario: Scenario) ?[]const u8 {
     if (scenario.storeFails) |f| if (f.times == std.math.maxInt(u32))
         return "its store never takes an append again";
+    // The session that closed is the fifth, and a turn ends once six processes in a row stopped.
+    for (scenario.steps) |step| if (step.crashes == 4) return "one more crash ends its turn";
     return null;
 }
 
@@ -441,6 +443,9 @@ fn sweepScenario(
             .io = world.io,
             .cut = cut,
             .raced = whole.raced,
+            .counts = for (scenario.steps) |step| {
+                if (step.crashes != null) break true;
+            } else false,
         };
         watched.name = try arena.print("{s}, append {d} {s}", .{
             scenario.name,
@@ -543,13 +548,16 @@ const Tools = struct {
 const Hook = struct {
     spec: HookSpec,
     event: []const u8,
-    calls: u32 = 0,
     log: *std.json.Array,
-    /// In the sweep, the last question before the crash is asked again when no record holds its
-    /// answer, and gets the answer it had.
+    /// In the sweep, a question is asked again after the crash when no record holds its answer, and
+    /// gets its latest answer. A batch can ask several about its calls, which their ids tell apart.
+    /// Of the others, only the last one before the crash can come again.
     probe: ?*sweep.Probe = null,
     revived: bool = false,
-    question: []const u8 = "",
+    questions: std.ArrayList([]const u8) = .empty,
+    /// The questions of the session that the store's own refusal ended. The run without a crash
+    /// asks those again too, so they do not count here.
+    refused: ?usize = null,
 
     fn run(
         ctx: ?*anyopaque,
@@ -586,20 +594,30 @@ const Hook = struct {
             .{ .bool = input.stop_hook_active },
         );
         try self.log.append(.{ .object = entry });
-        if (self.probe) |probe| {
-            const question = try std.json.Stringify.valueAlloc(
-                a,
-                std.json.Value{ .object = entry },
-                .{},
-            );
-            if (probe.crashed and !self.revived) {
-                self.revived = true;
-                if (std.mem.eql(u8, question, self.question)) self.calls -= 1;
+        const question = try std.json.Stringify.valueAlloc(
+            a,
+            std.json.Value{ .object = entry },
+            .{},
+        );
+        const asked = self.questions.items;
+        const again: ?usize = again: {
+            const probe = self.probe orelse break :again null;
+            if (probe.refused != null and self.refused == null) self.refused = asked.len;
+            if (!probe.crashed) break :again null;
+            defer self.revived = true;
+            const from = if (input.tool_use_id.len > 0)
+                0
+            else if (self.revived) asked.len else asked.len -| 1;
+            var i = asked.len;
+            while (i > @max(from, self.refused orelse 0)) {
+                i -= 1;
+                if (std.mem.eql(u8, asked[i], question)) break :again i;
             }
-            self.question = question;
-        }
-        defer self.calls += 1;
-        const value = self.spec.outputs[@min(self.calls, self.spec.outputs.len - 1)];
+            break :again null;
+        };
+        if (again == null) try self.questions.append(a, question);
+        const turn = again orelse self.questions.items.len - 1;
+        const value = self.spec.outputs[@min(turn, self.spec.outputs.len - 1)];
         return output(input.arena, value);
     }
 
