@@ -180,7 +180,7 @@
       "id": "denial_taken_too_late",
       "breaks": "a denied call reads its own reason after a cancel and a crash (specs/015-hooks K11)",
       "find": "            if (verdict == .denied) return @intCast(i);\n",
-      "replace": ""
+      "replace": "            _ = verdict;\n"
     }
   ]
 }

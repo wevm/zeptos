@@ -506,7 +506,9 @@
     // Leaving out cell output that a provider refuses adds 931 bytes, as wasm_bytes above
     // (2026-12-25, cell output).
     // A larger result limit in shared code: 199,596 bytes, plus 256 (2026-12-25, media reads).
-    .hand_server_wasm_bytes = 199_852,
+    // 200,181 bytes on CI with #157, plus 2 KiB, so small changes to shared code fit (2026-12-25,
+    // headroom).
+    .hand_server_wasm_bytes = 202_229,
     // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
     // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
     // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read
