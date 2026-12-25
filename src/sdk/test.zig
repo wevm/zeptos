@@ -3360,6 +3360,45 @@ test "a cancel while a PostToolUse hook answers keeps the result the tool gave" 
     try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
 }
 
+test "a turn whose hook shortened a result past the limit resumes from its log" {
+    // A turn's results hold 8 MiB (`Limits.result_bytes`). The hook makes one byte of this one.
+    const long = try testing.allocator.alloc(u8, (8 << 20) + 1);
+    defer testing.allocator.free(long);
+    @memset(long, 'x');
+    var weather: Weather = .{ .answer = .{ .text = long } };
+    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+        .hook_event_name = "PostToolUse",
+        .updated_tool_output = "-",
+    } } };
+    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    // The store took the second model call, whose history holds what the hook answered, and
+    // refused its reply.
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 4 };
+    defer disk.memory.deinit();
+    // The first process runs the tool, and the second sends the same model call again.
+    for ([_][]const u8{ "anthropic/tool.json", "anthropic/hello.json" }, 0..) |fixture, process| {
+        var mock: Mock = try .start(fixture, null);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{weather.plugin()},
+            .defaults = &.{},
+            .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
+            .store = disk.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        if (process == 0) {
+            _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+            while (session.next() catch null) |_| {}
+        } else try testing.expectEqual(.completed, (try session.wait("r1")).status);
+        // The resumed turn runs no call and asks no hook again.
+        try testing.expectEqual(1, weather.calls);
+        try testing.expectEqual(1, hook.asked);
+    }
+}
+
 test "a cancel while a turn takes its structured output from its log ends it cancelled" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

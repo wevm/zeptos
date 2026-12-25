@@ -1136,7 +1136,7 @@ fn runSeed(faults: []const exchange.Exchange, seed: u64, trace: bool, quiet: boo
 /// Seeds that reach an order of events few others do, as a turn that fails in the last batch it
 /// replays. Each is the first seed that a planted bug of `engine.mutations.json` fails, so
 /// a run from seed 0 adds them. When `mutate` misses a bug after an edit here, find its seed again.
-const rare = [_]u64{ 342, 1290, 94029642 };
+const rare = [_]u64{ 342, 1290, 94029642, 104039503 };
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
