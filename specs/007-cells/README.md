@@ -241,13 +241,15 @@ answer can settle during it, and the engine forgets the id of a cancelled nested
 [Cells.lean](lean/Cells.lean) proves C1 to C9 for every limit, any number of calls and any order of
 answers. It includes cells that a restart thaws, which the model leaves out.
 
-Of C10 and C11 it proves what the core decides. A timer runs for each observed cell, and its second firing
-at the latest answers the observer (`fires_answer`). An `exec` waits only while such a timer runs
-(`line_waits_for_timer`). Fairness and the order of the line stay with the model.
+C10 and C11 also take the line of waiting calls and the time after the reply. New calls join the end of
+the line, and the calls that leave it are the oldest (`no_overtaking`, `line_in_order`). Once the reply's
+calls are out, each one gets its result (`every_call_answered`). The proof asks one thing of the host: a
+timer that runs fires, unless it stops first. It holds for any number of cells, calls and slots.
 
 The [differential lab](../../tests/labs/cells_model_lab.zig) gives 60,122 cases to the Lean copy of `step`
-and to the core, and requires equal plans and states. All 11 bugs of the core fail it, and 16 planted
-faults in the proof each break it.
+and to the core, and requires equal plans and states. All 11 bugs of the core fail it, and 19 planted
+faults in the proof each break it. The lab does not compare the line, which the cell loop keeps in
+`pump`. `claude-cells-queue` checks that.
 
 The model leaves out texts, durations, output limits, stored values and fuel. Scenarios such as `codex-cells`
 compare the texts on every binding. The model also has no clock, so the bound on $W$ follows from the
