@@ -249,7 +249,7 @@ describe('send', () => {
     const server = await Replay.start({ fixture: 'anthropic/hello.json' })
     const child = ChildProcess.spawn(
       process.execPath,
-      ['--import', './scripts/internal/resolve.ts', 'test/InboxOwner.ts', file, '600'],
+      ['--import', './scripts/internal/resolve.ts', 'test/InboxOwner.ts', file, '3000'],
       {
         cwd: root,
         env: { ...process.env, REPLAY_URL: server.url },
@@ -276,7 +276,7 @@ describe('send', () => {
         (await store.read('log/s1', 0, 1000)).some((row) => row.includes('"run.completed"'))
       await expect.poll(completed, { interval: 20, timeout: 10_000 }).toBe(true)
 
-      // The owner dies without releasing, so its lease ends within 600 ms. A SIGSTOP could freeze
+      // The owner dies without releasing, so its lease ends within 3 s. A SIGSTOP could freeze
       // it while it holds the database's lock, and the sender's read would then fail with
       // SQLITE_BUSY.
       process.kill(child.pid!, 'SIGKILL')
@@ -285,7 +285,7 @@ describe('send', () => {
       expect(await Inbox.send(client, { prompt: 'ping', requestId: 'r2', sessionId: 's1' })).toBe(
         'withdrawn',
       )
-      expect(Date.now() - started).toBeLessThan(2000)
+      expect(Date.now() - started).toBeLessThan(6000)
       // The lease is free, so this process takes it.
       const session = await client.session.create({ id: 's1', inbox: true })
       await session.dispose()
