@@ -1,28 +1,19 @@
 /**
- * Plans the next release from the changesets added since the last `vX.Y.Z` tag. It prints the
- * changelog entry, and with `--write` it applies the version to the npm manifest,
- * `build.zig.zon`, and `zeptos --version`, prepends the entry to `CHANGELOG.md`, and writes
- * `publish=vX.Y.Z` to `GITHUB_OUTPUT`. It prints nothing when no changeset is pending.
+ * Plans the next release from the commits since the last `vX.Y.Z` tag. It prints the changelog
+ * entry, and with `--write` it applies the version to the npm manifest, `build.zig.zon`, and
+ * `zeptos --version`, prepends the entry to `CHANGELOG.md`, and writes `publish=vX.Y.Z` to
+ * `GITHUB_OUTPUT`. It prints nothing when the latest tag already holds the commit.
  *
- * The release commit sits on the tag alone, never on main, as in wevm/zembed's
- * `bindings/ts/scripts/release.ts`. The tag's parent is the commit it released, so a changeset
- * is pending when that parent lacks it, and main keeps released changesets without effect.
+ * The rules and the changelog's shape are those of wevm/zembed's `bindings/ts/scripts/release.ts`
+ * at 020b380e. The release commit sits on the tag alone, never on main.
  * @module
  */
 import * as ChildProcess from 'node:child_process'
 import * as Fs from 'node:fs'
 import * as Path from 'node:path'
+import { Inflectors, infinitives } from 'en-inflectors'
 
 const root = Path.resolve(import.meta.dirname, '../../..')
-const bumps = ['patch', 'minor', 'major'] as const
-
-/** A pending changeset: its bump for `zeptos` and its changelog text. */
-type Changeset = {
-  /** The semver part the changeset raises. */
-  bump: (typeof bumps)[number]
-  /** The changeset's body, one past-tense sentence and an optional `diff` fence. */
-  text: string
-}
 
 /** The manifests that hold the version, each with the pattern before its version string. */
 const manifests = [
@@ -35,52 +26,70 @@ function git(args: readonly string[]) {
   return ChildProcess.execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
 }
 
-function lines(text: string) {
-  return text.split('\n').filter((line) => line !== '')
+function past(word: string) {
+  // The inflector treats some regular verbs ending in -ate as forms of eat.
+  if (word.endsWith('ate')) return `${word}d`
+  return new Inflectors(word).toPast()
 }
 
-function parse(name: string) {
-  const text = Fs.readFileSync(Path.join(root, name), 'utf8')
-  const match = /^---\n([\s\S]*?)\n---\n+([\s\S]*?)\s*$/.exec(text)
-  if (!match) throw new Error(`${name} has no changeset front matter.`)
+/** The changelog's bullet for a commit: its subject in the past tense, then its marked examples. */
+function bullet(subject: string, body: string) {
+  const sentence = subject
+    .replace(/^[a-z]+/i, (word) => past(word.toLowerCase()))
+    .replace(/\band ([a-z]+) (?=\S+ \S+)/g, (phrase, word: string) => {
+      if (!Object.hasOwn(infinitives, word) && !word.endsWith('ate')) return phrase
+      return `and ${past(word)} `
+    })
+  const summary = `- ${sentence.charAt(0).toUpperCase()}${sentence.slice(1).replace(/[.!]+$/, '')}.`
 
-  const entries = lines(match[1] ?? '')
-  if (entries.length !== 1) throw new Error(`${name} must name the zeptos package alone.`)
-  const bump = /^['"]?zeptos['"]?:\s*(patch|minor|major)$/.exec(entries[0] ?? '')?.[1]
-  const found = bumps.find((value) => value === bump)
-  if (!found) throw new Error(`${name} must bump zeptos by patch, minor, or major.`)
-
-  const changeset: Changeset = { bump: found, text: match[2] ?? '' }
-  return changeset
-}
-
-function next(previous: string, changesets: readonly Changeset[]) {
-  const level = Math.max(...changesets.map((changeset) => bumps.indexOf(changeset.bump)))
-  const [major = 0, minor = 0, patch = 0] = previous.split('.').map(Number)
-  if (level === 2) return `${major + 1}.0.0`
-  if (level === 1) return `${major}.${minor + 1}.0`
-  return `${major}.${minor}.${patch + 1}`
+  // Only marked fences are published. Commit bodies also hold evidence and review answers.
+  const examples = /^Release example:\n\n?(```[^\n]*\n[\s\S]*?^```$)/gm
+  const blocks = Array.from(body.matchAll(examples), (match) =>
+    (match[1] ?? '').replace(/^./gm, '  $&'),
+  )
+  return [summary, ...blocks].join('\n\n')
 }
 
 function plan() {
-  const tag = lines(git(['tag', '--sort=-version:refname', '--list', 'v*'])).find((name) =>
-    /^v\d+\.\d+\.\d+$/.test(name),
-  )
+  const tag = git(['tag', '--sort=-version:refname', '--list', 'v*'])
+    .split('\n')
+    .find((name) => /^v\d+\.\d+\.\d+$/.test(name))
   // A commit the latest tag already holds has nothing left to release.
   if (tag && git(['rev-list', '-1', 'HEAD', '--not', tag]) === '') return undefined
 
-  const added = tag
-    ? git(['diff', '--name-only', '--diff-filter=A', `${tag}^`, 'HEAD', '--', '.changeset'])
-    : git(['ls-files', '.changeset'])
-  const names = lines(added)
-    .filter((name) => name.endsWith('.md') && !name.endsWith('/README.md'))
-    .sort()
-  if (names.length === 0) return undefined
+  const breaking: string[] = []
+  const features: string[] = []
+  const fixes: string[] = []
+  const maintenance: string[] = []
+  const log = git(['log', '-z', '--format=%s%n%b', tag ? `${tag}..HEAD` : 'HEAD'])
+  for (const commit of log.split('\0')) {
+    const [line = '', ...body] = commit.split('\n')
+    if (line === '' || line.startsWith('Merge ')) continue
 
-  const changesets = names.map(parse)
-  const version = next(tag?.slice(1) ?? '0.0.0', changesets)
-  const notes = changesets.map((changeset) => `- ${changeset.text.replace(/\n(?=.)/g, '\n  ')}`)
-  return { entry: `## ${version}\n\n${notes.join('\n\n')}`, tag, version }
+    const match = /^([\w-]+)(?:\([^)]+\))?(!)?:\s+(.+)$/.exec(line)
+    const note = bullet(match?.[3] ?? line, body.join('\n'))
+    if (match?.[2]) breaking.push(note)
+    else if (match?.[1] === 'feat' || match?.[1] === 'perf') features.push(note)
+    else if (match?.[1] === 'fix') fixes.push(note)
+    else maintenance.push(note)
+  }
+
+  const [major = 0, minor = 0, patch = 0] = (tag?.slice(1) ?? '0.0.0').split('.').map(Number)
+  const version = breaking.length > 0 ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`
+  // Ordered as the changelog prints them.
+  const sections = [
+    ['Features', features],
+    ['Fixes', fixes],
+    ['Breaking changes', breaking],
+  ] as const
+  const notes = sections
+    .filter(([, items]) => items.length > 0)
+    .map(([title, items]) => {
+      const separator = items.some((item) => item.includes('\n')) ? '\n\n' : '\n'
+      return `### ${title}\n\n${items.join(separator)}`
+    })
+  const text = notes.join('\n\n') || maintenance.join('\n')
+  return { entry: `## ${version}\n\n${text}`.trimEnd(), tag, version }
 }
 
 function write(release: NonNullable<ReturnType<typeof plan>>) {

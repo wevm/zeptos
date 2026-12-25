@@ -1087,6 +1087,53 @@
     ]
   },
   {
+    "name": "journal-fails-enforce",
+    "note": "The process dies as it stores the reply to the enforcement message. The resumed turn counts that message, so it completes after the same second call and does not ask again (specs/001-turn L8).",
+    "fixture": "zeptos/spare/structured-output-enforce.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "population": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "city",
+          "population"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Capital of France?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "codex-structured-output",
     "note": "the codex harness sends the schema as a strict text.format, and the JSON reply is the output",
     "fixture": "zeptos/codex-structured-output.json",
@@ -1370,6 +1417,64 @@
       },
       {
         "steer": "r2"
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "queue-closing",
+    "note": "A Stop hook blocks the turn's end, so the turn goes on after its hold. A prompt sent with steer in that time does not join the closing turn (Q5). It queues, a second send of it changes nothing, and it runs as its own turn.",
+    "fixture": "zeptos/queue-closing.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the tests first."
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "tool.call"
+        }
+      },
+      {
+        "send": {
+          "prompt": "also this",
+          "requestId": "r2",
+          "steer": true
+        }
+      },
+      {
+        "send": {
+          "prompt": "also this",
+          "requestId": "r2",
+          "steer": true
+        }
       },
       {
         "wait": "r1"
@@ -8696,6 +8801,50 @@
     ]
   },
   {
+    "name": "journal-fails-hook-stop",
+    "note": "The process dies as it stores the reply to a Stop hook's reason. The resumed turn's next Stop hook still reads that a stop hook is active, and the hook that blocked does not run again.",
+    "fixture": "zeptos/spare/two-turns.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the tests first."
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "hook-stop-cap",
     "fixture": "zeptos/hello-nine.json",
     "note": "A Stop hook that always blocks keeps a turn going eight times, as Claude Code caps it, and the turn then completes",
@@ -8721,6 +8870,49 @@
           "prompt": "ping",
           "requestId": "r1"
         }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-hook-stop-cap",
+    "note": "The process dies after a Stop hook blocked five times. The resumed turn counts them, so the hook blocks three times more and the turn completes after nine calls (specs/001-turn L10).",
+    "fixture": "zeptos/spare/hello-nine.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 11,
+      "times": 1
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Keep going."
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
       },
       {
         "wait": "r1"

@@ -324,7 +324,9 @@
     // +37 bytes (2026-12-25, zc renamed to zeptos).
     // Chat replies and reasoning sent back add 10,362 bytes, as zeptos_bytes above.
     // Late reasoning members add 662 bytes, as zeptos_bytes above.
-    .wasm_bytes = 685_220,
+    // A resumed turn reads the enforcement message or the Stop hook's reason of each replayed
+    // hold: +1,276 bytes (2026-12-25, replayed holds).
+    .wasm_bytes = 686_608,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -768,7 +770,8 @@
     // Nested events add 4,018 bytes, as wasm_bytes above.
     // The `zeptos_*` exports add 10 bytes, as wasm_bytes above.
     // Chat replies and reasoning sent back add 550 bytes, as zeptos_bytes above.
-    .wasm_anthropic_bytes = 415_233,
+    // Replayed holds add 1,264 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 416_497,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -934,7 +937,8 @@
     // The nested events option and event fields add 6,528 bytes. The events are compiled out.
     // Chat replies and reasoning sent back add 22,912 bytes, as zeptos_bytes above.
     // Late reasoning members add 1,024 bytes, plus 1 KiB, as zeptos_bytes above.
-    .zeptos_chat_bytes = 1_835_472,
+    // The journal writes and syncs its last frame again on open: +256 bytes (2026-12-25).
+    .zeptos_chat_bytes = 1_835_728,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -1001,7 +1005,7 @@
     // The `zeptos_*` exports and the generic texts naming zeptos add 61 bytes, as wasm_bytes above.
     // Chat replies and reasoning sent back add 12,213 bytes, as zeptos_bytes above.
     // Late reasoning members add 669 bytes, as zeptos_bytes above.
-    .wasm_chat_bytes = 229_144,
+    .wasm_chat_bytes = 229_400,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

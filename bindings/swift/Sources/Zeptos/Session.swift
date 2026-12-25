@@ -303,7 +303,8 @@ import Foundation
   /// The device's side of a shared session, on a client with `remote`. It runs no engine.
   var shared: Shared?
   var hands: Set<String> = []
-  var inbox: (release: (Bool) async -> Void, stop: () async -> Void)?
+  var inbox:
+    (claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void)?
   var known: (requests: Set<String>, steered: Set<String>)?
   var model: String
   var requests = Requests()
@@ -1009,7 +1010,7 @@ import Foundation
   /// answered as `zeptos exec` answers it (`src/host/inbox.zig`). Once another process holds the
   /// lease the session disposes (X1).
   private static func serveInbox(_ session: Session, _ owner: InboxCore.Owner) -> (
-    release: (Bool) async -> Void, stop: () async -> Void
+    claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void
   ) {
     let loop = InboxLoop()
     let watching = AbortController()
@@ -1049,6 +1050,7 @@ import Foundation
       serve()
     }
     return (
+      claimed: owner.claimed,
       release: { await owner.release($0) },
       stop: {
         loop.stopped = true

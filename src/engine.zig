@@ -4781,7 +4781,8 @@ pub const Engine = struct {
         self.closeStream();
         self.phase = .holding;
         // A resumed turn whose log goes on had something to report at this hold: it held with
-        // notices or steers, which the next model step's stored history carries.
+        // notices or steers, or it sent an enforcement message or a Stop hook's reason. The next
+        // model step's stored history carries them.
         if (self.replaying()) {
             // The hold's notices or steers come back with the next step's stored history.
             if (tracing) self.trace_log.print(
@@ -4789,7 +4790,8 @@ pub const Engine = struct {
                 "{{\"core\":\"compaction\",\"e\":\"replayed\",\"len\":{d},\"clen\":{d}}}\n",
                 .{ self.history.items.len, self.cstate.len },
             ) catch {};
-            return self.onHeld(true, &.{});
+            return self.replayHold() catch
+                self.failWith("the journal holds a history the engine cannot read");
         }
         // A steer that came during the call ends the hold before it waits for background work,
         // as one that comes during the hold does (`steered`).
@@ -4806,6 +4808,40 @@ pub const Engine = struct {
             .limit = 0,
         };
         self.sink.op(self.sink.ctx, &header, &.{});
+    }
+
+    /// Takes a hold of a resumed turn as the process before took it. The counts of L8 and L10
+    /// hold for the whole turn, so the core sees the enforcement or the blocked stop again. The
+    /// hooks themselves do not run again.
+    fn replayHold(self: *Engine) error{Corrupt}!void {
+        std.debug.assert(self.replaying());
+        std.debug.assert(self.state.phase == .holding);
+        const how: enum { held, enforced, blocked } = if (comptime serves(.claude)) how: {
+            const lacks = self.state.schema and !self.state.output and !self.state.enforced;
+            const s = &self.jstate;
+            const at = for (s.log[s.cursor..], s.cursor..) |r, i| {
+                if (r.step == s.step) break i;
+            } else break :how .held;
+            if (s.log[at].type != .intent or !s.log[at].kind.call()) break :how .held;
+            var reader: reply_mod.Reader = .{ .bytes = self.jpayloads[at] };
+            while (reader.at < reader.bytes.len) {
+                const segment = try reader.field();
+                if (lacks and claude.isEnforcement(segment)) break :how .enforced;
+                if (!lacks and self.state.stop and self.state.continues < self.state.max_continues and
+                    claude.isStopFeedback(segment)) break :how .blocked;
+            }
+            break :how .held;
+        } else .held;
+        if (how == .held) return self.onHeld(true, &.{});
+        // The turn stopped taking steers at this hold.
+        if (self.inbox.pending == 0) _ = queue.step(&self.inbox, .hold);
+        if (how == .enforced) return self.onHeld(false, &.{});
+        const asked = self.tstep(.{ .held = false });
+        std.debug.assert(asked.stop);
+        const plan = self.tstep(.{ .stopped = true });
+        if (self.state.reason == .model_calls) return self.capped();
+        std.debug.assert(plan.send);
+        self.nextCall(&.{});
     }
 
     /// The hold ended, answered by the host or cut short by a steer. The notices the host queued
