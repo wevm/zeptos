@@ -24,10 +24,10 @@
 //! prefix and its transient context before the conversation on every request.
 //!
 //! Differences from fx:
-//! - fx's web search guidance, its toolbox listing, and its project instructions guidance are not
-//!   sent, and its `toolbox`, `ask_user_question`, `web_fetch`, and `read_tool_result` tools are
-//!   not offered, since zeptos serves no web tools, toolbox, questions, saved results, or
-//!   AGENTS.md rules.
+//! - fx's web search guidance and its toolbox listing are not sent, and its `toolbox`,
+//!   `ask_user_question`, `web_fetch`, and `read_tool_result` tools are not offered, since zeptos
+//!   serves no web tools, toolbox, questions, or saved results. `src/workspace/rules.zig` renders
+//!   the AGENTS.md rules and names its own differences.
 //! - The turn context names the shell as the session's `shell` setting, the basename of
 //!   `$SHELL`, where fx writes its path. It writes `home_directory: (unknown)` and
 //!   `git_worktree: unknown`, fx's texts when it cannot read them, since the engine holds neither
@@ -59,6 +59,10 @@ pub const Options = struct {
     /// Tools the host defines, as comma-joined Chat Completions function tool objects, sent after
     /// the catalog.
     host_tools: []const u8 = "",
+    /// The rules of the user and the repository, and the list of their skills, or empty. Each is
+    /// a system message after the permission message, where fx sends its session context.
+    instructions: []const u8 = "",
+    skills: []const u8 = "",
     /// The host's system prompt in place of fx's. Empty sends fx's.
     system: []const u8 = "",
     /// fx's own tools and the system messages about them and the machine: the turn context and
@@ -99,6 +103,10 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         try out.raw("\"},");
         try chat.writeTextMessage(out, .system, if (options.ask) ask_mode else full_access);
     }
+    for ([_][]const u8{ options.instructions, options.skills }) |text| if (text.len != 0) {
+        try out.byte(',');
+        try chat.writeTextMessage(out, .system, text);
+    };
     try out.byte(',');
     try chat.writeTextMessage(out, .system, response_language_control);
     for (history) |segment| {

@@ -2345,6 +2345,97 @@ test "only the first prompt after a switch names the new model" {
     );
 }
 
+test "a harness switch reads the rules again in the new harness's form" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "claude", "codex", "work/.git" }) |dir| try tmp.dir.createDirPath(io, dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "work/AGENTS.md", .data = "Use tabs.\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "work/CLAUDE.md", .data = "Use spaces.\n" });
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const claude = try tmp.dir.realPathFileAlloc(io, "claude", arena);
+    const codex = try tmp.dir.realPathFileAlloc(io, "codex", arena);
+    {
+        var first: Mock = try .start("anthropic/hello.json", claude);
+        defer first.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var second: Mock = try .start("zeptos/codex-ping.json", codex);
+        defer second.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{
+                zeptos.providers.anthropic(.{ .base_url = first.url() }),
+                zeptos.providers.openai(.{ .base_url = second.url() }),
+            },
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work, .rules = true })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .model = "custom-claude",
+        });
+        defer session.deinit();
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try session.settings(.{ .harness = .codex, .model = "custom-gpt", .provider = "openai" });
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    }
+
+    const before = (try recorded(arena, claude, 0)).object.get("system").?.array.items;
+    const rules = before[before.len - 1].object.get("text").?.string;
+    try testing.expect(std.mem.endsWith(u8, rules, "\n\nUse spaces.\n</system-reminder>"));
+    const want = try arena.print(
+        "# AGENTS.md instructions for {s}\n\n<INSTRUCTIONS>\nUse tabs.\n\n</INSTRUCTIONS>",
+        .{work},
+    );
+    var found: u32 = 0;
+    for ((try recorded(arena, codex, 0)).object.get("input").?.array.items) |item| {
+        const content = item.object.get("content") orelse continue;
+        const text = content.array.items[0].object.get("text").?.string;
+        if (std.mem.eql(u8, text, want)) found += 1;
+        try testing.expect(!std.mem.startsWith(u8, text, "<system-reminder>"));
+    }
+    try testing.expectEqual(1, found);
+}
+
+test "a session opens on more rules than one load reads, and skips the files past the bound" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const rules = "work/.claude/rules";
+    for ([_][]const u8{ "record", "work/.git", rules }) |dir| try tmp.dir.createDirPath(io, dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = "work/CLAUDE.md", .data = "Use tabs.\n" });
+    // 32 files of 256 KiB fill the 8 MiB of one load. Each is for some paths, so none is sent.
+    const large = try arena.alloc(u8, 256 << 10);
+    @memset(large, 'x');
+    const front = "---\npaths: web/**\n---\n";
+    @memcpy(large[0..front.len], front);
+    for (0..32) |i| {
+        const path = try arena.print("{s}/a{d:0>2}.md", .{ rules, i });
+        try tmp.dir.writeFile(io, .{ .sub_path = path, .data = large });
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = rules ++ "/last.md", .data = "Not read.\n" });
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    {
+        var mock: Mock = try .start("anthropic/hello.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work, .rules = true })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    }
+
+    const system = (try recorded(arena, record, 0)).object.get("system").?.array.items;
+    const text = system[system.len - 1].object.get("text").?.string;
+    try testing.expect(std.mem.endsWith(u8, text, "\n\nUse tabs.\n</system-reminder>"));
+}
+
 test "a request steered during a tool round goes into the next model call and ends steered" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -3933,6 +4024,7 @@ test "the codeMode plugin runs an exec cell in a sandbox and sends what zeptos e
                     "code-mode",
                     "-m",
                     "custom-gpt",
+                    "--no-rules",
                     "say hi",
                 },
                 .cwd = .{ .path = work },
@@ -4052,6 +4144,7 @@ test "the codeMode plugin runs a claude cell's nested Claude tools as zeptos exe
                         "code-mode",
                         "-m",
                         "custom-claude",
+                        "--no-rules",
                         "run it",
                     },
                     .cwd = .{ .path = work },
@@ -5878,7 +5971,7 @@ fn sweepRun(gpa: std.mem.Allocator, turn: SweepTurn, work: []const u8) !void {
     var plugins_buffer: [2]zeptos.Plugin = undefined;
     var plugins: std.ArrayList(zeptos.Plugin) = .initBuffer(&plugins_buffer);
     if (turn.workspace) plugins.appendAssumeCapacity(
-        zeptos.plugins.workspace(.{ .root = work }),
+        zeptos.plugins.workspace(.{ .root = work, .rules = true }),
     );
     if (turn.code_mode) plugins.appendAssumeCapacity(
         zeptos.plugins.codeMode(),
@@ -5923,6 +6016,14 @@ test "a failed allocation at any point of a turn through the SDK is reported or 
     defer tmp.cleanup();
     try tmp.dir.createDir(io, "work", .default_dir);
     const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    // Rules and a skill to read, in a repository of their own.
+    const skill = "work/.agents/skills/lint";
+    for ([_][]const u8{ "work/.git", skill }) |dir| try tmp.dir.createDirPath(io, dir);
+    for ([_][2][]const u8{
+        .{ "work/CLAUDE.md", "Read @AGENTS.md\n" },
+        .{ "work/AGENTS.md", "Use tabs.\n" },
+        .{ skill ++ "/SKILL.md", "---\nname: lint\ndescription: Fix lint reports\n---\n" },
+    }) |file| try tmp.dir.writeFile(io, .{ .sub_path = file[0], .data = file[1] });
     // Every allocation of each kind of turn fails once in turn: text, a journaled Bash call, a
     // journaled codex call, a Code Mode cell, and an automatic compaction.
     const turns = [_]SweepTurn{

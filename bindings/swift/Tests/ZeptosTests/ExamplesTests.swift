@@ -76,6 +76,7 @@ import Testing
       name: "Compact", fixture: "anthropic/compact.json",
       stdout: "while running: busy\nHello from zeptos.\nafter: compacted\n"),
     Row(name: "Effort", fixture: "anthropic/hello.json", stdout: "Hello from zeptos.\n"),
+    Row(name: "Rules", fixture: "anthropic/hello.json", stdout: "Hello from zeptos.\n"),
     Row(
       name: "HostTools", fixture: "anthropic/tool.json",
       stdout: "weather: Sunny, 21 °C\nIt is sunny in Paris.\n"),

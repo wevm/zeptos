@@ -7,7 +7,7 @@
 import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
-import { Client, type Event, Session, Store } from 'zeptos'
+import { Client, type Event, Plugin, Session, Store } from 'zeptos'
 import { hand, workspace } from 'zeptos/plugins'
 import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
 import * as Differential from '../test/Differential.js'
@@ -103,6 +103,111 @@ describe('create', () => {
       ['content', 'role', 'tool_calls'],
       ['content', 'role'],
     ])
+  })
+
+  test("frames a plugin's rules as Codex does, and a reopened session sends only a change", async () => {
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-rules-'))
+    const server = await Replay.start({ fixture: 'zeptos/codex-ping.json', mode: 'script', record })
+    const store = Store.memory()
+    const environment = {
+      isGit: false,
+      osVersion: '',
+      platform: 'linux',
+      shell: 'bash',
+      workdir: '/',
+    }
+    // The same rules twice, others, none twice, and the first again.
+    for (const instructions of ['Use tabs.', 'Use tabs.', 'Use spaces.', '', '', 'Use tabs.']) {
+      const plain = Plugin.from({
+        config: () => ({
+          workspace: {
+            environment,
+            rules: async () => ({ instructions, skills: '' }),
+            run: () => Promise.reject(new Error('This turn calls no tool.')),
+          },
+        }),
+        id: 'plain',
+      })
+      const client = Client.create({
+        plugins: [plain],
+        providers: [openai({ apiKey: 'sk-test', baseUrl: server.url })],
+        store,
+      })
+      const session = await client.session.create({
+        harness: 'codex',
+        id: 's',
+        model: 'custom-gpt',
+        orchestration: 'direct',
+      })
+      await session.wait(await session.send({ prompt: 'ping' }))
+      await client.dispose()
+    }
+
+    const { body } = await Replay.request(record, 5)
+    const texts = (body as { input: { content?: { text: string }[] }[] }).input
+      .map((item) => item.content?.[0]?.text ?? '')
+      .filter((text) => text.startsWith('# AGENTS.md instructions'))
+    expect(texts).toMatchInlineSnapshot(`
+      [
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      Use tabs.
+      </INSTRUCTIONS>",
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      These AGENTS.md instructions replace all previously provided AGENTS.md instructions.
+
+      Use spaces.
+      </INSTRUCTIONS>",
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      The previously provided AGENTS.md instructions no longer apply.
+      </INSTRUCTIONS>",
+        "# AGENTS.md instructions
+
+      <INSTRUCTIONS>
+      Use tabs.
+      </INSTRUCTIONS>",
+      ]
+    `)
+  })
+
+  test('releases its lease when a plugin fails to read rules', async () => {
+    const environment = {
+      isGit: false,
+      osVersion: '',
+      platform: 'linux',
+      shell: 'bash',
+      workdir: '/',
+    }
+    let reads = 0
+    const flaky = Plugin.from({
+      config: () => ({
+        workspace: {
+          environment,
+          rules: async () => {
+            if (reads++ === 0) throw new Error('The disk is gone.')
+            return { instructions: '', skills: '' }
+          },
+          run: () => Promise.reject(new Error('This session calls no tool.')),
+        },
+      }),
+      id: 'flaky',
+    })
+    const client = Client.create({
+      plugins: [flaky],
+      providers: [anthropic({ apiKey: 'sk-test' })],
+      store: Store.memory(),
+    })
+
+    await expect(client.session.create({ id: 's' })).rejects.toThrow('The disk is gone.')
+    // A lease still held would refuse the second session with `LeaseHeldError`.
+    const session = await client.session.create({ id: 's' })
+    expect(session.id).toBe('s')
+    await client.dispose()
   })
 
   test('resumes a session from its store, and a tool call a crash cut off reads interrupted', async () => {

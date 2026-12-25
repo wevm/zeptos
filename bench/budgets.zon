@@ -242,7 +242,9 @@
     // lease's margin: +5,376 bytes on an orb (2026-12-25, silent store).
     // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
     // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
-    .zeptos_bytes = 16_356_480,
+    // Rules and skills (`src/workspace/rules.zig`): 16,410,752 bytes on an orb, plus 1 KiB
+    // (2026-12-25, rules and skills).
+    .zeptos_bytes = 16_411_776,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -375,7 +377,9 @@
     // compaction).
     // A cancel during PostToolUse hooks keeps the tool's result: +613 bytes (2026-12-25, held
     // results).
-    .wasm_bytes = 696_563,
+    // The `instructions` and `skills` settings and their place in each harness: +4,657 bytes
+    // plus 256 (2026-12-25, rules and skills).
+    .wasm_bytes = 701_476,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -392,7 +396,10 @@
     // Changes that keep the deletions, moves and modes a cell made before a delegated command: 6,000
     // bytes, for the paths of the base and the tree and the three more lists in the JSON
     // (seeded files).
-    .workspace_wasm_bytes = 266_160,
+    // 288,786 bytes, +22,626, with `zw_rules` (2026-12-25, rules and skills): the loader
+    // and 2 KB of the texts around the rules. The insertion sort of its names saves 15 KB over
+    // the block sort.
+    .workspace_wasm_bytes = 288_786,
     // 119,578 bytes measured for zeptos-tree.wasm, the agent tree's semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it restores a saved tree (2026-11-19, durable
     // TypeScript trees): 90.6 KB of code, 4.1 KB of it `zt_restore`. +1.2%.
@@ -612,7 +619,8 @@
     // +2,304 bytes, as zeptos_bytes above.
     // +2,304 bytes, as zeptos_bytes above.
     // The anthropic family alone grew with zeptos_bytes above, plus 1 KiB (2026-12-25).
-    .zeptos_anthropic_bytes = 15_590_864,
+    // Rules and skills, as zeptos_bytes above.
+    .zeptos_anthropic_bytes = 15_634_768,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -771,7 +779,8 @@
     // The bound on a store call adds 5,376 bytes, as zeptos_bytes above.
     // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
     // through a cancel: +2,944 bytes on an orb with the five changes (2026-12-25, resumed turns).
-    .zeptos_openai_bytes = 15_853_136,
+    // Rules and skills, as zeptos_bytes above.
+    .zeptos_openai_bytes = 15_907_792,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -867,7 +876,8 @@
     // Cancelled replays add 796 bytes, as wasm_bytes above.
     // Logged compactions add 155 bytes, as wasm_bytes above.
     // Held results add 611 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 424_905,
+    // Rules and skills add 1,528 bytes, plus 256, as wasm_bytes above.
+    .wasm_anthropic_bytes = 426_689,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -954,7 +964,8 @@
     // Cancelled replays add 760 bytes, as wasm_bytes above.
     // Logged compactions add 155 bytes, as wasm_bytes above.
     // Held results add 605 bytes, as wasm_bytes above.
-    .wasm_openai_bytes = 501_418,
+    // Rules and skills add 3,996 bytes, plus 256, as wasm_bytes above.
+    .wasm_openai_bytes = 505_670,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1067,7 +1078,8 @@
     // malformed arguments).
     // Resumed turns that take verdicts, cancels and compactions from their log, and results kept
     // through a cancel: +4,224 bytes on an orb with the five changes (2026-12-25, resumed turns).
-    .zeptos_chat_bytes = 2_257_232,
+    // Rules and skills, as zeptos_bytes above.
+    .zeptos_chat_bytes = 2_304_080,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -1154,7 +1166,8 @@
     // Cancelled replays add 767 bytes, as wasm_bytes above.
     // Logged compactions add 154 bytes, as wasm_bytes above.
     // Held results add 510 bytes, as wasm_bytes above.
-    .wasm_chat_bytes = 234_914,
+    // Rules and skills add 1,466 bytes, plus 256, as wasm_bytes above.
+    .wasm_chat_bytes = 236_636,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

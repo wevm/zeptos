@@ -229,6 +229,11 @@ const cases = [_]Case{
         .stdout = "Hello from zeptos.\n",
     },
     .{
+        .example = "rules",
+        .fixture = "anthropic/hello.json",
+        .stdout = "Hello from zeptos.\n",
+    },
+    .{
         .example = "structured_output",
         .fixture = "anthropic/structured-output.json",
         .stdout = "{\"city\":\"Paris\",\"population\":2100000}\n",

@@ -115,6 +115,17 @@ export type Stream = {
   toolInput?: boolean | undefined
 }
 
+/**
+ * The rules and skills of a workspace and its user, each in its harness's own text, or empty. The
+ * codex harness frames a text without Codex's tags.
+ */
+export type Rules = {
+  /** The text of the `AGENTS.md` and `CLAUDE.md` files. */
+  instructions: string
+  /** The list of the skills and their files. */
+  skills: string
+}
+
 /** A workspace: where the harness's tools run, and what the harness tells the model about it. */
 export type Workspace = {
   /** Facts for the harness's environment reminder, as `zeptos` gathers them. */
@@ -150,6 +161,11 @@ export type Workspace = {
     signal: AbortSignal,
     root: boolean,
   ) => Promise<NonNullable<Workspace['hand']> | undefined>
+  /**
+   * Reads the rules and skills written for coding agents, as `harness` sends them. A session
+   * calls it once, when it opens.
+   */
+  rules?: ((harness: 'claude' | 'codex' | 'generic') => Promise<Rules>) | undefined
   /**
    * Runs one workspace action. `input` holds its JSON and `callId` identifies a direct call
    * by its provider id or a nested action by `zeptos/code-` and its Zembed operation id.

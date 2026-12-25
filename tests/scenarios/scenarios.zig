@@ -135,6 +135,8 @@ const Scenario = struct {
         rows: bool = false,
     } = null,
     workspace: ?std.json.ArrayHashMap([]const u8) = null,
+    /// The workspace plugin's `rules`, with the workspace's `home` directory as the user's `HOME`.
+    rules: bool = false,
     /// The `hand` plugin on a native `zeptos hand` named `h1` whose workspace is the root, over its
     /// stdin and stdout (`stdio`), where it runs cells, or a WebSocket to `zeptos hand --listen`
     /// (`listen`). The hand serves the workspace, so `workspace` then only writes the root's files.
@@ -564,7 +566,7 @@ fn run(
     gpa: std.mem.Allocator,
     io: std.Io,
     arena: std.mem.Allocator,
-    environ: *const std.process.Environ.Map,
+    shared: *const std.process.Environ.Map,
     zeptos_mock: []const u8,
     tests: []const u8,
     zeptos_bin: []const u8,
@@ -585,6 +587,10 @@ fn run(
     try cwd.createDirPath(io, root_dir);
     defer cwd.deleteTree(io, base) catch {};
     const root = try cwd.realPathFileAlloc(io, root_dir, arena);
+    var own = try shared.clone(arena);
+    _ = own.swapRemove("CODEX_HOME");
+    if (scenario.rules) try own.put("HOME", try std.fs.path.join(arena, &.{ root, "home" }));
+    const environ = &own;
     if (scenario.workspace) |files| for (files.map.keys(), files.map.values()) |name, content| {
         const path = try std.fs.path.join(arena, &.{ root, name });
         try cwd.createDirPath(io, std.fs.path.dirname(path).?);
@@ -634,7 +640,7 @@ fn run(
     // A hand serves the workspace itself, so the root's files reach it through the hand.
     if (scenario.workspace != null and scenario.hand == null) try plugins.append(
         arena,
-        zeptos.plugins.workspace(.{ .root = root }),
+        zeptos.plugins.workspace(.{ .root = root, .rules = scenario.rules }),
     );
     if (scenario.codeMode) {
         var options: zeptos.plugin.Sandbox = .{};

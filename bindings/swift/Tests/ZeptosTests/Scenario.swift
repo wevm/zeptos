@@ -227,6 +227,12 @@ enum Scenario {
         atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
       try (content.string ?? "").write(toFile: path, atomically: true, encoding: .utf8)
     }
+    // Scenarios run one at a time, so each sets the home directory its own session reads.
+    let rules = scenario["rules"]?.bool == true
+    if rules {
+      unsetenv("CODEX_HOME")
+      setenv("HOME", "\(workdir)/home", 1)
+    }
 
     let mock = try Mock(
       fixture: scenario["fixture"]?.string ?? "", mode: scenario["mode"]?.string ?? "replay",
@@ -288,7 +294,7 @@ enum Scenario {
         plugins.append(try hand(.init(command: command, root: workdir)))
       }
     } else if scenario["workspace"] != nil {
-      plugins.append(try workspace(.init(root: workdir)))
+      plugins.append(try workspace(.init(root: workdir, rules: rules)))
     }
     // Each MCP server is `zeptos-mock mcp` on a recorded fixture, over stdio or Streamable HTTP.
     var mcpMocks: [Mock] = []

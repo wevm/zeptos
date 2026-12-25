@@ -668,6 +668,18 @@ import Foundation
     var rootCells = codeMode ? try CellModule.open(cellLimits) : nil
     var declared: String?
     if env == nil, let cells = rootCells { declared = try await CellModule.declarations(cells) }
+    // A hand's files may be on another machine, where the workspace plugin does not read.
+    let reads = harness != "plain" && defaultHand == nil
+    let rules: Plugin.Workspace.Rules?
+    do {
+      rules = reads ? try await configured.workspace?.rules?(harness) : nil
+    } catch {
+      // The session never opens, so no later dispose releases its lease.
+      session.emit(.status, .closed)
+      await owner?.release(false)
+      throw error
+    }
+    func text(_ value: String?) -> JSON? { (value ?? "").isEmpty ? nil : .string(value!) }
     let opening: [(String, JSON?)] =
       [
         ("type", "settings"),
@@ -726,6 +738,8 @@ import Foundation
         ("platform", env.map { .string($0.platform) }),
         ("shell", env.map { .string($0.shell) }),
         ("workdir", env.map { .string($0.workdir) }),
+        ("instructions", text(rules?.instructions)),
+        ("skills", text(rules?.skills)),
         // Nothing could run the harness's own tools without a workspace, so it offers none.
         ("harness_tools", env == nil ? .bool(false) : nil),
         ("sandbox_tools", declared.map { .string($0) }),

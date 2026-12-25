@@ -14,6 +14,7 @@ Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by th
 | [plugin.zig](./plugin.zig) | A plugin of the host's own, with a tool and state behind its `run` context | [plugin.ts](../bindings/ts/examples/plugin.ts) |
 | [stream.zig](./stream.zig) | Deltas live with seq 0, with the stream plugin and its tool input | [stream.ts](../bindings/ts/examples/stream.ts) |
 | [background.zig](./background.zig) | Bash commands in the background and their notices | [background.ts](../bindings/ts/examples/background.ts) |
+| [rules.zig](./rules.zig) | A session that reads a repository's `AGENTS.md`, `CLAUDE.md`, and skills | [rules.ts](../bindings/ts/examples/rules.ts) |
 | [parallel.zig](./parallel.zig) | A reply's tool calls run together with `parallel_tools` | [parallel.ts](../bindings/ts/examples/parallel.ts) |
 | [retries.zig](./retries.zig) | A failed model call sent again after a wait | [retries.ts](../bindings/ts/examples/retries.ts) |
 | [attachments.zig](./attachments.zig) | A PNG or a PDF sent with a prompt, and its digest in `input.accepted` | [attachments.ts](../bindings/ts/examples/attachments.ts) |

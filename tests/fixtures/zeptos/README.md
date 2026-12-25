@@ -202,6 +202,7 @@ The `generic-` scripts derive from the chunk shapes fx's `Reducer` reads (`src/g
 - `codex-tool-large.json`: a `weather` call with `{"city": "Paris"}`, then `Done.` twice. Built from the first and last exchanges of `codex-compact-remote.json`, with the call and its usage rewritten.
 - `codex-compact-fallback.json`: the same call, then a message `I cannot compact.` with no `compaction` item, then a local summary, then `Done.` twice.
 - `codex-compact-manual.json`: `pong`, then a `compaction` item `gAAAAzc-manual`, then `Done.` twice.
+- `codex-rules-edit.json`: hand-written. An `exec_command` call that writes a new `AGENTS.md` and a second skill, a call that removes both, and `Done.` four times: after each call and for two more prompts. The `rules-codex-resume` scenario reopens its session between the prompts.
 - `codex-overflow.json` and `codex-overflow-twice.json`: `pong.` and 30 pangrams, long enough that the local summary is smaller than the turn it replaces (C19), then HTTP 400 with the Responses error code `context_length_exceeded`, then a local summary and `Done.`. The second sends an `exec_command` call after the summary, then the same 400 again.
 - `generic-compact.json`: Chat Completions `shell` calls `seq 1 6000` and `echo two`, the second reporting 170,000 prompt tokens, then fx-style compaction notes, smaller than the first round they replace (C19), then `Done.` twice.
 - `generic-overflow.json`: `pong`, then HTTP 400 with `This model's maximum context length is 1000 tokens`, then compaction notes and `Done.`.

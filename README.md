@@ -45,6 +45,7 @@
 - [**Hooks**](#hooks): callbacks before and after tool calls, on a prompt, and at a turn's end, which block, rewrite, or add context
 - [**MCP servers**](#mcp-servers): the tools of MCP servers over stdio or HTTP, framed as Claude Code and Codex CLI frame them
 - [**Workspaces**](#workspaces): Read, Write, Edit, and Bash in a directory, with background commands
+- [**Rules and skills**](#rules-and-skills): `AGENTS.md`, `CLAUDE.md`, and skills, found as Claude Code and Codex CLI find them
 - [**Parallel tools**](#parallel-tools): a reply's tool calls run beside each other
 - [**Compaction**](#compaction): history summarized before it outgrows the context window
 - [**Agent tree**](#agent-tree): the model starts agents, each a session of its own
@@ -1277,6 +1278,24 @@ for await (const event of session.events(request)) {
 ```
 
 Examples: [`background.ts`](./bindings/ts/examples/background.ts), [`background.zig`](./examples/background.zig), the [Swift example](./bindings/swift/Examples/Background/main.swift), and [`basic.zig`](./examples/basic.zig) and the Swift [`Basic`](./bindings/swift/Examples/Basic/main.swift) for a whole agent.
+
+### Rules and skills
+
+`zeptos exec` and `zeptos serve` read the `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` files of the user, of the current directory, and of the directories above it. Each harness finds them and sends them as its own client does, Claude Code or Codex CLI. `--no-rules` leaves them out. A client reads them with `rules`:
+
+```ts
+// A session that reads the rules and skills of a repository and its user.
+import { Client } from 'zeptos'
+import { workspace } from 'zeptos/plugins'
+import { anthropic } from 'zeptos/providers'
+
+const client = Client.create({
+  plugins: [workspace({ root: process.argv[3] ?? '.', rules: true })],
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+})
+```
+
+The model reads a skill's file when a task needs it. Examples: [`rules.ts`](./bindings/ts/examples/rules.ts), [`rules.zig`](./examples/rules.zig), and the [Swift example](./bindings/swift/Examples/Rules/main.swift).
 
 ### Parallel tools
 

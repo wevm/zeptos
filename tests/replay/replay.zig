@@ -1053,6 +1053,12 @@ const OracleCase = struct {
     args: []const []const u8 = &.{},
     /// The `anthropic-beta` header is compared too.
     beta: bool = false,
+    /// Files below the run's directory, which is then the user's home directory too.
+    files: []const [2][]const u8 = &.{},
+    /// Symlinks to make after the files, each a path and its target.
+    links: []const [2][]const u8 = &.{},
+    /// The directory below it that zeptos starts in.
+    start: []const u8 = "",
     /// zeptos runs with `--mcp-config` naming two `zeptos-mock mcp` servers (`McpServers`).
     mcp: McpTransport = .none,
 };
@@ -1074,6 +1080,48 @@ const golden_cases = [_]OracleCase{
         .requests = &.{"req-0.json"},
         .stdout = "Hello from zeptos.\n",
         .beta = true,
+    },
+    // The rules of the user, then of each directory down to the one zeptos starts in, and the
+    // skills of the repository and the user. The user's file is read once, though the home
+    // directory is above the repository too, and it does not stand in for a project's `CLAUDE.md`.
+    // A project's import follows a symlink only to a file in the directory zeptos starts in.
+    .{
+        .golden = "claude-code-rules",
+        .fixture = "anthropic/hello.json",
+        .prompt = "ping",
+        .requests = &.{"req-0.json"},
+        .stdout = "Hello from zeptos.\n",
+        .files = &.{
+            .{ ".claude/CLAUDE.md", "Answer in English.\n" },
+            .{ ".claude/skills/notes/SKILL.md", "# Take notes\n" },
+            .{ "repo/.git/HEAD", "ref: refs/heads/main\n" },
+            .{ "repo/AGENTS.md", "Run `make check`.\n" },
+            .{
+                "repo/.agents/skills/deploy/SKILL.md",
+                "---\nname: deploy\ndescription: Deploy the site\n---\nRun `make deploy`.\n",
+            },
+            .{ "repo/app/AGENTS.md", "Use tabs. @secret.md @style.md\n" },
+            .{ "repo/app/docs/style.md", "Wrap at 100 columns.\n" },
+            .{ "secret.md", "Not imported.\n" },
+        },
+        .links = &.{
+            .{ "repo/app/secret.md", "../../secret.md" },
+            .{ "repo/app/style.md", "docs/style.md" },
+        },
+        .start = "repo/app",
+    },
+    // `--no-rules` sends the request of a directory without them.
+    .{
+        .golden = "claude-code-ping",
+        .fixture = "anthropic/hello.json",
+        .prompt = "ping",
+        .requests = &.{"req-0.json"},
+        .stdout = "Hello from zeptos.\n",
+        .args = &.{"--no-rules"},
+        .files = &.{
+            .{ "CLAUDE.md", "Use tabs.\n" },
+            .{ ".claude/skills/notes/SKILL.md", "# Take notes\n" },
+        },
     },
     .{
         .golden = "claude-code-haiku",
@@ -1888,6 +1936,17 @@ fn matchesOracle(
     try env.put("TMPDIR", temp);
     const home = try std.fs.path.join(arena, &.{ base, "home" });
     try cwd.createDirPath(io, home);
+    for (case.files) |file| {
+        const path = try std.fs.path.join(arena, &.{ work, file[0] });
+        try cwd.createDirPath(io, std.fs.path.dirname(path).?);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = file[1] });
+        try env.put("HOME", work);
+    }
+    for (case.links) |link| {
+        const path = try std.fs.path.join(arena, &.{ work, link[0] });
+        try cwd.symLink(io, link[1], path, .{});
+    }
+    const start = try std.fs.path.join(arena, &.{ work, case.start });
     if (case.plan) {
         _ = env.swapRemove("ZEPTOS_ANTHROPIC_API_KEY");
         _ = env.swapRemove("ANTHROPIC_API_KEY");
@@ -1945,7 +2004,7 @@ fn matchesOracle(
     const result = try std.process.run(
         arena,
         io,
-        .{ .argv = argv, .cwd = .{ .path = work }, .environ_map = &env },
+        .{ .argv = argv, .cwd = .{ .path = start }, .environ_map = &env },
     );
     const exited = switch (result.term) {
         .exited => |code| code == case.exit,

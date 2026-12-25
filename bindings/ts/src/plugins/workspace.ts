@@ -68,6 +68,8 @@ export function workspace(options: workspace.Options): Plugin.Plugin<'workspace'
           idle: (idle) => host?.idle(idle) ?? Promise.resolve(false),
           notices: (sessionId) => host?.notices(sessionId) ?? [],
           reap: (sessionId) => host?.reap(sessionId),
+          // Only a session that asks for rules opens the workspace before its first request.
+          rules: options.rules ? async (harness) => (await open()).rules(harness) : undefined,
           run: async (call) => (await open()).run(call),
         },
       }
@@ -86,5 +88,13 @@ export declare namespace workspace {
     module?: WebAssembly.Module | undefined
     /** The directory the tools run in. Relative paths in tool calls resolve against it. */
     root: string
+    /**
+     * Whether each session reads the rules and skills written for coding agents when it opens, as
+     * `zeptos exec` does: the `AGENTS.md`, `CLAUDE.md`, and `SKILL.md` files of `root`, of the
+     * directories above it, and of the user's home directory. The first request then waits for the
+     * workspace module. The `plain` harness takes none.
+     * @default false
+     */
+    rules?: boolean | undefined
   }
 }
