@@ -1,0 +1,10 @@
+# spec	config	expect
+# expect: "-" must pass; an invariant name must be the one violated.
+Providers	providers	-
+Providers	providers-wide	-
+Providers	providers-mutation-key-of-the-first	KeyToItsVendor
+Providers	providers-mutation-echo-to-all	EchoToItsWriter
+Providers	providers-mutation-echo-by-model	EchoToItsWriter
+Providers	providers-mutation-switch-while-running	EchoToItsWriter
+Providers	providers-mutation-echo-dropped-on-resume	EchoReturns
+Providers	providers-mutation-run-a-cut-call	WholeCallsRun

@@ -28,7 +28,8 @@ comptime {
         @compileError(std.fmt.comptimePrint("zeptos needs Zig {f}, found {f}", .{ zig_version, builtin.zig_version }));
 }
 
-/// A packet: a pure core with a TLA+ model, a lab, and planted bugs.
+/// A packet: a pure core with a TLA+ model, a lab, and planted bugs. Without `labs` its laws span
+/// more than one core, so it has no lab, and `mutants` alone plants its bugs.
 const Packet = struct {
     name: []const u8,
     /// Its chapter, `specs/<number>-<name>`, which holds the laws in `README.md` and the model in
@@ -134,6 +135,8 @@ const packets = [_]Packet{
         .{ .config = "delegate", .args = &.{} },
         .{ .config = "delegate-touch", .args = &.{} },
     }, .integration = true },
+    // Its laws span the Chat Completions reducer, the engine, and the host.
+    .{ .name = "providers", .dir = "specs/014-providers", .labs = &.{}, .integration = true },
 };
 
 /// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
@@ -459,6 +462,23 @@ pub fn build(b: *std.Build) void {
         // TLC dumps each lab config's graph while it checks the config's row.
         const dumps = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = dir, .labs = packet.labs, .spec = capitalized(b, packet.name), .full = full, .rows = only_rows });
 
+        if (packet.integration) {
+            const tree_run = b.addRunArtifact(mutate_exe);
+            tree_run.setCwd(b.path("."));
+            tree_run.addArgs(&.{ b.fmt("{s}/mutations.json", .{dir}), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
+            tree_run.has_side_effects = true;
+            // One tree copy at a time: every packet's run writes `/tmp/zeptos-mutant-tree`.
+            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
+            last_tree_run = tree_run;
+            mutants.dependOn(&tree_run.step);
+        }
+
+        const trace_run = parallel(b.addRunArtifact(trace_exe));
+        trace_run.setCwd(b.path("."));
+        trace_run.addArg(packet.dir);
+        trace.dependOn(&trace_run.step);
+        if (packet.labs.len == 0) continue;
+
         const lab_exe = b.addExecutable(.{
             .name = b.fmt("{s}_lab", .{packet.name}),
             .root_module = b.createModule(.{
@@ -474,16 +494,6 @@ pub fn build(b: *std.Build) void {
         // The check script gets each lab's graph and arguments, in the order of `labs`.
         var lab_check: std.ArrayList([]const u8) = .empty;
         lab_check.appendSlice(b.allocator, &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe }) catch @panic("OOM");
-        if (packet.integration) {
-            const tree_run = b.addRunArtifact(mutate_exe);
-            tree_run.setCwd(b.path("."));
-            tree_run.addArgs(&.{ b.fmt("{s}/mutations.json", .{dir}), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
-            tree_run.has_side_effects = true;
-            // One tree copy at a time: every packet's run writes `/tmp/zeptos-mutant-tree`.
-            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
-            last_tree_run = tree_run;
-            mutants.dependOn(&tree_run.step);
-        }
 
         for (packet.labs, dumps) |config, dump| {
             // The lab walks the graph TLC dumps for the config.
@@ -502,11 +512,6 @@ pub fn build(b: *std.Build) void {
         var rss: u64 = 0;
         for (packet.labs) |config| rss = @max(rss, config.rss);
         plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}/mutations.json", .{dir}), .name = packet.name, .check = lab_check.items, .after = dumps, .rss = rss, .shard = mutate_shard });
-
-        const trace_run = parallel(b.addRunArtifact(trace_exe));
-        trace_run.setCwd(b.path("."));
-        trace_run.addArg(packet.dir);
-        trace.dependOn(&trace_run.step);
     }
     // Lean checks each proof with no output, so a `sorry` or a warning fails as an error does, and
     // each planted bug in its model must break it. The model then answers generated cases that the

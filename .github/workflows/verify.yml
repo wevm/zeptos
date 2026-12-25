@@ -251,7 +251,7 @@ jobs:
           - { name: 'Models · compaction cells', args: 'spec lab -Dpackets=compaction,cells' }
           - { name: 'Models · tree hands', args: 'spec lab -Dpackets=tree,hands' }
           - { name: 'Models · follow', args: 'spec lab -Dpackets=follow' }
-          - { name: 'Models · inbox login delegate', args: 'spec lab -Dpackets=inbox,login,delegate' }
+          - { name: 'Models · inbox login delegate providers', args: 'spec lab -Dpackets=inbox,login,delegate,providers' }
           - { name: 'Models · queue tools turn', args: 'spec lab -Dpackets=queue,tools,turn' }
           - { name: 'Mutations · journal 1', args: 'mutate -Dpackets=journal -Dmutate-shard=0/6' }
           - { name: 'Mutations · journal 2', args: 'mutate -Dpackets=journal -Dmutate-shard=1/6' }

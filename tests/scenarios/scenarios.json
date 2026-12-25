@@ -1825,6 +1825,55 @@
     ]
   },
   {
+    "name": "generic-cut-call",
+    "note": "Two Chat Completions replies end before a finish reason, each after a tool call whose arguments parse: one closes its stream, and one sends [DONE]. Each turn fails, and neither call runs.",
+    "fixture": "zeptos/generic-cut-call.json",
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Current weather for a city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "result": "18C"
+      }
+    ],
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "And Oslo?",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "generic-retry-ms",
     "note": "A Chat Completions 429 waits for its retry-after-ms, the form in which each host passes on a Retry-After date.",
     "fixture": "zeptos/generic-retry-ms.json",

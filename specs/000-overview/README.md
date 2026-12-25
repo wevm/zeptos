@@ -63,7 +63,7 @@ enumerate and a test can replay.
 | Runs in | Cores |
 | --- | --- |
 | The engine | [turn](../001-turn/README.md), [tools](../002-tools/README.md), [retry](../003-retry/README.md), [queue](../004-queue/README.md), [compaction](../005-compaction/README.md), [journal](../006-journal/README.md), [cells](../007-cells/README.md) |
-| The host, beside the engine | [inbox](../008-inbox/README.md), [follow](../009-follow/README.md), [tree](../010-tree/README.md), [hands](../011-hands/README.md), [delegate](../012-delegate/README.md), [login](../013-login/README.md) |
+| The host, beside the engine | [inbox](../008-inbox/README.md), [follow](../009-follow/README.md), [tree](../010-tree/README.md), [hands](../011-hands/README.md), [delegate](../012-delegate/README.md), [login](../013-login/README.md), [providers](../014-providers/README.md) |
 
 ### One request, end to end
 

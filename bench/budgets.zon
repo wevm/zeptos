@@ -230,12 +230,14 @@
     // maps of a base's and a tree's paths, plus 1 KiB (2026-12-25, seeded files).
     // With the fixes of `main` at 35e15e4: 15,929,936 bytes on an orb, plus 1 KiB (2026-12-25).
     // The provider index on that merge: +374,832 bytes (2026-12-25).
+    // Saved keys and `providers.json`: +32,000 bytes in CI, plus 1 KiB (2026-12-25).
     // Checked tool inputs, shared call ids and blank text blocks add 2,304 bytes (2026-12-25,
     // faulty replies).
     // With the fixes of `main` at f78dc84: +2,304 bytes (2026-12-25).
     // With the fixes of `main` at f78dc84 (2026-12-25).
+    // With the fixes of `main` at f78dc84 (2026-12-25).
     // Skipping unknown events of any shape adds 6,144 bytes (2026-12-25, unknown events).
-    .zeptos_bytes = 16_314_240,
+    .zeptos_bytes = 16_347_264,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -586,10 +588,12 @@
     // Sessions side by side: over the budget by 11,136 bytes, as zeptos_bytes above.
     // `run_on_hand` adds at most the 39,552 bytes it adds to `zeptos_bytes`.
     // The provider index adds 356,992 bytes, as zeptos_bytes above.
+    // +32,000 bytes, as zeptos_bytes above.
+    // +2,304 bytes, as zeptos_bytes above.
     // +2,304 bytes, as zeptos_bytes above.
     // +2,304 bytes, as zeptos_bytes above.
     // The anthropic family alone grew with zeptos_bytes above, plus 1 KiB (2026-12-25).
-    .zeptos_anthropic_bytes = 15_558_864,
+    .zeptos_anthropic_bytes = 15_590_864,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -735,13 +739,15 @@
     // Seeded files, as zeptos_bytes above: 15,426,896 bytes on an orb, plus 1 KiB.
     // +4,992 bytes, as zeptos_bytes above.
     // +12,672 bytes, as zeptos_bytes above.
+    // +33,024 bytes, as zeptos_bytes above.
     // Checked tool inputs, shared call ids and blank text blocks add 1,024 bytes, as zeptos_bytes
     // above (2026-12-25, faulty replies).
     // +2,304 bytes, as zeptos_bytes above.
     // +2,304 bytes, as zeptos_bytes above.
+    // +2,304 bytes, as zeptos_bytes above.
     // Skipping unknown events of any shape adds 2,688 bytes, as zeptos_bytes above (2026-12-25,
     // unknown events).
-    .zeptos_openai_bytes = 15_811_152,
+    .zeptos_openai_bytes = 15_844_176,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -1014,11 +1020,13 @@
     // Seeded files, as zeptos_bytes above: 1,823,824 bytes on an orb, plus 1 KiB.
     // +15,232 bytes, as zeptos_bytes above.
     // +16,256 bytes, as zeptos_bytes above.
+    // +40,192 bytes, as zeptos_bytes above.
     // Checked tool inputs, shared call ids and blank text blocks add 1,280 bytes, as zeptos_bytes
     // above (2026-12-25, faulty replies).
     // +1,280 bytes, as zeptos_bytes above.
     // +1,280 bytes, as zeptos_bytes above.
-    .zeptos_chat_bytes = 2_212_688,
+    // +1,280 bytes, as zeptos_bytes above.
+    .zeptos_chat_bytes = 2_252_880,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
