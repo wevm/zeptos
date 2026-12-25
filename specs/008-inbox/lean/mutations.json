@@ -1,0 +1,66 @@
+{
+  "about": "Planted bugs in the Lean model of one process's side of the inbox and in the lease's arithmetic. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/008-inbox/lean/Inbox.lean",
+  "code": [
+    {
+      "id": "own_without_lease",
+      "breaks": "X1",
+      "find": "      if acquired then ({ role := .owning, limit := s.limit }, .own) else (s, .none)",
+      "replace": "      ({ role := .owning, limit := s.limit }, .own)"
+    },
+    {
+      "id": "withdraw_claimed",
+      "breaks": "X2",
+      "find": "    | .waiting =>\n      if !acquired then (s, .none)\n      else if mine = .claimed then",
+      "replace": "    | .waiting =>\n      if !acquired then (s, .none)\n      else if mine = .claimed ∧ s.served then"
+    },
+    {
+      "id": "newest_first",
+      "breaks": "X3",
+      "find": "rest.foldl min first",
+      "replace": "rest.foldl max first"
+    },
+    {
+      "id": "release_busy",
+      "breaks": "X4",
+      "find": "!s.served || s.lost || s.active ≠ 0 || unclaimed ≠ 0",
+      "replace": "!s.served || s.lost || unclaimed ≠ 0"
+    },
+    {
+      "id": "wait_forever",
+      "breaks": "X5",
+      "find": "    else (s, .try_lease)",
+      "replace": "    else (s, .none)"
+    },
+    {
+      "id": "admit_known",
+      "breaks": "X6",
+      "find": "    else (s, if known then .existing else .admit)",
+      "replace": "    else (s, .admit)"
+    },
+    {
+      "id": "full_by_one",
+      "breaks": "X7",
+      "find": "    else if s.limit ≤ unclaimed then",
+      "replace": "    else if s.limit < unclaimed then"
+    },
+    {
+      "id": "answer_after_end",
+      "breaks": "X1, a process that ended acts again",
+      "find": "    if s.role ≠ .owning then (s, .none) else ({ s with role := .done }, .stop)",
+      "replace": "    if s.role = .idle ∨ s.role = .waiting then (s, .none) else ({ s with role := .done }, .stop)"
+    },
+    {
+      "id": "claim_uncounted",
+      "breaks": "X4, an owner forgets a claim",
+      "find": "{ s with active := s.active + 1 }",
+      "replace": "{ s with active := s.active }"
+    },
+    {
+      "id": "wide_margin",
+      "breaks": "X1, the owner acts until its deadline",
+      "find": "    (checked : t - t₀ < T - T / 4) (ends : done ≤ t + g)\n    (free : deadline t₀",
+      "replace": "    (checked : t - t₀ < T) (ends : done ≤ t + g)\n    (free : deadline t₀"
+    }
+  ]
+}
