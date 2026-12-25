@@ -112,6 +112,11 @@ const Block = enum {
     custom_tool_call,
 };
 
+/// The Messages result of a tool call that failed without a text. The API answers 400 to an empty
+/// error, on every later request of the session too. zeptos's own.
+const empty_error_text = "This tool call ended with an error and no message. Check what it did " ++
+    "before you run it again.";
+
 pub const Reply = struct {
     gpa: std.mem.Allocator,
     max_bytes: u32,
@@ -814,18 +819,24 @@ pub const Reply = struct {
         try out.appendSlice(self.gpa, "{\"role\":\"user\",\"content\":[");
         for (self.calls.items, 0..) |call, i| {
             const err = call.is_error;
+            const result = call.result.of(self.results.items);
             if (i > 0) try out.append(self.gpa, ',');
             try out.appendSlice(self.gpa, "{\"type\":\"tool_result\",\"tool_use_id\":\"");
             try out.appendSlice(self.gpa, call.id.of(self.content.items));
+            if (err and (result.len == 0 or call.raw and std.mem.eql(u8, result, "[]"))) {
+                try out.appendSlice(self.gpa, "\",\"content\":\"" ++ empty_error_text ++
+                    "\",\"is_error\":true}");
+                continue;
+            }
             // A Code Mode `exec` or `wait` result is a JSON string or a block array.
             if (call.raw) {
                 try out.appendSlice(self.gpa, "\",\"content\":");
-                try out.appendSlice(self.gpa, call.result.of(self.results.items));
+                try out.appendSlice(self.gpa, result);
                 try out.appendSlice(self.gpa, if (err) ",\"is_error\":true}" else "}");
                 continue;
             }
             try out.appendSlice(self.gpa, "\",\"content\":\"");
-            try out.appendSlice(self.gpa, call.result.of(self.results.items));
+            try out.appendSlice(self.gpa, result);
             const bash = std.mem.eql(u8, call.name.of(self.content.items), "Bash");
             try out.appendSlice(
                 self.gpa,
