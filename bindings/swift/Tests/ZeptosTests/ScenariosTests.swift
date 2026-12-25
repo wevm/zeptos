@@ -21,6 +21,11 @@ import Testing
     // The transcript beside the other bindings', which they write on a failure.
     let same = actual == expected
     if !same { Scenario.write(name, actual) }
-    #expect(same, "differs from its golden: /tmp/zeptos-scenarios/swift/\(name).json")
+    #expect(
+      same,
+      """
+      differs from its golden (-), written to /tmp/zeptos-scenarios/swift/\(name).json (+):
+      \(same ? "" : Scenario.difference(actual, from: expected))
+      """)
   }
 }

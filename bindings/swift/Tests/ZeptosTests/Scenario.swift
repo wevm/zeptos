@@ -88,6 +88,19 @@ enum Scenario {
       toFile: "\(dir)/\(name).json", atomically: true, encoding: .utf8)
   }
 
+  /// The first lines where a transcript differs from its golden, with the line before them.
+  static func difference(_ actual: JSON, from golden: JSON) -> String {
+    let got = actual.text(indent: 1).split(separator: "\n", omittingEmptySubsequences: false)
+    let want = golden.text(indent: 1).split(separator: "\n", omittingEmptySubsequences: false)
+    let first = zip(got, want).enumerated().first { $0.element.0 != $0.element.1 }?.offset
+      ?? min(got.count, want.count)
+    let shown = max(0, first - 1)..<(first + 4)
+    let lines = { (sign: String, all: [Substring]) in
+      shown.filter { $0 < all.count }.map { "\(sign) \($0 + 1): \(all[$0].prefix(400))" }
+    }
+    return (lines("-", want) + lines("+", got)).joined(separator: "\n")
+  }
+
   /// A running `zeptos-mock`.
   final class Mock: @unchecked Sendable {
     let process = Process()

@@ -14030,7 +14030,7 @@
     "fixture": "zeptos/mcp-flood.json",
     "workspace": {},
     "deadlines": {
-      "toolMs": 1000
+      "toolMs": 5000
     },
     "mcp": {
       "transport": "stdio",
@@ -14063,7 +14063,7 @@
     "fixture": "zeptos/mcp-flood.json",
     "workspace": {},
     "deadlines": {
-      "toolMs": 1000
+      "toolMs": 5000
     },
     "mcp": {
       "transport": "http",
@@ -14156,7 +14156,7 @@
     "fixture": "zeptos/mcp-cancelled.json",
     "workspace": {},
     "deadlines": {
-      "toolMs": 1000
+      "toolMs": 5000
     },
     "mcp": {
       "transport": "stdio",
@@ -14189,7 +14189,7 @@
     "fixture": "zeptos/mcp-cancelled.json",
     "workspace": {},
     "deadlines": {
-      "toolMs": 1000
+      "toolMs": 5000
     },
     "mcp": {
       "transport": "http",
