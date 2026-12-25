@@ -274,7 +274,9 @@ A persistent session commits `send`, `move`, `replace`, `steer` and `cancel` bef
 
 Before an upgrade, finish interrupted turns that use hands or host tools. Older journals lack the target identity that recovery now checks. Until a named hand confirms the interrupted turn's workspace, `cancel` for that turn reports `busy`.
 
-Reopening the same session restores queued, cancelled and steered requests from the journal even if the event log lacks their results. It also reports the end of a turn that a crash kept out of the event log. A pending steer joins the next new model call once. A tool call that a crash cut off reports an interruption instead of running twice:
+Reopening the same session restores queued, cancelled and steered requests from the journal even if the event log lacks their results. It also reports the end of a turn that a crash kept out of the event log. A pending steer joins the next new model call once. A tool call that a crash cut off reports an interruption instead of running twice.
+
+A turn that stops six processes in a row does not run again. The seventh ends it as `run.failed` with the code `crashes`, sends no model call, and goes on with the next request. Only a session on a client store counts them:
 
 ```ts
 // After a crash, a session opened with the same id picks its request up.

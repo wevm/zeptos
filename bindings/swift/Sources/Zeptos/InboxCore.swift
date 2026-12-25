@@ -86,6 +86,7 @@ enum InboxCore {
     }
 
     func close() { zi_close(log) }
+    func crashes() -> UInt32 { zi_crashes(log) }
     func existing(_ known: Bool) -> Bool { zi_existing(log, known ? 1 : 0) == 1 }
 
     func identify(host: String, pid: UInt32) throws {
@@ -125,6 +126,7 @@ enum InboxCore {
       try take(with(command) { zi_send(log, $0, $1, UInt64(now)) })
     }
     func sent(_ expected: UInt32) { zi_sent(log, expected) }
+    func storing(_ record: [UInt8]) -> Bool { record.count >= 16 && zi_storing(log, record) == 1 }
   }
 
   /// The position of the last row of `scope` that `isBase` accepts, or nil when its last four
@@ -209,6 +211,8 @@ enum InboxCore {
     /// Holds the lease and reads the rows since the last read, so a lease that another process took
     /// is known now and not at the next renewal. Throws `LeaseLostError` then.
     let confirm: () async throws -> Void
+    /// How many holders in a row stopped in the middle of the turn this process goes on with.
+    let crashes: UInt32
     let existing: (Bool) -> Bool
     /// Renews the lease once a third of it passed. Throws `LeaseLostError` once another process
     /// holds it. Nil when no renewal is due.
@@ -220,6 +224,9 @@ enum InboxCore {
     /// Releases the lease when nothing waits (X4). With `true`, the lease ends at once but does
     /// not read as released, since a turn is open (`specs/009-follow` F9).
     let release: (Bool) async -> Void
+    /// The next `hold` comes before the append of this journal record. The first record of a turn
+    /// ends the count of the holders that stopped before it.
+    let storing: ([UInt8]) -> Void
     /// Calls the closure for each row of the inbox that lands, until the signal aborts.
     let watch: (AbortSignal, @escaping @ZeptosActor () -> Void) -> Void
 
@@ -227,9 +234,11 @@ enum InboxCore {
       fence: Store.Fence,
       answer: @escaping (Claim, String) async throws -> Void,
       bounded: @escaping (Store) -> Store, claimed: @escaping () -> UInt64,
-      confirm: @escaping () async throws -> Void, existing: @escaping (Bool) -> Bool,
+      confirm: @escaping () async throws -> Void, crashes: UInt32,
+      existing: @escaping (Bool) -> Bool,
       hold: @escaping () throws -> Future<Result<Void, Error>>?, lost: @escaping () -> Bool,
       poll: @escaping (Bool) async throws -> Claim?, release: @escaping (Bool) async -> Void,
+      storing: @escaping ([UInt8]) -> Void,
       watch: @escaping (AbortSignal, @escaping @ZeptosActor () -> Void) -> Void
     ) {
       self.fence = fence
@@ -237,11 +246,13 @@ enum InboxCore {
       self.bounded = bounded
       self.claimed = claimed
       self.confirm = confirm
+      self.crashes = crashes
       self.existing = existing
       self.hold = hold
       self.lost = lost
       self.poll = poll
       self.release = release
+      self.storing = storing
       self.watch = watch
     }
 
@@ -343,13 +354,14 @@ enum InboxCore {
       }
       if !log.owned() { throw lose() }
       state.renewed = started
+      state.stale = false
     }
 
     let hold = { () throws -> Future<Result<Void, Error>>? in
       if state.lost { throw LeaseLostError(sessionId: sessionId) }
       let started = moment()
       let held = age(state.renewed)
-      if held < (lease / 3).rounded(.down) { return nil }
+      if held < (lease / 3).rounded(.down) && !state.stale { return nil }
       return Future.run {
         do {
           try await renew(started)
@@ -391,6 +403,7 @@ enum InboxCore {
         try await log.readNew()
         if !log.owned() { throw lose() }
       },
+      crashes: log.crashes(),
       existing: { log.existing($0) },
       hold: hold,
       lost: { state.lost },
@@ -425,6 +438,7 @@ enum InboxCore {
           _ = try? await log.append(log.length(), try log.leaseRow(cut ? wallMs() : 0))
         }
       },
+      storing: { if !state.lost && log.storing($0) { state.stale = true } },
       watch: { signal, landed in
         // The session's own timer reads a store that does not report its rows.
         if store.follow == nil { return }
@@ -444,6 +458,9 @@ enum InboxCore {
     /// The answer row that the store did not take, which the next `poll` writes, since the
     /// command already ran.
     var owed: String?
+    /// The lease row counts crashes from before the turn that starts, so the next `hold` writes it
+    /// again.
+    var stale = false
     var taken = false
     /// The renewal whose term a store call outlasted, after which every other call fails at once.
     var outlasted: Double?

@@ -232,6 +232,11 @@ A **cancel** decides how the turn ends, and a crash must not undo that decision.
 goes out ahead of everything else. The calls then stop, and each open step receives an outcome without
 new work. A restart that finds the record ends the turn cancelled.
 
+A turn that [stopped six processes in a row](../020-server/README.md#the-limit-of-crashes) ends the
+same way: the seventh stores the `cancelling` record first and acts on nothing after it. The turn then
+fails with the code `crashes`. The `finished` record names that reason, so an end that a crash kept
+out of the event log reads back as this failure and not as a cancel.
+
 The turn can also end while a restart still replays it. A `finished` record would then name a step
 before the last stored one, and no open could read the log. A cancel therefore takes the stored outcomes
 first and ends the turn at the first step without one. A failure in the turn's last tool batch begins the

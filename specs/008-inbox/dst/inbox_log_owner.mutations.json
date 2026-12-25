@@ -5,8 +5,8 @@
     {
       "id": "hold_trusts_itself",
       "breaks": "X1, an owner back from a stall runs a call without reading the lease, while another process holds it",
-      "find": "        if (age < self.lease_ms / 3) return;\n",
-      "replace": "        if (age < self.lease_ms / 3 or true) return;\n"
+      "find": "        if (age < self.lease_ms / 3 and !self.stale) return;\n",
+      "replace": "        if (age < self.lease_ms / 3 or !self.stale) return;\n"
     },
     {
       "id": "down_store_holds",

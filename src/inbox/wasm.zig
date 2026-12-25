@@ -26,6 +26,11 @@
 //! - `zi_lease_row(log, until) -> result`: this process's lease row until `until`, 0 to release.
 //! - `zi_owned(log) -> u32`: after its lease row was ingested, 1 while no other process's lease
 //!   row followed it (X1).
+//! - `zi_crashes(log) -> u32`: the holders in a row that stopped in the middle of the open turn,
+//!   which the host names in the engine's `resume` command.
+//! - `zi_storing(log, head) -> u32`: the host is about to store a journal record that starts with the
+//!   16 bytes at `head`. 1 when it writes its lease row again first, since the record opens a turn
+//!   and the row counts crashes from before it.
 //! - `zi_next(log) -> u64`: the seq of the oldest message that waits (X3), or 0.
 //! - `zi_claim_row(log, seq) -> result` and `zi_answer_row(log, seq, text) -> result`.
 //! - `zi_claimed(log, seq) -> result`: after the claim row was ingested, kind 0 with the command
@@ -154,6 +159,14 @@ export fn zi_may_lease(log: ?*const Log, now: u64, dead: u32) u32 {
 
 export fn zi_owned(log: ?*Log) u32 {
     return @intFromBool((log orelse return 0).owned());
+}
+
+export fn zi_crashes(log: ?*const Log) u32 {
+    return (log orelse return 0).crashes();
+}
+
+export fn zi_storing(log: ?*Log, head: ?*const [16]u8) u32 {
+    return @intFromBool((log orelse return 0).storing(head orelse return 0));
 }
 
 export fn zi_next(log: ?*const Log) u64 {

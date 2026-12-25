@@ -49,6 +49,8 @@ const Table = semantics.Table;
 pub const Config = struct {
     /// The SDK owner of each child. File-backed CLI sessions have no SDK event store.
     root_id: []const u8 = "",
+    /// How many holders of the session's lease stopped in a row, for a child's open turn.
+    crashes: u32 = 0,
     provider: @import("net.zig").Provider,
     /// The subscription login the root runs on, which each child reads for itself, so every
     /// child's 401 goes through the shared refresh.
@@ -951,7 +953,10 @@ pub const Tree = struct {
         const e = live.engine.?;
         live.ws.tools.resumed = live.entries.items.len > 0;
         if (live.entries.items.len > 0) {
-            if (!resumeFrom(e, live.entries.items, live.host.rows)) return live;
+            if (!resumeFrom(e, live.entries.items, .{
+                .crashes = t.config.crashes,
+                .rows = live.host.rows,
+            })) return live;
             // The log ends a finished turn before the child does anything else (J17).
             if (unended) |run| run.report(e);
         }
@@ -1088,7 +1093,11 @@ pub const Tree = struct {
         if (!t.configure(
             e,
             id,
-        ) or (again and live.entries.items.len > 0 and !resumeFrom(e, live.entries.items, live.host.rows))) {
+        ) or (again and live.entries.items.len > 0 and !resumeFrom(
+            e,
+            live.entries.items,
+            .{ .rows = live.host.rows },
+        ))) {
             e.close();
             return false;
         }
@@ -1312,16 +1321,19 @@ pub const Handle = struct {
 };
 
 /// Sends `e` the `resume` command for `entries`. False when the engine refuses it.
-fn resumeFrom(e: *engine.Engine, entries: []const []u8, rows: u32) bool {
+fn resumeFrom(
+    e: *engine.Engine,
+    entries: []const []u8,
+    log: struct { crashes: u32 = 0, rows: u32 },
+) bool {
     // Each caller resumes only from a journal that holds records.
     std.debug.assert(entries.len > 0);
     var command: std.Io.Writer.Allocating = .init(e.gpa);
     defer command.deinit();
     @import("journal.zig").writeResume(&command.writer, @ptrCast(entries)) catch return false;
-    if (rows != 0) {
-        command.writer.end -= 1;
-        command.writer.print(",\"seq\":{d}}}", .{rows}) catch return false;
-    }
+    command.writer.end -= 1;
+    if (log.rows != 0) command.writer.print(",\"seq\":{d}", .{log.rows}) catch return false;
+    command.writer.print(",\"crashes\":{d}}}", .{log.crashes}) catch return false;
     e.command(command.written()) catch return false;
     return true;
 }

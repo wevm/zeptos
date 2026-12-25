@@ -416,6 +416,9 @@ pub const Owner = struct {
     lost: bool = false,
     /// The last message this process claimed, by its row's position plus one, or 0.
     claimed: u64 = 0,
+    /// The lease row counts crashes from before the turn that starts, so the next `hold` writes it
+    /// again.
+    stale: bool = false,
 
     pub const AcquireOptions = struct {
         /// How long the lease lasts unless the owner renews it, in ms. At least 3.
@@ -481,7 +484,7 @@ pub const Owner = struct {
         if (self.lost) return error.LeaseLost;
         const started = monotonic(io);
         const age = started -| self.renewed_at;
-        if (age < self.lease_ms / 3) return;
+        if (age < self.lease_ms / 3 and !self.stale) return;
         self.renew(started) catch |err| switch (err) {
             // A store that is down leaves the lease as it is, which holds until its margin.
             error.StoreUnavailable => {},
@@ -531,6 +534,13 @@ pub const Owner = struct {
             return error.LeaseLost;
         }
         self.renewed_at = started;
+        self.stale = false;
+    }
+
+    /// A journal record that starts with `head` is stored after the next `hold`. The first record of
+    /// a turn ends the count of the holders that stopped before it.
+    pub fn storing(self: *Owner, head: *const [16]u8) void {
+        if (!self.lost and self.log.storing(head)) self.stale = true;
     }
 
     /// Holds the lease, and with `due` reads the inbox at most every 100 ms. Returns the

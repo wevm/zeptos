@@ -941,6 +941,7 @@ pub const Session = struct {
         errdefer if (self.tree_log) |*l| l.deinit();
         if (self.tree_log) |*log| log.count = self.locked.tree_count orelse log.count;
         if (options.max_depth > 0) self.agents = try host.tree.Tree.create(gpa, io, .{
+            .crashes = if (self.owner) |*o| o.log.crashes() else 0,
             .root_id = self.id,
             // With its transport, so a child of a session on Claude Code runs on it too.
             .provider = .{
@@ -1125,7 +1126,9 @@ pub const Session = struct {
             ) != null) return error.StoreUnavailable;
             w.print("{s}\"{s}\"", .{ if (i == 0) "" else ",", row }) catch return error.OutOfMemory;
         }
-        w.print("],\"seq\":{d}}}", .{self.log_rows}) catch return error.OutOfMemory;
+        const crashes = if (self.owner) |*o| o.log.crashes() else 0;
+        w.print("],\"crashes\":{d},\"seq\":{d}}}", .{ crashes, self.log_rows }) catch
+            return error.OutOfMemory;
         if (self.workspace) |*workspace| workspace.tools.resumed = true;
         try self.engine.command(bytes.written());
         try self.reportEnds();
@@ -3325,6 +3328,7 @@ pub const Session = struct {
                 try arena.allocator().alloc(u8, encoder.calcSize(op.payload.len)),
                 op.payload,
             );
+            if (self.owner) |*o| o.storing(op.payload[0..16]);
         }
         // X1: the records land only inside the lease's term, and the engine acts on them only
         // when the term still holds once they landed. A record that landed after another
