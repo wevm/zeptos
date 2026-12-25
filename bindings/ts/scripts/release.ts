@@ -2,10 +2,11 @@
  * Plans the next release from the commits since the last `vX.Y.Z` tag. It prints the changelog
  * entry, and with `--write` it applies the version to the npm manifest, `build.zig.zon`, and
  * `zeptos --version`, prepends the entry to `CHANGELOG.md`, and writes `publish=vX.Y.Z` to
- * `GITHUB_OUTPUT`. It prints nothing when the latest tag already holds the commit.
+ * `GITHUB_OUTPUT`. It prints nothing when every commit since the tag is `docs`, `test`, or `ci`.
  *
  * The rules and the changelog's shape are those of wevm/zembed's `bindings/ts/scripts/release.ts`
- * at 020b380e. The release commit sits on the tag alone, never on main.
+ * at 020b380e, which also releases those three types. The release commit sits on the tag alone,
+ * never on main.
  * @module
  */
 import * as ChildProcess from 'node:child_process'
@@ -21,6 +22,9 @@ const manifests = [
   ['build.zig.zon', /^( {4}\.version = ")[^"]+"/m],
   ['src/cli/main.zig', /^(pub const version = ")[^"]+"/m],
 ] as const
+
+/** The commit types that change nothing a user installs, so they start no release. */
+const unreleased: readonly string[] = ['ci', 'docs', 'test']
 
 function git(args: readonly string[]) {
   return ChildProcess.execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
@@ -67,12 +71,16 @@ function plan() {
     if (line === '' || line.startsWith('Merge ')) continue
 
     const match = /^([\w-]+)(?:\([^)]+\))?(!)?:\s+(.+)$/.exec(line)
+    if (!match?.[2] && unreleased.includes(match?.[1] ?? '')) continue
+
     const note = bullet(match?.[3] ?? line, body.join('\n'))
     if (match?.[2]) breaking.push(note)
     else if (match?.[1] === 'feat' || match?.[1] === 'perf') features.push(note)
     else if (match?.[1] === 'fix') fixes.push(note)
     else maintenance.push(note)
   }
+  if ([breaking, features, fixes, maintenance].every((notes) => notes.length === 0))
+    return undefined
 
   const [major = 0, minor = 0, patch = 0] = (tag?.slice(1) ?? '0.0.0').split('.').map(Number)
   const version = breaking.length > 0 ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`

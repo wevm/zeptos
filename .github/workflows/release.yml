@@ -21,7 +21,8 @@ concurrency:
 jobs:
   # The commit to release and the version, changelog, and manifests of the next release, which
   # later jobs apply to their checkout. A push to main releases its commit, and a dispatch any
-  # ref. No test gates a release. A run whose commit the last tag holds skips every other job.
+  # ref. No test gates a release. A run skips every other job when each commit since the last tag
+  # is `docs`, `test`, or `ci`.
   # The flow follows wevm/zembed's release.yml.
   plan:
     name: Plan release
