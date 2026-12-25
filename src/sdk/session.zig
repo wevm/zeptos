@@ -1867,7 +1867,8 @@ pub const Session = struct {
     /// Returns null once the engine waits for nothing. The event lives until the next call. A
     /// journal append that fails stops the engine with its request open, as a crash does, so the
     /// session closes and this returns `error.Closed`. A session opened on the same store resumes
-    /// the request. An event log append that fails closes the session the same way.
+    /// the request. An event log append that fails closes the session the same way, and so does
+    /// the cancelation of the task that calls it.
     ///
     /// After `yield`, or once `Options.deadline_ms` passed, it returns the events up to the
     /// running request's `run_yielded` or end, then closes the session and returns null.
@@ -1883,6 +1884,12 @@ pub const Session = struct {
         }
         self.release();
         while (true) {
+            // Every wait of a canceled task ends at once, so a turn that went on would spin.
+            self.io.checkCancel() catch {
+                self.close();
+                self.io.recancel();
+                return error.Closed;
+            };
             try self.checkLost();
             try self.checkDeadline();
             std.debug.assert(self.event_head <= self.events.items.len);
@@ -2753,7 +2760,11 @@ pub const Session = struct {
                 if (comptime engine.serves(.codex)) if (self.client.offloads(call.name))
                     return self.offload(op);
                 if (self.client.route(call.name)) |r| {
-                    const result = try self.runPluginTool(r, call);
+                    // A tool that a cancelation cut has no result yet, so its call stays open.
+                    const result = self.runPluginTool(r, call) catch |err| switch (err) {
+                        error.Canceled => return self.io.recancel(),
+                        error.OutOfMemory => |e| return e,
+                    };
                     // A background task that ended during the call is written after its results.
                     if (self.workspace) |*w| _ = try host.drive.pushNotices(self.engine, w);
                     return self.engine.complete(
@@ -2891,7 +2902,7 @@ pub const Session = struct {
         call_id: []const u8,
     ) error{OutOfMemory}!host.hand.HostResult {
         const self: *Session = @ptrCast(@alignCast(ctx));
-        const result = try self.runPluginTool(
+        const result = self.runPluginTool(
             self.client.route(name).?,
             .{
                 .call_id = call_id,
@@ -2901,7 +2912,13 @@ pub const Session = struct {
                 .session_id = self.id,
                 .arena = arena,
             },
-        );
+        ) catch |err| switch (err) {
+            error.Canceled => {
+                self.io.recancel();
+                return .{ .text = @errorName(err), .failed = true };
+            },
+            error.OutOfMemory => |e| return e,
+        };
         return .{ .text = result.text, .failed = result.is_error };
     }
 
@@ -2911,16 +2928,16 @@ pub const Session = struct {
         self: *Session,
         r: Client.Route,
         call: plugin.ToolCall,
-    ) error{OutOfMemory}!plugin.Result {
+    ) error{ OutOfMemory, Canceled }!plugin.Result {
         const run = r.run();
         const server = r.tool.server;
         var guarded = call;
         if (self.owner) |*o| guarded.fence = .{ .scope = o.scope, .owner = o.log.me };
         const start = std.Io.Timestamp.now(self.io, .awake);
-        const result = run.call(
-            run.ctx,
-            guarded,
-        ) catch |err| plugin.Result{ .text = @errorName(err), .is_error = true };
+        const result = run.call(run.ctx, guarded) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => plugin.Result{ .text = @errorName(err), .is_error = true },
+        };
         if (server.len == 0 or result.is_error) return result;
         const wall_ns = start.durationTo(std.Io.Timestamp.now(self.io, .awake)).toNanoseconds();
         const wall_us: u64 = @intCast(@max(@divTrunc(wall_ns, 1000), 0));

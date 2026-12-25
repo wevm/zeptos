@@ -130,7 +130,8 @@ export declare namespace server {
     /**
      * Admits a request and names its namespace. Runs on every route, with what the call touches.
      * Returns `undefined` for 401 and `{ forbidden: true }` for 403. It checks a stream when it
-     * opens, so an app that revokes access also calls `client.server.close`.
+     * opens, so an app that revokes access also calls `client.server.close`. A stream that
+     * opens during that call is checked again.
      */
     authorize(request: Request, options: Touched): Grant | Promise<Grant>
     /**
@@ -227,6 +228,8 @@ function create(client: Client.Client, options: server.Options): Server {
   const spaces = new Map<string, Space.Space>()
   let ended = false
   const streams = new Set<Stream>()
+  /** How often `close` ran, so a stream that opens meanwhile asks `authorize` again. */
+  let closes = 0
 
   function spaceOf(module: Remote.Module, namespace: string) {
     const known = spaces.get(namespace)
@@ -268,16 +271,25 @@ function create(client: Client.Client, options: server.Options): Server {
 
     const call = await read(request, route)
     if (call instanceof Response) return call
+    const seen = closes
     const grant = await options.authorize(request, call.touched)
     if (!grant) return refuse(401, 'unauthorized')
     if ('forbidden' in grant) return refuse(403, 'forbidden')
     const space = spaceOf(module, grant.namespace)
-    return space.using(() => serve({ call, caller: grant.caller, request, route, space }))
+    return space.using(() => serve({ call, closes: seen, grant, request, route, space }))
+  }
+
+  /** Whether `authorize` still admits a stream that opened while the app closed one. */
+  async function admits(input: Admitted): Promise<boolean> {
+    if (closes === input.closes) return true
+    const grant = await options.authorize(input.request, input.call.touched)
+    if (!grant || 'forbidden' in grant) return false
+    return grant.caller === input.grant.caller && grant.namespace === input.grant.namespace
   }
 
   /** Answers an admitted call. */
   async function serve(input: Admitted): Promise<Response> {
-    const { call, caller, request, route, space } = input
+    const { call, grant, request, route, space } = input
     const { touched } = call
     switch (touched.action) {
       case 'append':
@@ -304,7 +316,11 @@ function create(client: Client.Client, options: server.Options): Server {
       case 'subscribe': {
         if ('scope' in touched && !(await space.mayRead(touched))) return refuse(403, 'forbidden')
         const ended = new AbortController()
-        const stream: Stream = { ...touched, caller, close: () => ended.abort() }
+        const stream: Stream = {
+          ...touched,
+          caller: grant.caller,
+          close: () => ended.abort(),
+        }
         streams.add(stream)
         request.signal.addEventListener('abort', stream.close)
         const release = space.hold()
@@ -313,6 +329,13 @@ function create(client: Client.Client, options: server.Options): Server {
           request.signal.removeEventListener('abort', stream.close)
           release()
         })
+        // From here on `close` finds the stream. The device may have left meanwhile.
+        const admitted = await admits(input).catch((error: unknown) => {
+          stream.close()
+          throw error
+        })
+        if (!admitted || request.signal.aborted) stream.close()
+        if (!admitted) return refuse(403, 'forbidden')
         const next =
           'scope' in touched
             ? rowsOf(space.store, { from: route.from, scope: touched.scope, signal: ended.signal })
@@ -338,6 +361,7 @@ function create(client: Client.Client, options: server.Options): Server {
   return {
     close(input) {
       const { caller, scope, session, topic } = input
+      closes++
       const all = scope === undefined && session === undefined && topic === undefined
       for (const stream of streams) {
         if (stream.caller !== caller) continue
@@ -355,7 +379,9 @@ function create(client: Client.Client, options: server.Options): Server {
 
 type Admitted = {
   call: Call
-  caller: string
+  /** How often `close` had run before `authorize` did. */
+  closes: number
+  grant: { caller: string; namespace: string }
   request: Request
   route: Remote.Route
   space: Space.Space
@@ -504,6 +530,8 @@ function rowsOf(
       for (;;) {
         if (signal.aborted) return undefined
         const rows = cut(await store.read(scope, from, 256))
+        // A row may have landed after the app closed the caller.
+        if (signal.aborted) return undefined
         if (rows.length === 0) {
           await store.wait!(scope, from, signal)
           continue
@@ -536,6 +564,7 @@ function messagesOf(
     stop()
     wake()
   })
+  if (signal.aborted) stop()
   return async () => {
     while (!signal.aborted) {
       const message = queue.shift()

@@ -5625,6 +5625,77 @@
     ]
   },
   {
+    "name": "codex-cell-seeded",
+    "note": "On a seeded sandbox a cell deletes, edits, moves and links below the seeds, then delegates a command that deletes a seed the cell edited, writes a deleted one again, and swaps a file and a directory. The rest of the seeds, the move and both directory modes stay.",
+    "fixture": "zeptos/codex-cell-seeded.json",
+    "provider": "openai",
+    "codeMode": true,
+    "files": {
+      "/workspace/drop.txt": "drop\n",
+      "/workspace/edit.txt": "edit\n",
+      "/workspace/erase.txt": "erase\n",
+      "/workspace/gone.txt": "gone\n",
+      "/workspace/parts/bass.txt": "bass\n",
+      "/workspace/room/a.txt": "a\n"
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hand-cell-seeded",
+    "note": "The same seeded sandbox and command on a remote hand.",
+    "fixture": "zeptos/codex-cell-seeded.json",
+    "hand": {
+      "transport": "stdio"
+    },
+    "provider": "openai",
+    "codeMode": true,
+    "files": {
+      "/workspace/drop.txt": "drop\n",
+      "/workspace/edit.txt": "edit\n",
+      "/workspace/erase.txt": "erase\n",
+      "/workspace/gone.txt": "gone\n",
+      "/workspace/parts/bass.txt": "bass\n",
+      "/workspace/room/a.txt": "a\n"
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "hand-cell-long",
     "note": "A delegated command leaves 900,000 bytes, whose reply is longer than the brain's buffer. The cell reads that as an error on a connection that still stands, and its next command runs.",
     "fixture": "zeptos/codex-cell-long.json",
@@ -10234,14 +10305,14 @@
     ],
     "workspace": {
       "AGENTS.md": "Not read beside CLAUDE.md.\n",
-      "CLAUDE.md": "---\nowner: jane\n---\nRead @docs/style.md first.\n<!-- For people. -->\n\nThen ``cat @docs/none.md`` and `date.\n",
+      "CLAUDE.md": "---\nowner: jane\n---\nRead @docs/style.md first.\n<!-- For people. -->\n\nThen ``cat @docs/none.md`` and `date.\n\n````\n```\n@docs/none.md\n````\n\n    @docs/none.md\n",
       "docs/none.md": "Not imported.\n",
       "docs/style.md": "Use tabs.\n",
       ".claude/rules/all.md": "---\npaths:\n  # Everywhere.\n  - \"**\"\n---\nWrite short commits.\n",
       ".claude/rules/tests.md": "Run `make test`.\n",
       ".claude/rules/web.md": "---\npaths:\n  - \"web/**\"\n---\nNot read.\n",
       ".claude/skills/deploy/SKILL.md": "---\nname: ship\ndescription: >\n  Deploy the site\n  to staging\nwhen_to_use: after a merge\n---\nRun `make deploy`.\n",
-      ".claude/skills/hidden/SKILL.md": "---\ndescription: Not listed\ndisable-model-invocation: true\n---\n",
+      ".claude/skills/hidden/SKILL.md": "---\ndescription: Not listed\ndisable-model-invocation: true # Only by name.\n---\n",
       ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n",
       "home/.claude/CLAUDE.md": "Answer in English.\n",
       "home/.claude/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: The user's deploy\n---\nDo it.\n",

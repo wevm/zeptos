@@ -273,6 +273,10 @@ A **cancel** decides how the turn ends, and a crash must not undo that decision.
 goes out ahead of everything else. The calls then stop, and each open step receives an outcome without
 new work. A restart that finds the record ends the turn cancelled.
 
+The turn can also end while a restart still replays it, as when the host cancels during a permit. A
+`finished` record would then name a step before the last stored one, and no open could read the log. The
+engine leaves the turn open and refuses more work until the next open, which goes on from the log.
+
 A **yield** stops the process and leaves the turn open for a later one. It waits for a **safe point**,
 where a model call may go out and all of these hold:
 

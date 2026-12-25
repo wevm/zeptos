@@ -442,9 +442,11 @@ fn value(arena: Allocator, head: []const u8, key: []const u8) Allocator.Error!?[
         if (line.len == key.len or line[key.len] != ':') continue;
         break trimmed(line[key.len + 1 ..]);
     } else return null;
+    const mark: u8 = if (first.len > 0) first[0] else 0;
+    const block = mark == '>' or mark == '|';
+    const quoted = mark == '"' or mark == '\'';
     var out: std.ArrayList(u8) = .empty;
-    const block = first.len > 0 and (first[0] == '>' or first[0] == '|');
-    if (!block) try out.appendSlice(arena, first);
+    if (!block) try out.appendSlice(arena, if (quoted) first else withoutNote(first));
     while (lines.next()) |line| {
         const part = trimmed(line);
         if (part.len == 0) continue;
@@ -452,13 +454,41 @@ fn value(arena: Allocator, head: []const u8, key: []const u8) Allocator.Error!?[
         // An indented list or map under a bare key is no scalar.
         if (!block and first.len == 0) break;
         if (out.items.len > 0) try out.append(arena, ' ');
-        try out.appendSlice(arena, part);
+        try out.appendSlice(arena, if (block or quoted) part else withoutNote(part));
     }
-    const text = out.items;
-    assert(text.len <= head.len + 1);
-    if (text.len < 2 or text[0] != text[text.len - 1]) return text;
-    if (text[0] != '"' and text[0] != '\'') return text;
-    return text[1 .. text.len - 1];
+    assert(out.items.len <= head.len + 1);
+    return if (quoted) try unquoted(arena, out.items) else out.items;
+}
+
+/// A line of a plain scalar without its YAML comment.
+fn withoutNote(line: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, line, "#")) return "";
+    const end = std.mem.indexOf(u8, line, " #") orelse return line;
+    assert(end < line.len);
+    return trimmed(line[0..end]);
+}
+
+/// The text of a quoted scalar, up to its closing quote. A single quote doubles to escape itself,
+/// and a backslash escapes a character between double quotes.
+fn unquoted(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    assert(text.len > 0);
+    const mark = text[0];
+    var out: std.ArrayList(u8) = .empty;
+    var i: u32 = 1;
+    // Each step passes a character or more, so the loop ends with the text.
+    while (i < text.len) : (i += 1) {
+        const next = if (i + 1 < text.len) text[i + 1] else 0;
+        const escape = (mark == '"' and text[i] == '\\') or (mark == '\'' and next == '\'');
+        if (text[i] == mark and !escape) break;
+        if (!escape or (text[i] != '\\' and text[i] != mark) or next == 0) {
+            try out.append(arena, text[i]);
+            continue;
+        }
+        try out.append(arena, if (mark == '"' and (next == 'n' or next == 't')) ' ' else next);
+        i += 1;
+    }
+    assert(out.items.len < text.len);
+    return out.items;
 }
 
 /// Whether the `paths` of a rule's front matter, a scalar or a list, name less than everything.
@@ -484,22 +514,51 @@ fn forSomePaths(head: []const u8) bool {
     }
 }
 
-/// Tracks code fences line by line.
+/// Tracks Markdown's code blocks, fenced and indented, line by line.
 const Fence = struct {
     mark: u8 = 0,
+    /// The marks that opened the fence. Fewer do not close it.
+    length: u32 = 0,
+    /// The last line was blank, or inside an indented block.
+    open: bool = true,
+    /// The last line without an indent starts a list item, whose content is indented too.
+    list: bool = false,
 
-    /// Whether `line` is inside a fence or opens or closes one.
+    /// Whether `line` is inside a code block or opens or closes one.
     fn code(f: *Fence, line: []const u8) bool {
-        const start = std.mem.trimStart(u8, line, " ");
-        const mark: u8 = if (std.mem.startsWith(u8, start, "```"))
-            '`'
-        else if (std.mem.startsWith(u8, start, "~~~")) '~' else 0;
-        if (f.mark == 0) {
-            f.mark = mark;
-            return mark != 0;
+        const start = std.mem.trim(u8, line, " \t\r");
+        const first = if (start.len > 0) start[0] else 0;
+        const mark = if (first == '`' or first == '~') first else 0;
+        const marks: [1]u8 = .{mark};
+        const length = std.mem.indexOfNone(u8, start, &marks) orelse start.len;
+        const rest = start[length..];
+        if (f.mark != 0) {
+            if (mark == f.mark and length >= f.length and rest.len == 0) f.mark = 0;
+            return true;
         }
-        if (mark == f.mark) f.mark = 0;
+        if (start.len == 0) {
+            f.open = true;
+            return false;
+        }
+        const indented = std.mem.startsWith(u8, line, "    ") or line[0] == '\t';
+        if (indented and f.open and !f.list) return true;
+        f.open = false;
+        if (line[0] != ' ' and line[0] != '\t') f.list = listItem(line);
+        // A backtick after the marks makes them a code span.
+        if (length < 3 or mark == 0) return false;
+        if (mark == '`' and std.mem.indexOfScalar(u8, rest, '`') != null) return false;
+        f.mark = mark;
+        f.length = @intCast(length);
+        assert(f.length >= 3);
         return true;
+    }
+
+    fn listItem(line: []const u8) bool {
+        assert(line.len > 0);
+        const end = std.mem.indexOfNone(u8, line, "0123456789") orelse return false;
+        if (end + 1 >= line.len or line[end + 1] != ' ') return false;
+        const marks: []const u8 = if (end == 0) "-*+" else ".)";
+        return std.mem.indexOfScalar(u8, marks, line[end]) != null;
     }
 };
 
@@ -678,8 +737,9 @@ fn claudeRoot(
         const front = frontMatter(file);
         const head = front.head orelse "";
         const hidden = try value(r.arena, head, "disable-model-invocation") orelse "";
-        if (std.mem.eql(u8, hidden, "true")) continue;
-        var description = try value(r.arena, head, "description") orelse firstLine(front.body);
+        if (std.ascii.eqlIgnoreCase(hidden, "true")) continue;
+        var description = try value(r.arena, head, "description") orelse "";
+        if (description.len == 0) description = firstLine(front.body);
         if (try value(r.arena, head, "when_to_use")) |when| if (when.len > 0) {
             description = try r.arena.print("{s} - {s}", .{ description, when });
         };

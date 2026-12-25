@@ -455,7 +455,7 @@ fn writeContext(out: *json.Out, options: Options, segment: u64, n: *u32) json.Er
     }
     if (options.skills.len > 0) {
         try itemStart(out, options, segment, n, .developer);
-        try out.escaped(options.skills);
+        for (skillParts(options.skills)) |part| try out.escaped(part);
         try itemEnd(out);
         try out.byte(',');
     }
@@ -467,7 +467,7 @@ fn writeContext(out: *json.Out, options: Options, segment: u64, n: *u32) json.Er
     try out.byte(',');
     if (options.instructions.len > 0) {
         try itemStart(out, options, segment, n, .user);
-        try out.escaped(options.instructions);
+        for (instructionParts(options.instructions)) |part| try out.escaped(part);
         try itemEnd(out);
         try out.byte(',');
     }
@@ -511,6 +511,26 @@ pub fn sentRules(history: []const []const u8) Sent {
     return sent;
 }
 
+/// The `AGENTS.md` message before its rules, the rules, and the message after them. A host's text
+/// without Codex's frame gets it, so a reopened session finds the message in history.
+fn instructionParts(text: []const u8) [3][]const u8 {
+    const open = "\n\n<INSTRUCTIONS>\n";
+    std.debug.assert(text.len > 0);
+    const found = std.mem.indexOf(u8, text, open);
+    if (found == null or !std.mem.startsWith(u8, text, instructions_head))
+        return .{ instructions_head ++ open, text, "\n</INSTRUCTIONS>" };
+    const start = found.? + open.len;
+    std.debug.assert(start <= text.len);
+    return .{ text[0..start], text[start..], "" };
+}
+
+/// The skills message, with Codex's tags around a host's text that has none.
+fn skillParts(text: []const u8) [3][]const u8 {
+    std.debug.assert(text.len > 0);
+    if (std.mem.startsWith(u8, text, skills_head)) return .{ text, "", "" };
+    return .{ skills_head ++ "\n", text, "\n</skills_instructions>" };
+}
+
 /// Sends the skills and rules that differ from `sent`, as Codex does when it resumes a session:
 /// the new skills list, then the rules that replace the old ones or a notice that they are gone,
 /// then a notice that no skill is left.
@@ -521,22 +541,20 @@ fn writeChanges(
     n: *u32,
     sent: Sent,
 ) json.Error!void {
-    if (options.skills.len > 0)
-        _ = try writeChange(out, options, segment, n, .developer, &.{options.skills}, sent.skills);
+    if (options.skills.len > 0) {
+        const parts = skillParts(options.skills);
+        _ = try writeChange(out, options, segment, n, .developer, &parts, sent.skills);
+    }
     const gone = sent.instructions.len == 0 or
         std.mem.eql(u8, sent.instructions, comptime escapeLiteral(rules_removed));
     if (options.instructions.len > 0) {
-        const before = "<INSTRUCTIONS>\n";
-        const found = std.mem.indexOf(u8, options.instructions, before).?;
-        const head = options.instructions[0 .. found + before.len];
-        const rest = options.instructions[head.len..];
+        const parts = instructionParts(options.instructions);
         const start = out.len;
-        const plain: []const []const u8 = &.{ head, rest };
-        const changed = try writeChange(out, options, segment, n, .user, plain, sent.instructions);
+        const changed = try writeChange(out, options, segment, n, .user, &parts, sent.instructions);
         if (changed and !gone) {
             out.len = start;
             n.* -= 1;
-            const text: []const []const u8 = &.{ head, rules_replaced, rest };
+            const text: []const []const u8 = &.{ parts[0], rules_replaced, parts[1], parts[2] };
             _ = try writeChange(out, options, segment, n, .user, text, sent.instructions);
         }
     } else if (!gone)

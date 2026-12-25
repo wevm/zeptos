@@ -184,6 +184,7 @@ public struct Plugin: Sendable {
     }
 
     /// The rules and skills of a workspace and its user, each in its harness's own text, or empty.
+    /// The codex harness frames a text without Codex's tags.
     public struct Rules: Sendable {
       /// The text of the `AGENTS.md` and `CLAUDE.md` files.
       public var instructions: String

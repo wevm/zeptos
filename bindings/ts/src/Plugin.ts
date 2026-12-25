@@ -115,7 +115,10 @@ export type Stream = {
   toolInput?: boolean | undefined
 }
 
-/** The rules and skills of a workspace and its user, each in its harness's own text, or empty. */
+/**
+ * The rules and skills of a workspace and its user, each in its harness's own text, or empty. The
+ * codex harness frames a text without Codex's tags.
+ */
 export type Rules = {
   /** The text of the `AGENTS.md` and `CLAUDE.md` files. */
   instructions: string
