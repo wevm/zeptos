@@ -66,5 +66,84 @@
     "repeat": true,
     "request": { "body": null, "method": "POST", "path": "/v1/messages" },
     "response": { "body": "", "headers": {}, "status": 200 }
+  },
+  {
+    "repeat": true,
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/messages"
+    },
+    "response": {
+      "body": "<html><body>502 Bad Gateway</body></html>",
+      "headers": {
+        "content-type": "application/json",
+        "request-id": "req_fixture"
+      },
+      "status": 502
+    }
+  },
+  {
+    "repeat": true,
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/messages"
+    },
+    "response": {
+      "body": "",
+      "headers": {
+        "content-type": "application/json",
+        "request-id": "req_fixture"
+      },
+      "status": 503
+    }
+  },
+  {
+    "repeat": true,
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/messages"
+    },
+    "response": {
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"timeout_error\",\"message\":\"The request timed out.\"}}",
+      "headers": {
+        "content-type": "application/json",
+        "request-id": "req_fixture"
+      },
+      "status": 504
+    }
+  },
+  {
+    "repeat": true,
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/messages"
+    },
+    "response": {
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 210000 tokens > 200000 maximum\"}}",
+      "headers": {
+        "content-type": "application/json",
+        "request-id": "req_fixture"
+      },
+      "status": 400
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "method": "POST",
+      "path": "/v1/messages"
+    },
+    "response": {
+      "body": "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}",
+      "headers": {
+        "content-type": "application/json",
+        "request-id": "req_fixture"
+      },
+      "status": 401
+    }
   }
 ]

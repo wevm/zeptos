@@ -50,6 +50,7 @@ const contract = @import("contract");
 const exchange = @import("exchange");
 
 const Engine = engine_mod.Engine;
+const Host = @import("engine_host.zig");
 const OpHeader = engine_mod.OpHeader;
 
 /// Requests the host sends in one world.
@@ -98,7 +99,8 @@ const World = struct {
     engine: ?*Engine = null,
     /// The seed, which names the trace a trace build writes (`saveTrace`).
     seed: u64 = 0,
-    parallel: bool = false,
+    /// The seed's session settings, and what its hooks and permits answered.
+    host: Host,
     /// Operations the host has not answered, in arrival order.
     ops: std.ArrayList(Op) = .empty,
     /// Operations the engine cancelled or closed, which the host may still answer late.
@@ -114,6 +116,8 @@ const World = struct {
     /// must not go out while it is set (R2: the next attempt waits for its own timer).
     wait: ?u64 = null,
     crashes: u32 = 0,
+    /// Engines closed so far, which names the next one's trace.
+    closed: u32 = 0,
     draining: bool = false,
     /// A store failed, so the engine stopped and must report nothing until the host restarts it
     /// from the store, as each host does.
@@ -133,6 +137,12 @@ const World = struct {
 
     fn note(w: *World, comptime fmt: []const u8, args: anytype) void {
         w.trace.add(fmt, args);
+    }
+
+    /// Counts what the world did while the engine stood in its phase, for `Host.Coverage`.
+    fn cover(w: *World, act: Host.Act) void {
+        const e = w.engine orelse return;
+        totals.coverage.add(@tagName(e.phase), act);
     }
 
     fn sink(w: *World) engine_mod.Sink {
@@ -165,19 +175,23 @@ const World = struct {
                 totals.fetches += 1;
                 if (w.wait) |id| w.fail("a model call went out before its retry wait {d} fired", .{id});
                 w.checkRequest(payload);
+                if (w.host.fetched()) |why| w.fail("{s}", .{why});
                 if (w.cancelHeld())
                     w.fail("a model call went out after a stored cancel (J12)", .{});
             },
             .tool => {
                 try w.checkTool(payload);
+                if (w.host.ran(payload)) |why| w.fail("{s}", .{why});
                 if (w.cancelHeld()) w.fail("a tool call went out after a stored cancel (J12)", .{});
             },
+            .permit => if (w.host.permitAsked(payload)) |why| w.fail("{s}", .{why}),
+            .hook => if (w.host.hookAsked(payload)) |why| w.fail("{s}", .{why}),
             // The host writes a record at once and acknowledges it after its sync.
             .store => try w.written.append(w.gpa, try w.gpa.dupe(u8, payload)),
             else => {},
         }
         const hangs = switch (header.kind) {
-            .tool, .permit, .hold => !w.draining and w.rand().uintLessThan(u8, 25) == 0,
+            .tool, .permit, .hold, .hook => !w.draining and w.rand().uintLessThan(u8, 25) == 0,
             else => false,
         };
         if (hangs) totals.hung += 1;
@@ -193,7 +207,11 @@ const World = struct {
 
     fn onEmit(ctx: ?*anyopaque, event: []const u8) void {
         const w: *World = @ptrCast(@alignCast(ctx.?));
-        const Event = struct { request_id: ?[]const u8 = null, type: []const u8 };
+        const Event = struct {
+            request_id: ?[]const u8 = null,
+            type: []const u8,
+            payload: std.json.Value = .null,
+        };
         const parsed = std.json.parseFromSlice(
             Event,
             w.gpa,
@@ -203,6 +221,8 @@ const World = struct {
             return w.fail("an event is not JSON: {s}", .{event[0..@min(event.len, 200)]});
         defer parsed.deinit();
         const e = parsed.value;
+        w.note("event {s} {s}", .{ e.type, e.request_id orelse "" });
+        if (w.host.emitted(e.type, e.payload)) |why| w.fail("{s}", .{why});
         const id = e.request_id orelse return;
         const request = w.find(id) orelse return;
         const end = std.mem.eql(
@@ -219,6 +239,8 @@ const World = struct {
             "request {s} published {s} after its store failed",
             .{ id, e.type },
         );
+        if (std.mem.eql(u8, e.type, "run.completed") and w.cancelEnded())
+            w.fail("request {s} completed after a stored cancel (J12)", .{id});
         if (end) {
             request.ends += 1;
             // J7: neither an earlier queue record nor an append still in flight settles a waiter.
@@ -273,6 +295,8 @@ const World = struct {
             if (w.trace.all) std.debug.print("{s}\n", .{payload[split + 2 ..]});
             w.fail("a request breaks the contract: {s}", .{rules[0]});
         }
+        const why = w.host.request(arena, payload[split + 2 ..]) catch return w.fail("out of memory", .{});
+        if (why) |text| w.fail("{s}", .{text});
     }
 
     /// J3 and J4: the call's intent is acknowledged, and its id never went out before.
@@ -306,16 +330,14 @@ const World = struct {
     }
 
     fn open(w: *World, entries: []const []const u8) error{ OutOfMemory, Refused }!void {
-        const e = Engine.open(w.gpa, .{}, w.sink()) catch return error.OutOfMemory;
+        const e = Engine.open(w.gpa, w.host.limits, w.sink()) catch return error.OutOfMemory;
         w.engine = e;
-        var buf: [256]u8 = undefined;
-        const settings = std.fmt.bufPrint(
-            &buf,
-            "{{\"type\":\"settings\",\"workdir\":\"/w\",\"date\":\"2026-11-21\",\"session_id\":" ++
-                "\"s1\",\"journal\":true,\"parallel_tools\":{}}}",
-            .{w.parallel},
-        ) catch unreachable;
-        e.command(settings) catch return error.Refused;
+        w.host.opened();
+        var buf: [1024]u8 = undefined;
+        e.command(w.host.settings(&buf)) catch |err| {
+            w.fail("settings refused: {t}", .{err});
+            return error.Refused;
+        };
         if (entries.len == 0) return;
         var resume_cmd: std.Io.Writer.Allocating = .init(w.gpa);
         defer resume_cmd.deinit();
@@ -343,14 +365,27 @@ const World = struct {
             try w.crash();
             return true;
         }
-        const can_command = !w.draining and r.uintLessThan(u8, 10) == 0;
+        if (e.yielded) {
+            // J11, L11: the host closes the yielded engine and continues the session in another.
+            try w.reopen();
+            return true;
+        }
+        // A phase that waits for one answer passes in a tick, so it gets more of the rare acts.
+        const brief = switch (e.phase) {
+            .fetching, .retrying, .holding, .hooking, .closing => true,
+            else => false,
+        };
+        const can_command = !w.draining and r.uintLessThan(u8, if (brief) 3 else 10) == 0;
         if (can_command) {
             try w.command();
-        } else if (!w.draining and w.crashes < max_crashes and r.uintLessThan(u16, 400) == 0) {
+        } else if (!w.draining and w.crashes < max_crashes and
+            r.uintLessThan(u16, if (brief) 60 else 400) == 0)
+        {
             try w.crash();
         } else if (w.wait != null and !w.draining and r.uintLessThan(u8, 6) == 0) {
             // A cancel during a retry's wait, whose late answer must start nothing (R5, R8).
             w.note("cancel during wait {d}", .{w.wait.?});
+            w.cover(.cancel);
             e.command("{\"type\":\"cancel\"}") catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 else => w.note("refused: {t}", .{err}),
@@ -364,7 +399,8 @@ const World = struct {
                     break;
                 }
                 w.note("late answer to op {d}", .{id});
-                try w.answer(@intCast(i));
+                w.cover(.late);
+                try w.answer(@intCast(i), true);
                 break;
             };
         } else if (w.ops.items.len > 0) {
@@ -377,8 +413,17 @@ const World = struct {
             }
             if (w.ops.items[i].hung and !w.draining) return w.cancelHung(i);
             if (w.keepsStale(w.ops.items[i])) return true;
-            try w.answer(i);
-        } else if (w.draining) return false else try w.command();
+            const id = w.ops.items[i].header.id;
+            const stale = std.mem.indexOfScalar(u64, w.late.items, id) != null;
+            // Most dropped operations linger, so their answers meet a later phase.
+            if (stale and !w.draining and r.uintLessThan(u8, 4) != 0) return true;
+            if (stale) w.cover(.late);
+            try w.answer(i, stale);
+        } else if (w.draining) {
+            // An engine that just reopened begins its work at its first poll.
+            _ = e.poll();
+            return w.ops.items.len > 0;
+        } else try w.command();
         _ = w.engine.?.poll();
         return true;
     }
@@ -395,6 +440,7 @@ const World = struct {
     fn cancelHung(w: *World, i: u32) error{OutOfMemory}!bool {
         const hung = w.ops.items[i].header;
         w.note("cancel for hung op {d} ({s})", .{ hung.id, @tagName(hung.kind) });
+        w.cover(.cancel);
         w.engine.?.command("{\"type\":\"cancel\"}") catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => w.note("refused: {t}", .{err}),
@@ -409,7 +455,8 @@ const World = struct {
         return true;
     }
 
-    fn answer(w: *World, i: u32) error{OutOfMemory}!void {
+    /// Answers operation `i`. The engine dropped a `stale` one, so its answer decides nothing.
+    fn answer(w: *World, i: u32, stale: bool) error{OutOfMemory}!void {
         const r = w.rand();
         const o = w.ops.orderedRemove(i);
         defer w.gpa.free(o.payload);
@@ -421,7 +468,7 @@ const World = struct {
         );
         const e = w.engine.?;
         const id = o.header.id;
-        var buf: [256]u8 = undefined;
+        var buf: [1200]u8 = undefined;
         const status: u32, const bytes: []const u8 = switch (o.header.kind) {
             .fetch => fetch: {
                 const roll = r.uintLessThan(u8, 100);
@@ -435,7 +482,7 @@ const World = struct {
                 }
                 const picked = if (w.draining or roll < 78) null else w.fault(o.payload);
                 const f = picked orelse {
-                    try w.streams.put(w.gpa, id, .{ .body = try w.reply() });
+                    try w.streams.put(w.gpa, id, .{ .body = try w.reply(o.payload) });
                     w.note("answer fetch {d}: 200", .{id});
                     break :fetch .{ 200, "" };
                 };
@@ -445,7 +492,7 @@ const World = struct {
                     w.note("answer fetch {d}: held", .{id});
                     break :fetch .{ 2, "timed out waiting for the response head" };
                 }
-                const body = if (f.body.len == 0) try w.reply() else try w.gpa.dupe(u8, f.body);
+                const body = if (f.body.len == 0) try w.reply(o.payload) else try w.gpa.dupe(u8, f.body);
                 const end = f.stall orelse f.cut;
                 try w.streams.put(
                     w.gpa,
@@ -491,22 +538,41 @@ const World = struct {
                 // A hung call's deadline answers it with a typed failure, as each host does.
                 if (o.hung) break :tool .{ 1, "the tool call passed its deadline of 900 s" };
                 const err = r.uintLessThan(u8, 10) == 0;
+                if (!stale and !err) w.host.answered(o.payload);
+                if (w.host.large and !w.draining and r.uintLessThan(u8, 6) == 0) {
+                    // Past `reply_bytes` with the reply's other results, so the turn may fail.
+                    w.note("answer tool {d}: 1000 bytes", .{id});
+                    break :tool .{ @intFromBool(err), &@as([1000]u8, @splat('x')) };
+                }
                 const text = std.fmt.bufPrint(
                     &buf,
-                    "{s} of op {d}",
-                    .{ if (err) "error" else "output", id },
+                    "{s} of call {s} for op {d}",
+                    .{ if (err) "error" else "output", callId(o.payload), id },
                 ) catch unreachable;
                 w.note("answer tool {d}: {s}", .{ id, text });
                 break :tool .{ @intFromBool(err), text };
             },
-            .permit => if (o.hung)
-                .{ 1, "the permit passed its deadline of 900 s" }
-            else if (r.uintLessThan(u8, 8) == 0) .{ 1, "denied by the sim" } else .{ 0, "" },
-            // The sim sets neither hooks nor named hands.
-            .hook, .select_hand => unreachable,
+            .permit => permit: {
+                const allowed = !o.hung and r.uintLessThan(u8, 4) != 0;
+                if (!stale) w.host.permitAnswered(o.payload, allowed);
+                w.note("answer permit {d}: {}", .{ id, allowed });
+                if (allowed) break :permit .{ 0, "" };
+                break :permit .{ 1, if (o.hung) "the permit passed its deadline of 900 s" else "" };
+            },
+            .hook => hook: {
+                if (stale) break :hook .{ 0, "[{\"decision\":\"block\",\"reason\":\"late\"}]" };
+                const a = w.host.answer(r, o.payload, w.draining);
+                totals.hooks += 1;
+                w.note("answer hook {d}: {d} {s}", .{ id, a.status, a.bytes });
+                break :hook .{ a.status, a.bytes };
+            },
+            // The sim names no hand.
+            .select_hand => unreachable,
             .hold => .{ 0, "" },
             .wait => wait: {
                 if (w.wait == id) w.wait = null;
+                // A host whose timer table is full says so, and the run fails.
+                if (!w.draining and r.uintLessThan(u8, 30) == 0) break :wait .{ 1, "no timer" };
                 break :wait .{ 0, "" };
             },
             .store => store: {
@@ -541,14 +607,27 @@ const World = struct {
                 .{ id, @tagName(o.header.kind), err },
             ),
         };
-        // T4: a host may report a tool's outcome twice, and the engine drops the second report.
-        if (o.header.kind == .tool and r.uintLessThan(u8, 20) == 0) {
-            w.note("duplicate answer to tool {d}", .{id});
-            e.complete(id, 0, "a duplicate report") catch |err| switch (err) {
+        const again = switch (o.header.kind) {
+            .tool, .permit, .hook, .hold, .wait, .fetch, .read => true,
+            else => false,
+        };
+        // T4: a host may report an outcome twice, and the engine drops the second report,
+        // whatever it says.
+        if (again and r.uintLessThan(u8, 20) == 0) {
+            w.note("duplicate answer to {s} {d}", .{ @tagName(o.header.kind), id });
+            w.cover(.twice);
+            e.complete(id, r.uintLessThan(u32, 2), "a duplicate report") catch |err| switch (err) {
                 error.UnknownOperation => {},
                 else => w.fail("a duplicate answer to op {d} failed: {t}", .{ id, err }),
             };
         }
+    }
+
+    /// The call id a tool payload starts with, `{"id":"..."`.
+    fn callId(payload: []const u8) []const u8 {
+        const head = "{\"id\":\"";
+        std.debug.assert(std.mem.startsWith(u8, payload, head));
+        return std.mem.sliceTo(payload[head.len..], '"');
     }
 
     /// A fault from the catalog that routes the fetch's body, tried from a seeded start so each
@@ -575,20 +654,44 @@ const World = struct {
         return null;
     }
 
-    /// A seeded reply: text, then up to three tool calls, in Anthropic's stream.
-    fn reply(w: *World) error{OutOfMemory}![]u8 {
+    /// A provider's summary block, in the shape of `tests/fixtures/anthropic/compact.json`.
+    const summary_block = "event: content_block_start\ndata: " ++
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"compaction\"," ++
+        "\"content\":\"The sim talked.\",\"signature\":\"c2lnbmF0dXJl\"}}\n\n" ++
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" ++
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":" ++
+        "\"compaction\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":14}}\n\n" ++
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+    /// A seeded reply to a request: text, then up to three tool calls, in Anthropic's stream, or
+    /// the provider's summary when the request asks for one.
+    fn reply(w: *World, payload: []const u8) error{OutOfMemory}![]u8 {
         const r = w.rand();
         var out: std.Io.Writer.Allocating = .init(w.gpa);
         defer out.deinit();
         const o = &out.writer;
+        const long = w.host.compacts and !w.draining and r.uintLessThan(u8, 8) == 0;
         const calls = if (w.draining) 0 else r.uintLessThan(u8, 4);
-        o.writeAll(
+        // Usage near the window of 100,000 tokens makes a compaction due.
+        // Near the threshold of 67,000 a notice or a steer decides, which a resume must repeat.
+        const tokens: u32 = if (!w.host.compacts or w.draining) 40 else switch (r.uintLessThan(u8, 4)) {
+            0 => 80_000,
+            1 => 66_900 + r.uintLessThan(u32, 100),
+            else => 40,
+        };
+        o.print(
             "event: message_start\ndata: " ++
-                "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_sim\",\"type\":\"message" ++
+                "{{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_sim\",\"type\":\"message" ++
                 "\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[],\"stop_r" ++
-                "eason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":40,\"cache_crea" ++
-                "tion_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":1}}}\n\n",
+                "eason\":null,\"stop_sequence\":null,\"usage\":{{\"input_tokens\":{d},\"cache_crea" ++
+                "tion_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":1}}}}}}\n\n",
+            .{tokens},
         ) catch return error.OutOfMemory;
+        const asked = std.mem.indexOf(u8, payload, "\"compaction\":{\"type\":\"summarize\"}") != null;
+        if (asked and r.uintLessThan(u8, 4) != 0) {
+            o.writeAll(summary_block) catch return error.OutOfMemory;
+            return out.toOwnedSlice();
+        }
         var index: u32 = 0;
         if (calls == 0 or r.boolean()) {
             o.print(
@@ -606,8 +709,9 @@ const World = struct {
             o.print(
                 "event: content_block_delta\ndata: " ++
                     "{{\"type\":\"content_block_delta\",\"index\":{d},\"delta\":{{\"type\":\"tex" ++
-                    "t_delta\",\"text\":\"w\\u00f6rld\"}}}}\n\n",
-                .{index},
+                    "t_delta\",\"text\":\"w\\u00f6rld{s}\"}}}}\n\n",
+                // A summary longer than what it replaces is discarded (C19).
+                .{ index, if (long) &@as([6_000]u8, @splat('y')) else "" },
             ) catch return error.OutOfMemory;
             o.print(
                 "event: content_block_stop\ndata: " ++
@@ -627,13 +731,16 @@ const World = struct {
         for (0..calls) |_| {
             w.tool_ids += 1;
             const read = r.uintLessThan(u8, 3) == 0;
+            const output = w.host.schema and r.uintLessThan(u8, 4) == 0;
             o.print(
                 "event: content_block_start\ndata: " ++
                     "{{\"type\":\"content_block_start\",\"index\":{d},\"content_block\":{{\"type" ++
                     "\":\"tool_use\",\"id\":\"toolu_{d}\",\"name\":\"{s}\",\"input\":{{}}}}}}\n\n",
-                .{ index, w.tool_ids, if (read) "Read" else "Bash" },
+                .{ index, w.tool_ids, if (output) "StructuredOutput" else if (read) "Read" else "Bash" },
             ) catch return error.OutOfMemory;
-            const input = if (read) "{\\\"file_path\\\": \\\"/w/a.txt\\\"}" else "{\\\"command\\\": \\\"echo hi\\\"}";
+            const input = if (output)
+                (if (r.boolean()) "{\\\"n\\\": 1}" else "{\\\"n\\\": \\\"x\\\"}")
+            else if (read) "{\\\"file_path\\\": \\\"/w/a.txt\\\"}" else "{\\\"command\\\": \\\"echo hi\\\"}";
             o.print(
                 "event: content_block_delta\ndata: " ++
                     "{{\"type\":\"content_block_delta\",\"index\":{d},\"delta\":{{\"type\":\"inp" ++
@@ -652,7 +759,9 @@ const World = struct {
                 "{{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"{s}\",\"stop_sequenc" ++
                 "e\":null}},\"usage\":{{\"output_tokens\":12}}}}\n\nevent: message_stop\ndata: " ++
                 "{{\"type\":\"message_stop\"}}\n\n",
-            .{if (calls > 0) "tool_use" else "end_turn"},
+            .{if (!w.draining and r.uintLessThan(u8, 40) == 0)
+                (if (r.boolean()) "max_tokens" else "refusal")
+            else if (calls > 0) "tool_use" else "end_turn"},
         ) catch return error.OutOfMemory;
         return out.toOwnedSlice();
     }
@@ -661,36 +770,12 @@ const World = struct {
         const r = w.rand();
         const e = w.engine.?;
         var buf: [256]u8 = undefined;
+        // A send can arrive while the engine waits for the last run's records before it yields.
+        if (e.yield_asked and e.phase == .idle) return w.send();
+        if (r.uintLessThan(u8, 3) == 0) return w.other();
         const roll = r.uintLessThan(u8, 10);
         const known = w.requests.items.len > 0;
-        if (roll < 5 or !known) {
-            if (w.requests.items.len >= max_requests) return;
-            const n = w.requests.items.len + 1;
-            const id = try w.gpa.dupe(u8, std.fmt.bufPrint(&buf, "r{d}", .{n}) catch unreachable);
-            errdefer w.gpa.free(id);
-            const text = try w.gpa.dupe(
-                u8,
-                std.fmt.bufPrint(&buf, "prompt {d}", .{n}) catch unreachable,
-            );
-            errdefer w.gpa.free(text);
-            try w.requests.append(w.gpa, .{ .id = id, .text = text });
-            const steer = r.uintLessThan(u8, 4) == 0;
-            w.note("send {s}{s}", .{ id, if (steer) " (steer)" else "" });
-            const cmd = std.fmt.bufPrint(
-                &buf,
-                "{{\"type\":\"send\",\"request_id\":\"{s}\",\"text\":\"{s}\",\"steer\":{}}}",
-                .{ id, text, steer },
-            ) catch unreachable;
-            e.command(cmd) catch |err| switch (err) {
-                error.OutOfMemory => return error.OutOfMemory,
-                // A refused send never joined the session.
-                else => {
-                    w.note("send refused: {t}", .{err});
-                    w.requests.items[w.requests.items.len - 1].lost = true;
-                },
-            };
-            return;
-        }
+        if (roll < 5 or !known) return w.send();
         const req = &w.requests.items[r.uintLessThan(u64, w.requests.items.len)];
         const cmd = switch (roll) {
             5 => std.fmt.bufPrint(
@@ -700,8 +785,8 @@ const World = struct {
             ),
             6 => std.fmt.bufPrint(
                 &buf,
-                "{{\"type\":\"send\",\"request_id\":\"{s}\",\"text\":\"other\"}}",
-                .{req.id},
+                "{{\"type\":\"send\",\"request_id\":\"{s}\",\"text\":\"other {s}\"}}",
+                .{ req.id, req.id },
             ),
             7 => std.fmt.bufPrint(&buf, "{{\"type\":\"steer\",\"request_id\":\"{s}\"}}", .{req.id}),
             8 => std.fmt.bufPrint(
@@ -712,16 +797,109 @@ const World = struct {
             else => std.fmt.bufPrint(&buf, "{{\"type\":\"cancel\"}}", .{}),
         } catch unreachable;
         w.note("command {s}", .{cmd});
+        w.cover(switch (roll) {
+            5, 6 => .send,
+            7 => .steer,
+            else => .cancel,
+        });
         e.command(cmd) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => w.note("refused: {t}", .{err}),
         };
     }
 
+    /// Sends a new prompt, which may ask to steer.
+    fn send(w: *World) error{OutOfMemory}!void {
+        const r = w.rand();
+        const e = w.engine.?;
+        var buf: [256]u8 = undefined;
+        if (w.requests.items.len >= max_requests) return;
+        const n = w.requests.items.len + 1;
+        const id = try w.gpa.dupe(u8, std.fmt.bufPrint(&buf, "r{d}", .{n}) catch unreachable);
+        errdefer w.gpa.free(id);
+        const text = try w.gpa.dupe(
+            u8,
+            std.fmt.bufPrint(&buf, "prompt {d}", .{n}) catch unreachable,
+        );
+        errdefer w.gpa.free(text);
+        try w.requests.append(w.gpa, .{ .id = id, .text = text });
+        const steer = r.uintLessThan(u8, 4) == 0;
+        w.note("send {s}{s}", .{ id, if (steer) " (steer)" else "" });
+        w.cover(if (steer) .steer else .send);
+        const cmd = std.fmt.bufPrint(
+            &buf,
+            "{{\"type\":\"send\",\"request_id\":\"{s}\",\"text\":\"{s}\",\"steer\":{}}}",
+            .{ id, text, steer },
+        ) catch unreachable;
+        e.command(cmd) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // A refused send never joined the session.
+            else => {
+                w.note("send refused: {t}", .{err});
+                w.requests.items[w.requests.items.len - 1].lost = true;
+            },
+        };
+    }
+
+    /// A command besides a send, a steer, and a cancel.
+    fn other(w: *World) error{OutOfMemory}!void {
+        const r = w.rand();
+        var buf: [256]u8 = undefined;
+        const n = 1 + r.uintLessThan(u64, @max(1, w.requests.items.len));
+        // A world without compactions checks that history only grows.
+        const roll = r.uintLessThan(u8, 6);
+        if (roll == 2 and !w.host.compacts) return;
+        // An idle engine with every record stored yields at once, so most yields wait for a turn or
+        // for the records of the last one.
+        if (roll == 1 and w.engine.?.phase == .idle and w.written.items.len == 0 and
+            r.uintLessThan(u8, 10) != 0) return;
+        const act: Host.Act, const cmd = switch (roll) {
+            0 => .{ .notice, "{\"type\":\"notice\",\"text\":\"a background command ended\"}" },
+            1 => .{ .yield, "{\"type\":\"yield\"}" },
+            2 => .{ .compact, "{\"type\":\"compact\",\"request_id\":\"c1\"}" },
+            3 => .{ .@"switch", if (r.boolean())
+                "{\"type\":\"switch\",\"model\":\"sim-model\"}"
+            else
+                "{\"type\":\"switch\",\"model\":\"claude-opus-5-5\"}" },
+            // An edit keeps the prompt's text, since the sim's checks find a request by it.
+            4 => .{ .edit, std.fmt.bufPrint(&buf, "{{\"type\":\"replace\",\"request_id\":\"r{d}\"," ++
+                "\"edit_id\":\"e{d}\",\"text\":\"prompt {d}\"}}", .{ n, r.uintLessThan(u8, 3), n }) catch
+                unreachable },
+            else => .{ .move, std.fmt.bufPrint(&buf, "{{\"type\":\"move\",\"request_id\":\"r{d}\"," ++
+                "\"before\":\"r{d}\"}}", .{ n, 1 + r.uintLessThan(u8, max_requests) }) catch
+                unreachable },
+        };
+        w.note("command {s}", .{cmd});
+        w.cover(act);
+        w.engine.?.command(cmd) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => w.note("refused: {t}", .{err}),
+        };
+    }
+
+    /// The engine yielded, with every record stored, so no request is lost.
+    fn reopen(w: *World) error{ OutOfMemory, Refused }!void {
+        const e = w.engine.?;
+        w.note("yielded with {d} durable records", .{w.durable.items.len});
+        w.list();
+        if (e.poll() != 0) w.fail("a yielded engine waits for {d} operations", .{e.poll()});
+        if (w.written.items.len != 0) w.fail("a yield left a record unstored (J11)", .{});
+        totals.yields += 1;
+        w.saveTrace();
+        e.close();
+        w.engine = null;
+        w.closed += 1;
+        w.wait = null;
+        w.clearOps();
+        try w.open(w.durable.items);
+    }
+
     /// The process dies: operations in flight are lost, and a new engine resumes from what the
     /// store made durable, the acknowledged records and any prefix of the written ones.
     fn crash(w: *World) error{ OutOfMemory, Refused }!void {
+        w.cover(.crash);
         w.crashes += 1;
+        w.closed += 1;
         const r = w.rand();
         const synced = r.uintLessThan(u64, w.written.items.len + 1);
         for (w.written.items, 0..) |record, i| {
@@ -730,15 +908,7 @@ const World = struct {
         w.written.clearRetainingCapacity();
         w.note("crash {d}: {d} durable records", .{ w.crashes, w.durable.items.len });
         if (w.cancelHeld()) totals.held += 1;
-        if (w.trace.all) for (w.durable.items) |d| std.debug.print(
-            "    record {c}{d}{c} +{d}\n",
-            .{
-                "IRXFKC"[d[12]],
-                std.mem.readInt(u32, d[8..12], .little),
-                "mesc"[d[13]],
-                d.len - 16,
-            },
-        );
+        w.list();
         w.saveTrace();
         w.engine.?.close();
         w.engine = null;
@@ -754,6 +924,20 @@ const World = struct {
         try w.open(w.durable.items);
     }
 
+    /// Prints the durable records of a traced seed: type, step, kind, and payload size.
+    fn list(w: *const World) void {
+        if (!w.trace.all) return;
+        for (w.durable.items) |d| std.debug.print(
+            "    record {c}{d}{c} +{d}\n",
+            .{
+                "IRXFKCPV"[d[12]],
+                std.mem.readInt(u32, d[8..12], .little),
+                "mescn"[d[13]],
+                d.len - 16,
+            },
+        );
+    }
+
     /// J12: a durable cancelling record (type 5) with no finished record (type 3) after it.
     fn cancelHeld(w: *const World) bool {
         var held = false;
@@ -762,6 +946,19 @@ const World = struct {
             if (d[12] == 3) held = false;
         }
         return held;
+    }
+
+    /// J12: the last turn that finished (3) holds a cancelling record (5).
+    fn cancelEnded(w: *const World) bool {
+        var held = false;
+        var ended = false;
+        for (w.durable.items) |d| {
+            if (d[12] == 5) held = true;
+            if (d[12] != 3) continue;
+            ended = held;
+            held = false;
+        }
+        return ended;
     }
 
     /// A request record (4) must name a steer (0) or withdrawal (1), not just admission (2).
@@ -801,6 +998,11 @@ const World = struct {
             "the engine waits for {d} operations with none outstanding",
             .{e.poll()},
         );
+        // A request lost to a crash may end or not, but a run that came back must.
+        if (e.phase != .idle and e.broken == null and !e.yielded) return w.fail(
+            "the engine settles in phase {t} with nothing left to answer",
+            .{e.phase},
+        );
         for (w.requests.items) |req| if (!req.lost and req.ends != 1) return w.fail(
             "request {s} ended {d} times",
             .{ req.id, req.ends },
@@ -818,7 +1020,7 @@ const World = struct {
         const path = std.fmt.bufPrint(
             &buffer,
             "{s}/sim-{d}-{d}.ndjson",
-            .{ dir, w.seed, w.crashes },
+            .{ dir, w.seed, w.closed },
         ) catch return;
         const io = std.Io.Threaded.global_single_threaded.io();
         const cwd = std.Io.Dir.cwd();
@@ -849,7 +1051,7 @@ const World = struct {
 
 /// The last actions of a run, printed with a failure.
 const Trace = struct {
-    lines: [64][160]u8 = undefined,
+    lines: [64][250]u8 = undefined,
     lens: [64]u8 = @splat(0),
     next: u32 = 0,
     all: bool = false,
@@ -884,12 +1086,18 @@ var totals: struct {
     held: u64 = 0,
     hung: u64 = 0,
     cancelled_hung: u64 = 0,
+    hooks: u64 = 0,
+    yields: u64 = 0,
+    coverage: Host.Coverage = .{},
 } = .{};
 
 fn runSeed(faults: []const exchange.Exchange, seed: u64, trace: bool, quiet: bool) ?[]const u8 {
     var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     var used: [64]bool = @splat(false);
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
     var w: World = .{
+        .host = undefined,
         .gpa = safe.allocator(),
         .rng = .init(seed),
         .seed = seed,
@@ -897,12 +1105,18 @@ fn runSeed(faults: []const exchange.Exchange, seed: u64, trace: bool, quiet: boo
         .used = used[0..faults.len],
     };
     w.trace.all = trace;
-    w.parallel = w.rand().boolean();
-    w.note("seed {d}: parallel_tools {}", .{ seed, w.parallel });
+    w.host = .init(arena.allocator(), w.rand());
+    var settings: [1024]u8 = undefined;
+    w.note("seed {d}: {s}", .{ seed, w.host.settings(&settings) });
     run: {
         w.open(&.{}) catch break :run;
         var n: u32 = 0;
-        while (w.failure == null and n < max_actions) : (n += 1) _ = w.tick() catch break :run;
+        while (w.failure == null and n < max_actions) : (n += 1) {
+            _ = w.tick() catch break :run;
+            // Nothing happens in a session whose requests all ended.
+            const spent = w.requests.items.len == max_requests and w.engine.?.phase == .idle;
+            if (spent and w.rand().uintLessThan(u8, 30) == 0) break;
+        }
         if (w.failure == null) w.drain() catch break :run;
     }
     if (w.failure == null and w.engine == null) w.fail("out of memory", .{});
@@ -918,6 +1132,11 @@ fn runSeed(faults: []const exchange.Exchange, seed: u64, trace: bool, quiet: boo
     if (safe.deinit() != 0 and failure == null) return "leaked memory";
     return failure;
 }
+
+/// Seeds that reach an order of events few others do, as a turn that fails in the last batch it
+/// replays. Each is the first seed that a planted bug of `engine.mutations.json` fails, so
+/// a run from seed 0 adds them. When `mutate` misses a bug after an edit here, find its seed again.
+const rare = [_]u64{1290};
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -937,7 +1156,9 @@ pub fn main(init: std.process.Init) !void {
     std.debug.assert(faults.len > 0);
     std.debug.assert(faults.len <= 64);
     var failures: u64 = 0;
-    for (first..first + seeds) |seed| {
+    const more: u64 = if (first == 0) rare.len else 0;
+    for (0..seeds + more) |i| {
+        const seed = if (i < seeds) first + i else rare[i - seeds];
         if (runSeed(faults, seed, std.mem.eql(u8, flag, "--trace"), survey)) |failure| {
             failures += 1;
             std.debug.print(
@@ -952,7 +1173,7 @@ pub fn main(init: std.process.Init) !void {
         "engine sim: {d} seeds from {d}, {d} failures ({d} model requests, {d} tool calls, {d} " ++
             "request ends, {d} crashes, {d} faults from engine.faults.json, {d} of them " ++
             "timeouts, {d} resumes with a stored cancel, {d} hung operations, {d} ended by " ++
-            "cancel)\n",
+            "cancel, {d} hook answers, {d} yields)\n",
         .{
             seeds,
             first,
@@ -966,7 +1187,15 @@ pub fn main(init: std.process.Init) !void {
             totals.held,
             totals.hung,
             totals.cancelled_hung,
+            totals.hooks,
+            totals.yields,
         },
     );
+    if (std.mem.eql(u8, flag, "--coverage")) totals.coverage.print();
+    // Fewer seeds may miss a rare pair without a fault in the sim.
+    if (first == 0 and seeds >= 1000) if (totals.coverage.missing()) |m| {
+        std.debug.print("engine sim: no seed reached {s} while {s}\n", .{ m[1], m[0] });
+        std.process.exit(1);
+    };
     if (failures != 0) std.process.exit(1);
 }
