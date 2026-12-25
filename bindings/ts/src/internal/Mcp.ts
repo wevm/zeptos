@@ -7,8 +7,13 @@
  * {@link connect} opens each server in the 2026-07-28 era and falls back to the 2025 era when the
  * server refuses `server/discover`. It then lists the server's tools, page by page. A stdio server
  * runs under Node with the host's environment and its own `env`, and its stderr is dropped, as
- * Codex CLI drops it. A request the server sends gets `-32601`. A difference from the native host:
- * a call sends the input as `JSON.stringify` writes it, since a plugin receives the parsed input.
+ * Codex CLI drops it. A request the server sends gets `-32601`, and a line that is no JSON-RPC
+ * message is skipped. A stdio server that ends on `server/discover` is started again, and one
+ * silent for `probeMs` keeps its process. Both then open in the 2025 era.
+ *
+ * Two differences from the native host: a call sends the input as `JSON.stringify` writes it,
+ * since a plugin receives the parsed input. A deadline bounds only the requests that open a
+ * server, since the session's own signal ends a call.
  * @module
  */
 import type * as FsPromises from 'node:fs/promises'
@@ -23,6 +28,14 @@ const maxPages = 64
 const maxTools = 1024
 /** The most servers a session opens, `max_servers`. */
 const maxServers = 32
+/** The longest wait for each answer that opens a server, `default_read_ms`. */
+const openMs = 300_000
+/** How long an exited server's stdout may still deliver an answer. */
+const exitMs = 100
+/** The longest wait for a stdio server's answer to `server/discover`, `probe_ms`. */
+const probeMs = 60_000
+/** How long a server has to exit before it is killed, `stop_ms`. */
+const stopMs = 2_000
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -126,6 +139,8 @@ type Page = {
 type PageTool = {
   description: string
   inputSchema: Record<string, unknown>
+  /** An `x-mcp-header` breaks the specification's rules, so a modern HTTP client drops the tool. */
+  invalidHeaders?: true
   name: string
   tool: string
 }
@@ -266,16 +281,20 @@ function closed(connections: readonly Connection[], reason: ConnectError.Reason)
 
 /** Opens `server`: the transport, the handshake with its fallback, and the tool pages. */
 async function open(client: Client, server: Server): Promise<Connection> {
-  const transport = (() => {
+  const start = () => {
     if (server.command !== undefined && server.url === undefined) return stdio(client, server)
     if (server.url !== undefined && server.command === undefined) return http(client, server)
     throw new ConnectError({ reason: 'invalid-server' })
-  })()
+  }
 
+  let transport = start()
   let era: Era = 0
   let nextId = 1
   const request = async (method: string, options: RequestOptions = {}) => {
-    const { call, cursor, signal } = options
+    const { call, cursor } = options
+    const probe = method === 'server/discover' && server.command !== undefined
+    // Only a tool call has a signal of its own.
+    const signal = call ? options.signal : AbortSignal.timeout(probe ? probeMs : openMs)
     const id = nextId++
     const params = (() => {
       if (call) return 3
@@ -299,7 +318,15 @@ async function open(client: Client, server: Server): Promise<Connection> {
   }
 
   try {
-    const discovered = await request('server/discover')
+    const discovered = await request('server/discover').catch((error: unknown) => {
+      const reason = error instanceof ConnectError ? error.reason : undefined
+      if (server.command === undefined) throw error
+      if (reason === 'timed-out') return null
+      if (reason !== 'connect-failed') throw error
+      transport.close()
+      transport = start()
+      return null
+    })
     const instructions = await (async () => {
       if (discovered?.result !== undefined) return client.instructions(discovered.result)
       era = 1
@@ -328,7 +355,8 @@ async function open(client: Client, server: Server): Promise<Connection> {
       const read = client.tools(server.name, listed.result)
       if (tools.length + read.tools.length > maxTools)
         throw new ConnectError({ reason: 'too-many-tools' })
-      tools.push(...read.tools)
+      const mirrors = server.url !== undefined && era === 0
+      tools.push(...read.tools.filter((tool) => !mirrors || !tool.invalidHeaders))
       if (read.next === null) break
       cursor = read.next
     }
@@ -350,6 +378,12 @@ async function open(client: Client, server: Server): Promise<Connection> {
   }
 }
 
+/** The error of a request whose signal ended it: its deadline, or a cancel. */
+function aborted(signal: AbortSignal) {
+  const { reason } = signal as { reason?: { name?: string } | undefined }
+  return new ConnectError({ reason: reason?.name === 'TimeoutError' ? 'timed-out' : 'cancelled' })
+}
+
 /** A stdio server: newline-delimited JSON-RPC on the stdin and stdout of a Node child process. */
 function stdio(client: Client, server: Server): Transport {
   const ChildProcess = process.getBuiltinModule('node:child_process')
@@ -367,24 +401,37 @@ function stdio(client: Client, server: Server): Transport {
     pending.clear()
   }
   child.once('error', () => fail('connect-failed'))
-  child.once('exit', () => fail('connect-failed'))
+  // The pipe may still hold an answer after the exit. A descendant can keep it open for good, so
+  // the wait for its end is short.
+  child.once('exit', () => {
+    setTimeout(() => fail('connect-failed'), exitMs)
+  })
   child.stdin.on('error', () => fail('connect-failed'))
 
   let buffered = ''
   child.stdout.setEncoding('utf8')
+  child.stdout.once('end', () => {
+    // The last line may lack its line break.
+    if (!failure && buffered.length > 0) receive(buffered)
+    fail('connect-failed')
+  })
   child.stdout.on('data', (chunk: string) => {
+    // A failed server keeps nothing more of what it writes.
+    if (failure) return
     buffered += chunk
     for (let end = buffered.indexOf('\n'); end >= 0; end = buffered.indexOf('\n')) {
       const line = buffered.slice(0, end).replace(/\r$/, '')
       buffered = buffered.slice(end + 1)
       if (line.length > 0) receive(line)
     }
-    if (buffered.length > maxMessageBytes) fail('invalid-message')
+    if (buffered.length <= maxMessageBytes) return
+    buffered = ''
+    fail('invalid-message')
   })
 
   const receive = (line: string) => {
     const message = client.read(line)
-    if (!message) return fail('invalid-message')
+    if (!message) return
     if (message.method !== null) {
       if (message.id !== null)
         write(
@@ -400,15 +447,19 @@ function stdio(client: Client, server: Server): Transport {
 
   const write = (line: string) => {
     if (failure) throw failure
-    child.stdin.write(`${line}\n`)
+    if (child.stdin.writable) child.stdin.write(`${line}\n`)
   }
 
   return {
     close() {
       fail('connect-failed')
-      // Closing stdin asks the server to exit, and the kill reaps it.
+      if (child.exitCode !== null || child.signalCode !== null) return
+      // Closing stdin asks the server to exit, and SIGTERM ends one that does not. A server that
+      // ignores both would keep this process from its own exit, so SIGKILL follows.
       child.stdin.end()
       child.kill()
+      const timer = setTimeout(() => child.kill('SIGKILL'), stopMs)
+      child.once('exit', () => clearTimeout(timer))
     },
     async notify(body) {
       write(body)
@@ -416,11 +467,17 @@ function stdio(client: Client, server: Server): Transport {
     request(options) {
       return new Promise<Message>((resolve, reject) => {
         if (failure) return reject(failure)
+        const { signal } = options
+        if (signal?.aborted) return reject(aborted(signal))
         pending.set(options.id, { reject, resolve })
-        options.signal?.addEventListener('abort', () => {
-          pending.delete(options.id)
-          reject(new ConnectError({ reason: 'cancelled' }))
-        })
+        signal?.addEventListener(
+          'abort',
+          () => {
+            pending.delete(options.id)
+            reject(aborted(signal))
+          },
+          { once: true },
+        )
         write(options.body)
       })
     },
@@ -432,6 +489,13 @@ function http(client: Client, server: Server): Transport {
   // The legacy session the server named, which each later request names.
   let session = ''
   let era: Era = 0
+  const configured = (() => {
+    try {
+      return new Headers({ ...server.headers })
+    } catch {
+      throw new ConnectError({ reason: 'invalid-server' })
+    }
+  })()
 
   const post = async (options: {
     body: string
@@ -449,19 +513,21 @@ function http(client: Client, server: Server): Transport {
       session,
     }))
       headers.append(name, value)
-    for (const [name, value] of Object.entries(server.headers ?? {})) headers.append(name, value)
+    configured.forEach((value, name) => headers.append(name, value))
+    const failed = () => {
+      if (options.signal?.aborted) throw aborted(options.signal)
+      throw new ConnectError({ reason: 'connect-failed' })
+    }
     const response = await fetch(server.url ?? '', {
       body: options.body,
       headers,
       method: 'POST',
       redirect: 'manual',
       ...(options.signal ? { signal: options.signal } : {}),
-    }).catch(() => {
-      throw new ConnectError({ reason: options.signal?.aborted ? 'cancelled' : 'connect-failed' })
-    })
+    }).catch(failed)
     const named = response.headers.get('mcp-session-id')
     if (named !== null) session = named
-    const text = await response.text()
+    const text = await response.text().catch(failed)
     if (text.length > maxMessageBytes) throw new ConnectError({ reason: 'invalid-message' })
     return {
       contentType: response.headers.get('content-type') ?? '',
@@ -640,6 +706,7 @@ export declare namespace ConnectError {
     | 'invalid-server'
     | 'out-of-memory'
     | 'server-refused'
+    | 'timed-out'
     | 'too-many-tools'
     | 'tool-name-collision'
 }

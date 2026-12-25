@@ -1242,7 +1242,13 @@ fn exec(
                 std.debug.print("zeptos: {s} is not an MCP config zeptos can read\n", .{path});
                 return false;
             };
-            break :connect host_mod.mcp.Mcp.connect(gpa, init.io, servers, env) catch |err| {
+            break :connect host_mod.mcp.Mcp.connect(
+                gpa,
+                init.io,
+                servers,
+                env,
+                host_mod.mcp.default_read_ms,
+            ) catch |err| {
                 std.debug.print(
                     "zeptos: cannot open the MCP servers of {s}: {s}\n",
                     .{ path, @errorName(err) },

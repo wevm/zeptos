@@ -30,7 +30,8 @@
 //! - `zm_tools(server, result) -> result`: one page of `tools/list`, as
 //!   `{"next","tools":[{"name","tool","description","inputSchema"}]}`, where `name` is the model's
 //!   `mcp__<server>__<tool>`, `tool` the server's name for it, and `inputSchema` the schema's
-//! bytes.
+//!   bytes. A tool whose `x-mcp-header` breaks the specification's rules also holds
+//!   `"invalidHeaders":true`, and the host drops it from a modern HTTP server's tools.
 //! - `zm_valid_server(name) -> u32`: 1 when `name` can name a server.
 //! - Result accessors: `zm_result_ptr` and `zm_result_len` (the text), and `zm_result_free`.
 const std = @import("std");
@@ -155,7 +156,11 @@ export fn zm_headers(
         .params = client.headerParams(
             arena,
             bytesOf(schema_ptr, schema_len) orelse return null,
-        ) catch return null,
+        ) catch |err| switch (err) {
+            // Only a 2025 server's tool reaches a call with such a schema, and its era sends none.
+            error.InvalidHeader => &.{},
+            error.OutOfMemory => return null,
+        },
     } else null;
     const list = client.headers(arena, .{
         .era = eraOf(era) orelse return null,
@@ -284,7 +289,7 @@ fn writeTools(
         try std.json.Stringify.encodeJsonString(tool.description, .{}, w);
         try w.writeAll(",\"inputSchema\":");
         try w.writeAll(tool.input_schema);
-        try w.writeByte('}');
+        try w.writeAll(if (tool.params == null) ",\"invalidHeaders\":true}" else "}");
     }
     try w.writeAll("]}");
 }

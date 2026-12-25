@@ -308,6 +308,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/mcp/client.zig"),
         .target = target,
         .optimize = optimize,
+        .imports = &.{.{ .name = "core", .module = core }},
     });
 
     // A GPT-Live voice in front of a session, shared by the Zig SDK and zeptos-voice.wasm
@@ -657,7 +658,7 @@ pub fn build(b: *std.Build) void {
     const sim_cells = cellsModule(b, sim_core, b.graph.host, sim_mode);
     const sim_engine = b.createModule(.{ .root_source_file = b.path("src/engine.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "families", .module = familiesModule(b, families) }, .{ .name = "cells", .module = sim_cells } } });
     const sim_contract = b.createModule(.{ .root_source_file = b.path("tools/mock/contract.zig"), .target = b.graph.host, .optimize = sim_mode });
-    const sim_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "workspace", .module = b.createModule(.{ .root_source_file = b.path("src/workspace/workspace.zig"), .target = b.graph.host, .optimize = sim_mode }) }, .{ .name = "tree", .module = sim_tree }, .{ .name = "hand", .module = b.createModule(.{ .root_source_file = b.path("src/hand/server.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "cells", .module = sim_cells } } }) }, .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode }) } } });
+    const sim_host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "workspace", .module = b.createModule(.{ .root_source_file = b.path("src/workspace/workspace.zig"), .target = b.graph.host, .optimize = sim_mode }) }, .{ .name = "tree", .module = sim_tree }, .{ .name = "hand", .module = b.createModule(.{ .root_source_file = b.path("src/hand/server.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "cells", .module = sim_cells } } }) }, .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) } } });
     const sim_inbox = b.createModule(.{ .root_source_file = b.path("src/inbox/log.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} });
     const sim_remote = b.createModule(.{ .root_source_file = b.path("src/remote/remote.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "inbox", .module = sim_inbox } } });
     const sim_sdk = b.createModule(.{ .root_source_file = b.path("src/sdk/zeptos.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host }, .{ .name = "inbox", .module = sim_inbox }, .{ .name = "remote", .module = sim_remote } } });
@@ -804,7 +805,7 @@ pub fn build(b: *std.Build) void {
             .single_threaded = true,
             .strip = true,
             .unwind_tables = .none,
-            .imports = &.{heap_import},
+            .imports = &.{ .{ .name = "core", .module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall }) }, heap_import },
         }),
     });
     mcp_wasm.entry = .disabled;
@@ -1531,7 +1532,7 @@ fn zeptosFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const workspace = b.createModule(.{ .root_source_file = b.path("src/workspace/workspace.zig"), .target = target, .optimize = optimize });
     const tree = b.createModule(.{ .root_source_file = b.path("src/tree/tree.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
     const hand = b.createModule(.{ .root_source_file = b.path("src/hand/server.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cells", .module = cells } } });
-    const mcp = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = target, .optimize = optimize });
+    const mcp = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
     const host = b.createModule(.{ .root_source_file = b.path("src/host/host.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "workspace", .module = workspace }, .{ .name = "tree", .module = tree }, .{ .name = "hand", .module = hand }, .{ .name = "mcp", .module = mcp } } });
     return zeptosWith(b, "zeptos", target, optimize, true, engine, host, zeptosSandbox(b, target, optimize, core, host), false);
 }
@@ -1665,7 +1666,7 @@ fn swiftLibrary(b: *std.Build, target: std.Build.ResolvedTarget, families: Famil
                 .{ .name = "hand_server", .module = b.createModule(.{ .root_source_file = b.path("src/hand/server_wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "cells", .module = cells }, heap } }) },
                 .{ .name = "inbox", .module = b.createModule(.{ .root_source_file = b.path("src/inbox/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "inbox_log", .module = inbox_log }, heap } }) },
                 .{ .name = "remote", .module = b.createModule(.{ .root_source_file = b.path("src/remote/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "inbox", .module = inbox_log }, heap } }) },
-                .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{heap} }) },
+                .{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, heap } }) },
                 .{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{heap} }) },
                 .{ .name = "tree", .module = b.createModule(.{ .root_source_file = b.path("src/tree/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, heap } }) },
                 .{ .name = "workspace", .module = b.createModule(.{ .root_source_file = b.path("src/workspace/wasm.zig"), .target = target, .optimize = optimize, .imports = &.{ heap, .{ .name = "options", .module = workspace_options.createModule() } } }) },

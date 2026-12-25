@@ -22,7 +22,10 @@
 //!
 //! Differences from the oracles: Claude Code adds `[Image: source: <path>]` after an image it
 //! saves to disk, and zeptos saves nothing. A block of an unknown type, which neither capture
-//! shows, becomes its JSON as text in every harness.
+//! shows, becomes its JSON as text in every harness. The claude form leaves out a text block of
+//! white space, which the Messages API refuses. A `structuredContent` that is null counts as
+//! absent, as rmcp reads it. An image that no provider reads, by its type or its base64, becomes
+//! zeptos's own text, since the provider would refuse every later request of the session.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -39,6 +42,20 @@ fn imageDetail(block: Value) []const u8 {
         if (std.mem.eql(u8, detail, known)) return known;
     }
     return "high";
+}
+
+/// Whether the providers read an image block: base64 of a type that a prompt's image may have.
+fn isReadable(block: Value) bool {
+    const kind = core.attachments.kindOf(stringOf(field(block, "mimeType")) orelse return false);
+    if (kind == null or !kind.?.image()) return false;
+    return core.attachments.validBase64(stringOf(field(block, "data")) orelse return false);
+}
+
+/// The text in place of an image that the providers do not read, zeptos's own.
+fn unreadable(w: *W, block: Value) W.Error!void {
+    try w.writeAll("The tool returned an image that the model cannot read. Its type is \\\"");
+    try escaped(w, stringOf(field(block, "mimeType")) orelse "");
+    try w.writeAll("\\\".");
 }
 
 /// The result text of an MCP call whose answer is not an envelope this module reads,
@@ -83,7 +100,10 @@ pub fn frame(arena: Allocator, form: Form, server: []const u8, envelope: []const
         .w = &out.writer,
         .arena = arena,
         .content = content,
-        .structured = result.object.get("structuredContent"),
+        .structured = structured: {
+            const value = result.object.get("structuredContent") orelse break :structured null;
+            break :structured if (value == .null) null else value;
+        },
         .is_error = is_error,
     };
     (switch (form) {
@@ -123,10 +143,14 @@ const Ctx = struct {
             return w.writeByte('"');
         }
         try w.writeByte('[');
-        for (ctx.content, 0..) |block, i| {
-            if (i > 0) try w.writeByte(',');
+        var first = true;
+        for (ctx.content) |block| {
             const kind = typeOf(block);
-            if (std.mem.eql(u8, kind, "image")) {
+            if (std.mem.eql(u8, kind, "text") and isBlank(textOf(block) orelse "")) continue;
+            if (!first) try w.writeByte(',');
+            first = false;
+            const image = std.mem.eql(u8, kind, "image");
+            if (image and isReadable(block)) {
                 try w.writeAll(
                     "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"",
                 );
@@ -143,6 +167,8 @@ const Ctx = struct {
                 try fill(w, claude_texts.resource_link, block, server);
             } else if (std.mem.eql(u8, kind, "resource")) {
                 try fill(w, claude_texts.resource, field(block, "resource") orelse block, server);
+            } else if (image) {
+                try unreadable(w, block);
             } else try escaped(w, try ctx.json(block, false));
             try w.writeAll("\"}");
         }
@@ -162,7 +188,8 @@ const Ctx = struct {
         try header(w, wall_us);
         try w.writeAll("\"}");
         for (ctx.content) |block| {
-            if (std.mem.eql(u8, typeOf(block), "image")) {
+            const image = std.mem.eql(u8, typeOf(block), "image");
+            if (image and isReadable(block)) {
                 try w.writeAll(",{\"type\":\"input_image\",\"image_url\":\"data:");
                 try escaped(w, stringOf(field(block, "mimeType")) orelse "");
                 try w.writeAll(";base64,");
@@ -175,7 +202,9 @@ const Ctx = struct {
                 continue;
             }
             try w.writeAll(",{\"type\":\"input_text\",\"text\":\"");
-            try escaped(w, textOf(block) orelse try ctx.json(block, true));
+            if (image) try unreadable(w, block) else {
+                try escaped(w, textOf(block) orelse try ctx.json(block, true));
+            }
             try w.writeAll("\"}");
         }
         try w.writeByte(']');
@@ -315,6 +344,11 @@ fn typeOf(block: Value) []const u8 {
 fn textOf(block: Value) ?[]const u8 {
     if (!std.mem.eql(u8, typeOf(block), "text")) return null;
     return stringOf(field(block, "text"));
+}
+
+/// Whether `text` holds only white space.
+fn isBlank(text: []const u8) bool {
+    return std.mem.trim(u8, text, &std.ascii.whitespace).len == 0;
 }
 
 /// `text` escaped as the inside of a JSON string, as `core.json.Out.escaped` writes it, which

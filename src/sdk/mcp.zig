@@ -32,7 +32,13 @@ pub const Mcp = struct {
     /// Opens every server and lists its tools. A server that cannot start, refuses both eras, or
     /// lists an unreadable tool fails the whole call.
     pub fn connect(gpa: std.mem.Allocator, io: std.Io, options: Options) ConnectError!Mcp {
-        const inner = try host.mcp.Mcp.connect(gpa, io, options.servers, options.environ);
+        const inner = try host.mcp.Mcp.connect(
+            gpa,
+            io,
+            options.servers,
+            options.environ,
+            host.mcp.default_read_ms,
+        );
         errdefer inner.deinit();
         const a = inner.arena.allocator();
         const tools = try a.alloc(plugin_mod.Tool, inner.tools.len);

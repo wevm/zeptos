@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "gone": {
+      "command": "/nonexistent/server"
+    }
+  }
+}

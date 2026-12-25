@@ -33,6 +33,30 @@ import Testing
     ])
   }
 
+  /// A stdio MCP server that ignores the end of its stdin and SIGTERM ends with its session.
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func stubbornMcpServerIsKilled() async throws {
+    let fixture = Scenario.root.appendingPathComponent("tests/fixtures/mcp/silent-stdio.json")
+    let mock = Scenario.root.appendingPathComponent("zig-out/bin/zeptos-mock").path
+    let file = FileManager.default.temporaryDirectory
+      .appendingPathComponent("zeptos-mcp-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let script =
+      "trap '' TERM; echo $$ > \"$2\"; \"$0\" mcp \"$1\"; while :; do sleep 0.2; done"
+    let server = Mcp.Server(
+      args: ["-c", script, mock, fixture.path, file.path], command: "sh", name: "stubborn")
+    let client = try Client.Lite.create(
+      .init(plugins: [mcp(.init(servers: [server]))], providers: [anthropic()]))
+    _ = try await client.session.create(.init(orchestration: "direct"))
+    let text = try String(contentsOf: file, encoding: .utf8)
+    let pid = try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+    #expect(kill(pid, 0) == 0)
+
+    await client.dispose()
+    for _ in 0..<1000 where kill(pid, 0) == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+    #expect(kill(pid, 0) != 0)
+  }
+
   /// A voice released before it ends frees itself and its native conversation, and its session
   /// listeners hold neither.
   @Test(.timeLimit(.minutes(1)))

@@ -704,8 +704,11 @@ const Server = struct {
             answer.content_type.?,
             "text/event-stream",
         );
+        if (answer.delay_ms > 0) try s.io.sleep(.fromMilliseconds(answer.delay_ms), .awake);
         var out: Io.Writer.Allocating = .init(arena);
-        if (sse) {
+        if (answer.raw) |raw| {
+            try out.writer.writeAll(raw);
+        } else if (sse) {
             for (answer.messages) |m| try out.writer.print("event: message\ndata: {s}\n\n", .{m});
         } else if (answer.messages.len > 0) {
             // A JSON body holds one message, and the server sent its notifications only on streams.
@@ -1601,11 +1604,15 @@ fn mcpStdio(
             );
             Io.File.stderr().writeStreamingAll(io, text) catch {};
         }
-        for (reply.messages) |m| {
+        if (reply.delay_ms > 0) try io.sleep(.fromMilliseconds(reply.delay_ms), .awake);
+        if (reply.raw) |raw| {
+            try stdout.interface.writeAll(raw);
+        } else for (reply.messages) |m| {
             try stdout.interface.writeAll(m);
             try stdout.interface.writeByte('\n');
         }
         try stdout.interface.flush();
+        if (reply.exit) return;
     }
 }
 

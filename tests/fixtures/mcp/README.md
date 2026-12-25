@@ -1,6 +1,6 @@
 # MCP exchanges recorded from the reference server
 
-`zeptos-mock mcp FIXTURE` replays these files as an MCP server (`tools/mock/README.md`). `zig build record-mcp` writes them with `tools/mcp_record.zig`, which runs each pinned server and sends it the requests in `script.json`. Every file here except `script.json` and `quiet-stdio.json` comes from the recorder.
+`zeptos-mock mcp FIXTURE` replays these files as an MCP server (`tools/mock/README.md`). `zig build record-mcp` writes them with `tools/mcp_record.zig`, which runs each pinned server and sends it the requests in `script.json`. The recorder writes the `everything-*` and `legacy-*` files. The others are written by hand.
 
 | Server | `oracle.lock` row | Package | Eras it answers |
 | --- | --- | --- | --- |
@@ -15,4 +15,11 @@ Both packages come from modelcontextprotocol/servers under the MIT license. The 
 
 Each file holds `transport` and `exchanges`. An exchange holds its `era`, the `request` sent, the `response`, the `notifications` the server sent before it, and over HTTP the `status` and `content_type`. The text of `get-resource-reference` names the time the server started, so each recording differs there and nowhere else.
 
-- **`quiet-stdio.json`:** written by hand, a modern server that sends no `instructions`, which the reference server always sends.
+The hand-written files hold what no recorded server does. Their `raw` text goes out byte for byte (`tools/mock/README.md`).
+
+- **`faulty-stdio.json`:** a server that logs to stdout, answers late, twice or without a result, reports an error without a text, and ends during a call. The scenario `mcp-faulty-stdio` replays it.
+- **`faulty-http.json`:** a server with a tool whose name is not ASCII, an `x-mcp-header` inside a nested schema, an event stream that never ends, an HTTP 500, and a body cut short. The scenario `mcp-faulty-http` replays it.
+- **`strict-stdio.json`:** a 2025-era server that logs to stdout, ends on `server/discover` instead of refusing it, and sends no instructions. The scenario `mcp-strict-stdio` replays it.
+- **`quiet-stdio.json`:** a modern server that sends no `instructions`, which the reference server always sends.
+- **`silent-stdio.json`:** a server that never answers a call, for the call deadline and for a server that ignores its close.
+- **`config-*.json`:** `.mcp.json` files that `zeptos exec` refuses: a command that does not exist, a header with a line break, and a list of servers.
