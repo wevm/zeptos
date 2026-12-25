@@ -1,101 +1,148 @@
-# Model graphs, recorded traces and planted bugs as evidence for one kernel
+# Verification of an agent kernel
 
-A model can satisfy every law while the code does something else. The code can follow the model while
-the engine sends it events the model never admits. A test can pass because it checks nothing. Which
-evidence closes each of these gaps, and what remains open after all of it?
+zeptos keeps the decisions of an agent session in small state machines written in Zig. Each one has
+a formal model, and a model checker tests the model against the rules of the design. This leaves a
+question: what does a checked model establish about the program that ships?
 
-One transition shows the three questions. A model call replied with one tool call, and that call now
-reports.
+This paper describes three checks that connect the model to the program. It states what each one
+establishes, and which faults can still pass all of them.
+
+## Introduction
+
+A **core** is a state machine that owns the decisions of one protocol, such as a turn or a retry.
+It performs no I/O. The **engine** combines the cores and exchanges operations with the program
+that hosts it. A **law** is a rule that every run must obey.
+
+Each core has a **model** in TLA+. The checker TLC explores every state that the model can reach
+within chosen bounds, and reports any state that breaks a law. The model and the core are separate
+texts, so one can be right while the other is wrong.
+
+Three gaps follow. The core may differ from its model. The engine may use a correct core wrongly. A
+check may pass because it could never fail. The diagram follows one step, the last tool result of a
+turn, through all three artifacts:
 
 ```text
             model                 core                   engine
             Turn.tla              core/turn.zig          engine.zig
 
-state       tools, pending 1      .tools, pending 1      call answered
-               |                     |                      |
-step        ToolDone              step(tool_done)        records the event
-               |                     |                      |
-state       calling, pending 0    .calling, pending 0    sends a fetch
+state       tools, 1 pending      tools, 1 pending       last call answered
+step        ToolDone              step(tool_done)        reports the event
+state       calling, 0 pending    calling, 0 pending     sends a request
 
-lab         model -----------> core      walks each edge, compares states
-trace                 model <--------------- engine   accepts each record
+            <------- lab ------->
+            <------------------- trace check ------------------>
 
-wrong core: sends with pending 1  ->  the lab stops at this edge
-wrong engine: reports a result twice  ->  the trace has no matching edge
+core sends with 1 pending        the lab fails at this edge
+engine reports the result twice  the trace check fails at this record
 ```
 
-## Check the graph, not samples of it
+## Agreement between a core and its model
 
-A core is a finite graph once its counters have bounds. TLC writes that graph while it checks the
-laws. The lab replays the shortest path to each edge, applies the edge to the Zig core and compares
-the two states. No schedule inside the bounds is left to chance.
+With its counters bounded, a core has finitely many states. TLC writes the graph of all of them
+while it checks the laws. An edge of the graph is one event in one state.
 
-The comparison needs a mapping from the core's fields to the model's variables. Some variables have no
-counterpart, such as a flag that records whether a send followed a cancel. The laws read those. The
-mapping therefore states which part of the model the code implements.
+The **lab** reads this graph. For each edge, it drives the real core along the shortest path to the
+edge's source and then applies the edge. It compares the core's state with the model's after each
+step. The comparison covers the variables that both sides have.
 
-The lab costs memory in proportion to the graph. The largest journal walk reads 1.2 GB and peaks at
-2.5 GB. A wider bound soon pays more for less, so the gate walks small graphs, and the main
-branch walks the deep ones.
+**Proposition 1.** Suppose that the lab passes on every edge, and that the compared variables
+determine how the core reacts to an event. Then the core agrees with the model after every sequence
+of events that the graph contains.
 
-## Ask the engine for its trace
+*Proof.* By induction on the length of the sequence. The lab compares the initial states. Suppose
+that the core agrees with the model in state $s$ after $n$ events, and let the next event lead to
+$t$.
 
-The lab never runs the engine. An engine that reports events in the wrong order can drive a correct
-core into a wrong session. A trace build records each step, and TLC then searches for a path through
-the model that matches the record.
+The lab also reached $s$, by its own path, and then compared this event. The compared variables
+have the same values in both runs, so the core reacts in the same way. It therefore agrees with
+$t$. ∎
 
-This check rejects in both directions. A record without a path means that the engine broke the
-contract or that the model omits something the engine may do. The first runs found both.
+The second assumption is a property of the comparison. The lab of the turn compares every field
+that changes during a turn, so it holds there. Other labs add random walks, which would expose a
+hidden field that changes a later step.
 
-## Plant the fault before trusting the check
+## Agreement between the engine and the model
 
-Every law names a fault in the model and a fault in the code. The model's fault shows that the
-invariant can fail. The code's fault must fail the lab, and then a test that drives a real host.
+The lab never runs the engine, and an engine can drive a correct core into a wrong session. For
+example, it can report two events in the wrong order. The **trace check** covers this gap.
 
-A fault that breaks every run is worthless here, since any test catches it. The useful fault breaks
-one path. It shows that some test walks that path and looks at the result.
+A special build of the engine records every event that it sends to a core. TLC then searches the
+model for a run that matches the record.
 
-## What stays open
+A record without a match has one of two causes. The engine broke the rules of the core, or the
+model lacks something that the engine may do.
 
-No single model covers two cores. The journal's model abstracts the turn to a list of steps, and the
-inbox's model abstracts the journal to one append.
+This check covers recorded runs only. The lab covers every edge, but only the core. The two checks
+therefore complement each other.
 
-The simulations run the real code of several cores together, over sampled schedules rather than all
-of them. A fault that needs an unusual schedule across two cores can escape every check here.
+## Planted faults
 
-The hosts also trust their platform. A file system that reports a sync it did not finish breaks the
-journal, and no model describes one. A composed model of two cores is worth its cost once a fault
-reaches a release through the gap between them.
+A check that cannot fail establishes nothing. Each law therefore names a fault for the model and
+one for the code. The fault in the model must break the law. The fault in the code must fail the
+lab, and also a test through a real host if one can reach it.
+
+The choice of fault matters. A fault that breaks every run fails any test, and shows little about
+the one that caught it. A useful fault breaks a single path. If the test fails, then it both
+reaches that path and inspects its result.
+
+## Alternatives
+
+**Tests alone.** Tests need no second language, and they run the shipped program. They cover the
+schedules that somebody chose. The model covers every schedule within its bounds, including the
+unusual ones where concurrency faults occur.
+
+**Code generated from the model.** Generation would remove the gap between model and core. The
+generated code would need its own review for speed and memory, and the generator would join the
+trusted parts.
+
+**One proof about the Zig code.** Such a proof would have no bounds. The project has no tool that
+proves properties of Zig code. The [turn proof](../../001-turn/README.md#verification) therefore
+covers a copy of the core in Lean, and a differential test compares the two.
+
+## Limits
+
+**Several cores at once.** Each model covers one core and simplifies its neighbors. Simulations run
+the real code of several cores together, but only over sampled schedules. A fault that needs a rare
+schedule across two cores can pass every check.
+
+**Bounds.** Proposition 1 covers the graph that TLC wrote. A larger bound costs memory: the largest
+walk, of the journal, reads a graph of 1.2 GB and peaks at 2.5 GB. Pull requests therefore walk
+small graphs, and the main branch walks the deep ones.
+
+**The platform.** The hosts trust the operating system. A disk that confirms a write and then loses
+it breaks the journal, and no model describes such a disk.
 
 ## Evidence
 
-### Trace validation found gaps in both artifacts
+### Trace checks
 
-The first trace runs recorded every scenario and 300 seeds of the engine simulation, on 2026-12-07.
-They ended with 992 accepted compaction traces and 613 accepted turn traces. Three disagreements
-came first:
+The first run of the trace check covered every scenario and 300 seeds of the engine simulation, on
+2026-12-07. It ended with 992 accepted traces of the compaction core and 613 of the turn core.
+Three disagreements came first:
 
-- The compaction model had no step for a cancel or a failure during a call. The model gained `Stop`.
-- The engine reported a model switch to the compaction core after the prompt had joined history. The report now comes first.
-- The engine reported a failure to a turn core that had never started. The engine now skips it.
+- The compaction model had no step for a cancel or a failure during a call. The model gained one.
+- The engine reported a model switch before the prompt had joined history. It now reports the
+  switch afterwards.
+- The engine reported a failure to a turn that had never started. It now skips that report.
 
-[Three planted engine bugs](../../../tests/traces/mutations.json) fail only the trace check. The labs and
-the scenarios accept them.
+[Three planted faults](../../../tests/traces/mutations.json) in the engine serve as controls. The
+labs and the scenarios accept all three, and the trace check rejects each one.
 
 ```sh
-# Record the traces, check them, then plant the engine bugs.
+# Record the traces, check them, then plant the engine faults.
 zig build traces -Dtla2tools="$TLA2TOOLS_JAR"
 zig build mutants -Dpackets=traces -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
-### A simulation needs a clock that can stop
+### Time in simulations
 
-The simulated `std.Io` charges no time for a file call. Two processes therefore never overlapped inside
-one, and the [login simulation](../../../src/sim/login.zig) missed a login that a process saved in
-place. A seeded stall on file calls made the overlap reachable, and the planted bug then failed.
+The simulated I/O layer charged no time for a file call, so two simulated processes never
+overlapped inside one. The [login simulation](../../../src/sim/login.zig) missed a planted fault
+for that reason. A random delay on file calls made the overlap possible, and the simulation then
+caught the fault.
 
-### Faults that broke every run
+### Replaced faults
 
-A review on 2026-12-07 replaced six planted bugs that broke every run of their core. Each replacement
-breaks one path, and both its lab and its named test catch it. The [turn paper](../../001-turn/research/README.md#faults-that-broke-every-run-proved-little)
-shows one of them.
+A review on 2026-12-07 found six planted faults that broke every run of their core. Each
+replacement breaks one path, and both its lab and its named test catch it. The
+[turn paper](../../001-turn/research/README.md#planted-faults) describes one of them.

@@ -226,6 +226,6 @@ A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[A state constraint hid the endless tool loop](research/README.md)
+[Termination of an agent turn](research/README.md)
 
 [Specs](../README.md)

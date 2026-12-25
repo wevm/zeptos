@@ -64,8 +64,8 @@ $b_n$, the server's request $h_n$ and a share $p_n$ of the patience left. A perc
 each.
 
 $$
-w_n = \max\left(\frac{b_n\thinspace j_n}{100},\medspace h_n,\medspace p_n\right),
-\qquad b_n = \min\left(500 \cdot 2^{\thinspace n-1},\medspace 32{,}000\right)
+w_n = \max\left(\frac{b_n\thinspace j_n}{100},\thinspace h_n,\thinspace p_n\right),
+\qquad b_n = \min\left(500 \cdot 2^{\thinspace n-1},\thinspace 32{,}000\right)
 $$
 
 Let $r$ be the server's Retry-After, or 0 without one. The spread goes above the server's value and
@@ -74,7 +74,7 @@ never below it. For a failure that is not patient, the spread stops at 60 s:
 $$
 h_n = \begin{cases}
 r\thinspace j_n / 100 & \text{patient} \\
-\min\left(r\thinspace j_n / 100,\medspace \max(r,\thinspace 60{,}000)\right) & \text{otherwise}
+\min\left(r\thinspace j_n / 100,\thinspace \max(r,\thinspace 60{,}000)\right) & \text{otherwise}
 \end{cases}
 $$
 
@@ -336,6 +336,6 @@ bugs.
 
 ### Research
 
-[One term without jitter put a fleet back in lockstep](research/README.md)
+[Jitter for retries across many sessions](research/README.md)
 
 [Specs](../README.md)

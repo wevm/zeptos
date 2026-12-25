@@ -491,6 +491,6 @@ A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[An intent record separates a call that never ran from one with an unknown outcome](research/README.md)
+[Recovery of tool calls after a crash](research/README.md)
 
 [Specs](../README.md)

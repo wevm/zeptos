@@ -301,6 +301,6 @@ A change to a law reopens its model, its code and its planted bugs.
 
 ### Research
 
-[Two durable facts before a device forgets an input](research/README.md)
+[Delivery of offline input to a shared session](research/README.md)
 
 [Specs](../README.md)

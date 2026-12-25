@@ -1,84 +1,145 @@
-# A state constraint hid the endless tool loop
+# Termination of an agent turn
 
-How does a check show that a loop ends when each reply can ask for one more tool? The first model of
-the turn could not. It accepted a loop that never ended, because the bound that kept the checker
-finite also cut the evidence away.
+A turn alternates model calls with tool calls until the model stops asking for tools. The model may
+never stop, so zeptos limits the model calls of a turn. This paper derives a bound on the whole
+turn from that limit.
 
-The two models below run the same faulty core, which ignores its cap on model calls.
+The paper also explains how the model checker can confirm that a turn ends. The obvious way to keep
+the check finite hides exactly the endless loops that it should find.
 
-```text
-Core with the cap removed, world calls a tool in every reply
+## Introduction
 
-First model: CONSTRAINT sent <= 8
-  sent:  1 -> 2 -> .. -> 8 -> 9
-                              |
-                              x  TLC explores nothing past it
-         no cycle in the graph -> "every turn ends" holds -> fault missed
+A **turn** answers one request of the user. It sends the conversation to a model, runs the tool
+calls of the reply, and sends the results back. It **completes** once a reply asks for no tools and
+nothing else is left to report.
 
-Second model: sent saturates at MaxCalls + 1, which is 6
-  sent:  1 -> 2 -> 3 -> 4 -> 5 -> 6 --+
-                                 ^    |  tools, call, tools, call ..
-                                 +----+
-         a cycle that never ends -> "every turn ends" fails -> fault caught
-```
+Two questions decide how a turn ends. The first is what stops a model that asks for tools in every
+reply. The second is when a reply without tool calls is the last one. A command in the
+background may finish at that moment, or the user may add a message.
 
-## A finite graph needs a reason inside the design
-
-The turn counts its model calls, and a count makes the state space infinite. A constraint is the
-usual remedy: explore no state past a bound. Safety laws survive it, since a violation inside the
-bound still shows.
-
-A progress law does not. TLC looks for a cycle that the turn never leaves, and the constraint
-removes the states that would close the cycle.
-
-Saturation keeps the graph finite without removing behavior. The counter stops one past its cap. A
-correct core never reaches that value. A faulty one reaches it and stays there, so its endless loop
-becomes a finite cycle that TLC reports.
-
-The change also asks a question of the design. The core had lost its cap twelve days earlier, because no
-host set one. Once the modeled world could call tools in every reply, no fairness assumption could
-rescue the progress law. The [call cap](../README.md#the-call-cap) is the answer.
-
-## A hold costs one round trip and settles three questions
-
-A turn could complete on the first reply without tool calls. The cost appears when a background
-command ends during that reply. Its report then waits for a request that may never come.
-
-Trace one request that starts a slow test run in the background.
+The diagram shows a turn in which both questions arise. The first reply starts a slow test run in
+the background:
 
 ```text
 model    "Tests are running."            "2 tests failed."
             |                               ^
-reply 1  no tool calls                   reply 2
-            |                               |
+            v                               |
 turn     holding --- notice: exit 1 ---> calling ---> holding ---> completed
-            ^                                             ^
-host     command still busy, so the host waits        nothing left to report
+            ^                                            ^
+            |                                            |
+host     command still runs, so wait             nothing left to report
 ```
 
-The host answers the hold when a notice arrives or no background command runs. The turn needs no
-knowledge of processes. Steers, enforcement and Stop hooks reuse the same point, so the order among
-them is one table in the chapter rather than four special cases.
+The program that runs the turn is its **host**. After a reply without tool calls, the turn
+**holds** and asks the host for news. A **notice** reports background work, and it leads to another
+model call.
 
-The hold makes the host part of the progress argument. A host that never answers holds the turn
-open. The user can still cancel, and the native host stops a background command at its own limit.
+## The end of a turn
 
-## What would change the design
+A turn could instead complete on the first reply without tool calls. In the example, the test
+result would then wait for a request that may never come. The hold costs one exchange with the host
+and closes that gap.
 
-A provider that accepts a history with open tool calls would let the turn call the model early. L3
-would then protect cost, not validity.
+Every other reason to continue uses the same point. The user may have sent a message, or a hook may
+block the end. The turn asks these questions in one fixed [order](../README.md#the-hold). Without
+the hold, each would need its own rule for the last moment of a turn.
 
-A journal that stored $s$ could bound a request across restarts. It would pay one more field per
-record for a case that needs repeated crashes in one turn.
+## A bound on the length
+
+Let $M$ be the most model calls that a turn may send, 500 by default. A call past this limit fails
+the turn. Let $T$ be the most tool calls in one reply, 64 by default. An **event** is anything
+reported to the turn, such as a tool result.
+
+**Proposition 1.** A turn accepts at most $1 + M\thinspace(T + 3) + 2$ events, whatever the model
+replies.
+
+*Proof.* One event starts the turn. After each model call, the turn accepts at most one reply, then
+$T$ tool results, one answer to a hold, and one answer from the hooks. Any further event of these
+kinds requires another model call, and there are at most $M$.
+
+Two kinds of events fall outside this count. A report of structured output occurs at most once in a
+turn. A cancel or a request to yield ends it. ∎
+
+With the defaults, the bound is 33,503 events. A turn therefore ends if its host answers each call,
+tool, and hold in finite time. The hosts set deadlines for this, which the chapters on
+[retries](../../003-retry/README.md) and [tool calls](../../002-tools/README.md) define.
+
+## Checking termination
+
+The model of a turn counts model calls, and the count makes its state space infinite. A checker
+needs a finite one. The usual remedy is a **constraint**, which stops the exploration at a bound.
+
+A constraint is safe for a rule about single states, since a violation inside the bound still
+shows. It is unsafe for a rule that something eventually happens. The checker disproves such a rule
+with an endless cycle, and the constraint can remove the states that close it:
+
+```text
+faulty core without its limit, and a model that always asks for tools
+
+constraint sent <= 8
+  sent  1 -> 2 -> ... -> 8 -> 9    not explored further
+                                   no cycle, so the fault passes
+
+counter stops at M + 1 = 6
+  sent  1 -> 2 -> ... -> 5 -> 6 --+
+                              ^   |  call, tools, call, tools, ...
+                              +---+
+                                   an endless cycle, so the fault fails
+```
+
+The second version **saturates** the counter: it stops one past the limit. This keeps the graph
+finite and leaves every step of the turn in it.
+
+**Proposition 2.** If the saturated model never reaches $M + 1$ calls, then it has exactly the same
+runs as the model with an unlimited counter.
+
+*Proof.* The two models differ only in a step that raises the counter from $M + 1$. Consider any
+run of the unlimited model, and suppose it reaches $M + 1$. Up to that point, the saturated model
+can take the same steps, so it reaches $M + 1$ too. This contradicts the assumption. ∎
+
+TLC checks the assumption as a law of its own. A correct core therefore loses nothing by
+saturation. A faulty core runs into the cycle, where TLC reports it.
+
+## Alternatives
+
+**No limit on model calls.** Claude Code and Codex CLI set none by default. A long task then never
+fails at an arbitrary number. A model that repeats a failing command also runs until the user stops
+it.
+
+**A limit on tool rounds.** Notices, hooks, and structured output also cause model calls. A limit
+on rounds would miss a loop made of those.
+
+**A time limit.** It bounds the cost to the user more directly. The core reads no clock, so the
+host would have to enforce it, and the same turn could end differently on a slower machine.
+
+## Limits
+
+**Restarts.** The counters live in memory. After a crash, the turn restores its count from the
+stored replies, but a call without a stored reply goes out again. Each restart can add one call to
+$M$.
+
+**Waiting for the host.** Proposition 1 counts events and not seconds. A host that never answers a
+hold keeps the turn open until somebody cancels it.
+
+**Open tool calls.** The turn waits for every tool result, since providers refuse a history with an
+open call. A provider without that rule would allow an earlier model call.
 
 ## Evidence
 
-### The constraint and the lasso
+### Proofs
 
-`turn-mutation-unbounded-calls-live` removes the cap and checks only `CanFinish`. TLC reports the
-cycle. The same fault passed when the model used `CONSTRAINT StateBound`. The second config,
-`turn-mutation-unbounded-calls`, checks `BoundedCalls` and shows that the safety law alone also
-rejects it.
+[Turn.lean](../lean/Turn.lean) proves Proposition 1 for any $M$ and $T$, as `accepted_bounded`. The
+proof covers a copy of the core in Lean. A [differential
+lab](../../../tests/labs/turn_model_lab.zig) compares the copy with the Zig code on 10,913 event
+sequences.
+
+### The constraint
+
+The first model of the turn used the constraint `sent <= 8` and accepted a core without its limit.
+The core had in fact lost its limit twelve days earlier, since no host set one.
+
+With the saturated counter, TLC reports the cycle. A second config shows that the rule on single
+states also catches the fault.
 
 ```sh
 # Both rows expect a violation. The build fails if TLC finds none.
@@ -86,21 +147,19 @@ zig build spec -Drows=turn-mutation-unbounded-calls,turn-mutation-unbounded-call
   -Dtla2tools="$TLA2TOOLS_JAR"
 ```
 
-### The hook cap comes from a run
+### Behavior of Claude Code
 
-A hook that always blocks produced nine hook calls and nine model calls in Claude Code 2.1.337, driven
-over its control protocol against [zeptos-mock](../../../tools/mock/README.md). The turn then ended.
-The default of `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` is 8. The `hook-stop-cap` scenario replays that shape
-on every binding.
+Two details follow recorded runs of Claude Code against
+[zeptos-mock](../../../tools/mock/README.md). In version 2.1.337, a hook that always blocks led to
+nine hook calls and nine model calls. The turn then ended, so zeptos allows eight continuations.
 
-### Structured output follows the same client
+In version 2.1.325, a valid structured answer ended the turn without another model call. An invalid
+one received the errors of the schema, and the turn went on. A missing one led to a single
+reminder.
 
-With `--json-schema`, Claude Code 2.1.325 offers a `StructuredOutput` tool. A valid call ended the turn
-without another model call. An invalid call received the schema's errors, and the turn went on.
-Without the call, the client sent one enforcement message and then ended.
+### Planted faults
 
-### Faults that broke every run proved little
-
-The first planted fault for L5 dropped every pending count, so any scenario with a tool failed.
-`drop_pending_count` now drops the count only once the output arrived. It breaks one path, and only
-`structured-output` reaches that path. A planted bug measures a check only when most runs survive it.
+The first planted fault for termination dropped the count of open tool calls everywhere. Every
+scenario with a tool failed, so the result showed little. The present one, `drop_pending_count`,
+drops the count only after a structured answer. Only the scenario `structured-output` reaches that
+path, and it fails.

@@ -159,9 +159,9 @@ check to the end of the work it admitted. No overlap occurs when the owner's las
 $t_{\text{free}}$:
 
 $$
-T - \lfloor T/4 \rfloor + g \medspace\le\medspace T - s
+T - \lfloor T/4 \rfloor + g \thinspace\le\thinspace T - s
 \quad\Longleftrightarrow\quad
-s + g \medspace\le\medspace \lfloor T/4 \rfloor .
+s + g \thinspace\le\thinspace \lfloor T/4 \rfloor .
 $$
 
 The tolerated skew is a quarter of the term **less $g$**, so 7.5 s less $g$ by default. During a
@@ -358,6 +358,6 @@ planted bugs.
 
 ### Research
 
-[Single admission when two clocks disagree about a lease](research/README.md)
+[Session ownership with unreliable clocks](research/README.md)
 
 [Specs](../README.md)
