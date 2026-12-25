@@ -7573,9 +7573,9 @@ const Watched = struct {
     together: u32 = 1,
     held: std.atomic.Value(bool) = .init(false),
     go: std.atomic.Value(bool) = .init(false),
-    /// How many lease rows the store refuses first, or reads of the index.
+    /// How many lease rows the store refuses first, or reads of the scopes with this prefix.
     refuse: std.atomic.Value(u32) = .init(0),
-    refuse_index: bool = false,
+    refuse_reads: []const u8 = "",
     reads: std.atomic.Value(u32) = .init(0),
     inside: std.atomic.Value(u32) = .init(0),
     most: std.atomic.Value(u32) = .init(0),
@@ -7605,7 +7605,7 @@ const Watched = struct {
         defer _ = w.inside.fetchSub(1, .acq_rel);
         const inner = w.memory.store();
         const leases = std.mem.startsWith(u8, rows[0], "{\"lease\":");
-        if (leases and !w.refuse_index) try w.refused();
+        if (leases and w.refuse_reads.len == 0) try w.refused();
         if (w.hold_before) try w.holds(rows);
         try inner.append(inner.ctx, scope, expected, rows);
         if (std.mem.startsWith(u8, scope, "app/"))
@@ -7651,7 +7651,7 @@ const Watched = struct {
     ) zeptos.Store.Error![]const []const u8 {
         const w: *Watched = @ptrCast(@alignCast(ctx.?));
         if (std.mem.startsWith(u8, scope, "app/")) _ = w.reads.fetchAdd(1, .acq_rel);
-        if (w.refuse_index and std.mem.startsWith(u8, scope, "sessions/")) try w.refused();
+        if (w.refuse_reads.len > 0 and std.mem.startsWith(u8, scope, w.refuse_reads)) try w.refused();
         const inner = w.memory.store();
         return inner.read(inner.ctx, scope, from, limit, arena);
     }
@@ -8103,6 +8103,11 @@ test "a server recalls its namespaces after the store refused the first read" {
     try promptRuns(.{ .refuse = 2, .recalled = true });
 }
 
+test "a server runs on an open turn after another process failed to open its session" {
+    keepCancels();
+    try promptRuns(.{ .left = true, .recalled = true });
+}
+
 /// A prompt runs with no device and no second message to ask for a brain.
 fn promptRuns(o: struct {
     /// How many of the brain's calls the store refuses.
@@ -8111,6 +8116,8 @@ fn promptRuns(o: struct {
     held_ms: u64 = 0,
     /// The prompt stood before the server started.
     recalled: bool = false,
+    /// A session left the prompt's turn open, and the next one could not read the log.
+    left: bool = false,
 }) !void {
     var mock: Mock = try .start("anthropic/hello.json", null);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
@@ -8128,16 +8135,29 @@ fn promptRuns(o: struct {
         });
         try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
     }
-    if (o.recalled) {
-        try inner.append(inner.ctx, "sessions/viem", 0, &.{"{\"session\":\"s1\"}"});
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() }),
+    };
+    if (o.recalled) try inner.append(inner.ctx, "sessions/viem", 0, &.{"{\"session\":\"s1\"}"});
+    if (o.left) {
+        watched.refuse_reads = "log/";
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &providers,
+            .defaults = &.{},
+            .store = watched.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "viem/s1" });
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        session.deinit();
+        watched.refuse.store(1, .release);
+        try testing.expectError(error.StoreUnavailable, client.session(.{ .id = "viem/s1" }));
+    } else if (o.recalled) {
         const row = try a.print("{{\"msg\":{s}}}", .{prompt});
         try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
     }
     watched.refuse.store(o.refuse, .release);
-    watched.refuse_index = o.recalled;
-    const providers = [_]zeptos.providers.Provider{
-        zeptos.providers.anthropic(.{ .api_key = "[REDACTED:api-key]", .base_url = mock.url() }),
-    };
+    watched.refuse_reads = if (o.recalled) "sessions/" else "";
     var brain: Brain = undefined;
     const namespaces: []const []const u8 = if (o.recalled) &.{"viem"} else &.{};
     try brain.start(watched.store(), &providers, .{ .namespaces = namespaces });
