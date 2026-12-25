@@ -927,7 +927,7 @@ pub fn build(b: *std.Build) void {
             if (!packet.traced or !selected(only_packets, packet.name)) continue;
             const check_run = parallel(b.addRunArtifact(tracecheck));
             check_run.setName(b.fmt("tracecheck {s}", .{packet.name}));
-            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", b.fmt("{s}/tla", .{packet.dir}), dir });
+            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", packet.name, b.fmt("{s}/tla", .{packet.dir}), dir });
             check_run.setCwd(b.path("."));
             for (runs) |run| check_run.step.dependOn(&run.step);
             traces.dependOn(&check_run.step);
