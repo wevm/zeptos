@@ -284,8 +284,8 @@ jobs:
           - { name: sse 1, parsers: sse, runs: 700K }
           - { name: sse 2, parsers: sse, runs: 700K }
           - { name: sse 3, parsers: sse, runs: 700K }
-          - { name: openai_chat 1, parsers: openai_chat, runs: 2500K }
-          - { name: openai_chat 2, parsers: openai_chat, runs: 2500K }
+          - { name: openai_chat, parsers: openai_chat, runs: 4M }
+          - { name: openai_chat_details, parsers: openai_chat_details, runs: 1M }
           - { name: anthropic_messages openai_responses, parsers: 'anthropic_messages,openai_responses', runs: 5M }
           - { name: remote digest, parsers: 'remote,digest', runs: 2500K }
           - { name: media, parsers: media, runs: 300K }

@@ -172,7 +172,7 @@ These checks do not show that a provider accepts a request today. That needs a l
 # Replay the recorded providers, check the model, and fuzz the reducer.
 zig build recordings
 zig build spec -Dpackets=providers -Dtla2tools="$TLA2TOOLS_JAR"
-zig build fuzz -Dfuzz-only=openai_chat --fuzz=300K
+zig build fuzz -Dfuzz-only=openai_chat,openai_chat_details --fuzz=300K
 ```
 
 [deepseek]: https://api-docs.deepseek.com/guides/thinking_mode

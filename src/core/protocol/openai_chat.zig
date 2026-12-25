@@ -1900,10 +1900,14 @@ const detail_picks = struct {
 /// `std.json`: no object names a member twice, and the texts, summaries, data, and signatures join
 /// to the ones sent.
 fn fuzzDetails(_: void, smith: *testing.Smith) anyerror!void {
-    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var picks: [96]u8 = undefined;
+    // The testing allocator traces the stack of each allocation, which slows the search.
+    const memory = struct {
+        var bytes: [1 << 20]u8 = undefined;
+    };
+    var fixed: std.heap.FixedBufferAllocator = .init(&memory.bytes);
+    const arena = fixed.allocator();
+    // A fragment meets the open detail alone, so 12 fragments reach every pair and stay cheap.
+    var picks: [24]u8 = undefined;
     const sent = picks[0..smith.slice(&picks)];
     var scratch: [4096]u8 = undefined;
     var calls: [1]Call = undefined;
@@ -1932,11 +1936,14 @@ fn fuzzDetails(_: void, smith: *testing.Smith) anyerror!void {
         };
         inline for (names, &expected) |name, *joined|
             if (@field(wire, name)) |bytes| try joined.appendSlice(arena, bytes);
-        _ = try reducer.accept(try std.json.Stringify.valueAlloc(
-            arena,
+        var payload: [512]u8 = undefined;
+        var writer: std.Io.Writer = .fixed(&payload);
+        try std.json.Stringify.value(
             .{ .choices = .{.{ .delta = .{ .reasoning_details = .{wire} } }} },
             .{ .emit_null_optional_fields = false },
-        ));
+            &writer,
+        );
+        _ = try reducer.accept(writer.buffered());
         opened = true;
     }
     if (!opened) return;
