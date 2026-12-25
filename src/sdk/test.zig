@@ -487,6 +487,46 @@ test "another provider waits for the turn, and never reads the reasoning written
     }) |name| try testing.expect(message.object.get(name) == null);
 }
 
+test "a session reopened on another server of openaiCompatible leaves the first one's reasoning" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    for (
+        [_][]const u8{ "zeptos/generic-reasoning.json", "zeptos/generic-ping.json" },
+        [_][]const u8{ "Sunny.", "pong" },
+    ) |fixture, answer| {
+        var mock: Mock = try .start(fixture, record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.openaiCompatible(.{ .base_url = mock.url() })},
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .id = "s",
+            .model = "custom-chat",
+            .harness = .generic,
+        });
+        defer session.deinit();
+        const finished = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try testing.expectEqualStrings(answer, finished.result.?.ok.message);
+    }
+    // The second server's mock wrote its request over the first one's.
+    const messages = (try recorded(arena, record, 0)).object.get("messages").?.array.items;
+    var replies: u32 = 0;
+    for (messages) |message| {
+        if (std.mem.eql(u8, message.object.get("role").?.string, "assistant")) replies += 1;
+        for ([_][]const u8{ "reasoning", "reasoning_content", "reasoning_details" }) |name|
+            try testing.expect(message.object.get(name) == null);
+    }
+    try testing.expectEqual(2, replies);
+}
+
 /// The path and headers of the `index`th request the mock recorded in `dir`.
 fn head(
     arena: std.mem.Allocator,

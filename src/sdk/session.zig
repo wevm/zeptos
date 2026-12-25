@@ -37,6 +37,7 @@ const engine = @import("engine");
 const host = @import("host");
 const sandbox = @import("sandbox");
 const Client = @import("client.zig").Client;
+const Provider = @import("providers.zig").Provider;
 const event_mod = @import("event.zig");
 const pages = @import("history.zig");
 const plugin = @import("plugin.zig");
@@ -628,7 +629,6 @@ pub const Session = struct {
             .deadline_ms = options.deadline_ms,
             .mailbox = options.mailbox,
             .id = undefined,
-            .provider = provider.id,
             .engine = undefined,
             .net = net: {
                 var net: host.net.Net = .init(
@@ -659,6 +659,7 @@ pub const Session = struct {
         const data = self.data.allocator();
         self.id = if (options.id) |id| try data.dupe(u8, id) else try randomId(data, io);
         self.net.session = self.id;
+        self.provider = try identityOf(data, provider);
         // A plan's login authorizes every request, read and refreshed as `zeptos` reads it.
         const login: ?host.login.Source = if (provider.plan) |plan| .{
             .home = plan.home,
@@ -2162,6 +2163,7 @@ pub const Session = struct {
         const hands = self.hand != null or self.default_hand != null;
         if (hands and harness != .claude and harness != .codex) return error.HandUnavailable;
         var net: ?host.net.Net = null;
+        var identity: ?[]const u8 = null;
         var plan = self.plan;
         if (options.provider) |id| {
             if (self.engine.phase != .idle) return error.Busy;
@@ -2170,6 +2172,7 @@ pub const Session = struct {
                 if (std.mem.eql(u8, p.id, id)) break i;
             } else return error.UnknownProvider;
             const provider = providers[at];
+            identity = try identityOf(self.data.allocator(), provider);
             net = .init(self.gpa, self.io, .{
                 .base_url = provider.base_url,
                 .api_key = provider.api_key,
@@ -2192,7 +2195,7 @@ pub const Session = struct {
             .type = "switch",
             .model = model,
             .harness = @tagName(harness),
-            .provider = options.provider,
+            .provider = identity,
         });
         // A login shapes each request, so the engine learns whether the new provider has one.
         if (plan != self.plan) try self.command(.{ .type = "settings", .plan = plan });
@@ -2207,6 +2210,13 @@ pub const Session = struct {
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
         if (hands) self.hand_context.harness = @tagName(harness);
+    }
+
+    /// The name the engine knows `provider` by, which decides whose reasoning a request may hold:
+    /// its id and its base URL, since every server of `openaiCompatible` has the same id.
+    fn identityOf(arena: std.mem.Allocator, provider: Provider) error{OutOfMemory}![]const u8 {
+        std.debug.assert(provider.id.len > 0);
+        return arena.print("{s} {s}", .{ provider.id, provider.base_url });
     }
 
     /// Sends the session's settings, and returns those an agent's session shares: without the
