@@ -148,6 +148,7 @@ pub fn run(
         );
     } else |_| {};
     const path = try std.fs.path.join(arena, &.{ home, "store" });
+    @import("host").journal.makePath(io, path) catch return refuse("cannot create {s}", .{path});
     var files = Files.open(gpa, io, path) catch |err| return switch (err) {
         error.InUse => refuse("another zeptos serve uses {s}", .{path}),
         error.Unavailable => refuse("cannot open {s}", .{path}),

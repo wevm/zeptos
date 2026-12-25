@@ -53,15 +53,14 @@ pub const Files = struct {
     pub const OpenError = error{
         /// Another process serves the directory.
         InUse,
-        /// The directory cannot be made or opened.
+        /// The directory cannot be opened.
         Unavailable,
     };
 
-    /// Opens the store in `path`, which it creates.
+    /// Opens the store in the directory `path`.
     pub fn open(gpa: Allocator, io: std.Io, path: []const u8) OpenError!Files {
         assert(path.len > 0);
         const cwd = std.Io.Dir.cwd();
-        cwd.createDirPath(io, path) catch return error.Unavailable;
         // `fsync` refuses the descriptor of a directory that was opened only to name files.
         const dir = cwd.openDir(io, path, .{ .iterate = true }) catch return error.Unavailable;
         errdefer dir.close(io);

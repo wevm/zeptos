@@ -303,7 +303,7 @@ The brain restores a Code Mode cell from its checkpoint at a nested action. If t
 
 The brain reuses each recorded result. If the journal holds only the intent, the cell receives an interruption with an unknown outcome. The brain never sends that action again. A cell with no recorded action can be lost.
 
-Requests queued behind a running turn come back with the session too. `zeptos` drops the tail of a journal that a crash cut, and refuses one with a damaged frame before a sound one. `--salvage` keeps the records before the damage, and copies the whole file to `ID.journal.corrupt`:
+Requests queued behind a running turn come back with the session too. `zeptos` drops the tail of a journal that a crash cut, and refuses one with a damaged frame before a sound one. `--salvage` keeps the records before the damage, and copies the whole file to `ID.journal.corrupt`, or to `ID.journal.corrupt.N` when an earlier copy is there:
 
 ```sh
 # Keep what the journal holds before its first damaged frame, then go on

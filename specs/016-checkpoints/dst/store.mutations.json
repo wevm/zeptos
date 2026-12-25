@@ -56,8 +56,8 @@
     {
       "id": "no_open_sync",
       "breaks": "P1: durable: records that an open read from the page cache are lost, and a salvaged file's damage comes back",
-      "find": "        syncFile(self.io, file) catch |err|\n            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n        syncDir(self.io, self.dir.?)",
-      "replace": "        syncDir(self.io, self.dir.?)",
+      "find": "        syncFile(self.io, file) catch |err|\n            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n        try self.syncName();",
+      "replace": "        try self.syncName();",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
@@ -69,8 +69,8 @@
     {
       "id": "no_open_dir_sync",
       "breaks": "P1: durable: a process that died between a rename and the directory's sync left a name that a later power loss takes back",
-      "find": "        syncDir(self.io, self.dir.?) catch |err|\n            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n",
-      "replace": "",
+      "find": "            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n        try self.syncName();\n    }\n",
+      "replace": "            return if (err == error.Canceled) error.Canceled else error.Unavailable;\n    }\n",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
@@ -112,6 +112,34 @@
       "breaks": "P4: corrupt is refused: a flipped bit in a checkpoint that starts the file drops the session",
       "find": "    if (version == 1 and at == start and wasCheckpoint(bytes[at..])) return error.Corrupt;\n",
       "replace": ""
+    },
+    {
+      "id": "one_copy",
+      "breaks": "P5: a second salvage replaces the copy that the first one kept",
+      "find": "            if (try self.holds(copy, bytes) orelse break copy) return self.syncName();\n",
+      "replace": "            break copy;\n",
+      "unmodeled": "the proof has no copy file, which Checkpoints.tla models"
+    },
+    {
+      "id": "copy_unsynced",
+      "breaks": "P5: a salvage cuts the file before its copy's name is on the drive",
+      "find": "        dir.rename(tmp, dir, copy, self.io) catch return error.Unavailable;\n        return self.syncName();\n",
+      "replace": "        dir.rename(tmp, dir, copy, self.io) catch return error.Unavailable;\n",
+      "unmodeled": "the proof has no copy file, which Checkpoints.tla models"
+    },
+    {
+      "id": "path_unsynced",
+      "breaks": "P1: durable: a power loss takes back the directory that holds a new journal",
+      "find": "            else => return error.Unavailable,\n        };\n        try syncParent(io, at.path);\n    }\n",
+      "replace": "            else => return error.Unavailable,\n        };\n    }\n",
+      "unmodeled": "the proof reads the file's bytes"
+    },
+    {
+      "id": "found_path_unsynced",
+      "breaks": "P1: durable: a start finds a directory that a dead one made, and its name is not on the drive",
+      "find": "        try syncParent(io, at.path);\n        break;\n",
+      "replace": "        break;\n",
+      "unmodeled": "the proof reads the file's bytes"
     }
   ]
 }

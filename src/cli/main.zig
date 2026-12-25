@@ -124,7 +124,8 @@ const usage =
     \\      -r, --resume ID       resume the saved session ID, then run PROMPT. Without
     \\                            PROMPT, continue the session's open turn
     \\      --salvage             with --resume, keep the records before a corrupt one,
-    \\                            copying the journal to SESSION.journal.corrupt first
+    \\                            copying the journal to SESSION.journal.corrupt first,
+    \\                            or to SESSION.journal.corrupt.N after an earlier copy
     \\      --deadline MS         stop the turn at its next safe point once MS ms passed,
     \\                            and exit 3. --resume continues it (needs a saved
     \\                            session and no --max-depth).
@@ -2051,7 +2052,7 @@ fn openSessions(init: std.process.Init, options: Options, session_id: []const u8
     };
     const path = std.fs.path.join(arena, &.{ home, "sessions" }) catch return null;
     const cwd = std.Io.Dir.cwd();
-    cwd.createDirPath(init.io, path) catch {
+    host_mod.journal.makePath(init.io, path) catch {
         std.debug.print("zeptos: cannot create {s}\n", .{path});
         return null;
     };

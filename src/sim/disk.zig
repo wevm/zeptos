@@ -1,6 +1,7 @@
 //! The drive under the store simulations (`store.zig`, `files.zig`): a `std.Io` that keeps a model
 //! of the drive beside the real files. The model holds what each file has on the drive, and which
-//! file each name points to there. The real files are the page cache.
+//! file each name points to there. It also holds which new directories have a name there. The real
+//! files are the page cache.
 //!
 //! A power loss replaces each file with what the drive could hold: the synced bytes, with each
 //! page of an unsynced write kept or lost on its own, and the length of either. So a cut
@@ -35,6 +36,9 @@ const Inode = struct {
     }
 };
 
+/// A directory made through the drive, whose name a power loss takes back until its parent syncs.
+const Made = struct { path: []u8, parent: u64, durable: bool = false };
+
 /// The drive's model. Its `Io` passes every call to the real one, records what reaches the drive,
 /// and injects the faults.
 pub const Disk = struct {
@@ -50,6 +54,7 @@ pub const Disk = struct {
     names: []const []const u8,
     /// The inode each name pointed to at the last sync of the directory.
     named: [max_names]?u64 = @splat(null),
+    made: std.ArrayList(Made) = .empty,
     /// When above 0, the operation that brings it to 0 kills the process: the operation fails, a
     /// write after a part of its bytes, and so does every later one.
     die_in: u32 = 0,
@@ -81,6 +86,7 @@ pub const Disk = struct {
         vtable.fileWritePositional = write;
         vtable.fileSetLength = setLength;
         vtable.dirCreateFile = createFile;
+        vtable.dirCreateDir = createDir;
         return .{
             .gpa = gpa,
             .real = real,
@@ -93,6 +99,8 @@ pub const Disk = struct {
     pub fn deinit(d: *Disk) void {
         d.clear();
         d.inodes.deinit(d.gpa);
+        for (d.made.items) |m| d.gpa.free(m.path);
+        d.made.deinit(d.gpa);
     }
 
     fn clear(d: *Disk) void {
@@ -177,6 +185,22 @@ pub const Disk = struct {
         return file;
     }
 
+    fn createDir(
+        userdata: ?*anyopaque,
+        dir: Io.Dir,
+        path: []const u8,
+        permissions: Io.Dir.Permissions,
+    ) Io.Dir.CreateDirError!void {
+        const d = of(userdata);
+        if (d.dies()) return error.SystemResources;
+        const parent = std.fs.path.dirname(path) orelse ".";
+        const holder = dir.statFile(d.real, parent, .{}) catch return error.FileNotFound;
+        try dir.createDir(d.real, path, permissions);
+        const copy = d.gpa.dupe(u8, path) catch return error.SystemResources;
+        d.made.append(d.gpa, .{ .path = copy, .parent = holder.inode }) catch
+            return error.SystemResources;
+    }
+
     fn write(
         userdata: ?*anyopaque,
         file: Io.File,
@@ -234,6 +258,9 @@ pub const Disk = struct {
             // for a real drive, so only the first few of a seed run.
             if (d.real_syncs < 4) try d.real.vtable.fileSync(d.real.userdata, file);
             d.real_syncs +|= 1;
+            for (d.made.items) |*m| m.durable = m.durable or m.parent == stat.inode;
+            const own = d.dir.stat(d.real) catch return error.InputOutput;
+            if (own.inode != stat.inode) return;
             for (d.names, d.named[0..d.names.len]) |name, *ino| ino.* = d.current(name);
             return;
         }
@@ -332,9 +359,22 @@ pub const Disk = struct {
         return found;
     }
 
+    /// Takes back directories whose names the drive may lack, each with what it holds.
+    fn loseDirectories(d: *Disk, rng: std.Random) void {
+        for (d.made.items) |*m| {
+            // One whose name reached the drive stays, unless its parent went.
+            const held = if (d.dir.statFile(d.real, m.path, .{})) |_| true else |_| false;
+            if (!m.durable and held and rng.boolean())
+                Io.Dir.cwd().deleteTree(d.real, m.path) catch unreachable;
+        }
+        for (d.made.items) |m| d.gpa.free(m.path);
+        d.made.clearRetainingCapacity();
+    }
+
     /// Replaces each file under test with what the drive holds after a power loss.
     pub fn powerLoss(d: *Disk, rng: std.Random) !void {
         d.restart();
+        d.loseDirectories(rng);
         var images: [max_names]?[]u8 = @splat(null);
         defer for (images) |bytes| if (bytes) |b| d.gpa.free(b);
         for (d.names, d.named[0..d.names.len], images[0..d.names.len]) |name, named, *slot| {

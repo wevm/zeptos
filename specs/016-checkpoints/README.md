@@ -66,12 +66,21 @@ If the head of the bad frame survives, the host trusts its length and searches o
 record can hold the bytes of a frame, as a tool result that printed a journal does.
 
 `zeptos exec --resume ID --salvage` keeps the frames before the damage. It first copies the whole file
-to `<name>.corrupt` and syncs the copy.
+to `<name>.corrupt` and syncs the copy. When an earlier salvage left other bytes there, the copy goes to
+`<name>.corrupt.1`, and so on. Each copy gets its name by a rename, so a name never holds a part of one.
 
 The rule has two blind spots. Damage in the last acknowledged append, other than such a checkpoint, looks
-like a torn tail, and the host drops that append. A torn append that lost its head and whose payload
+like a torn tail, and the host drops that append without a word. No reader of the file can tell the two
+apart, since both leave a bad frame at its end. A torn append that lost its head and whose payload
 holds a whole frame looks like damage, and the host refuses the file. A salvage then loses no
 acknowledged record.
+
+### Directories
+
+A new file needs a name that survives a power loss, and so does each directory above it. The host makes
+`<home>/sessions` one directory at a time and syncs each into its parent before it makes the next one in
+it. A directory that holds another therefore has its name on the drive. Only the deepest one that a start
+finds may lack it, after a process that died in between, so the host syncs that one first.
 
 ### Open
 
@@ -125,11 +134,11 @@ state, up to 4, and refuses a later one with `unsupported`.
 `P` names the laws of the journal file. All are invariants over the file, the drive and the host's own
 steps. P3 also promises that an open ends, under weak fairness of the host.
 
-- **P1. An open returns every record the host may act on: each acknowledged append, and each record that an earlier open returned, whatever crashes, power losses and failed syncs came between.** Inv `Durable`. Mutation `spec:no_sync`, `code:no_sync`, and `spec:no_dir_sync`, `code:no_dir_sync`, and `spec:no_open_sync`, `code:no_open_sync`, and `spec:no_open_dir_sync`, `code:no_open_dir_sync`, and `spec:no_tail_rewrite`, `code:no_tail_rewrite`. Test `sim:store`.
+- **P1. An open returns every record the host may act on: each acknowledged append, and each record that an earlier open returned, whatever crashes, power losses and failed syncs came between.** Inv `Durable`. Mutation `spec:no_sync`, `code:no_sync`, and `spec:no_dir_sync`, `code:no_dir_sync`, and `spec:no_open_sync`, `code:no_open_sync`, and `spec:no_open_dir_sync`, `code:no_open_dir_sync`, and `spec:no_tail_rewrite`, `code:no_tail_rewrite`, and `code:path_unsynced`, and `code:found_path_unsynced`. Test `sim:store`.
 - **P2. An append without an acknowledgement comes back whole or not at all, and nothing else follows the acknowledged ones.** Inv `WholeAppends`. Mutation `spec:torn_returned`, `code:entries_apart`. Test `sim:store`.
 - **P3. A file that only crashes, power losses and failed syncs touched opens, and every open ends.** The torn append that holds a whole frame is the one exception. Inv `TornOpens`. Property `OpensAgain`. Mutation `spec:torn_as_corrupt`, `code:torn_as_corrupt`, and `spec:stuck_open`, and `code:keep_torn_tail`, and `spec:no_tmp_sync`, `code:no_tmp_sync`. Test `sim:store`.
 - **P4. An open refuses a file with damage in any append but the last, and in a checkpoint that starts the file, and leaves its bytes as they are.** Inv `DamageRefused`. Mutation `spec:damage_as_torn`, `code:no_head_crc`, and `spec:checkpoint_as_torn`, `code:checkpoint_as_torn`. Test `sim:store`.
-- **P5. A salvage cuts a file only once a copy of it is on the drive.** Inv `CopyKept`. Mutation `spec:no_copy`, `code:torn_tail_kept_by_salvage`, and `spec:copy_unsynced`. Test `sim:store`.
+- **P5. A salvage cuts a file only once a copy of it is on the drive, and leaves the copies that earlier salvages kept.** Inv `CopyKept`. Mutation `spec:no_copy`, `code:torn_tail_kept_by_salvage`, and `spec:copy_unsynced`, `code:copy_unsynced`, and `code:one_copy`. Test `sim:store`.
 
 P1 assumes a drive that keeps what a sync confirmed. No software recovers from one that does not.
 
@@ -170,7 +179,7 @@ the head breaks that checksum, since a CRC detects every single-bit error.
 
 The [differential lab](../../tests/labs/checkpoints_model_lab.zig) writes and reads 3,200 files with the
 real `append` and `open`: whole, cut, zeroed, extended and with flipped bits. The Lean copy must agree on
-every byte and record. The eight planted bugs that change what the bytes mean fail it. The other nine
+every byte and record. The eight planted bugs that change what the bytes mean fail it. The other 13
 change syncs, copies or versions. Fifteen planted faults in the proof each break it.
 
 ### Simulation
@@ -179,7 +188,7 @@ The [store simulation](../../src/sim/store.zig) runs the real file code on a mod
 keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
 power losses, crashes, failed syncs, full disks, checkpoints and flipped bits.
 
-The gate runs 200 seeds and the full run 2,000. All seventeen [planted bugs](dst/store.mutations.json)
+The gate runs 200 seeds and the full run 2,000. All 21 [planted bugs](dst/store.mutations.json)
 fail it.
 
 ### What the checks leave out
@@ -187,7 +196,8 @@ fail it.
 - **Reordered pages of one frame.** The model tears a frame as a whole. The simulation orders its pages.
 - **The frame that a torn append can hold.** The simulation reaches that refusal, and the model does not.
 - **Version 0.** The simulation starts some seeds from it. The proof covers version 1 alone.
-- **A second damaged file.** A second salvage replaces the first `<name>.corrupt`.
+- **A second damaged file.** The model keeps one copy. The simulation damages a file up to three times.
+- **Directories.** The model starts with the directory in place. The simulation makes the path.
 
 ```sh
 # Model-check the chapter.

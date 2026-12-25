@@ -15,7 +15,8 @@
 //! frame with no valid frame after it is the cut append, which was never answered: `open` drops
 //! it and the next append overwrites it. A bad frame followed by a valid one is corruption of an
 //! answered append, and `open` refuses the file with `Corrupt`. With `salvage` it keeps the
-//! frames before the bad one instead, and copies the whole file to `<name>.corrupt` first.
+//! frames before the bad one instead, and copies the whole file to `<name>.corrupt` first, or to
+//! `<name>.corrupt.N` when an earlier salvage left a copy there.
 //!
 //! The cost of that rule: a flipped bit in the last answered append reads as a cut append, so
 //! `open` drops its entries. Telling the two apart needs a write after the last append, and the
@@ -56,6 +57,9 @@ const builtin = @import("builtin");
 
 /// The first bytes of a version 1 file: the name and the version.
 const magic = "zeptosJ\x01";
+
+/// The most copies of a damaged file that salvages keep beside it.
+const max_copies = 1000;
 
 /// The largest file `open` reads. Checkpoints keep a session's file near twice its history, and
 /// a request is at most 32 MiB (`Limits.request_bytes`), so a healthy session stays below it.
@@ -249,8 +253,7 @@ pub const Journal = struct {
             return if (err == error.Canceled) error.Canceled else error.Unavailable;
         syncFile(self.io, file) catch |err|
             return if (err == error.Canceled) error.Canceled else error.Unavailable;
-        syncDir(self.io, self.dir.?) catch |err|
-            return if (err == error.Canceled) error.Canceled else error.Unavailable;
+        try self.syncName();
     }
 
     /// A journal with no file that keeps each appended entry in `kept`.
@@ -370,27 +373,102 @@ pub const Journal = struct {
         };
     }
 
-    /// Writes `bytes`, the file as `open` read it, to `<name>.corrupt` before a salvage drops
-    /// part of it. The copy and its name are synced first, so a power loss never keeps the
-    /// truncation without the copy.
+    /// Keeps `bytes`, the file as `open` read it, before a salvage drops part of it: under
+    /// `<name>.corrupt`, or `<name>.corrupt.N` when earlier copies hold other bytes. The copy and
+    /// its name are synced first, so a power loss never keeps the truncation without the copy. The
+    /// rename gives a name only to a whole copy.
     fn keepCopy(self: *Journal, bytes: []const u8) OpenError!void {
         std.debug.assert(self.dir != null);
         std.debug.assert(self.name.len > 0);
         const dir = self.dir.?;
-        var copy_name: [256]u8 = undefined;
-        const copy = std.fmt.bufPrint(&copy_name, "{s}.corrupt", .{self.name}) catch
+        var name_buffer: [256]u8 = undefined;
+        const copy = for (0..max_copies) |n| {
+            const copy = (if (n == 0)
+                std.fmt.bufPrint(&name_buffer, "{s}.corrupt", .{self.name})
+            else
+                std.fmt.bufPrint(&name_buffer, "{s}.corrupt.{d}", .{ self.name, n })) catch
+                return error.Unavailable;
+            // A salvage that stopped after its copy left the file as it was.
+            if (try self.holds(copy, bytes) orelse break copy) return self.syncName();
+        } else return error.Unavailable;
+        var tmp_name: [256]u8 = undefined;
+        const tmp = std.fmt.bufPrint(&tmp_name, "{s}.tmp", .{self.name}) catch
             return error.Unavailable;
-        const file = dir.createFile(self.io, copy, .{ .read = true, .truncate = true }) catch
+        const file = dir.createFile(self.io, tmp, .{ .read = true, .truncate = true }) catch
             return error.Unavailable;
         defer file.close(self.io);
         file.writePositionalAll(self.io, bytes, 0) catch |err|
             return if (err == error.Canceled) error.Canceled else error.Unavailable;
         syncFile(self.io, file) catch |err|
             return if (err == error.Canceled) error.Canceled else error.Unavailable;
-        syncDir(self.io, dir) catch |err|
+        dir.rename(tmp, dir, copy, self.io) catch return error.Unavailable;
+        return self.syncName();
+    }
+
+    /// Whether the file `copy` holds `bytes`, or null when there is none.
+    fn holds(self: *Journal, copy: []const u8, bytes: []const u8) OpenError!?bool {
+        const file = self.dir.?.openFile(self.io, copy, .{}) catch |err|
+            return if (err == error.FileNotFound) null else error.Unavailable;
+        defer file.close(self.io);
+        const size = file.length(self.io) catch return error.Unavailable;
+        if (size != bytes.len) return false;
+        const held = try self.gpa.alloc(u8, bytes.len);
+        defer self.gpa.free(held);
+        const read = file.readPositionalAll(self.io, held, 0) catch return error.Unavailable;
+        return std.mem.eql(u8, held[0..read], bytes);
+    }
+
+    /// Syncs the directory, for a name in it.
+    fn syncName(self: *Journal) OpenError!void {
+        syncDir(self.io, self.dir.?) catch |err|
             return if (err == error.Canceled) error.Canceled else error.Unavailable;
     }
 };
+
+/// Makes the directory `path` and each missing one above it. Once it returns, a power loss takes
+/// none of them back. Each directory is synced into its parent before one is made in it, so a
+/// directory that holds another has a name on the drive. Only the deepest one that exists may lack
+/// it, after a process that died here, and it is synced first.
+pub fn makePath(io: std.Io, path: []const u8) error{ Canceled, Unavailable }!void {
+    std.debug.assert(path.len > 0);
+    const cwd = std.Io.Dir.cwd();
+    var it = std.fs.path.componentIterator(path);
+    var next = it.last();
+    // Up to the deepest directory that exists.
+    while (next) |at| : (next = it.previous()) {
+        cwd.access(io, at.path, .{}) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.FileNotFound => continue,
+            else => return error.Unavailable,
+        };
+        try syncParent(io, at.path);
+        break;
+    }
+    next = if (next == null) it.first() else it.next();
+    while (next) |at| : (next = it.next()) {
+        cwd.createDir(io, at.path, .default_dir) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            // Another process made it.
+            error.PathAlreadyExists => {},
+            else => return error.Unavailable,
+        };
+        try syncParent(io, at.path);
+    }
+}
+
+/// Syncs the directory that holds the name of `path`.
+fn syncParent(io: std.Io, path: []const u8) error{ Canceled, Unavailable }!void {
+    const parent = std.fs.path.dirname(path) orelse if (std.fs.path.isAbsolute(path)) return else ".";
+    const dir = std.Io.Dir.cwd().openDir(io, parent, .{ .iterate = true }) catch |err| switch (err) {
+        error.Canceled => return error.Canceled,
+        // A process that may not read a directory cannot sync it.
+        error.AccessDenied, error.PermissionDenied => return,
+        else => return error.Unavailable,
+    };
+    defer dir.close(io);
+    syncFile(io, .{ .handle = dir.handle, .flags = .{ .nonblocking = false } }) catch |err|
+        return if (err == error.Canceled) error.Canceled else error.Unavailable;
+}
 
 /// CRC-32 (ISO-HDLC, the reflected polynomial 0xEDB88320), the value of `std.hash.Crc32`, by
 /// slicing 16 bytes a step through 16 tables of 256 entries (Kounavis and Berry, "Novel Table
