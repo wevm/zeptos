@@ -42,6 +42,8 @@ pub const Params = union(enum) {
     cursor: []const u8,
     /// `tools/call` with the tool's own name and its arguments as a JSON object.
     call: struct { name: []const u8, arguments: []const u8 },
+    /// `notifications/cancelled` for the request with this id.
+    cancelled: u32,
 };
 
 /// The client's name and version, as `clientInfo` carries them.
@@ -89,6 +91,11 @@ pub fn writeMessage(
             // message.
             if (call.arguments.len == 0) try w.writeAll("{}");
             for (call.arguments) |c| try w.writeByte(if (c == '\n' or c == '\r') ' ' else c);
+            first = false;
+        },
+        .cancelled => |request| {
+            std.debug.assert(id == null);
+            try w.print("\"requestId\":{d}", .{request});
             first = false;
         },
     }

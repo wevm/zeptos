@@ -105,12 +105,12 @@ reports the outcome as unknown, and the model decides what to do.
 **Calls that wait.** One call at a time uses a stdio server, and the deadline counts the wait for the
 calls before it. A call can thus fail before the host sends it, with the same report as a sent one.
 
-**Notice to the server.** The host does not send `notifications/cancelled`, so a server may finish a
-call that nobody waits for.
+**Notice to the server.** The host sends `notifications/cancelled` for a call it gave up. A server that
+reads nothing never learns of it, and one that ignores the notice finishes work nobody waits for.
 
 ## Evidence
 
-TLC checks the [model](../tla/Mcp.tla) of one stdio server and two calls over 80,383 states. Both
+TLC checks the [model](../tla/Mcp.tla) of one stdio server and two calls over 130,039 states. Both
 propositions are invariants there, M3 and M1. The mutation `write_after_part` keeps a server after a
 cut line and breaks M3. The mutation `give_up_early` gives up a server too soon and breaks M6.
 

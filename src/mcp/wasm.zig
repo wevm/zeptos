@@ -14,7 +14,8 @@
 //! - `zm_allocate(len) -> ptr` and `zm_free(ptr, len)`: memory for arguments.
 //! - `zm_message(era, id, method, params, a, b) -> result`: one JSON-RPC message, a notification
 //!   when `id` is negative. `params` is 0 for none, 1 for `initialize`, 2 for a list's next page
-//!   with cursor `a`, and 3 for `tools/call` of tool `a` with arguments `b`, a JSON object.
+//!   with cursor `a`, 3 for `tools/call` of tool `a` with arguments `b`, a JSON object, and 4 for
+//!   `notifications/cancelled` of the request whose id `a` holds in decimal.
 //! - `zm_headers(era, method, session, call, name, arguments, schema) -> result`: a Streamable
 //!   HTTP POST's headers besides its content type, as a JSON array of `[name, value]` pairs.
 //!   `session` is the legacy session, or empty for none. `call` is 1 for `tools/call`, with the
@@ -112,11 +113,13 @@ export fn zm_message(
     const message_id: ?u32 = if (id < 0) null else @intCast(id);
     // The writer asserts that exactly the notifications carry no id, which a host may get wrong.
     if ((message_id == null) != std.mem.startsWith(u8, method, "notifications/")) return null;
+    if (params == 4 and message_id != null) return null;
     const p: client.Params = switch (params) {
         0 => .none,
         1 => .initialize,
         2 => .{ .cursor = a },
         3 => .{ .call = .{ .name = a, .arguments = b } },
+        4 => .{ .cancelled = std.fmt.parseInt(u32, a, 10) catch return null },
         else => return null,
     };
     var out: Writer.Allocating = .init(gpa);

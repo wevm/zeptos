@@ -522,7 +522,8 @@
     // `mcp()` plugin, after `wasm-opt -Oz` (2026-12-06, MCP in TypeScript). +3.0%.
     // Servers that break small MCP rules add at most 750 bytes, as zeptos_bytes above (2026-12-25,
     // MCP servers).
-    .mcp_wasm_bytes = 66_750,
+    // The notice of a given up MCP call, which 520 bytes of the client module write.
+    .mcp_wasm_bytes = 67_270,
     // 89,672 bytes measured for zeptos-claude-code.wasm, the Claude Code bridge for the
     // TypeScript package's `claudeCode()` provider, after `wasm-opt -Oz`
     // (2026-12-15, Claude Code provider). +3.0%.

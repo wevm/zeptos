@@ -24,6 +24,8 @@
 //!   the server refused it, whatever the calls before it did.
 //! - **M7. Refusals.** Each request of a server gets one `-32601`.
 //! - **M8. No process left.** After `deinit`, no server runs and no allocation is left.
+//! - **M9. Withdrawn.** A server that reads on hears once of each call the host gave up, and of no
+//!   other. A 2026-07-28 server hears of it over HTTP by the closed response alone.
 //!
 //! Usage: mcp_sim [first_seed] [count] [--trace | --survey], as `src/sim/tree.zig`.
 const std = @import("std");
@@ -41,8 +43,11 @@ const max_calls = 6;
 const max_pages = 3;
 const host_process = 1;
 const http_process = 10;
-/// How long bytes and a scheduler's turn may take between an answer and the call's return.
-const slack_ms = 150;
+/// How long bytes and a scheduler's turn may take between an answer and the call's return, with the
+/// time a given up call spends on its notice.
+const slack_ms = 150 + host.notice_ms;
+/// The longest notice of a given up call.
+const max_notice_bytes = 400;
 /// How long the host waits for a server to exit, `stop_ms` in `src/host/mcp.zig`.
 const stop_ms = 2_000;
 
@@ -52,6 +57,7 @@ var totals: struct {
     refused: u64 = 0,
     failed: u64 = 0,
     canceled: u64 = 0,
+    withdrawn: u64 = 0,
     unopened: u64 = 0,
 } = .{};
 
@@ -123,10 +129,16 @@ const Call = struct {
     refusal: []const u8,
     fault: ?Fault = null,
     arrived: u32 = 0,
+    /// The id of the request that carried the call.
+    id: i64 = 0,
     started_ms: i64 = 0,
     /// When the server had written the whole answer.
     answered_ms: ?i64 = null,
     returned: bool = false,
+    /// The host returned neither a result nor an error of the server.
+    given_up: bool = false,
+    /// The pipe had no room for the notice of it.
+    full: bool = false,
 };
 
 const Server = struct {
@@ -148,6 +160,8 @@ const Server = struct {
     asks_passed: u32 = 0,
     /// The request ids of the current process, which none repeats.
     ids: std.AutoHashMapUnmanaged(i64, void) = .empty,
+    /// How often the server heard that each request is over.
+    heard: std.AutoHashMapUnmanaged(i64, u32) = .empty,
     session: []const u8 = "",
     port: u16 = 0,
 
@@ -255,6 +269,7 @@ fn program(ctx: *anyopaque, io: Io, argv: []const []const u8, stdin: Io.File, st
             // The host gives a server up exactly when a write ended inside a line.
             const part = reader.interface.buffered().len;
             checkRefusals(w, s);
+            checkWithdrawn(w, s);
             if (w.opened and (part > 0) != s.broken) w.fail(
                 "M3, M6: {s} read {d} bytes of a line that never ends, given up: {}",
                 .{ s.name, part, s.broken },
@@ -294,6 +309,10 @@ fn onMessage(w: *World, s: *Server, stage: *Server.Stage, message: Value, out: a
     if (std.mem.eql(u8, name, "tools/list")) {
         if (stage.* != .open) w.fail("M4: {s} read tools/list before it opened", .{s.name});
         return reply(w, out, id.?.integer, listed(w, s, message));
+    }
+    if (std.mem.eql(u8, name, "notifications/cancelled")) {
+        hear(w, s, message);
+        return true;
     }
     return onOpening(w, s, stage, message, out);
 }
@@ -376,6 +395,34 @@ fn checkRefusals(w: *World, s: *const Server) void {
     );
 }
 
+/// Records the notice of a given up call.
+fn hear(w: *World, s: *Server, message: Value) void {
+    const id = message.object.get("params").?.object.get("requestId").?.integer;
+    const slot = s.heard.getOrPutValue(w.arena, id, 0) catch @panic("out of memory");
+    slot.value_ptr.* += 1;
+    totals.withdrawn += 1;
+}
+
+/// M9, once the server read all that the host sent and every call ended.
+fn checkWithdrawn(w: *World, s: *const Server) void {
+    var known: u32 = 0;
+    for (w.calls.items) |call| {
+        if (call.server != s.index or call.arrived == 0) continue;
+        const heard = s.heard.get(call.id) orelse 0;
+        const closes = s.http and (s.opening == .modern or s.opening == .garbled);
+        const want = @intFromBool(call.given_up and !closes);
+        known += heard;
+        if (heard > want or (heard < want and !call.full)) w.fail(
+            "M9: {s} heard {d} times, not {d}, that request {d} is over",
+            .{ s.name, heard, want, call.id },
+        );
+    }
+    var total: u32 = 0;
+    var it = s.heard.valueIterator();
+    while (it.next()) |heard| total += heard.*;
+    if (total != known) w.fail("M9: {s} heard {d} notices of no call", .{ s.name, total - known });
+}
+
 /// A server's own requests take ids past any the host reaches, so a mix-up shows.
 const asked_id = 9000;
 
@@ -385,6 +432,7 @@ fn arrive(w: *World, s: *Server, message: Value) ?*Call {
     const token = params.get("arguments").?.object.get("token").?.integer;
     const call = w.calls.items[@intCast(token)];
     call.arrived += 1;
+    call.id = message.object.get("id").?.integer;
     if (call.arrived > 1) w.fail("M2: {s} read call {d} twice", .{ s.name, token });
     if (call.server != s.index) w.fail("M1: {s} read a call for another server", .{s.name});
     if (!std.mem.startsWith(u8, params.get("name").?.string, "t/"))
@@ -566,6 +614,7 @@ fn respond(w: *World, s: *Server, message: Value, seen: Headers, out: Socket) vo
     if (!modern and !std.mem.eql(u8, seen.session, s.session))
         w.fail("M4: {s} read {s} for session '{s}'", .{ s.name, method, seen.session });
     if (std.mem.startsWith(u8, method, "notifications/")) {
+        if (std.mem.eql(u8, method, "notifications/cancelled")) hear(w, s, message);
         _ = put(w, out, "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n", true);
         return;
     }
@@ -694,6 +743,8 @@ fn run(w: *World) void {
     const took = w.now() - begin;
     if (took > stop_ms * w.servers.len + slack_ms) w.fail("M5: the close took {d} ms", .{took});
     checkEnded(w);
+    // A stdio server checks its own once its stdin ends.
+    for (w.servers) |*s| if (s.http) checkWithdrawn(w, s);
 }
 
 /// M4: the host offers each page's tool and the server's instructions.
@@ -733,7 +784,7 @@ fn session(w: *World, mcp: *host.Mcp) void {
         };
         w.calls.append(w.arena, call) catch return;
         // Raw line breaks between tokens are white space, and must not end the line.
-        const pad = w.arena.alloc(u8, w.below(3) * w.below(20_000)) catch return;
+        const pad = w.arena.alloc(u8, w.below(2) * w.below(30_000)) catch return;
         @memset(pad, 'x');
         const arguments = w.print("{{\n\"token\":{d},\r\n\"pad\":\"{s}\"}}", .{ token, pad });
         const name = w.print("mcp__{s}__t_{d}", .{ s.name, w.below(s.pages) });
@@ -750,11 +801,23 @@ fn session(w: *World, mcp: *host.Mcp) void {
             if (w.now() - begin > slack_ms)
                 w.fail("M5: a cancel took {d} ms", .{w.now() - begin});
             totals.canceled += 1;
-            if (!answer.failed) checkAnswer(w, call, answer);
+            if (!answer.failed) checkAnswer(w, call, answer) else giveUp(w, call, answer);
             call.returned = true;
         } else checkAnswer(w, call, future.await(io) catch return w.fail("out of memory", .{}));
         if (w.failure != null) return;
     }
+}
+
+/// Records whether the failure of `call` came from the host, which then tells the server.
+fn giveUp(w: *World, call: *Call, answer: host.Answer) void {
+    assert(answer.failed);
+    // The server answered over HTTP, with a page that is no message.
+    const refused = std.mem.endsWith(u8, answer.text, "failed: server-refused.");
+    call.given_up = !refused and !std.mem.startsWith(u8, answer.text, "MCP error ");
+    const s = w.servers[call.server];
+    if (s.http) return;
+    const stdin = w.mcp.?.connections[s.index].transport.stdio.child.stdin.?;
+    call.full = w.sim.roomOf(stdin) < max_notice_bytes;
 }
 
 /// M1 and M6: what the call returned against what its server did.
@@ -774,6 +837,7 @@ fn checkAnswer(w: *World, call: *Call, answer: host.Answer) void {
             w.fail("M1: a call returned {s}, not {s}", .{ answer.text, call.expected });
         return;
     }
+    giveUp(w, call, answer);
     if (call.fault == .refuses and call.answered_ms != null) {
         const text = w.print("MCP error -32000: {s}", .{call.refusal});
         if (std.mem.eql(u8, answer.text, text)) {
@@ -833,7 +897,8 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
     sim.program = .{
         .ctx = &w,
         .run = program,
-        .pipe_bytes = @as(u32, 512) << random.uintAtMost(u5, 7),
+        // A small pipe is full after a few calls that its server does not read.
+        .pipe_bytes = @as(u32, 512) << random.uintAtMost(u5, if (random.boolean()) 1 else 7),
     };
     const io = sim.io();
     var listeners: [max_servers]Io.net.Server = undefined;
@@ -881,7 +946,7 @@ pub fn main(init: std.process.Init) !void {
     }
     std.debug.print(
         "mcp sim: {d} seeds from {d}, {d} failures ({d} calls answered, {d} refused, {d} failed, " ++
-            "{d} canceled, {d} worlds unopened)\n",
+            "{d} canceled, {d} withdrawn, {d} worlds unopened)\n",
         .{
             seeds,
             first,
@@ -890,6 +955,7 @@ pub fn main(init: std.process.Init) !void {
             totals.refused,
             totals.failed,
             totals.canceled,
+            totals.withdrawn,
             totals.unopened,
         },
     );

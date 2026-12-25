@@ -12,6 +12,8 @@ Mcp	mcp-mutation-unlocked	Usable
 Mcp	mcp-mutation-give-up-early	Usable
 Mcp	mcp-mutation-no-refusal	Refused
 Mcp	mcp-mutation-leave-running	NoneLeft
+Mcp	mcp-mutation-no-notice	Withdrawn
+Mcp	mcp-mutation-notice-after-answer	Withdrawn
 Mcp	mcp-witness-late	WitnessLate
 Mcp	mcp-witness-second-start	WitnessSecondStart
 Mcp	mcp-witness-broken	WitnessBroken

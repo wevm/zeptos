@@ -17,8 +17,8 @@
     {
       "id": "post_sent_again",
       "breaks": "M2: a call that failed is not sent again",
-      "find": "        const answer = try c.post(mcp, arena, body, method, call);",
-      "replace": "        const answer = c.post(mcp, arena, body, method, call) catch\n            try c.post(mcp, arena, body, method, call);"
+      "find": "        const answer = try c.post(mcp, arena, body, method, call, if (call == null) null else id);",
+      "replace": "        const answer = c.post(mcp, arena, body, method, call, null) catch\n            try c.post(mcp, arena, body, method, call, if (call == null) null else id);"
     },
     {
       "id": "line_after_part",
@@ -108,6 +108,36 @@
       "id": "half_open_left_running",
       "breaks": "M8: a server that did not open ends",
       "find": "        errdefer c.close(mcp.io);\n",
+      "replace": ""
+    },
+    {
+      "id": "notice_unsent",
+      "breaks": "M9: a stdio server hears of a given up call",
+      "find": "        errdefer if (calls) c.withdraw(mcp, arena, id);\n",
+      "replace": "        errdefer if (calls and id == 0) c.withdraw(mcp, arena, id);\n"
+    },
+    {
+      "id": "notice_after_answer",
+      "breaks": "M9: a server hears of no call that it answered",
+      "find": "        errdefer if (calls) c.withdraw",
+      "replace": "        defer if (calls) c.withdraw"
+    },
+    {
+      "id": "notice_unposted",
+      "breaks": "M9: a 2025 server over HTTP hears of a given up call",
+      "find": "        errdefer if (call_id) |id| if (c.era == .legacy)\n            mcp.notices.concurrent(mcp.io, postWithdrawal, .{ c, mcp, id }) catch {};\n",
+      "replace": "        errdefer if (call_id) |id| if (id == 0)\n            mcp.notices.concurrent(mcp.io, postWithdrawal, .{ c, mcp, id }) catch {};\n"
+    },
+    {
+      "id": "notice_unbounded",
+      "breaks": "M5: a full pipe holds a canceled call for a short time",
+      "find": "        _ = within(mcp.io, notice_ms, writeLine, .{ c, mcp, &body });",
+      "replace": "        c.writeLine(mcp, &body) catch {};"
+    },
+    {
+      "id": "notice_outlives_client",
+      "breaks": "M8: no notice is on its way once the client closed",
+      "find": "        self.notices.await(self.io) catch self.io.recancel();\n",
       "replace": ""
     }
   ]
