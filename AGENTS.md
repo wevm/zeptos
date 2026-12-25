@@ -18,6 +18,7 @@ zig build spec  -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables in 
 zig build lab   -Dtla2tools=$JAR  # walk each pure core along its model's state graph
 zig build mutate -Dtla2tools=$JAR # plant each recorded bug, one step per bug, and require a check to catch it
 zig build spec lab mutate -Dpackets=turn,sim-tree -Dtla2tools=$JAR   # the packets and simulations a change touches
+zig build proofs -Dlean=$LEAN     # check the Lean proofs, compare their models with the cores, plant bugs in both
 zig build mutants -Dpackets=turn  # plant a packet's bugs in a copy of the tree against their integration checks
 zig build trace                   # every law has an invariant, a mutation, and a test
 zig build traces -Dtla2tools=$JAR # scenarios and engine sim seeds on a traced engine, checked against TLA+
@@ -50,7 +51,7 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 ```
 
 - `verify -j8` takes 173 s after an edit to `src/engine.zig` on a 4-core orb. Without `-j`, the runner runs one step fewer than the machine has cores, and the same run took 343 s. `verify` leaves out `spec`, `lab`, and `mutate`, which take longer than the rest together.
-- `verify` fails, never skips, when `wasm-opt` is missing, and `spec`, `lab`, and `mutate` when Java or `tla2tools.jar` is. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and Binaryen with their sha256 checks. `-Dwasm-opt=` names `wasm-opt`, which otherwise comes from `WASM_OPT` or `PATH`.
+- `verify` fails, never skips, when `wasm-opt` is missing, `spec`, `lab`, and `mutate` when Java or `tla2tools.jar` is, and `proofs` without `-Dlean=`. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and Binaryen with their sha256 checks, and Lean 4 with `--lean`. `-Dwasm-opt=` names `wasm-opt`, which otherwise comes from `WASM_OPT` or `PATH`.
 - `-Dfull` runs each simulation over its full `seeds` in ReleaseSafe, and adds the `check.tsv` rows and lab walks marked `deep`. `-Dpackets=` limits `spec`, `lab`, `mutate`, `mutants`, and `trace` to some packets, with `sim-NAME` for a simulation's planted bugs. `-Drows=` limits `spec` and `lab` to some configs, and `-Dsim=` takes a list.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=` and `-Dwasm-opt=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it, since a 4-core orb runs it about twice as fast.
@@ -222,7 +223,7 @@ Every stateful core in `src/core` has a chapter, `specs/<number>-<packet>/`. `sp
 
 - **Number chapters from `000`, the overview, and never reuse a number.** Link each chapter from the index, which `zig build tidy` checks. Keep the index a list, without plans.
 - **Keep each packet with its chapter.** Law IDs and `-Dpackets` names do not depend on chapter numbers, so `journal` selects `specs/006-journal/`.
-- **Keep the chapter in `README.md`,** the model, its configs, and the core's planted bugs in `tla/`, the planted bugs of its simulations in `dst/`, and its paper in `research/`. Link shared runners under `tests/labs` and `src/sim`.
+- **Keep the chapter in `README.md`,** the model, its configs, and the core's planted bugs in `tla/`, its Lean proof in `lean/`, the planted bugs of its simulations in `dst/`, and its paper in `research/`. Link shared runners under `tests/labs` and `src/sim`.
 
 Each packet holds:
 
@@ -233,6 +234,7 @@ Each packet holds:
 5. **A lab** (`tests/labs/<module>_lab.zig`) that walks the real module along every edge of the TLC state graph and compares states.
 6. **Code mutations.** For each law, a find and replace in `tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it, such as `["scenarios", "-Dscenario=codex-cells"]`. A mutation that no host can reach holds the reason in `unreachable`, and the lab must catch it. `zig build mutants` plants each one in a copy of the tree (`tools/mutate.zig --tree`), which CI runs per packet on main and daily.
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
+8. **A Lean proof, where a law speaks about every input.** TLC checks the model within bounds. `lean/<Packet>.lean` restates the core's `step` in core Lean, without a library, and proves the law with no bound. Its `main` answers generated cases, and `tests/labs/<packet>_model_lab.zig` requires the Zig core to answer the same. `lean/mutations.json` plants bugs in the Lean model that must break a proof, and the bugs of `tla/mutations.json` must fail the comparison. A bug that the model cannot show holds the reason in `unmodeled`. Register the proof in `lean_proofs` in `build.zig`.
 
 Register a new packet with its `dir` in the `packets` table in `build.zig`, with `.integration = true` once its mutations name their checks. A rejected law reopens its spec, its code, and its mutations together. When a change alters behavior a spec models, update the spec in the same change and rerun `spec`, `lab`, and `mutate`.
 

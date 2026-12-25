@@ -136,6 +136,14 @@ const packets = [_]Packet{
     }, .integration = true },
 };
 
+/// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
+/// an executable model, and `tests/labs/<name>_model_lab.zig` compares the model with `core`.
+const Proof = struct { name: []const u8, dir: []const u8, core: []const u8 };
+
+const lean_proofs = [_]Proof{
+    .{ .name = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
+};
+
 /// Packets whose model comes before their core. `spec` runs their verdict tables and `trace`
 /// checks their laws against the model. The lab, the code mutations, and the tests land with
 /// the core, which then moves the packet to `packets`.
@@ -476,6 +484,26 @@ pub fn build(b: *std.Build) void {
         trace_run.addArg(packet.dir);
         trace.dependOn(&trace_run.step);
     }
+    // Lean checks each proof with no output, so a `sorry` or a warning fails as an error does, and
+    // each planted bug in its model must break it. The model then answers generated cases that the
+    // lab compares with the core, and each planted bug in the core must fail that comparison.
+    const proofs = b.step("proofs", "Check the Lean proofs, compare their models with the cores, and require each planted bug to fail one");
+    if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
+        const lean_mod = b.createModule(.{ .root_source_file = b.path("tools/lean.zig"), .target = b.graph.host, .optimize = .Debug });
+        for (lean_proofs) |proof| {
+            if (!selected(only_packets, proof.name)) continue;
+            const file = b.fmt("{s}/lean/{s}.lean", .{ proof.dir, capitalized(b, proof.name) });
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/lean/mutations.json", .{proof.dir}), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
+
+            const model_lab = devTool(b, b.fmt("{s}_model_lab", .{proof.name}), b.fmt("tests/labs/{s}_model_lab.zig", .{proof.name}), &.{
+                .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(proof.core), .target = b.graph.host, .optimize = .Debug }) },
+                .{ .name = "lean", .module = lean_mod },
+            });
+            check.dependOn(&model_lab.step);
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/tla/mutations.json", .{proof.dir}), .name = b.fmt("model-{s}", .{proof.name}), .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, proof.core, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
+        }
+    } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
+
     for (models) |model| {
         if (!selected(only_packets, model.name)) continue;
         const dir = b.fmt("{s}/tla", .{model.dir});
@@ -1664,6 +1692,8 @@ const Planted = struct {
     after: []const *std.Build.Step,
     /// The peak RSS of the check, which runs every lab walk in turn.
     rss: u64 = 0,
+    /// Whether the check itself must catch each bug that does not name why it cannot.
+    strict: bool = false,
     shard: Shard,
 };
 
@@ -1706,7 +1736,7 @@ fn plantAll(b: *std.Build, planted: Planted) void {
         const run = parallel(b.addRunArtifact(planted.exe));
         run.setName(b.fmt("mutate {s} {s}", .{ planted.name, mutation.id }));
         run.setCwd(b.path("."));
-        run.addArgs(&.{ planted.table, "--index", b.fmt("{d}", .{index}) });
+        run.addArgs(&.{ planted.table, if (planted.strict) "--strict" else "--index", b.fmt("{d}", .{index}) });
         run.addArgs(planted.check);
         run.step.max_rss = planted.rss;
         for (planted.after) |step| run.step.dependOn(step);

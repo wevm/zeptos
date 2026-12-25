@@ -13,12 +13,12 @@ if ! command -v java >/dev/null; then
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q openjdk-21-jre-headless
 fi
 
-step "pinned Zig, tla2tools.jar, and wasm-opt"
+step "pinned Zig, tla2tools.jar, wasm-opt, and Lean"
 # install.sh checks every download by sha256. A rerun with the same pins finds the tools in place.
 if ! "$tools/env.sh" >/dev/null 2>&1 || ! grep -q "$(sha256sum "$repo/tools/ci/install.sh" | cut -d' ' -f1)" "$tools/env.sh"; then
   rm -rf "$tools"
   mkdir -p "$tools"
-  if lines=$("$repo/tools/ci/install.sh" "$tools"); then
+  if lines=$("$repo/tools/ci/install.sh" "$tools" --lean); then
     {
       echo "#!/bin/sh"
       echo "# install.sh $(sha256sum "$repo/tools/ci/install.sh" | cut -d' ' -f1)"

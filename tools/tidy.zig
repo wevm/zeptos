@@ -17,8 +17,8 @@
 //! 7. `src/hand/tools.json` is the bytes whose sha256 `src/hand/README.md` records.
 //! 8. Each numbered chapter under `specs` follows the section order in `specs/template.md`, and
 //!    `specs/README.md` links it.
-//! 9. CI runs every packet and simulation of `build.zig`: Verify its models and planted bugs, and
-//!    Main its mutants, deep rows, full seeds, and new seeds.
+//! 9. CI runs every packet and simulation of `build.zig`: Verify its models, proofs, and planted
+//!    bugs, and Main its mutants, deep rows, full seeds, and new seeds.
 //!
 //! zempo's `src/tidy.zig` at its pinned revision does the same job.
 const std = @import("std");
@@ -377,9 +377,9 @@ const Workflows = struct {
     main: []const u8,
 };
 
-/// Requires a job for each packet and simulation that `build.zig` registers. A packet's entry holds
-/// `.dir`, and a simulation's holds `.seeds`, on the line that names it or the next. `delegate` had
-/// both and ran in no workflow until a reader of the matrix noticed.
+/// Requires a job for each packet, proof, and simulation that `build.zig` registers. A packet's
+/// entry holds `.dir` after its name, a proof's `.core` after that, and a simulation's `.seeds`.
+/// `delegate` had both and ran in no workflow until a reader of the matrix noticed.
 fn checkWorkflows(files: Workflows) usize {
     var problems: usize = 0;
     var names: usize = 0;
@@ -391,6 +391,11 @@ fn checkWorkflows(files: Workflows) usize {
         const after = std.mem.trimStart(u8, rest[name.len + 1 ..], ", \n");
         if (std.mem.startsWith(u8, after, ".dir = \"specs/")) {
             names += 1;
+            const line = after[0 .. std.mem.indexOfScalar(u8, after, '\n') orelse after.len];
+            if (std.mem.indexOf(u8, line, ".core = ") != null) {
+                problems += requireJob("verify.yml", files.verify, "proofs -Dpackets=", name);
+                continue;
+            }
             problems += requireJob("verify.yml", files.verify, "spec lab -Dpackets=", name);
             problems += requireJob("verify.yml", files.verify, "mutate -Dpackets=", name);
             problems += requireJob("main.yml", files.main, "packet: ", name);
