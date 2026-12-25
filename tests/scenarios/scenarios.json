@@ -2766,6 +2766,36 @@
     ]
   },
   {
+    "name": "claude-cell-blank",
+    "note": "The Messages API refuses a text block of white space and an image it cannot read, now and in every later request. A cell's result leaves the first out and names the second.",
+    "fixture": "zeptos/claude-cell-blank.json",
+    "codeMode": true,
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "show it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "claude-cell-wait",
     "fixture": "zeptos/claude-cell-wait.json",
     "codeMode": true,

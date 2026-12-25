@@ -29,6 +29,7 @@
 //! only), so none is listed. Notifications and the output budget are not served. Pure: it
 //! allocates from the caller's allocator only.
 const std = @import("std");
+const attachments = @import("attachments.zig");
 const json = @import("json.zig");
 const claude = @import("harness/claude.zig");
 
@@ -309,6 +310,10 @@ pub const Observation = struct {
         try out.appendSlice(gpa, "[");
         try appendItem(gpa, out, o.item_type, header);
         for (o.items.items, 0..) |item, i| {
+            // The Messages API refuses a text block of white space, here and in every later request.
+            const messages = !std.mem.eql(u8, o.item_type, "input_text");
+            const blank = std.mem.trim(u8, item.items, &std.ascii.whitespace).len == 0;
+            if (messages and blank) continue;
             try out.append(gpa, ',');
             if (std.mem.indexOfScalar(u32, o.images.items, @intCast(i)) != null)
                 try appendImage(gpa, out, o.item_type, item.items)
@@ -732,17 +737,18 @@ pub fn structured(
     const tokens = field(&rest, "Original token count: ", "\n") orelse return .{};
     if (!std.mem.startsWith(u8, rest, "Output:\n")) return .{};
     const code = std.fmt.parseInt(i64, code_text, 10) catch return .{};
-    _ = std.fmt.parseInt(u64, tokens, 10) catch return .{};
+    const count = std.fmt.parseInt(u64, tokens, 10) catch return .{};
     const dot = std.mem.indexOfScalar(u8, wall, '.') orelse return .{};
-    if (wall.len < dot + 2) return .{};
+    if (dot == 0 or wall.len < dot + 2) return .{};
+    if (wall[0] == '0' and dot > 1) return .{};
     for (wall, 0..) |ch, i| if (i != dot and !std.ascii.isDigit(ch)) return .{};
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "{\"chunk_id\":");
     try appendString(arena, &out, chunk);
     try out.print(
         arena,
-        ",\"wall_time_seconds\":{s},\"exit_code\":{d},\"original_token_count\":{s},\"output\":",
-        .{ wall, code, tokens },
+        ",\"wall_time_seconds\":{s},\"exit_code\":{d},\"original_token_count\":{d},\"output\":",
+        .{ wall, code, count },
     );
     try appendString(arena, &out, rest["Output:\n".len..]);
     try out.append(arena, '}');
@@ -817,8 +823,9 @@ fn roundTenths(
     std.debug.assert(fraction.len > 0);
     std.debug.assert(std.ascii.isDigit(fraction[0]));
     const w = std.fmt.parseInt(u64, whole, 10) catch return "0.0";
-    var tenths = w * 10 + (fraction[0] - '0');
-    if (fraction.len > 1 and fraction[1] >= '5') tenths += 1;
+    // A time past any clock keeps its size, where the exact tenths would not fit.
+    var tenths = w *| 10 +| (fraction[0] - '0');
+    if (fraction.len > 1 and fraction[1] >= '5') tenths +|= 1;
     return arena.print("{d}.{d}", .{ tenths / 10, tenths % 10 });
 }
 
@@ -855,8 +862,9 @@ fn appendItem(
 
 /// An image item, `detail\nurl`: `input_image` with its detail in a Responses output, as
 /// Codex's `render_output` writes it, and a base64 `image` block in a Messages `tool_result`,
-/// whose images take no detail. A data URL that is not base64 cannot be a Messages block, so it
-/// becomes a text item that says so.
+/// whose images take no detail. A text item takes the place of an image that the API refuses, since
+/// it would refuse every later request of the session too: a data URL that is not base64 of a type
+/// the providers read, and in a Messages result any other URL.
 fn appendImage(
     gpa: std.mem.Allocator,
     out: *std.ArrayList(u8),
@@ -868,32 +876,52 @@ fn appendImage(
     std.debug.assert(newline < item.len);
     const detail = item[0..newline];
     const url = item[newline + 1 ..];
+    const image = dataImage(url);
     if (std.mem.eql(u8, item_type, "input_text")) {
+        if (image == null and std.ascii.startsWithIgnoreCase(url, "data:")) return appendItem(
+            gpa,
+            out,
+            item_type,
+            "Image output omitted: its data URL is not base64 of a PNG, JPEG, GIF or WebP image.",
+        );
         try out.appendSlice(gpa, "{\"type\":\"input_image\",\"image_url\":");
         try appendString(gpa, out, url);
         try out.appendSlice(gpa, ",\"detail\":");
         try appendString(gpa, out, detail);
         return out.append(gpa, '}');
     }
-    // `data:<media type>;base64,<data>`, with the scheme in any case.
-    const comma = std.mem.indexOfScalar(u8, url, ',') orelse url.len;
-    const head = url[0..comma];
-    const marker = ";base64";
-    if (comma == url.len or head.len < 5 + marker.len or !std.ascii.endsWithIgnoreCase(
-        head,
-        marker,
-    ))
-        return appendItem(
-            gpa,
-            out,
-            item_type,
-            "Image output omitted: a Messages tool result takes only a base64 data URL.",
-        );
+    const read = image orelse return appendItem(
+        gpa,
+        out,
+        item_type,
+        "Image output omitted: a Messages tool result takes only a base64 data URL of a PNG, " ++
+            "JPEG, GIF or WebP image.",
+    );
     try out.appendSlice(gpa, "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":");
-    try appendString(gpa, out, head[5 .. head.len - marker.len]);
+    try appendString(gpa, out, read.kind.mediaType());
     try out.appendSlice(gpa, ",\"data\":");
-    try appendString(gpa, out, url[comma + 1 ..]);
+    try appendString(gpa, out, read.data);
     try out.appendSlice(gpa, "}}");
+}
+
+/// The image of a `data:<media type>;base64,<data>` URL that the providers read, with the scheme and
+/// the type in any case, or null for any other URL.
+fn dataImage(url: []const u8) ?attachments.Attachment {
+    const comma = std.mem.indexOfScalar(u8, url, ',') orelse return null;
+    const head = url[0..comma];
+    const scheme = "data:";
+    const marker = ";base64";
+    if (head.len < scheme.len + marker.len) return null;
+    if (!std.ascii.startsWithIgnoreCase(head, scheme)) return null;
+    if (!std.ascii.endsWithIgnoreCase(head, marker)) return null;
+    const data = url[comma + 1 ..];
+    if (!attachments.validBase64(data)) return null;
+    const media_type = head[scheme.len .. head.len - marker.len];
+    for (std.enums.values(attachments.Kind)) |kind| {
+        if (!kind.image() or !std.ascii.eqlIgnoreCase(media_type, kind.mediaType())) continue;
+        return .{ .kind = kind, .data = data };
+    }
+    return null;
 }
 
 fn appendString(
@@ -1219,22 +1247,23 @@ test "an image item is input_image in a Responses output and a base64 block in a
             .item_type = "input_text",
             .expected = "[{\"type\":\"input_text\",\"text\":\"Script completed\\nWall time 0.1 " ++
                 "seconds\\nOutput:\\n\"},{\"type\":\"input_image\",\"image_url\":\"Data:image/pn" ++
-                "g;BASE64,AA\",\"detail\":\"low\"},{\"type\":\"input_image\",\"image_url\":\"dat" ++
-                "a:,x\",\"detail\":\"high\"},{\"type\":\"input_text\",\"text\":\"after\"}]",
+                "g;BASE64,AA==\",\"detail\":\"low\"},{\"type\":\"input_text\",\"text\":\"Image " ++
+                "output omitted: its data URL is not base64 of a PNG, JPEG, GIF or WebP " ++
+                "image.\"},{\"type\":\"input_text\",\"text\":\"after\"}]",
         },
         // The media type is the bytes between `data:` and `;base64`, whatever their case.
         .{
             .item_type = "text",
             .expected = "[{\"type\":\"text\",\"text\":\"Script completed\\nWall time 0.1 " ++
                 "seconds\\nOutput:\\n\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"m" ++
-                "edia_type\":\"image/png\",\"data\":\"AA\"}},{\"type\":\"text\",\"text\":\"Image" ++
+                "edia_type\":\"image/png\",\"data\":\"AA==\"}},{\"type\":\"text\",\"text\":\"Image" ++
                 " output omitted: a Messages tool result takes only a base64 data " ++
-                "URL.\"},{\"type\":\"text\",\"text\":\"after\"}]",
+                "URL of a PNG, JPEG, GIF or WebP image.\"},{\"type\":\"text\",\"text\":\"after\"}]",
         },
     }) |case| {
         var o: Observation = .{ .item_type = case.item_type };
         defer o.deinit(gpa);
-        try o.image(gpa, "Data:image/png;BASE64,AA", "low");
+        try o.image(gpa, "Data:image/png;BASE64,AA==", "low");
         try o.image(gpa, "data:,x", "high");
         try o.text(gpa, "after");
         var out: std.ArrayList(u8) = .empty;

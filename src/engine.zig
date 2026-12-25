@@ -13208,7 +13208,7 @@ fn storingScript(header: OpHeader, payload: []const u8) ?TestHost.ToolAnswer {
         return .{
             .status = 1,
             .text = "{\"calls\":[],\"output\":[{\"text\":\"a\",\"type\":\"text\"},{\"detail\":\"" ++
-                "low\",\"image_url\":\"data:image/png;base64,AA\",\"type\":\"image\"},{\"text\":" ++
+                "low\",\"image_url\":\"data:image/png;base64,AA==\",\"type\":\"image\"},{\"text\":" ++
                 "\"b\",\"type\":\"text\"}],\"stores\":[{\"key\":\"k\",\"value\":\"{\\\"n\\\":1}" ++
                 "\"},{\"key\":\"é\",\"value\":\"2\"}]}",
         };
@@ -13238,7 +13238,7 @@ test "a cell's stored values reach the session's next cell, its images become ou
             u8,
             requestBody(host.requests.items[1]),
             "{\"type\":\"input_text\",\"text\":\"a\"},{\"type\":\"input_image\",\"image_url\":\"" ++
-                "data:image/png;base64,AA\",\"detail\":\"low\"},{\"type\":\"input_text\",\"text" ++
+                "data:image/png;base64,AA==\",\"detail\":\"low\"},{\"type\":\"input_text\",\"text" ++
                 "\":\"b\"}]",
         ) != null,
     );
