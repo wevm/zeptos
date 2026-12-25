@@ -125,7 +125,7 @@
           "arguments": {}
         }
       },
-      "delay_ms": 2500,
+      "delay_ms": 6500,
       "response": {
         "jsonrpc": "2.0",
         "id": 1,

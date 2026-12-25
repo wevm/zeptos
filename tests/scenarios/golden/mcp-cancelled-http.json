@@ -329,7 +329,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_01Hold",
-        "content": "The tool call passed its deadline of 1 s. Its outcome is unknown.",
+        "content": "The tool call passed its deadline of 5 s. Its outcome is unknown.",
         "is_error": true
        }
       ]
@@ -597,7 +597,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_01Hold",
-        "content": "The tool call passed its deadline of 1 s. Its outcome is unknown.",
+        "content": "The tool call passed its deadline of 5 s. Its outcome is unknown.",
         "is_error": true
        }
       ]
@@ -850,7 +850,7 @@
    {
     "record": "0200000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Hold\",\"content\":\"The tool call passed its deadline of 1 s. Its outcome is unknown.\",\"is_error\":true}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Hold\",\"content\":\"The tool call passed its deadline of 5 s. Its outcome is unknown.\",\"is_error\":true}]}"
     ]
    },
    {
@@ -929,7 +929,7 @@
      "call_id": "toolu_01Hold",
      "tool": "mcp__slow__hold",
      "status": "failed",
-     "result": "The tool call passed its deadline of 1 s. Its outcome is unknown."
+     "result": "The tool call passed its deadline of 5 s. Its outcome is unknown."
     }
    },
    {
