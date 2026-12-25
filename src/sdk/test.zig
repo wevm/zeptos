@@ -3313,11 +3313,18 @@ fn resultsAfterCancel(arena: std.mem.Allocator, after: u32) ![2][]const u8 {
         _ = try session.send(.{ .prompt = "go on", .request_id = "r2" });
         try testing.expectEqual(.completed, (try session.wait("r2")).status);
     }
+    return resultsBefore(arena, record, "go on");
+}
+
+/// The results of a turn's two tool calls, in order, as the recorded request that carries `prompt`
+/// holds them.
+fn resultsBefore(arena: std.mem.Allocator, record: []const u8, prompt: []const u8) ![2][]const u8 {
+    const quoted = try arena.print("\"{s}\"", .{prompt});
     const last = blk: {
         var index: u32 = 0;
         while (recorded(arena, record, index)) |request| : (index += 1) {
             const text = try std.json.Stringify.valueAlloc(arena, request, .{});
-            if (std.mem.indexOf(u8, text, "\"go on\"") != null) break :blk request;
+            if (std.mem.indexOf(u8, text, quoted) != null) break :blk request;
         } else |err| return err;
     };
     var results: [2][]const u8 = undefined;
@@ -3357,6 +3364,58 @@ test "a cancel while a PostToolUse hook answers keeps the result the tool gave" 
     // The store took the first result and nothing after it, so the hook is asked again.
     const results = try resultsAfterCancel(arena_state.allocator(), 3);
     try testing.expectEqualStrings("one", results[0]);
+    try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
+}
+
+/// A permit that denies every call.
+fn permitNone(_: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
+    return "Not this one.";
+}
+
+test "a denial keeps its reason when the process ends after the cancelling record" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    // The store took the reply and the cancel, and refused the finished record.
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 3 };
+    defer disk.memory.deinit();
+    {
+        var mock: Mock = try .start("zeptos/hook-restart.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
+            .permission_mode = .ask,
+            .permit = .{ .call = permitNone },
+            .store = disk.store(),
+        });
+        defer client.deinit();
+        const opened: zeptos.Session.Options = .{
+            .id = "s1",
+            .model = "custom-claude",
+            .orchestration = .direct,
+        };
+        {
+            // The first call was denied, and the second still waits for its permit.
+            const session = try client.session(opened);
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+            while (session.next() catch null) |event|
+                if (event.payload == .tool_result) break;
+            _ = try session.cancel(.{});
+            while (session.next() catch null) |_| {}
+        }
+        const session = try client.session(opened);
+        defer session.deinit();
+        try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        _ = try session.send(.{ .prompt = "go on", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    const results = try resultsBefore(arena, record, "go on");
+    try testing.expectEqualStrings("Not this one.", results[0]);
     try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
 }
 

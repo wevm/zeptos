@@ -417,7 +417,9 @@
     // A cut structured output answered again: 714,975 bytes, plus 256 (2026-12-25, cut answers).
     // The reason of a request that ends before its first step: 715,907 bytes, plus 256
     // (2026-12-25, blocked prompts).
-    .wasm_bytes = 716_163,
+    // A denied call's reason, which a restart reads back: 717,378 bytes, plus 256
+    // (2026-12-25, stored denials).
+    .wasm_bytes = 717_634,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -979,7 +981,9 @@
     // A cut structured output answered again: 440,131 bytes, plus 256 (2026-12-25, cut answers).
     // The reason of a request that ends before its first step: 441,055 bytes, plus 256
     // (2026-12-25, blocked prompts).
-    .wasm_anthropic_bytes = 441_311,
+    // A denied call's reason, which a restart reads back, as wasm_bytes above: 442,524 bytes, plus 256
+    // (2026-12-25, stored denials).
+    .wasm_anthropic_bytes = 442_780,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -1083,7 +1087,9 @@
     // The row is the measured size and a margin (2026-12-25, large events).
     // The reason of a request that ends before its first step: 517,488 bytes, plus 256
     // (2026-12-25, blocked prompts).
-    .wasm_openai_bytes = 517_744,
+    // A denied call's reason, which a restart reads back, as wasm_bytes above: 519,441 bytes, plus 256
+    // (2026-12-25, stored denials).
+    .wasm_openai_bytes = 519_697,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1301,7 +1307,9 @@
     // The row is the measured size and a margin (2026-12-25, large events).
     // The reason of a request that ends before its first step: 245,427 bytes, plus 256
     // (2026-12-25, blocked prompts).
-    .wasm_chat_bytes = 245_683,
+    // A denied call's reason, which a restart reads back, as wasm_bytes above: 247,074 bytes, plus 256
+    // (2026-12-25, stored denials).
+    .wasm_chat_bytes = 247_330,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

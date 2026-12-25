@@ -2,7 +2,7 @@
 (***************************************************************************)
 (* The hooks of one session: where src/engine.zig asks the host's hooks,   *)
 (* what each answer does to the turn, and what a restart asks again.       *)
-(* Laws K1 to K10 of the chapter are the invariants and properties at the   *)
+(* Laws K1 to K11 of the chapter are the invariants and properties at the  *)
 (* end.                                                                    *)
 (*                                                                         *)
 (* An initial state picks the events the host has hooks for, the           *)
@@ -15,8 +15,8 @@
 (* The journal (specs/006-journal) stores a record before its effect goes  *)
 (* out, so here a record and its effect are one step. A crash therefore    *)
 (* keeps the prompt once its call went out, each reply, the intent of each *)
-(* call that ran, its result, and nothing a hook said about a call that    *)
-(* has no intent yet.                                                      *)
+(* call that ran, its result, and the denials of the calls before it. It   *)
+(* keeps nothing a hook said about a call that no intent names yet.        *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
@@ -34,8 +34,9 @@ CONSTANTS
     Bug
 
 Bugs == {"none", "session_every_turn", "blocked_prompt_sent", "allow_skips_permit",
-         "verdict_asked_again", "post_after_error", "stop_uncapped", "failed_hook_denies",
-         "cancel_waits_for_hook", "lost_stop_answer", "session_context_again"}
+         "verdict_asked_again", "denial_reason_lost", "post_after_error", "stop_uncapped",
+         "failed_hook_denies", "cancel_waits_for_hook", "lost_stop_answer",
+         "session_context_again"}
 Events == {"session", "prompt", "pre", "post", "stop"}
 PreAnswers  == {"none", "fail", "context", "input", "allow", "ask", "deny"}
 PostAnswers == {"none", "fail", "context", "output", "block"}
@@ -266,8 +267,9 @@ Intent(i) == st[i] \in {"run", "post"} \/ out[i] \in {"ok", "output", "error", "
 Known(i) == Intent(i) \/ (st[i] = "done" /\ \E j \in (i + 1)..N : Intent(j))
 \* A call that the log answers for keeps its verdict, and its intent holds the context that its
 \* PreToolUse hook added. One that ran without a result reads as
-\* unknown, and one with a result meets PostToolUse again, whose answer no log holds. A denial
-\* keeps no reason. Every other call asks again.
+\* unknown, and one with a result meets PostToolUse again, whose answer no log holds. The next
+\* call's intent holds a denial with its reason and its context. Every other call asks again.
+\* Planted denial_reason_lost keeps the denial alone.
 Restart(i) == CASE st[i] = "none" -> "none"
                 [] st[i] = "run" -> "done"
                 [] Intent(i) /\ out[i] = "ok" /\ "post" \in on -> "stored"
@@ -277,7 +279,7 @@ Restart(i) == CASE st[i] = "none" -> "none"
 Result(i) == CASE st[i] = "run" -> "unknown"
                [] out[i] = "output" -> "ok"
                [] Intent(i) -> out[i]
-               [] Known(i) -> "refuse"
+               [] Known(i) -> IF Bug = "denial_reason_lost" THEN "refuse" ELSE out[i]
                [] OTHER -> ""
 
 \* The process dies, and a new one resumes the session. A turn whose first call never went out
@@ -293,7 +295,7 @@ Crash ==
                THEN LET s == [i \in Calls |-> IF Bug = "verdict_asked_again" /\ st[i] = "done"
                                               THEN "waiting" ELSE Restart(i)]
                     IN /\ Move(s, [i \in Calls |-> Result(i)],
-                               [i \in Calls |-> IF Intent(i) THEN lead[i] ELSE ""], All(""),
+                               [i \in Calls |-> IF Known(i) THEN lead[i] ELSE ""], All(""),
                                [i \in Calls |-> IF Known(i) THEN verdict[i] ELSE ""],
                                [i \in Calls |-> IF Known(i) THEN permit[i] ELSE ""])
                        /\ again' = (again \/ \E i \in Calls : Known(i) /\ s[i] = "waiting")
@@ -347,9 +349,17 @@ TurnEnds == (ph # "idle") ~> (ph = "idle")
 \* K10. The model reads a SessionStart text once, however many processes add it.
 SessionReadOnce ==
     \A i, j \in DOMAIN hist : hist[i] = "session" /\ hist[j] = "session" => i = j
+\* K11. A denial that the log shows keeps its result and the context of its hooks: only a permit
+\* that denied reads as the user's denial.
+DenialKept ==
+    \A i \in Calls :
+        /\ out[i] = "refuse" => permit[i] = "no"
+        /\ out[i] = "deny" => verdict[i] \in {"deny", "ask"}
+        /\ verdict[i] = "context" => lead[i] = "lead"
 
 \* Witnesses: each must be violated, which shows that the design configs reach the path.
-WitnessDeniedAfterCrash == ~(crashes > 0 /\ \E i \in Calls : out[i] = "refuse" /\ permit[i] = "" /\ ph = "tools")
+WitnessDeniedAfterCrash ==
+    ~(\E i \in 1..(Len(hist) - 1) : hist[i] = "deny" /\ hist[i + 1] = "unknown")
 WitnessPostAgain == ~(crashes > 0 /\ \E i \in Calls : st[i] = "post" /\ verdict[i] = "context")
 WitnessCapReached == blocks < Cap
 WitnessHeldBack == ~(\E i \in Calls : st[i] = "ready")

@@ -42,12 +42,17 @@ Each record starts with a 16-byte head, little endian:
 
 | Type | Record | Payload |
 | --- | --- | --- |
-| 0 | `intent` | For a model call, the new history. Step 0 adds the request key and the prompt. Empty for a tool call. |
+| 0 | `intent` | For a model call, the new history. Step 0 adds the request key and the prompt. For a tool call, empty, or the call with what its [hooks](../015-hooks/README.md) changed and the denials before it. |
 | 1 | `result` | The reply, or a status byte and the tool's text |
 | 2 | `interrupted` | Empty |
 | 3 | `finished` | The last history of the turn |
+<<<<<<< HEAD
 | 4 | Request | A request that was steered, dequeued or queued, or that failed before its first step, with the reason |
 | 5 | `cancelling` | Empty |
+=======
+| 4 | Request | A request that was steered, dequeued or queued |
+| 5 | `cancelling` | Empty, or the denials that no intent holds |
+>>>>>>> 3df5054 (deny one)
 | 6 | Checkpoint | The state of the session, with the format version in the `kind` byte |
 | 7 | Cell values | Triples of hand, key and JSON value from a script |
 

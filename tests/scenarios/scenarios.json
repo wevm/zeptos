@@ -13063,6 +13063,62 @@
     ]
   },
   {
+    "name": "hook-deny-restart",
+    "note": "A PreToolUse hook denies the first of two calls and adds context to it, and the journal store refuses the second call's result. The resumed turn reads the reason and the context from the second call's intent.",
+    "fixture": "zeptos/hook-restart.json",
+    "hooks": {
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one.",
+                "additionalContext": "Use the build script."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "additionalContext": "Echo is safe."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "read-batches",
     "note": "One reply reads two files, edits the first, and reads both again. Each pair of reads is one batch, the edit runs alone between them, and the second read of the first file returns the edit (T2).",
     "fixture": "zeptos/read-batches.json",

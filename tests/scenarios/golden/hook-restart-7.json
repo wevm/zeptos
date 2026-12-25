@@ -546,7 +546,9 @@
    },
    {
     "record": "0100000000010000",
-    "fields": []
+    "fields": [
+     "PreToolUse:Bash hook error: Not this one."
+    ]
    },
    {
     "record": "0100000001010000",

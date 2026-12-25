@@ -10,6 +10,8 @@
 //!   once a later model call went out.
 //! - **Its own result.** The result a request holds for a call is that call's: the host's answer
 //!   once the engine took it, and never one for a denied call.
+//! - **Its own denial (K11).** The result a request holds for a denied call is the reason its hook
+//!   or its permit gave.
 //! - **Hooks around the turn (K1, L9).** SessionStart runs once per process and before any
 //!   UserPromptSubmit, a blocked prompt reaches no model, and a turn completes only after its Stop
 //!   hooks answered.
@@ -24,8 +26,13 @@ const Host = @This();
 /// What the hooks and the permit decided for a tool call.
 const Verdict = enum { unasked, hook, permit, allowed, denied };
 
+/// The engine's text for a denial without a reason.
+const denied_text = "The user denied this tool call.";
+
 const Call = struct {
     verdict: Verdict = .unasked,
+    /// What the model reads for a denied call. Empty when a cancel denied it.
+    denial: []const u8 = "",
     ran: bool = false,
     /// A model call went out after the denial, so its intent holds the call's result.
     settled: bool = false,
@@ -183,10 +190,12 @@ pub fn permitAsked(host: *Host, payload: []const u8) Result {
     return null;
 }
 
-pub fn permitAnswered(host: *Host, payload: []const u8, allowed: bool) void {
+/// The permit answered. A denial names its `reason`, or none for the engine's own text.
+pub fn permitAnswered(host: *Host, payload: []const u8, allowed: bool, reason: []const u8) void {
     const op = host.named(payload) orelse return;
     const c = host.call(op.id) catch return;
     c.verdict = if (allowed) .allowed else .denied;
+    c.denial = if (allowed) "" else if (reason.len > 0) reason else denied_text;
 }
 
 /// T3: the call goes out only once it was allowed.
@@ -323,6 +332,11 @@ fn pre(host: *Host, r: std.Random, h: Hook, calm: bool) Answer {
         9 => .allowed,
         else => .denied,
     };
+    c.denial = if (c.verdict != .denied) "" else switch (roll) {
+        5 => denied_text,
+        6 => "denied by the hook",
+        else => "PreToolUse",
+    };
     return switch (roll) {
         0...3 => plain(r, calm, open ++ "\"additionalContext\":\"call context\"}}]"),
         4 => .{ .bytes = open ++ "\"permissionDecision\":\"allow\"}},{}]" },
@@ -370,6 +384,7 @@ fn ended(host: *Host) void {
     var it = host.calls.valueIterator();
     while (it.next()) |c| if (c.verdict == .hook or c.verdict == .permit) {
         c.verdict = .denied;
+        c.denial = "";
     };
 }
 
@@ -458,6 +473,8 @@ fn resultOf(host: *Host, b: std.json.ObjectMap) Result {
     const content = b.get("content") orelse return null;
     const text = if (content == .string) content.string else return null;
     const c = host.calls.get(id) orelse return null;
+    if (c.verdict == .denied and std.mem.indexOf(u8, text, c.denial) == null)
+        return host.fail("the denied call {s} reads {s} (K11)", .{ id, text[0..@min(80, text.len)] });
     const mark = "output of call ";
     const at = std.mem.indexOf(u8, text, mark) orelse {
         if (c.taken and !std.mem.startsWith(u8, text, "xxx"))
