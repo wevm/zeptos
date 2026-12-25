@@ -179,6 +179,60 @@ jobs:
             .agents/uphill/uphill.yaml
             .agents/uphill/uphill.baseline.yaml
 
+  # The Zig package as a consumer fetches it: an archive of the tree, filtered by
+  # `.paths`, which a fresh project depends on to build examples/basic.zig and zeptos-mock, and to
+  # run one against the other. It fails when `.paths` leaves out a file the build reads.
+  package:
+    name: Package · Zig
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: package
+
+      - name: Archive package
+        run: git archive --format=tar.gz --prefix=zeptos/ -o "$RUNNER_TEMP/zeptos.tar.gz" HEAD
+
+      - name: Run consumer
+        run: |
+          fixture=$PWD/tests/fixtures/anthropic/hello.json
+          mkdir -p "$RUNNER_TEMP/consumer/src" && cp examples/basic.zig "$RUNNER_TEMP/consumer/src/main.zig"
+          cd "$RUNNER_TEMP/consumer"
+          cat > build.zig <<'EOF'
+          const std = @import("std");
+
+          pub fn build(b: *std.Build) void {
+              const target = b.standardTargetOptions(.{});
+              const optimize = b.standardOptimizeOption(.{});
+              const zeptos = b.dependency("zeptos", .{ .target = target, .optimize = optimize });
+              const exe = b.addExecutable(.{ .name = "consumer", .root_module = b.createModule(.{
+                  .root_source_file = b.path("src/main.zig"),
+                  .target = target,
+                  .optimize = optimize,
+                  .imports = &.{.{ .name = "zeptos", .module = zeptos.module("zeptos") }},
+              }) });
+              b.installArtifact(exe);
+              b.installArtifact(zeptos.artifact("zeptos-mock"));
+          }
+          EOF
+          printf '.{\n    .name = .consumer,\n    .version = "0.0.0",\n    .fingerprint = 0x705b3727fb9cd81f,\n    .dependencies = .{},\n    .paths = .{""},\n}\n' > build.zig.zon
+          "$ZIG" fetch --save=zeptos "$RUNNER_TEMP/zeptos.tar.gz"
+          "$ZIG" build --summary failures
+          mkfifo stdin
+          sleep 300 > stdin &
+          zig-out/bin/zeptos-mock replay "$fixture" < stdin > mock.out &
+          for _ in $(seq 1 50); do grep -q port mock.out && break; sleep 0.1; done
+          port=$(jq -r .port mock.out)
+          ZEPTOS_ANTHROPIC_BASE_URL="http://127.0.0.1:$port" ZEPTOS_ANTHROPIC_API_KEY=test \
+            zig-out/bin/consumer ping | tee answer.txt
+          grep -Fq 'Hello from zeptos.' answer.txt
+
   # Each proof packet's TLC verdict rows and labs (`spec lab`), the planted bugs the labs and
   # simulations catch (`mutate`), and trace validation (`traces`). Linux runners have 2 vCPUs, so
   # each job holds what measured under 4 minutes there: packets join for `spec lab`, and each

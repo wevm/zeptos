@@ -62,15 +62,15 @@ Four workflows split the checks, and a fifth deploys the site.
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
-| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts per platform, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, and the TypeScript suites, checks, and packed tarball |
+| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts per platform, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
 | Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, the shipped ReleaseSafe `zeptos`, and coverage |
 | Nightly (`nightly.yml`) | daily at 03:17 UTC, and dispatch | each simulation over 50 times its seeds, the container check, `fuzz`, and the Claude Code tests on the latest `claude` |
-| Release (`release.yml`) | Verify passing on a push to `main`, and dispatch | `zeptos`, the npm tarball, the xcframework, and a consumer of the Zig package, then the tag, npm, and the GitHub release |
+| Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |
 
 Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. Both platforms must pass. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
 
-- **Release publishes each push to `main` that passes Verify and adds a changeset.** A dispatch releases a commit only once Verify passed on it. Pushes close together release once, with every changeset added since the last tag.
+- **Release publishes each push to `main` that adds a changeset, and waits for no tests.** If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every changeset added since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Whoever merges a pull request watches Verify, Main, and the next Nightly on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify run that has not started, so the newest run covers both commits.
@@ -82,7 +82,7 @@ gh workflow run release.yml -R wevm/zeptos -f ref=main
 gh workflow run release.yml -R wevm/zeptos -f ref=main -f dry-run=true
 ```
 
-A dry run builds and checks every asset without tagging or publishing, and runs on a commit without a passing Verify.
+A dry run builds every asset without tagging or publishing.
 
 ## Declaring work ready
 
@@ -318,7 +318,7 @@ Citation keys:
 
 - **GitHub Actions.** Separate YAML sections, jobs and steps with blank lines. Capitalize workflow, action and job display names. Give every step a one- to three-word label, such as `Clone repository` or `Check types`.
 - **Pin zembed by commit and hash in `build.zig.zon`.** Use the same revision for the Zig SDK, the npm `zembed` dependency, and Swift. Keep VM tests and proofs in zembed and host scenarios in zeptos.
-- **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. `build.zig` reads each packet's tables in `spec` while it configures, so a package without `spec` aborted every consumer's build. Release's `Package · Zig` job fetches an archive of the release tree into a fresh project and runs `examples/basic.zig` from it.
+- **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. `build.zig` reads each packet's tables in `spec` while it configures, so a package without `spec` aborted every consumer's build. Verify's `Package · Zig` job fetches an archive of the tree into a fresh project and runs `examples/basic.zig` from it.
 - **Tooling is Zig.** Write tools as `tools/*.zig` run by the build, not system tools (TS L476-L493, build system docs, Generating Files). A shell script is allowed only as a bootstrap before a Zig binary exists or as a thin wrapper with no logic.
 - **Expose `standardTargetOptions` and `standardOptimizeOption`, and pass config through `b.addOptions()`** ([build system docs](https://ziglang.org/learn/build-system/)). A library does not dictate the consumer's optimization mode.
 - **Give each concern a named step.** TB has `check`, `test:unit`, `fuzz`, `vopr`, `ci`, and `test:fmt` (TB `build.zig#L152-L185`). ZLS has `check`. zempo has `tidy`. Ours are listed under **Commands**.
