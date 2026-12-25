@@ -4544,8 +4544,10 @@ pub const Engine = struct {
                 self.prompt,
                 files,
                 if (self.prompts == 0) .first else if (self.model_switched or self.hand_switched or
-                    // The first prompt of a session that opened again, maybe on another model.
-                    (!self.rules_sent and claude.namesOtherModel(self.history.items, self.model)))
+                    // The first prompt of a session that opened again, maybe on another model or
+                    // in another directory.
+                    (!self.rules_sent and
+                        claude.environmentMoved(self.history.items, self.model, self.workdir)))
                     .switched
                 else
                     .later,

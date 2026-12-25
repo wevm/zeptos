@@ -419,7 +419,9 @@
     // (2026-12-25, blocked prompts).
     // A denied call's reason, which a restart reads back: 717,378 bytes, plus 256
     // (2026-12-25, stored denials).
-    .wasm_bytes = 717_634,
+    // The directory of a session resumed elsewhere: 717,918 bytes, plus 256
+    // (2026-12-25, resumed directory).
+    .wasm_bytes = 718_174,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -983,7 +985,9 @@
     // (2026-12-25, blocked prompts).
     // A denied call's reason, which a restart reads back, as wasm_bytes above: 442,524 bytes, plus 256
     // (2026-12-25, stored denials).
-    .wasm_anthropic_bytes = 442_780,
+    // The directory of a session resumed elsewhere: 442,729 bytes, plus 256
+    // (2026-12-25, resumed directory).
+    .wasm_anthropic_bytes = 442_985,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -1089,7 +1093,9 @@
     // (2026-12-25, blocked prompts).
     // A denied call's reason, which a restart reads back, as wasm_bytes above: 519,441 bytes, plus 256
     // (2026-12-25, stored denials).
-    .wasm_openai_bytes = 519_697,
+    // The directory of a session resumed elsewhere: 519,800 bytes, plus 256
+    // (2026-12-25, resumed directory).
+    .wasm_openai_bytes = 520_056,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).

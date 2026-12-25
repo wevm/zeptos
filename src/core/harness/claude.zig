@@ -1441,23 +1441,44 @@ pub fn holdsSessionText(history: []const []const u8, part: []const u8) bool {
 /// How a system message with one text starts.
 const system_text = "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"";
 
-/// Whether the last environment message of `history` names a model other than `model`. A session
-/// may open again on another model, and no record says so. Quotes in a prompt are escaped, so only
-/// a message's own fields match `system_text`.
-pub fn namesOtherModel(history: []const []const u8, model: []const u8) bool {
+/// Whether the last environment message of `history` names a model other than `model`, or a working
+/// directory other than `workdir`. A session may open again on another model or in another
+/// directory, and no record says so. Quotes in a prompt are escaped, so only a message's own fields
+/// match `system_text`.
+pub fn environmentMoved(
+    history: []const []const u8,
+    model: []const u8,
+    workdir: []const u8,
+) bool {
     var i: u32 = @intCast(history.len);
     while (i > 0) {
         i -= 1;
         const at = std.mem.lastIndexOf(u8, history[i], system_text) orelse continue;
         const text = history[i][at + system_text.len ..];
         const line = std.mem.indexOf(u8, text, model_line) orelse continue;
-        const named = text[line + model_line.len ..];
-        return !std.mem.startsWith(u8, named, model) or
-            !std.mem.startsWith(u8, named[model.len..], model_end);
+        if (!startsWithLine(text[line + model_line.len ..], model, model_end)) return true;
+        // A session without Claude Code's tools has no directory in its message.
+        const directory = std.mem.indexOf(u8, text[0..line], workdir_line) orelse return false;
+        return !startsWithLine(text[directory + workdir_line.len ..], workdir, "\\n");
     }
     return false;
 }
 
+/// Whether `text`, inside a JSON string, starts with `value` as JSON escapes it and then `end`.
+fn startsWithLine(text: []const u8, value: []const u8, end: []const u8) bool {
+    var rest = text;
+    for (value) |c| {
+        var buf: [6]u8 = undefined;
+        var out: json.Out = .init(&buf);
+        // One byte takes six at most, as `\u001f`.
+        out.escaped(&.{c}) catch unreachable;
+        if (!std.mem.startsWith(u8, rest, out.written())) return false;
+        rest = rest[out.len..];
+    }
+    return std.mem.startsWith(u8, rest, end);
+}
+
+const workdir_line = "Primary working directory: ";
 const model_line = "You are powered by the model ";
 /// The end of the model's line, as JSON writes it.
 const model_end = ".\\n\\n";
@@ -1475,8 +1496,8 @@ fn writeEnvironment(out: *json.Out, options: Options) json.Error!void {
     // at the model line.
     if (options.tools) {
         try out.escaped(
-            "# Environment\nYou have been invoked in the following environment: \n - Primary " ++
-                "working directory: ",
+            "# Environment\nYou have been invoked in the following environment: \n - " ++
+                workdir_line,
         );
         try out.escaped(env.workdir);
         try out.escaped(
@@ -1537,8 +1558,8 @@ fn writeMcpInstructions(out: *json.Out, servers: []const McpServer) json.Error!v
 fn writeCodeEnvironment(out: *json.Out, options: Options) json.Error!void {
     const env = options.env;
     try out.escaped(
-        "# Environment\nYou have been invoked in the following environment: \n - Primary " ++
-            "working directory: ",
+        "# Environment\nYou have been invoked in the following environment: \n - " ++
+            workdir_line,
     );
     try out.escaped(env.workdir);
     try out.escaped(
