@@ -6,6 +6,12 @@ on:
     - cron: '41 2 * * *'
   workflow_dispatch:
 
+# One run at a time. A newer push replaces a run that has not started, so a burst of merges leaves
+# one run for the last of them instead of one each ahead of Release in the queue for runners.
+concurrency:
+  cancel-in-progress: false
+  group: main
+
 jobs:
   # Zig line coverage under kcov, which Ubuntu 24.04 does not package, so the job runs in Debian.
   # The floor sits just under the measured coverage (DECISIONS.md), and the TypeScript coverage job

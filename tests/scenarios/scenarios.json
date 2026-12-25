@@ -5713,6 +5713,35 @@
     ]
   },
   {
+    "name": "hand-cell-long",
+    "note": "A delegated command leaves 900,000 bytes, whose reply is longer than the brain's buffer. The cell reads that as an error on a connection that still stands, and its next command runs.",
+    "fixture": "zeptos/codex-cell-long.json",
+    "hand": {
+      "transport": "listen"
+    },
+    "provider": "openai",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "hand-claude-cell",
     "note": "The brain runs the Claude cell. The hand runs Bash, Write, Edit and Read in its workspace.",
     "fixture": "zeptos/claude-cell.json",
@@ -10176,6 +10205,96 @@
       },
       {
         "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "tool-unrun",
+    "note": "A reply cut off by the output limit holds a complete tool call. The turn fails and runs nothing, and the next request answers the call, so the provider accepts it (T5).",
+    "fixture": "zeptos/tool-unrun.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "go on",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "generic-tool-unrun",
+    "note": "As `tool-unrun`, for a Chat Completions reply that ended with `length`.",
+    "fixture": "zeptos/generic-tool-unrun.json",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "provider": "openaiCompatible",
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "go on",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
       }
     ]
   }

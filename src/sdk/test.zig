@@ -5532,8 +5532,10 @@ const Brain = struct {
     url: []const u8,
 
     const Start = struct {
+        authorize: zeptos.server.Authorize = .{ .call = admit },
         brain: bool = true,
         max_connections: u32 = 1024,
+        namespaces: []const []const u8 = &.{},
         path: []const u8 = "",
         plugins: []const zeptos.Plugin = &.{},
         session: ?zeptos.server.Settings = null,
@@ -5552,9 +5554,10 @@ const Brain = struct {
             .store = store,
         });
         b.server = try .init(&b.client, .{
-            .authorize = .{ .call = admit },
+            .authorize = o.authorize,
             .brain = o.brain,
             .max_connections = o.max_connections,
+            .namespaces = o.namespaces,
             .path = o.path,
             .session = o.session,
         });
@@ -5736,6 +5739,9 @@ const Watched = struct {
     together: u32 = 1,
     held: std.atomic.Value(bool) = .init(false),
     go: std.atomic.Value(bool) = .init(false),
+    /// How many lease rows the store refuses first, or reads of the index.
+    refuse: std.atomic.Value(u32) = .init(0),
+    refuse_index: bool = false,
     reads: std.atomic.Value(u32) = .init(0),
     inside: std.atomic.Value(u32) = .init(0),
     most: std.atomic.Value(u32) = .init(0),
@@ -5764,11 +5770,20 @@ const Watched = struct {
         _ = w.most.fetchMax(w.inside.fetchAdd(1, .acq_rel) + 1, .acq_rel);
         defer _ = w.inside.fetchSub(1, .acq_rel);
         const inner = w.memory.store();
+        const leases = std.mem.startsWith(u8, rows[0], "{\"lease\":");
+        if (leases and !w.refuse_index) try w.refused();
         if (w.hold_before) try w.holds(rows);
         try inner.append(inner.ctx, scope, expected, rows);
         if (std.mem.startsWith(u8, scope, "app/"))
             until(&w.most, w.together) catch return error.Unavailable;
         if (!w.hold_before) try w.holds(rows);
+    }
+
+    fn refused(w: *Watched) zeptos.Store.Error!void {
+        const left = w.refuse.load(.acquire);
+        if (left == 0) return;
+        w.refuse.store(left - 1, .release);
+        return error.Unavailable;
     }
 
     fn holds(w: *Watched, rows: []const []const u8) zeptos.Store.Error!void {
@@ -5802,6 +5817,7 @@ const Watched = struct {
     ) zeptos.Store.Error![]const []const u8 {
         const w: *Watched = @ptrCast(@alignCast(ctx.?));
         if (std.mem.startsWith(u8, scope, "app/")) _ = w.reads.fetchAdd(1, .acq_rel);
+        if (w.refuse_index and std.mem.startsWith(u8, scope, "sessions/")) try w.refused();
         const inner = w.memory.store();
         return inner.read(inner.ctx, scope, from, limit, arena);
     }
@@ -6021,6 +6037,73 @@ fn promptAtRelease(release: struct { before: bool }) !void {
     } else return error.TestTimeout;
 }
 
+test "a server's brain starts again after the store refused its lease" {
+    keepCancels();
+    try promptRuns(.{ .refuse = 2 });
+}
+
+test "a server runs a prompt that landed under a lease it never heard" {
+    keepCancels();
+    try promptRuns(.{ .held_ms = 1500 });
+}
+
+test "a server recalls its namespaces after the store refused the first read" {
+    keepCancels();
+    try promptRuns(.{ .refuse = 2, .recalled = true });
+}
+
+/// A prompt runs with no device and no second message to ask for a brain.
+fn promptRuns(o: struct {
+    /// How many of the brain's calls the store refuses.
+    refuse: u32 = 0,
+    /// Another holder took the lease for this long, and is gone.
+    held_ms: u64 = 0,
+    /// The prompt stood before the server started.
+    recalled: bool = false,
+}) !void {
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var watched: Watched = .init();
+    defer watched.memory.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inner = watched.memory.store();
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    if (o.held_ms > 0) {
+        const now: u64 = @intCast(std.Io.Clock.real.now(io).toMilliseconds());
+        const row = try a.print("{{\"lease\":\"gone\",\"until\":{d},\"open\":[]}}", .{
+            now + o.held_ms,
+        });
+        try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
+    }
+    if (o.recalled) {
+        try inner.append(inner.ctx, "sessions/viem", 0, &.{"{\"session\":\"s1\"}"});
+        const row = try a.print("{{\"msg\":{s}}}", .{prompt});
+        try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
+    }
+    watched.refuse.store(o.refuse, .release);
+    watched.refuse_index = o.recalled;
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "[REDACTED:api-key]", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    const namespaces: []const []const u8 = if (o.recalled) &.{"viem"} else &.{};
+    try brain.start(watched.store(), &providers, .{ .namespaces = namespaces });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    if (!o.recalled) _ = try ana.send.?(ana.ctx, "s1", prompt, 0, a);
+    for (0..1000) |_| {
+        const rows = try inner.read(inner.ctx, "log/viem/s1", 0, 100, a);
+        if (rows.len > 0 and
+            std.mem.indexOf(u8, rows[rows.len - 1], "\"run.completed\"") != null) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+    try testing.expectEqual(0, watched.refuse.load(.acquire));
+}
+
 /// Collects the rows of a followed scope.
 const Heard = struct {
     mutex: std.Io.Mutex = .init,
@@ -6082,6 +6165,56 @@ test "a stream delivers a scope's rows as they land until the app closes the cal
     brain.server.close(.{ .caller = "ana" });
     try reader.await(io);
     try testing.expectEqualStrings("23", heard.text[0..heard.len]);
+}
+
+/// Looks a grant up and answers late, so the app may revoke it in between.
+const Gate = struct {
+    revoked: std.atomic.Value(bool) = .init(false),
+    asked: std.atomic.Value(u32) = .init(0),
+    go: std.atomic.Value(bool) = .init(false),
+
+    fn authorize(
+        ctx: ?*anyopaque,
+        headers: []const std.http.Header,
+        touched: zeptos.server.Touched,
+        arena: std.mem.Allocator,
+    ) zeptos.server.Grant {
+        const g: *Gate = @ptrCast(@alignCast(ctx.?));
+        if (g.revoked.load(.acquire)) return .forbidden;
+        _ = g.asked.fetchAdd(1, .acq_rel);
+        for (0..1000) |_| {
+            if (g.go.load(.acquire)) break;
+            io.sleep(.fromMilliseconds(5), .awake) catch break;
+        }
+        return Brain.admit(null, headers, touched, arena);
+    }
+};
+
+test "a stream that opens while the app closes its caller asks for the grant again" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var gate: Gate = .{};
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{
+        .authorize = .{ .ctx = &gate, .call = Gate.authorize },
+    });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var heard: Heard = .{};
+    var reader = try io.concurrent(Heard.follow, .{ &heard, ana, "app/a", 0 });
+    defer reader.cancel(io) catch {};
+    try Watched.until(&gate.asked, 1);
+    gate.revoked.store(true, .release);
+    brain.server.close(.{ .caller = "ana" });
+    gate.go.store(true, .release);
+    // The row lands after the app revoked the caller, so the stream must not carry it.
+    const inner = memory.store();
+    try inner.append(inner.ctx, "app/viem/a", 0, &.{"1"});
+    try testing.expectError(error.Unavailable, reader.await(io));
+    try testing.expect(!heard.stood);
 }
 
 test "a store server's fallback brain runs an input that no device runs, and frees the session" {
@@ -6245,6 +6378,25 @@ fn expectSameLog(a: zeptos.Store, a_scope: []const u8, b: zeptos.Store, b_scope:
     const rows = try a.read(a.ctx, a_scope, 0, 256, arena.allocator());
     try testing.expect(rows.len > 0);
     try expectRows(rows, b, b_scope);
+}
+
+test "a shared session refuses a store that cannot check a lease as it appends" {
+    var device_store: zeptos.store.Memory = .init(testing.allocator);
+    defer device_store.deinit();
+    var remote_store: zeptos.store.Memory = .init(testing.allocator);
+    defer remote_store.deinit();
+    for (0..2) |unfenced| {
+        var stores = [_]zeptos.Store{ device_store.store(), remote_store.store() };
+        stores[unfenced].append_fenced = null;
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{},
+            .defaults = &.{},
+            .store = stores[0],
+            .remote = stores[1],
+        });
+        defer client.deinit();
+        try testing.expectError(error.InvalidStore, client.share(.{ .id = "s1" }));
+    }
 }
 
 test "a shared session shows a prompt at once and follows the turn that the server runs" {
@@ -6493,6 +6645,85 @@ test "a shared session's turn ends on the server once the device that ran it dis
     stuck.released.store(true, .release);
     const read = try lost.wait("r1");
     try testing.expectEqualStrings(finished.result.?.ok.message, read.result.?.ok.message);
+}
+
+test "a shared session's turn ends on the server once the device that ran it closes the session" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/tool.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{ .plugins = &.{weather.plugin()} });
+    defer brain.stop();
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    {
+        var stuck: Stuck = .{};
+        var mac: Device = undefined;
+        try mac.start(brain.url, local.store(), .{
+            .providers = &providers,
+            .plugins = &.{stuck.plugin()},
+        });
+        defer mac.stop();
+        const session = try mac.client.share(.{ .id = "s1" });
+        defer session.deinit();
+        try untilState(session, .leading, true);
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        try stuck.untilStarted();
+    }
+    // The lease ended with the turn open, and no device is left to ask for a brain.
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    for (0..1000) |_| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const page = try ana.history(arena.allocator(), .{ .session_id = "s1" });
+        const last = page.events[page.events.len - 1];
+        if (last.payload == .run_completed) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+}
+
+test "a server stops while its brain waits to retry a model call" {
+    keepCancels();
+    // The first answer is a 429 that asks for 61 s.
+    var mock: Mock = try .start("zeptos/retry-long-wait.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() }),
+    };
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    const started = std.Io.Timestamp.now(io, .awake);
+    {
+        var brain: Brain = undefined;
+        try brain.start(memory.store(), &providers, .{});
+        defer brain.stop();
+        var phone: Device = undefined;
+        try phone.start(brain.url, local.store(), .{});
+        defer phone.stop();
+        const session = try phone.client.share(.{ .id = "s1" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        while ((try session.listen()).payload != .model_attempt_retrying) {}
+    }
+    try testing.expect(started.durationTo(.now(io, .awake)).toMilliseconds() < 30_000);
+    // The turn stays open for the next process, with neither an end nor a second attempt.
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const page = try memory.store().history(arena.allocator(), .{
+        .session_id = "viem/s1",
+    });
+    const last = page.events[page.events.len - 1];
+    try testing.expect(last.payload == .model_attempt_retrying);
 }
 
 test "a shared session cancels a turn that another process runs" {

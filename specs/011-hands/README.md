@@ -170,8 +170,12 @@ a hand each run at most 16 at once. The hand runs the Claude tools and `sh.comma
 The brain runs [cells](../007-cells/README.md) itself and sends each nested call as its own request,
 even to a hand that offers cells. A hand still accepts `Execute` and `Wait` from older brains.
 
-A message holds at most 1 MiB in each direction, and a longer one ends the connection. The brain's
-requests still announce 64 MiB as `max_frame_bytes`, so the hand does not refuse a longer reply.
+A message holds at most 1 MiB in each direction, and a longer one ends the connection. The hand
+therefore sends no reply longer than 1 MiB less a frame header. The call that made it reads as an
+error that states the size.
+
+A brain's requests announce 64 MiB as `max_frame_bytes`, which only lowers that bound. An older brain
+is safe without a change of its own.
 
 ### Transports
 
@@ -270,7 +274,6 @@ The model leaves out:
 Known gaps in the code:
 
 - The TypeScript and Swift brains follow the same rules in [Hand.ts](../../bindings/ts/src/internal/Hand.ts) and [Hand.swift](../../bindings/swift/Sources/Zeptos/Hand.swift) without the core. Only host tests and shared scenarios check them.
-- A reply over 1 MiB ends the connection, and the hand sends the same reply after each `resume`. No counter ends that loop, and no test covers it.
 - No check fails when the native brain ignores which connection a frame was planned for.
 
 ```sh

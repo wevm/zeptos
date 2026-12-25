@@ -310,6 +310,19 @@ import Zeptos
     await mac.dispose()
   }
 
+  @Test @ZeptosActor func refusesAStoreThatCannotCheckALeaseAsItAppends() async throws {
+    let fenced = Store.memory()
+    let plain = Store.from(append: fenced.append, read: fenced.read)
+    for (remote, store) in [(plain, fenced), (fenced, plain)] {
+      let client = try Client.create(
+        .init(defaults: [], plugins: [], providers: [], remote: remote, store: store))
+      await #expect(throws: Session.InvalidOptionError.self) {
+        _ = try await client.session.create(.init(id: "s1"))
+      }
+      await client.dispose()
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func followsAnAppScope() async throws {
     let server = try Server(provider: nil)
