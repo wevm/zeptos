@@ -341,6 +341,23 @@ describe('server', () => {
     await brain.dispose()
   })
 
+  test('stops a brain that it started again when the client is disposed', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/stall.json' })
+    const { store } = refusing((row) => row.startsWith('{"lease":'))
+    const brain = serve({ providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })], store })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    const inbox = () => store.read('inbox/viem/s1', 0, 100)
+    await expect
+      .poll(async () => (await inbox()).at(-1), { timeout: 10_000 })
+      .toContain('"answer"')
+
+    await brain.dispose()
+    // The session it ran wrote its lease again as it stopped.
+    expect(JSON.parse((await inbox()).at(-1)!)).toHaveProperty('lease')
+  })
+
   test('runs a prompt that landed under a lease it never heard', async () => {
     const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
     const store = Store.memory()
