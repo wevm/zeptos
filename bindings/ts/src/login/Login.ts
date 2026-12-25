@@ -385,6 +385,8 @@ export async function signOut(login: Login): Promise<boolean> {
   const file = path.join(internal.home, issuers[internal.issuer].file)
   const saved = await locked(internal, async () => {
     const saved = await load(internal).catch(() => undefined)
+    // A refresh that slept past its lease then has nothing to save.
+    await sweep(internal, { except: '' }).catch(() => undefined)
     const existed = await fs.rm(file).then(
       () => true,
       () => false,
@@ -504,8 +506,14 @@ async function save(
   login: Internal,
   options: { owner: Owner; record: Omit<Record, 'version'> },
 ): Promise<Record> {
-  const reserved = await reserve(login, options.owner)
-  return commit(login, { record: options.record, reserved })
+  const { owner, record } = options
+  const reserved = await reserve(login, owner)
+  // A sign-in that slept past its lease leaves the login to the lock's next owner.
+  if (!(await owns(owner, { stamp: true }))) {
+    await discard(reserved)
+    throw new LoginError({ code: 'lock-timeout' })
+  }
+  return commit(login, { owner, record, reserved })
 }
 
 /**
@@ -521,7 +529,7 @@ type Reserved = { handle: FsPromises.FileHandle; path: string }
  */
 async function reserve(login: Internal, owner: Owner): Promise<Reserved> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  await sweep(login).catch(() => undefined)
+  await sweep(login, 'leftover').catch(() => undefined)
   const path = `${filePath(login)}.${owner.token}.tmp`
   const reserved: Reserved = { handle: await fs.open(path, 'w', 0o600), path }
   try {
@@ -534,26 +542,34 @@ async function reserve(login: Internal, owner: Owner): Promise<Reserved> {
   }
 }
 
-/** Deletes the login's temporary files that are older than `leftoverAge`. */
-async function sweep(login: Internal): Promise<void> {
+/** Deletes the login's temporary files: those older than `leftoverAge`, or all but one. */
+async function sweep(login: Internal, which: 'leftover' | { except: string }): Promise<void> {
   const fs = process.getBuiltinModule('node:fs/promises')
   const path = process.getBuiltinModule('node:path')
   const name = issuers[login.issuer].file
   for (const entry of await fs.readdir(login.home)) {
     if (!entry.startsWith(name) || !entry.endsWith('.tmp')) continue
     const file = path.join(login.home, entry)
+    if (which !== 'leftover') {
+      if (file !== which.except) await fs.rm(file, { force: true })
+      continue
+    }
     const stat = await fs.stat(file).catch(() => undefined)
     if (stat && Date.now() - stat.mtimeMs > leftoverAge) await fs.rm(file, { force: true })
   }
 }
 
-/** Writes `record` into the reserved file, syncs it, and renames it over the login. */
+/**
+ * Writes `record` into the reserved file, syncs it, and renames it over the login. An earlier
+ * holder that wakes later finds its own temporary file gone, so it cannot rename an older login
+ * over this one. A holder that lost the lock itself deletes no other file.
+ */
 async function commit(
   login: Internal,
-  options: { record: Omit<Record, 'version'>; reserved: Reserved },
+  options: { owner: Owner; record: Omit<Record, 'version'>; reserved: Reserved },
 ): Promise<Record> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  const { record, reserved } = options
+  const { owner, record, reserved } = options
   const saved: Record = {
     version: 1,
     access_token: record.access_token,
@@ -566,6 +582,8 @@ async function commit(
     await reserved.handle.write(bytes, 0, bytes.length, 0)
     await reserved.handle.truncate(bytes.length)
     await reserved.handle.sync()
+    if (await owns(owner, { stamp: true }))
+      await sweep(login, { except: reserved.path }).catch(() => undefined)
     await fs.rename(reserved.path, filePath(login))
   } catch (error) {
     await discard(reserved)
@@ -685,24 +703,30 @@ async function owns(owner: Owner, options: { stamp: boolean }): Promise<boolean>
  * Refreshes a login whose token `held` is past its deadline, under the lock (G1 to G6): a live
  * login saved since is adopted, and otherwise its refresh token is redeemed. A refusal reads the
  * login again and deletes it only when it still holds the refused token. A save that fails after
- * the issuer answered still returns the new login, which then lives only in this call.
+ * the issuer answered, or that a sign-in, a sign-out, or another refresh overtook, still returns
+ * the new login, which then lives only in this call.
  */
 async function refresh(login: Internal, held: string): Promise<Record> {
   return locked(login, async (owner) => {
     const saved = await load(login)
     if (!saved) throw new LoginError({ code: 'signed-out' })
     if (saved.access_token !== held && saved.expires_at_ms > Date.now()) return saved
-    // G6: a holder whose lock a waiter broke never reaches the issuer.
-    if (!(await owns(owner, { stamp: true }))) throw new LoginError({ code: 'lock-timeout' })
+    // The file comes before the check, so a sign-out during a sleep between the two either deletes
+    // the file or fails the check.
     const reserved = await reserve(login, owner).catch(() => {
       throw new LoginError({ code: 'issuer-unreachable' })
     })
+    // G6: a holder whose lock a waiter broke never reaches the issuer.
+    if (!(await owns(owner, { stamp: true }))) {
+      await discard(reserved)
+      throw new LoginError({ code: 'lock-timeout' })
+    }
     const redeemed = await redeem(login, saved).catch(async (error: unknown) => {
       await discard(reserved)
       throw error
     })
     if (redeemed !== 'refused')
-      return commit(login, { record: redeemed, reserved }).catch(() => ({
+      return commit(login, { owner, record: redeemed, reserved }).catch(() => ({
         ...redeemed,
         version: 1 as const,
       }))

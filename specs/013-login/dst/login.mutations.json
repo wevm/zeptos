@@ -85,6 +85,18 @@
       "breaks": "G4, a holder back from a sleep deletes the login that the lock's next owner is about to replace",
       "find": "if (owns(self.io, lock.?, .check)) self.dir",
       "replace": "self.dir"
+    },
+    {
+      "id": "keep_reserved",
+      "breaks": "G4, a holder back from a sleep brings back the login that a sign-out deleted",
+      "find": "        sweep(io, dir, source.name, .{ .except = \"\" });\n",
+      "replace": ""
+    },
+    {
+      "id": "reserve_late",
+      "breaks": "G4, a holder that slept between its check and its temporary file brings back the login that a sign-out deleted",
+      "find": "                reserved = reserve(self.io, self.dir, self.name, &lock.?.token) catch\n                    break :blk machine.step(&state, .unreachable_issuer);\n                // G6: a holder whose lock a waiter broke never reaches the issuer.\n                if (!owns(self.io, lock.?, .stamp)) break :blk machine.step(&state, .lock_lost);\n",
+      "replace": "                if (!owns(self.io, lock.?, .stamp)) break :blk machine.step(&state, .lock_lost);\n                reserved = reserve(self.io, self.dir, self.name, &lock.?.token) catch\n                    break :blk machine.step(&state, .unreachable_issuer);\n"
     }
   ]
 }

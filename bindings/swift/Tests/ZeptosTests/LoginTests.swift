@@ -193,6 +193,40 @@ import Zeptos
   }
 
   @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func aRefreshThatSleepsPastItsLeaseKeepsASignOut() async throws {
+    let (home, _, remove) = try Self.directories()
+    defer { remove() }
+    let mock = try Scenario.Mock(
+      fixture: "anthropic/hello.json", mode: "script", record: nil, issuer: true)
+    defer { mock.close() }
+    try (#"{"version":1,"access_token":"access-1","refresh_token":"refresh-1","expires_at_ms":0,"#
+      + #""account_id":null}"#)
+      .write(toFile: "\(home)/claude.json", atomically: false, encoding: .utf8)
+    // The issuer redeems the token, and the refresh sleeps until its lock is stale. The user signs
+    // out meanwhile, and the refresh wakes with an answer that is older than the sign-out.
+    let newer = Login.create(
+      .init(home: home, issuer: .claude, tokenUrl: "\(mock.url)/v1/oauth/token"))
+    let issuer = try Issuer(
+      target: "\(mock.url)/v1/oauth/token",
+      after: {
+        try? FileManager.default.setAttributes(
+          [.modificationDate: Date(timeIntervalSinceNow: -26)],
+          ofItemAtPath: "\(home)/claude.node-lock")
+        let done = DispatchSemaphore(value: 0)
+        Task {
+          _ = try? await newer.signOut()
+          done.signal()
+        }
+        done.wait()
+      })
+    defer { issuer.close() }
+    let login = Login.create(.init(home: home, issuer: .claude, tokenUrl: issuer.url))
+
+    #expect(try await login.plan() == "access-2")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: home) == [])
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func aSaveThatFailsAfterTheIssuerAnsweredReturnsTheNewLoginOnce() async throws {
     let (home, _, remove) = try Self.directories()
     defer { remove() }
@@ -302,7 +336,10 @@ final class Issuer: @unchecked Sendable {
   private var taken: [String] = []
   private var open: [Int32] = []
 
-  init(target: String?, before: @escaping @Sendable () -> Void) throws {
+  init(
+    target: String?, after: @escaping @Sendable () -> Void = {},
+    before: @escaping @Sendable () -> Void = {}
+  ) throws {
     let listener = socket(AF_INET, SOCK_STREAM, 0)
     fd = listener
     var address = sockaddr_in()
@@ -329,6 +366,7 @@ final class Issuer: @unchecked Sendable {
         guard let target else { continue }
         before()
         let answer = Issuer.forward(target, body)
+        after()
         let head =
           "HTTP/1.1 \(answer.status) OK\r\ncontent-type: application/json\r\n"
           + "content-length: \(answer.body.count)\r\nconnection: close\r\n\r\n"

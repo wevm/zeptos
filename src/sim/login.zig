@@ -22,6 +22,9 @@
 //! two of them beside a third waiter can break a fresh lock (`break-two-mixed` in
 //! `specs/013-login/tla/check.tsv`).
 //!
+//! In a tenth of the seeds a user signs out on a process without `flock` while a holder sleeps,
+//! with its lock checked or with the reply about to be saved.
+//!
 //! A rotation whose successor no process saved, after a crash, a lost reply, or a failed save,
 //! leaves a spent refresh token in the login file. No client can recover from it
 //! (`specs/013-login/README.md`, What no client can close), so it excuses the checks below.
@@ -33,6 +36,7 @@
 //!   crash, or when that token's successor was lost.
 //! - **Signed out only with a cause (G4).** The login file is gone only in a run with a crash, or
 //!   after the issuer refused a token whose successor was lost.
+//! - **A sign-out lasts (G4).** The login file never comes back after a sign-out that returned.
 //! - **One process at the issuer (G6).** No refresh reaches the issuer while another one of a
 //!   live process is there, unless one of the two was paused since it checked its lock.
 //! - **Every process settles (G5).** Every process that was not killed ends within 10 minutes of
@@ -58,6 +62,7 @@ const max_procs = 5;
 const deadline_ms = 600_000;
 const issuer_process = 100;
 const reader_process = 101;
+const leaver_process = 102;
 /// The run's home, from `scratch`.
 var home: []const u8 = undefined;
 
@@ -71,6 +76,7 @@ var totals: struct {
     lost: u64 = 0,
     pauses: u64 = 0,
     late: u64 = 0,
+    left: u64 = 0,
 } = .{};
 
 const Proc = struct {
@@ -160,6 +166,9 @@ const World = struct {
     edge: bool = false,
     /// Which of its two writes to the lock file the holder of an edge seed sleeps after.
     edge_stamp: u32 = 1,
+    /// A user signs out while the first holder sleeps, and has signed out.
+    leaves: bool = false,
+    left: bool = false,
     /// Draws the pauses, so a seed's other choices stay.
     sleeps: std.Random.DefaultPrng,
     failure: ?[]const u8 = null,
@@ -207,14 +216,14 @@ const World = struct {
 
     /// Whether a crash, or a refusal of a token whose successor was lost, excuses a missing login.
     fn excused(w: *World) bool {
-        return w.crashes != 0 or w.refused_lost or w.raced;
+        return w.crashes != 0 or w.refused_lost or w.raced or w.leaves;
     }
 
     /// Whether the process that redeemed the newest login saved it for certain. The login's refresh
     /// token is unspent then, so the issuer refuses no owner of the lock, and no process may
     /// delete it. Only one that slept between its check of the lock and the deletion still can.
     fn savedNewest(w: *World) bool {
-        if (w.crashes != 0 or w.issued.items.len == 1) return false;
+        if (w.crashes != 0 or w.leaves or w.issued.items.len == 1) return false;
         for (w.procs) |*p| if (p.deleting_at) |at| if (p.pausedSince(at)) return false;
         for (w.procs) |*p| {
             if (p.redeemed.len == 0 or p.rotation != w.issued.items.len - 1) continue;
@@ -239,6 +248,9 @@ const World = struct {
         const ms = if (w.edge)
             // The holder wakes just as a waiter finds its lock stale.
             24_900 + w.sleeps.random().uintLessThan(u32, 900)
+        else if (w.leaves)
+            // The user signs out as the lock goes stale, and the holder wakes later.
+            27_000 + w.sleeps.random().uintLessThan(u32, 20_000)
         else if (w.sleeps.random().boolean())
             // The sleep ends while the lock's next owner may still run.
             24_000 + w.sleeps.random().uintLessThan(u32, 8000)
@@ -426,6 +438,23 @@ fn read(w: *World) void {
     }
 }
 
+/// A user who signs out, once a holder sleeps, on a process that can break its lock.
+fn leave(w: *World) void {
+    const io = w.sim.io();
+    while (w.pauses == 0) sleepMs(io, 100);
+    var heap: std.heap.ArenaAllocator = .init(w.arena);
+    var client: std.http.Client = .{ .allocator = heap.allocator(), .io = io };
+    var issuer = login.claude;
+    issuer.token_url = heap.allocator().print("http://127.0.0.1:{d}/v1/oauth/token", .{w.port}) catch
+        return w.fail("out of memory", .{});
+    const source: login.Source = .{ .home = home, .name = "claude.json", .issuer = issuer };
+    _ = login.signOut(heap.allocator(), io, &client, source) catch |err|
+        return w.note("the sign-out fails: {t}", .{err});
+    w.left = true;
+    totals.left += 1;
+    w.note("the user signed out", .{});
+}
+
 /// The issuer: accepts connections and answers each in its own task.
 fn issue(w: *World, server: *Io.net.Server) void {
     const io = w.sim.io();
@@ -447,6 +476,10 @@ fn answer(w: *World, stream: Io.net.Stream) void {
     var writer = stream.writer(io, &out_buffer);
     var server = std.http.Server.init(&reader.interface, &writer.interface);
     var request = server.receiveHead() catch return;
+    if (std.mem.endsWith(u8, request.head.target, "/revoke")) {
+        request.respond("", .{ .status = .ok, .keep_alive = false }) catch {};
+        return;
+    }
     const query = std.mem.findScalar(u8, request.head.target, '=') orelse
         return w.fail("the issuer read a path without a process", .{});
     const id = std.fmt.parseInt(u32, request.head.target[query + 1 ..], 10) catch
@@ -572,6 +605,7 @@ fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) vo
         }
         return;
     }
+    if (w.leaves and std.mem.startsWith(u8, bytes, "{\"version\"")) return w.sleep(p);
     if (bytes.len != 32) return;
     p.token = bytes[0..32].*;
     p.stamps += 1;
@@ -700,17 +734,11 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     {
         var dir = try Io.Dir.cwd().openDir(real_io, home, .{});
         defer dir.close(real_io);
-        try login.save(
-            real_io,
-            dir,
-            "claude.json",
-            &@as(login.Token, @splat('0')),
-            .{
-                .access_token = "access-0",
-                .refresh_token = "refresh-0",
-                .expires_at_ms = w.nowMs() - 1,
-            },
-        );
+        try dir.writeFile(real_io, .{ .sub_path = "claude.json", .data = try arena.print(
+            "{{\"version\":1,\"access_token\":\"access-0\",\"refresh_token\":\"refresh-0\"," ++
+                "\"expires_at_ms\":{d},\"account_id\":null}}",
+            .{w.nowMs() - 1},
+        ) });
     }
 
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
@@ -735,6 +763,15 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         if (w.edge and w.sleeps.random().boolean()) w.edge_stamp = 2;
         if (w.edge) sim.stall_ms = 400;
         if (w.edge) sim.preempt = 160;
+    }
+    // Its own draw, so the other seeds stay as they are.
+    var leaving: std.Random.DefaultPrng = .init(seed ^ 0x51e_0a7);
+    w.leaves = leaving.random().uintLessThan(u32, 10) == 0;
+    if (w.leaves) {
+        w.edge = false;
+        w.max_pauses = 1;
+        sim.unlocked = leaver_process;
+        _ = try sim.spawnProcess(leaver_process, leave, .{&w});
     }
     const max_crashes = random.uintAtMost(u32, 2);
     while (true) {
@@ -771,7 +808,16 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     };
     sim.killProcess(issuer_process);
     sim.killProcess(reader_process);
+    if (w.leaves) sim.killProcess(leaver_process);
 
+    if (w.failure == null and w.left) {
+        var dir = try Io.Dir.cwd().openDir(real_io, home, .{});
+        defer dir.close(real_io);
+        if (dir.access(real_io, "claude.json", .{})) |_| w.fail(
+            "G4: the login is back after a sign-out",
+            .{},
+        ) else |_| {}
+    }
     if (w.failure == null and (!w.excused() or w.savedNewest())) {
         // G4: the login is still saved.
         var dir = try Io.Dir.cwd().openDir(real_io, home, .{});
@@ -821,7 +867,7 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print(
         "login sim: {d} seeds from {d}, {d} failures ({d} rotations, {d} spent refresh tokens " ++
             "refused, {d} recoveries, {d} failed recoveries, {d} crashes, {d} lost logins, " ++
-            "{d} pauses, {d} refreshes after one)\n",
+            "{d} pauses, {d} refreshes after one, {d} sign-outs)\n",
         .{
             seeds,
             first,
@@ -834,6 +880,7 @@ pub fn main(init: std.process.Init) !void {
             totals.lost,
             totals.pauses,
             totals.late,
+            totals.left,
         },
     );
     if (failures != 0) std.process.exit(1);

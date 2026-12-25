@@ -47,17 +47,21 @@ async function tokenRequests(record: string) {
  * An issuer in front of `target` that runs `before` on each request, then forwards the request
  * and returns its answer, so a test acts at the moment a refresh reaches the issuer.
  */
-async function forwardingIssuer(target: string, before: () => Promise<void>) {
+async function forwardingIssuer(
+  target: string,
+  hooks: { after?: () => Promise<void>; before?: () => Promise<void> },
+) {
   const issuer = Http.createServer((request, response) => {
     let body = ''
     request.on('data', (chunk: Buffer) => (body += chunk))
     request.on('end', async () => {
-      await before()
+      await hooks.before?.()
       const answer = await fetch(target, {
         body,
         headers: { 'content-type': 'application/json' },
         method: 'POST',
       })
+      await hooks.after?.()
       response.writeHead(answer.status, { 'content-type': 'application/json' })
       response.end(await answer.text())
     })
@@ -468,9 +472,11 @@ describe('plan', () => {
     // What the lock file held when each refresh reached the issuer: its holder's token. Then a
     // waiter takes the lock while the refresh is at the issuer.
     const held: string[] = []
-    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, async () => {
-      held.push(await Fs.readFile(lock, 'utf8').catch(() => 'no lock'))
-      await Fs.writeFile(lock, 'another-owner')
+    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, {
+      async before() {
+        held.push(await Fs.readFile(lock, 'utf8').catch(() => 'no lock'))
+        await Fs.writeFile(lock, 'another-owner')
+      },
     })
     // An access token the issuer no longer takes, so zeptos refreshes after its 401.
     await Fs.writeFile(
@@ -522,6 +528,77 @@ describe('plan', () => {
     await expect(Replay.verify()).rejects.toThrow('access token')
   })
 
+  test.each(['a sign-out', 'a sign-in'])(
+    'a refresh that sleeps past its lease leaves %s as it was',
+    async (action) => {
+      const { home } = await directories()
+      const server = await Replay.start({
+        fixture: 'anthropic/hello.json',
+        issuer: true,
+        mode: 'script',
+      })
+      await Fs.mkdir(home)
+      const file = Path.join(home, 'claude.json')
+      const lock = Path.join(home, 'claude.node-lock')
+      const newer = Login.create({
+        authorizeUrl: `${server.url}/oauth/authorize`,
+        home,
+        issuer: 'claude',
+        tokenUrl: `${server.url}/v1/oauth/token`,
+      })
+      // The issuer redeems the token, and the refresh sleeps until its lock is stale. The user
+      // acts meanwhile, and the refresh wakes with an answer that is older than the action.
+      let left: string | undefined
+      const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, {
+        async after() {
+          const stale = new Date(Date.now() - 26_000)
+          await Fs.utimes(lock, stale, stale)
+          if (action === 'a sign-out') await newer.signOut()
+          else
+            await newer.signIn({
+              async open(url) {
+                await fetch(await authorize(url))
+              },
+            })
+          left = await Fs.readFile(file, 'utf8').catch(() => undefined)
+        },
+      })
+      const write = (access: string, refresh: string, expires: number) =>
+        Fs.writeFile(
+          file,
+          `{"version":1,"access_token":"${access}","refresh_token":"${refresh}",` +
+            `"expires_at_ms":${expires},"account_id":null}`,
+        )
+
+      // zeptos, with an access token the issuer no longer takes.
+      await write('access-0', 'refresh-1', 9_999_999_999_999)
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        ZEPTOS_ANTHROPIC_BASE_URL: server.url,
+        ZEPTOS_CLAUDE_TOKEN_URL: tokenUrl,
+      }
+      delete env.ANTHROPIC_API_KEY
+      delete env.ZEPTOS_ANTHROPIC_API_KEY
+      const zeptos = ChildProcess.spawn(
+        new URL('../../../../zig-out/bin/zeptos', import.meta.url).pathname,
+        ['exec', '--orchestration', 'direct', '--ephemeral', '--home', home, 'ping'],
+        { env, stdio: 'ignore' },
+      )
+      await new Promise((resolve) => zeptos.on('close', resolve))
+      expect(left === undefined).toBe(action === 'a sign-out')
+      expect(await Fs.readFile(file, 'utf8').catch(() => undefined)).toBe(left)
+
+      // Node, on a login past its deadline.
+      await write('access-0', action === 'a sign-out' ? 'refresh-2' : 'refresh-3', 0)
+      await Login.create({ home, issuer: 'claude', tokenUrl })
+        .plan()
+        .catch(() => undefined)
+      expect(await Fs.readFile(file, 'utf8').catch(() => undefined)).toBe(left)
+      expect((await Fs.readdir(home)).filter((entry) => entry.endsWith('.tmp'))).toStrictEqual([])
+      await expect(Replay.verify()).rejects.toThrow('access token')
+    },
+  )
+
   test('a save that fails after the issuer answered returns the new login once', async () => {
     const { home } = await directories()
     const server = await Replay.start({
@@ -535,9 +612,11 @@ describe('plan', () => {
       '"account_id":null}'
     await Fs.writeFile(Path.join(home, 'claude.json'), saved)
     // The disk loses the temporary file the reply's save goes into.
-    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, async () => {
-      const token = await Fs.readFile(Path.join(home, 'claude.node-lock'), 'utf8')
-      await Fs.rm(Path.join(home, `claude.json.${token}.tmp`))
+    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, {
+      async before() {
+        const token = await Fs.readFile(Path.join(home, 'claude.node-lock'), 'utf8')
+        await Fs.rm(Path.join(home, `claude.json.${token}.tmp`))
+      },
     })
     const login = Login.create({ home, issuer: 'claude', tokenUrl })
 
@@ -596,9 +675,9 @@ describe('plan', () => {
       '"account_id":null}'
     await Fs.writeFile(file, saved)
     // A waiter broke the lock and redeemed the token, whose successor it is about to save.
-    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, () =>
-      Fs.writeFile(Path.join(home, 'claude.node-lock'), 'another-owner'),
-    )
+    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, {
+      before: () => Fs.writeFile(Path.join(home, 'claude.node-lock'), 'another-owner'),
+    })
     const login = Login.create({ home, issuer: 'claude', tokenUrl })
 
     await expect(login.plan()).rejects.toMatchObject({ code: 'signed-out' })
