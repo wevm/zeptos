@@ -67,6 +67,18 @@ pub const Memory = struct {
     /// Only resumable requests reserve ids past eviction. The ranges are in ascending order.
     expired: std.ArrayList(Range) = .empty,
 
+    /// A memory with its two bounded tables reserved, so `drop` never allocates.
+    pub fn init(gpa: std.mem.Allocator, options: Options) error{OutOfMemory}!Memory {
+        assert(options.max_kept > 0);
+        assert(options.max_dropped > 0);
+        var m: Memory = .{ .gpa = gpa, .options = options };
+        errdefer m.deinit();
+        try m.dropped.ensureTotalCapacity(gpa, options.max_dropped);
+        // `expire` adds a range before it joins two.
+        try m.expired.ensureTotalCapacityPrecise(gpa, options.max_dropped + 1);
+        return m;
+    }
+
     pub fn deinit(m: *Memory) void {
         for (m.retained.values()) |v| m.gpa.free(v);
         m.retained.deinit(m.gpa);
@@ -80,14 +92,6 @@ pub const Memory = struct {
     /// requests answer `not_kept` from then on.
     pub fn keep(m: *Memory, key: Key, text: []const u8, resumable: bool) error{OutOfMemory}!void {
         const o = m.options;
-        assert(o.max_kept > 0);
-        assert(o.max_dropped > 0);
-        try m.dropped.ensureUnusedCapacity(m.gpa, o.max_kept);
-        if (m.dropped.count() + o.max_kept > o.max_dropped)
-            try m.expired.ensureTotalCapacity(
-                m.gpa,
-                @min(o.max_dropped + 1, m.expired.items.len + o.max_kept),
-            );
         if (!resumable) return m.drop(key, false);
         try m.retained.ensureUnusedCapacity(m.gpa, 1);
         const copy = try m.gpa.dupe(u8, text);
@@ -148,11 +152,11 @@ pub const Memory = struct {
         return if (id <= m.forgotten) .not_kept else .fresh;
     }
 
-    /// Remembers request `key`, which ran and whose reply is not kept. The capacity is reserved.
-    /// The oldest is forgotten first, and `forgotten` covers its id, so a `resume` of it still
-    /// answers `not_kept`.
-    fn drop(m: *Memory, key: Key, resumable: bool) void {
-        assert(m.dropped.capacity() > m.dropped.count());
+    /// Remembers request `key`, which ran and whose reply is not kept. It never fails, so a call
+    /// whose reply found no memory is remembered too. The oldest is forgotten first, and
+    /// `forgotten` covers its id, so a `resume` of it still answers `not_kept`.
+    pub fn drop(m: *Memory, key: Key, resumable: bool) void {
+        assert(m.dropped.capacity() >= m.options.max_dropped);
         if (m.dropped.count() == m.options.max_dropped) {
             const oldest = m.dropped.keys()[0];
             m.forgotten = @max(m.forgotten, oldest.id);

@@ -130,7 +130,14 @@ pub const Ran = union(enum) {
 /// `exec_command` sent in compact form.
 pub const Replies = struct { sent: []const u8, kept: []const u8 };
 
-const Running = struct { id: u64, session: []u8, turn: []u8, call_id: []u8, done: bool = false };
+const Running = struct {
+    id: u64,
+    session: []u8,
+    turn: []u8,
+    call_id: []u8,
+    resumable: bool,
+    done: bool = false,
+};
 
 pub const Server = struct {
     gpa: std.mem.Allocator,
@@ -158,12 +165,10 @@ pub const Server = struct {
         var s: Server = .{
             .gpa = gpa,
             .options = options,
-            .memory = .{
-                .gpa = gpa,
-                .options = .{ .max_kept_bytes = options.max_kept_bytes },
-            },
+            .memory = try .init(gpa, .{ .max_kept_bytes = options.max_kept_bytes }),
             .cell_loops = .{ .gpa = gpa },
         };
+        errdefer s.deinit();
         if (options.pricing) |p| {
             s.meter = .{
                 .gpa = gpa,
@@ -256,7 +261,13 @@ pub const Server = struct {
     /// and the host carries out the returned operations, which stop what the cells ran. Their
     /// open requests keep `CALL_CANCELLED` for a `resume`.
     pub fn disconnected(s: *Server, arena: std.mem.Allocator) error{OutOfMemory}![]const cells.Op {
-        for (s.calls.items) |c| s.freeRunning(c);
+        for (s.calls.items) |c| {
+            // H3: a call that never reached `finish`, as when its reply found no memory, may have
+            // run, so a `resume` of it reads an unknown outcome and never `NOT_RECEIVED`. Nothing
+            // here allocates, or a call left behind would read as one that still runs.
+            if (!c.done) s.memory.drop(keyOf(c.session, c.id), c.resumable);
+            s.freeRunning(c);
+        }
         s.calls.clearRetainingCapacity();
         const ops = (try s.cellStep(
             arena,
@@ -691,7 +702,13 @@ pub const Server = struct {
         errdefer s.gpa.free(turn);
         const call_id = try s.gpa.dupe(u8, call.call_id);
         s.calls.appendAssumeCapacity(
-            .{ .id = call.id, .session = session, .turn = turn, .call_id = call_id },
+            .{
+                .id = call.id,
+                .session = session,
+                .turn = turn,
+                .call_id = call_id,
+                .resumable = call.flags.resumable,
+            },
         );
         return .{ .start = call };
     }
