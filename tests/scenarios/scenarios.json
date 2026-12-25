@@ -7924,6 +7924,31 @@
     ]
   },
   {
+    "name": "codex-apply-patch-context",
+    "note": "A hunk of context lines alone changes nothing, and the patch still succeeds.",
+    "fixture": "zeptos/codex-apply-patch-context.json",
+    "provider": "openai",
+    "workspace": {
+      "notes.txt": "keep\nold line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "fix notes",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "codex-apply-patch-crlf",
     "note": "apply_patch keeps each untouched line's ending, a context line's included, gives added lines the file's first ending, and patches a CRLF file to CRLF.",
     "fixture": "zeptos/codex-apply-patch-crlf.json",

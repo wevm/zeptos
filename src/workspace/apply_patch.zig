@@ -802,7 +802,7 @@ fn applyChunks(
     }
     // A stable insertion sort by start, as `sort_by_key` is stable. Patches hold few chunks, and
     // `std.mem.sort` costs zeptos 17 KB.
-    for (1..replacements.items.len) |n| {
+    for (0..replacements.items.len) |n| {
         var k = n;
         while (k > 0 and replacements.items[k - 1].start > replacements.items[k].start) : (k -= 1) {
             std.mem.swap(Replacement, &replacements.items[k - 1], &replacements.items[k]);
