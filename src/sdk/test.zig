@@ -6165,6 +6165,101 @@ test "a voice sends the thread so far once GPT-Live starts, and speaks the answe
     try testing.expectError(error.Ended, voice.wait(.{ .id = "item_9" }));
 }
 
+test "a voice reports each delegation without an answer, and what GPT-Live says of itself" {
+    var mock: Mock = try .start("zeptos/voice-failures.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const base = try testing.allocator.print("{s}/v1", .{mock.url()});
+    defer testing.allocator.free(base);
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+            zeptos.providers.openai(.{ .api_key = "test", .base_url = base }),
+        },
+        .plugins = &.{weather.plugin()},
+        .defaults = &.{},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+    const voice = try session.voice(.{});
+    defer voice.deinit();
+    // An answer of status 200 without an SDP opens nothing, and the next request opens it.
+    try testing.expectError(error.Refused, voice.connect(.{ .sdp = "v=0\r\n" }));
+    const opened = (try voice.connect(.{ .sdp = "v=0\r\n" })).gpt_live;
+    try testing.expect(std.mem.startsWith(u8, opened.sdp, "v=0\r\no=- 0 0 IN IP4"));
+    try voice.receive("{\"type\":\"session.started\"}");
+    const Live = struct {
+        const Next = @typeInfo(@TypeOf(zeptos.Voice.next)).@"fn".return_type.?;
+        const Action = @typeInfo(Next).optional.child;
+
+        fn delegation(v: *zeptos.Voice, comptime id: []const u8) !Action {
+            try v.receive(
+                "{\"type\":\"session.input_transcript.delta\",\"delta\":\"go on\",\"start_ms\":1}",
+            );
+            try v.receive("{\"type\":\"session.delegation.created\",\"offset_ms\":2," ++
+                "\"delegation\":{\"id\":\"" ++ id ++ "\",\"target\":\"client\"}}");
+            return find(v, .routed);
+        }
+
+        fn find(v: *zeptos.Voice, tag: std.meta.Tag(Action)) !Action {
+            while (v.next()) |action| if (action == tag) return action;
+            return error.TestExpectedAction;
+        }
+    };
+
+    // The provider refuses the first turn. `wait` pulls the session's events itself.
+    _ = try Live.delegation(voice, "item_1");
+    const refused = try voice.wait(.{ .id = "item_1" });
+    try testing.expect(std.mem.startsWith(u8, refused.failed, "The agent's turn failed: "));
+    try testing.expect(std.mem.indexOf(u8, refused.failed, "must be non-empty") != null);
+    try testing.expectError(error.Idle, voice.wait(.{ .id = "item_0" }));
+
+    // A delegation steers the host's turn and settles with its answer. The voice hears of a queued
+    // prompt that the host cancels and of each tool the agent calls.
+    _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+    _ = try session.send(.{ .prompt = "And in Rome?", .request_id = "r2" });
+    _ = try Live.delegation(voice, "item_2");
+    _ = try session.cancel(.{ .request_id = "r2" });
+    const steered = try voice.wait(.{ .id = "item_2" });
+    try testing.expectEqualStrings("It is sunny in Paris.", steered.answered);
+    var heard: std.ArrayList(u8) = .empty;
+    defer heard.deinit(testing.allocator);
+    while (voice.next()) |action| if (action == .send) {
+        try heard.appendSlice(testing.allocator, action.send);
+    };
+    for ([_][]const u8{
+        "The agent's turn failed: cancelled",
+        "The agent called the weather tool.",
+    }) |text| try testing.expect(std.mem.indexOf(u8, heard.items, text) != null);
+
+    // An error of GPT-Live and an event that no voice reads leave the voice open.
+    try voice.receive(
+        "{\"type\":\"error\",\"error\":{\"code\":\"busy\",\"message\":\"Slow down\"}}",
+    );
+    const failure = (try Live.find(voice, .live_error)).live_error;
+    try testing.expectEqualStrings("busy", failure.code.?);
+    try testing.expectEqualStrings("Slow down", failure.message);
+    try voice.receive("not JSON");
+    try testing.expect(
+        std.mem.endsWith(u8, (try Live.find(voice, .unexpected)).unexpected, "not JSON"),
+    );
+
+    // A turn takes 64 steers and the queue 16 requests. The next delegation fails with the code of
+    // TypeScript.
+    for (0..128) |_| {
+        const full = (try Live.delegation(voice, "item_3")).routed;
+        const why = full.failed orelse continue;
+        try testing.expectEqualStrings("queue-full", why);
+        try testing.expectEqual(null, full.request_id);
+        break;
+    } else return error.TestExpectedError;
+    try testing.expectEqualStrings(
+        "Could not send that to the agent: queue-full",
+        (try voice.wait(.{ .id = "item_3" })).failed,
+    );
+}
+
 test "a Gemini voice mints a locked token, answers a call with its response, and ends at close" {
     var mock: Mock = try .start("zeptos/voice-gemini.json", null);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
