@@ -177,10 +177,11 @@ const usage =
     \\                          needs no local port
     \\  login PROVIDER          save the key of a provider of `zeptos providers`, read from one
     \\                          line of stdin, in <home>/keys/PROVIDER
+    \\      --key                 save a key for anthropic or openai, which otherwise sign in
     \\  login status            show which logins and keys are saved
     \\  logout [claude|chatgpt] delete a saved login (default claude), revoking a Claude
     \\                          login's refresh token
-    \\  logout PROVIDER         delete a provider's saved key
+    \\  logout PROVIDER         delete a provider's saved key (--key for anthropic or openai)
     \\  providers               list the providers --provider takes, how far zeptos has checked
     \\                          each, and the variable of its key. <home>/providers.json adds
     \\                          more, by id, with the fields of Provider.define
@@ -1270,7 +1271,6 @@ fn exec(
         ),
         .max_tokens = options.max_tokens,
         .retry_seed = retry_seed,
-        .context_window_tokens = if (routed) |r| r.context_window else null,
         .effort = options.effort,
         .system = options.system,
         .permission_mode = options.permission_mode,
@@ -1323,6 +1323,14 @@ fn exec(
             output_schema,
         },
     );
+    // Each agent takes the window of its own model.
+    if (routed) |*r| {
+        const window = providers.Routed.window(r, options.model.?);
+        if (window > 0) try e.command(try init.arena.allocator().print(
+            "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}",
+            .{window},
+        ));
+    }
     e.command(settings) catch |err| {
         if (err != error.InvalidCommand or output_schema.len == 0) return err;
         std.debug.print("zeptos: {s} is not a JSON Schema zeptos can apply\n", .{options.output_schema.?});
@@ -1376,6 +1384,7 @@ fn exec(
         .environ = init.environ_map,
         .counted_task_ids = build_options.counted_task_ids,
         .settings = shared.written(),
+        .window = if (routed) |*r| .{ .ctx = r, .of = providers.Routed.window } else null,
         .max_depth = options.max_depth,
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,
@@ -1752,6 +1761,7 @@ fn login(
     var manual = false;
     var device = false;
     var browser = true;
+    var key = false;
     var target: ?[]const u8 = null;
     var i: u32 = 0;
     while (i < args.len) : (i += 1) {
@@ -1765,6 +1775,8 @@ fn login(
             device = true;
         } else if (std.mem.eql(u8, arg, "--no-browser")) {
             browser = false;
+        } else if (std.mem.eql(u8, arg, "--key")) {
+            key = true;
         } else if (target == null and arg.len != 0 and arg[0] != '-') {
             target = arg;
         } else {
@@ -1775,11 +1787,16 @@ fn login(
     const logout = std.mem.eql(u8, command, "logout");
     const what = target orelse if (logout) "claude" else "";
     const status = !logout and std.mem.eql(u8, what, "status");
-    // Each login takes its provider's name and its harness's as aliases.
-    const kind: ?Login = if (status) null else if (oneOf(
+    if (key and (target == null or status)) {
+        std.debug.print("zeptos: --key needs a provider that zeptos providers lists\n", .{});
+        return false;
+    }
+    // Each login takes its provider's name and its harness's as aliases. With `--key` a name is
+    // always a provider's, whose key it saves or deletes.
+    const kind: ?Login = if (status) null else if (!key and oneOf(
         what,
         &.{ "claude", "anthropic" },
-    )) .claude else if (oneOf(what, &.{ "chatgpt", "codex", "openai" })) .chatgpt else {
+    )) .claude else if (!key and oneOf(what, &.{ "chatgpt", "codex", "openai" })) .chatgpt else {
         const home = homePath(init, options) orelse {
             std.debug.print("zeptos: HOME is not set, so pass --home DIR\n", .{});
             return false;

@@ -20,7 +20,8 @@
 //! other there.
 //!
 //! The steps of a call run one after another and no state outlives the call, so it has no proof
-//! packet. `tests/scenarios` runs it over real clones (`hand-offload`).
+//! packet. `src/sim/offload.zig` runs the script over real clones and kills it, and
+//! `tests/scenarios` runs whole calls (`hand-offload`).
 const std = @import("std");
 const json = @import("json.zig");
 const assert = std.debug.assert;

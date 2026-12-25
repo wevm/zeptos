@@ -38,6 +38,8 @@ pub const Exchange = struct {
     ping_ms: ?usize,
     /// Never answer.
     hold: bool,
+    /// Replay mode: read the request's head and nothing more, and never answer.
+    unread: bool,
     /// Wait this many milliseconds before answering, so one session of an agent tree answers
     /// after another without changing any request it sends.
     delay_ms: ?usize,
@@ -100,6 +102,7 @@ pub fn load(arena: Allocator, bytes: []const u8, at: *u32) LoadError![]const Exc
             .cut = try count(item, "cut"),
             .ping_ms = try count(item, "ping_ms"),
             .hold = if (item.object.get("hold")) |h| h == .bool and h.bool else false,
+            .unread = if (item.object.get("unread")) |u| u == .bool and u.bool else false,
             .delay_ms = try count(item, "delay_ms"),
             .socket = item.object.get("socket") != null,
             .when = if (field(item, "when", .string)) |w| w.string else null,
