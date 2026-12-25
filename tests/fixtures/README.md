@@ -16,6 +16,12 @@ Hand-written on 2026-12-05 for `zeptos exec --output-schema`. They sit apart fro
 - `structured-output.json`: an object of a string `city` and an integer `population`, both required, with no other property.
 - `structured-output-pattern.json`: a schema with `pattern`, which zeptos does not apply.
 
+## Journals in `journal/`
+
+They sit apart from `zeptos/`, where every file is an exchange array that `zeptos-mock` loads.
+
+- `0.0.13.json`: the rows of `journal/s` that npm's `zeptos@0.0.13` wrote for `zeptos/look-twice.json` with a `look` of effect `none`, in base64. The session stopped during the second call. That version ran each such call as a batch alone.
+
 ## `ollama/`
 
 Real exchanges with Ollama 0.40.16 serving `qwen2.5:0.5b` on CPU, recorded on 2026-11-18. A proxy (`recproxy.py` in the thread's scratch folder) recorded them between `zeptos exec --ephemeral -m qwen2.5:0.5b` with the generic harness and Ollama's `/v1/chat/completions`. Each exchange keeps the request body zeptos sent. Both ran in `/tmp/ollrec`, a git repository with `notes.txt` (`one`, `two`, `three`).
