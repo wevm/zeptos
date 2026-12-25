@@ -239,16 +239,13 @@ totals of usage and cost.
 - **C7. A compaction runs at most once per trigger: after one, no automatic compaction starts before the next model reply.** Inv `OncePerTrigger`. Mutation `spec:compact_twice`, `code:compact_twice`. Test `lab:compaction`.
 - **C8. Automatic compactions less than three rounds apart come at most two in a row.** Inv `RapidCompactionsCapped`. Mutation `spec:no_rapid_cap`, `code:no_rapid_cap`. Test `scenario:compact-rapid`.
 - **C9. A turn recovers from a context overflow at most once, and a second overflow fails it.** Inv `RecoveryOnce`. Mutation `spec:recover_twice`, `code:recover_twice`. Test `scenario:codex-overflow-twice`.
-- **C10. No model call goes out with the estimate at or above the threshold unless C7 or C8 holds compaction back. The threshold never exceeds the context window.** Inv `CompactsWhenDue`. Mutation `spec:skip_due`, `code:skip_due`, and `code:reserve_off_by_one`. Test `scenario:compact-due`.
+- **C10. No model call goes out with the estimate at or above the threshold unless C7 or C8 holds compaction back, or nothing but an earlier summary lies before the cut. The threshold never exceeds the context window.** Inv `CompactsWhenDue`. Mutation `spec:skip_due`, `code:skip_due`, and `code:reserve_off_by_one`. Test `scenario:compact-due`.
 - **C11. A steer read at the boundary where a compaction runs reaches the model after the summary.** Inv `SteerSurvivesCompaction`. Mutation `spec:drop_steer`, `code:drop_steer`. Test `scenario:compact-steer`.
 - **C15. Every compaction that starts ends committed, failed, or cancelled.** Property `CompactionEnds` under weak fairness of the summary reply and the store. Mutation `spec:stuck_summarizing`, `code:stuck_summarizing`. Test `scenario:compact-auto`.
 - **C16. A failed provider block falls back to the local summary over the same cut. Only a failed local summary fails the turn.** Inv `FallbackOnFailure`. Mutation `spec:no_fallback`, `code:no_fallback`. Test `scenario:codex-compact-fallback`.
 - **C17. A recovery compaction asks for the local summary, never the provider's block.** Inv `RecoveryLocal`. Mutation `spec:recovery_asks_provider`, `code:recovery_asks_provider`. Test `scenario:codex-overflow`.
 - **C18. No model call sends a block at history's head that its model cannot read, so a switch compacts first.** Inv `ReadableHead`. Mutation `spec:skip_switch`, `code:skip_switch`, `code:logged_switch_forgotten`. Test `scenario:codex-switch-compaction`, `scenario:codex-switch-restart`.
 - **C19. A local summary outside a switch replaces history only when it is smaller than the messages it replaces. Otherwise an automatic compaction goes on with history whole, and a recovery or manual one fails.** Inv `CommitShrinks`. Mutation `spec:commit_any`, `code:always_shrinks`, and `code:replayed_fallback_commits`. Test `scenario:generic-overflow`.
-
-C10 also permits a call when nothing except an earlier summary lies before the cut, since no
-compaction starts there. The model's invariant states that exception.
 
 C15 assumes that every summary call returns and that the store acknowledges every record. The model
 states this as weak fairness of `SummaryOk`, `SummaryNoShrink` and `Land`. The
@@ -333,8 +330,8 @@ zig build traces -Dpackets=compaction -Dtla2tools="$TLA2TOOLS_JAR"
 - [Turns](../001-turn/README.md), [retries](../003-retry/README.md), [prompt queue](../004-queue/README.md) and [journal](../006-journal/README.md)
 - [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [engine faults](../../tests/traces/mutations.json)
 
-jxom approved the first laws on 2026-11-18, and C16 to C19 with the test of C9 on 2026-12-06. A
-change to a law reopens its model, its code and its planted bugs.
+jxom approved the first laws on 2026-11-18, C16 to C19 with the test of C9 on 2026-12-06, and the
+exception in C10 on 2026-12-25. A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art
 
