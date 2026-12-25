@@ -18,7 +18,7 @@
 //! 8. Each numbered chapter under `specs` follows the section order in `specs/template.md`, and
 //!    `specs/README.md` links it.
 //! 9. CI runs every packet and simulation of `build.zig`: Verify its models and planted bugs, Main
-//!    its mutants and full seeds, and Nightly its simulation's new seeds.
+//!    its mutants, full seeds, and deep rows, and Nightly its simulation's new seeds.
 //!
 //! zempo's `src/tidy.zig` at its pinned revision does the same job.
 const std = @import("std");
@@ -63,12 +63,16 @@ pub fn main(init: std.process.Init) !void {
         &docs,
     );
     const cwd = std.Io.Dir.cwd();
+    const main_yml = try cwd.readFileAlloc(io, workflows ++ "main.yml", arena, .limited(1 << 20));
     const template = try cwd.readFileAlloc(io, "specs/template.md", arena, .limited(1 << 20));
     const index = try cwd.readFileAlloc(io, "specs/README.md", arena, .limited(1 << 20));
     for (docs.items) |path| {
-        if (!std.mem.endsWith(u8, path, ".md")) continue;
+        const verdicts = std.mem.endsWith(u8, path, "/check.tsv");
+        if (!verdicts and !std.mem.endsWith(u8, path, ".md")) continue;
         files += 1;
         const text = try cwd.readFileAlloc(io, path, arena, .limited(16 << 20));
+        if (verdicts) problems += checkDeepRows(text, main_yml);
+        if (verdicts) continue;
         problems += checkProse(path, text);
         if (!isChapter(path)) continue;
         problems += checkSections(path, text, template);
@@ -83,7 +87,7 @@ pub fn main(init: std.process.Init) !void {
     problems += checkWorkflows(.{
         .build = try cwd.readFileAlloc(io, "build.zig", arena, .limited(1 << 20)),
         .verify = try cwd.readFileAlloc(io, workflows ++ "verify.yml", arena, .limited(1 << 20)),
-        .main = try cwd.readFileAlloc(io, workflows ++ "main.yml", arena, .limited(1 << 20)),
+        .main = main_yml,
         .nightly = try cwd.readFileAlloc(io, workflows ++ "nightly.yml", arena, .limited(1 << 20)),
     });
     var programs: std.ArrayList([]const u8) = .empty;
@@ -400,6 +404,20 @@ fn checkWorkflows(files: Workflows) usize {
         }
     }
     if (names == 0) problems += report("build.zig", 1, "packets and simulations", "none found");
+    return problems;
+}
+
+/// Requires a job in `main_yml` for each row of a `check.tsv` marked `deep`, which only `-Dfull`
+/// checks. Three rows of `follow` ran in no workflow.
+fn checkDeepRows(table: []const u8, main_yml: []const u8) usize {
+    var problems: usize = 0;
+    var lines = std.mem.splitScalar(u8, table, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#' or !std.mem.endsWith(u8, line, "\tdeep")) continue;
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        _ = fields.first();
+        problems += requireJob("main.yml", main_yml, "- ", fields.next().?);
+    }
     return problems;
 }
 
