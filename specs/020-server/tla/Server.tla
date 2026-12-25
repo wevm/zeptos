@@ -219,15 +219,15 @@ TypeOK == /\ left \in 0..Messages /\ turn \in BOOLEAN /\ alive \in BOOLEAN /\ ag
           /\ (tasks = 0) = (phase = "off") /\ (~up => tasks = 0 /\ known = "none")
           /\ (phase = "serving" => lease = [by |-> "server", runs |-> TRUE] /\ alive)
 
-\* S1.
+\* B1.
 OneBrain == tasks <= 1
-\* S2. A released session hides nothing: no turn is open.
+\* B2. A released session hides nothing: no turn is open.
 ReleaseIsDone == lease.by = "none" => ~turn
-\* S3.
+\* B3.
 EveryPromptRuns == <>[](left = 0)
-\* S4.
+\* B4.
 EveryTurnEnds == <>[](~turn)
-\* S5. The server keeps an entry only for a term that another process may still run.
+\* B5. The server keeps an entry only for a term that another process may still run.
 RestCostsNothing == <>[](tasks = 0 /\ (known = "none" \/ (lease.runs /\ alive)))
 
 \* Witnesses: each must be violated, which shows the config reaches the path.
