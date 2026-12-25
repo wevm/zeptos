@@ -9,8 +9,10 @@
 (*                                                                         *)
 (* A trace is one session, so it holds every turn of it. The next turn's *)
 (* start follows a turn that ended in this process, and the model starts  *)
-(* over from Init. A cancel the user repeats after the first is a no-op,  *)
-(* as Cancel happens once in the model.                                   *)
+(* over from Init. A cancel can also end the next turn before its start,  *)
+(* while a SessionStart or UserPromptSubmit hook answers. A cancel the    *)
+(* user repeats after the first is a no-op, as Cancel happens once in the *)
+(* model, and so is a second output of one reply, as Output does.         *)
 (***************************************************************************)
 EXTENDS Turn, Sequences, TLC, TraceData
 
@@ -39,6 +41,15 @@ Restarted ==
     /\ heldEmpty' = FALSE /\ callAfterOutput' = FALSE /\ enforcements' = 0
     /\ continues' = 0 /\ stopEnded' = FALSE /\ yields' = 0
 
+\* The session's next turn, cancelled before its start: Cancel in Init.
+CancelledEarly ==
+    /\ phase \in Ended
+    /\ phase' = "cancelled" /\ pending' = 0 /\ sent' = 0 /\ inflight' = FALSE
+    /\ schema' = FALSE /\ stop' = FALSE
+    /\ output' = FALSE /\ enforced' = FALSE /\ cancelled' = TRUE /\ sentAfterCancel' = FALSE
+    /\ heldEmpty' = FALSE /\ callAfterOutput' = FALSE /\ enforcements' = 0
+    /\ continues' = 0 /\ stopEnded' = FALSE /\ yields' = 0
+
 \* The engine's cap on model calls is a session's limit, so whether a call fails the turn at the
 \* cap (L4) comes from the record.
 TraceCall == IF E.phase = "failed"
@@ -52,7 +63,7 @@ Replied == E.e = "reply" /\ Reply(E.n)
 
 Failed == E.e \in {"cut_off", "model_failed"} /\ ModelFailed
 
-Reported == E.e = "output" /\ Output
+Reported == E.e = "output" /\ (Output \/ (phase = "tools" /\ pending > 0 /\ output /\ UNCHANGED vars))
 
 Answered == E.e = "held" /\ Held(E.n = 1)
 
@@ -60,7 +71,7 @@ Stops == E.e = "stopped" /\ Stopped(E.n = 1)
 
 Reports == E.e = "tool_done" /\ ToolDone
 
-Cancels == E.e = "cancel" /\ (Cancel \/ (cancelled /\ UNCHANGED vars))
+Cancels == E.e = "cancel" /\ (Cancel \/ CancelledEarly \/ (cancelled /\ UNCHANGED vars))
 
 Yields == E.e = "yield" /\ Yield
 
