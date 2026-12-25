@@ -303,9 +303,9 @@ since a law can fail along separate paths.
 - **J14. A turn writes its finished record only once every step with an intent has its outcome.** A turn that ends while a restart still replays its stored steps first gives each of them its outcome. While the log holds a later model call it writes none, and the next open goes on with the turn. Inv `OutcomeBeforeFinish`. Mutation `spec:outcome_before_finish`, `code:finish_open`, `spec:finish_unreplayed`, `code:finish_unreplayed`, and `spec:fail_unreplayed`, `code:skip_none`. Test `lab:journal`.
 - **J15. Each turn reports its end once: the next turn begins only after the finished record of the turn before is stored.** Inv `TurnsInOrder`. Mutation `spec:next_turn_early`, `code:next_turn_early`. Test `scenario:two-turns`.
 - **J16. A request whose queued record the store holds runs as a turn, whatever crashes follow.** Property `QueuedRuns`. Mutation `spec:forget_queued`, `code:forget_queued`, and `code:replay_blocked`. Test `scenario:queue-restart`.
-- **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, `code:blocked_as_cancelled`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`, `scenario:queue-blocked-lost-end`. Status: pending jxom approval.
+- **J17. The event log ends each turn that the journal finished, once and in turn order, whatever crash comes between the two. Until it does, the journal keeps the turn's records.** Inv `EndRecoverable`, `EndsInOrder`, Property `EveryEndLogged`. Mutation `spec:no_report`, `code:no_report`, `code:forget_failure`, `code:blocked_as_cancelled`, and `spec:report_every`, `spec:record_early`, `spec:unfenced`. Test `scenario:store-fails-log-lost-end`, `scenario:queue-blocked-lost-end`.
 
-J18 to J22 cover the text around the records. Status: pending jxom approval.
+J18 to J22 cover the text around the records.
 
 - **J18. Every send of one model call holds the same conversation. Once its intent is stored, a restart reads the call's texts from it, and a hook that would answer otherwise this time changes nothing. A call sent beside its intent is outside this law.** Inv `SameConversation`. Mutation `spec:rebuild_context`, `code:rebuild_context`, and `spec:steer_before_mark`, `code:steer_before_mark`. Test `scenario:journal-fails-hook-context`.
 - **J19. A hook, a hand and the cell act on a nested result only once the store holds it.** Inv `NestedSeenStored`. Mutation `spec:nested_unstored`, `code:nested_unstored`. Test `scenario:journal-fails-cell-two-3`.
@@ -498,7 +498,7 @@ zig build sim -Dsim=sandbox
 
 jxom approved J1 to J9 on 2026-11-18, J10 and the nested calls on 2026-11-22, and J11 to J13 on 2026-12-06.
 J14 to J16 and the takeover in J4 followed on 2026-12-07, the thaw on 2026-12-10 and the replay on
-2026-12-16.
+2026-12-16. He approved J17 to J22 on 2026-12-25.
 
 A change to a law reopens its model, its code and its planted bugs.
 

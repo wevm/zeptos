@@ -117,8 +117,6 @@ that did not finish its opening ends in the same way.
 that the client's clock advances and that each step the client can take happens. M9 assumes that the
 server reads its input.
 
-Status: pending jxom approval.
-
 - **M1. A call returns the result its server gave that call.** Inv `OwnAnswer`. Mutation `spec:any_answer`, `code:answer_of_another`. Test `sim:mcp`.
 - **M2. A server reads each call at most once.** Inv `AtMostOnce`. Mutation `spec:resend`, `code:post_sent_again`. Test `sim:mcp`.
 - **M3. A server reads whole messages, never one joined to part of another.** Inv `WholeLines`. Mutation `spec:write_after_part`, `code:line_after_part`. Test `sim:mcp`.
@@ -195,6 +193,9 @@ zig build mutate -Dpackets=sim-mcp
 - [TypeScript host](../../bindings/ts/src/internal/Mcp.ts) and [Swift host](../../bindings/swift/Sources/Zeptos/Mcp.swift)
 - [Streams](../018-streams/README.md), which split the events of an HTTP answer, and [tool calls](../002-tools/README.md), which order the calls
 - Planted bugs in the model ([rows](tla/check.tsv)) and [in the code](dst)
+
+jxom approved M1 to M9 on 2026-12-25. A change to a law reopens its model, its code and its planted
+bugs.
 
 ### Prior art
 

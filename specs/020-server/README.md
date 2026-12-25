@@ -121,8 +121,6 @@ are possible, and none is chosen:
 `B` names the laws of the **session server**. B1, B2, B6, B7 and B10 hold at every step. The others
 promise progress, under weak fairness of every step but a fault, an arrival or a revocation.
 
-Status: pending jxom approval.
-
 - **B1. A server runs at most one brain of a session at a time.** Inv `OneBrain`. Mutation `spec:second_task`.
 - **B2. A session that anyone released has no open turn.** Inv `ReleaseIsDone`. Mutation `spec:early_release`.
 - **B3. Every message that lands through the server is claimed, whoever holds the lease and whatever fails.** Property `EveryPromptRuns`. Mutation `spec:forget_failed`.
@@ -202,6 +200,9 @@ cd bindings/ts && pnpm test --run src/plugins/server.test.ts
 - [Routes and scope rules](../../src/remote/rules.zig), and the command [`zeptos serve`](../../src/cli/serve.zig)
 - [Session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md), whose F9 rests on B4
 - [Model verdicts](tla/check.tsv)
+
+jxom approved B1 to B10 on 2026-12-25. A change to a law reopens its model, its code and its planted
+bugs.
 
 ### Prior art
 
