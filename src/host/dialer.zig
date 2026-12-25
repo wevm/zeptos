@@ -1,4 +1,5 @@
-//! Connections on macOS, where a late cancel signal breaks the connect of Zig 0.17.1.
+//! What the clients of `std.http` need besides Zig 0.17.1's own: `over`, a connect on macOS that a
+//! late cancel signal does not break, and `abandon`, the end of a request that failed.
 //!
 //! `std.Io.Threaded` interrupts a canceled call with a signal, which can arrive after that call
 //! ended. When it interrupts the thread's next `connect`, `posixConnect` calls `connect` again.
@@ -23,6 +24,14 @@ pub fn over(io: Io) Io {
     if (comptime !builtin.os.tag.isDarwin()) return io;
     if (!std.meta.eql(io.vtable.*, standard)) return io;
     return .{ .userdata = io.userdata, .vtable = &patched };
+}
+
+/// Ends a request that failed before its answer's head, and closes its connection. `deinit` alone
+/// returns a connection whose request was cut off inside its body to the client's pool, and the
+/// server then reads the next request as the rest of that body (Zig 0.17.1).
+pub fn abandon(request: *std.http.Client.Request) void {
+    if (request.connection) |connection| connection.closing = true;
+    request.deinit();
 }
 
 const standard: Io.VTable = Threaded.io(undefined).vtable.*;
