@@ -127,12 +127,13 @@ pub fn route(
 }
 
 /// Prints one line for each provider: its id, how far zeptos has checked it, the variable of its
-/// key, and its name. The user's own come first. False after printing why the file is no list.
+/// key, and its name. The user's own come first, in place of the list's. False after printing why
+/// the file is no list.
 pub fn list(init: std.process.Init, home: ?[]const u8, out: *std.Io.Writer) !bool {
     const customs = try readCustoms(init, home) orelse return false;
     for (customs) |*d| try writeLine(out, d, "own");
-    try writeLine(out, &catalog.ollama, @tagName(catalog.ollama.checked));
-    for (catalog.providers.all) |d| try writeLine(out, d, @tagName(d.checked));
+    for ([_]*const Definition{&catalog.ollama} ++ catalog.providers.all) |d|
+        if (!holds(customs, d.id)) try writeLine(out, d, @tagName(d.checked));
     return true;
 }
 
