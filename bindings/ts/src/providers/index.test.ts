@@ -3,6 +3,7 @@
  * serves, at its vendor's URL and with its own key.
  * @module
  */
+import * as Fs from 'node:fs'
 import { Client, type Provider } from 'zeptos'
 import * as providers from 'zeptos/providers'
 import { http } from 'zeptos/transports'
@@ -38,7 +39,38 @@ const defined = Object.entries(providers).filter(
   ([, provider]) => 'keyEnv' in provider,
 ) as unknown as readonly (readonly [string, Provider.Definition])[]
 
+/**
+ * The hosts of `tests/fixtures/providers` that the index has no Chat Completions address for: Azure
+ * signs in another way, and `openai()` speaks Responses.
+ */
+const unlisted = ['api.openai.com', 'openai.azure.com', 'services.ai.azure.com']
+
 describe('index', () => {
+  test('each host with a recorded reply is listed at the address that sent it', () => {
+    const root = new URL('../../../../tests/fixtures/providers/', import.meta.url)
+    const hosts = Fs.readdirSync(root).filter((name) => name !== 'README.md')
+    const listed = new Set(
+      defined.flatMap(([, define]) => {
+        const route = define().route?.({ harness: 'generic', model: 'any-model' })
+        return route
+          ? [`${route.baseUrl.replaceAll(/\$\{\w+\}/g, '{account}')}/chat/completions`]
+          : []
+      }),
+    )
+    const recorded = hosts
+      .filter((host) => !unlisted.includes(host))
+      .flatMap((host) =>
+        Fs.readdirSync(new URL(`${host}/`, root)).flatMap((file) => {
+          const text = Fs.readFileSync(new URL(`${host}/${file}`, root), 'utf8')
+          const exchanges = JSON.parse(text) as readonly { request: { path: string } }[]
+          return exchanges.map((exchange) => `https://${host}${exchange.request.path}`)
+        }),
+      )
+
+    expect(hosts.length).toBe(21)
+    expect([...new Set(recorded)].filter((url) => !listed.has(url))).toStrictEqual([])
+  })
+
   test('each provider completes a turn on every protocol it serves, with only its own key', async () => {
     const wrong: unknown[] = []
     let turns = 0

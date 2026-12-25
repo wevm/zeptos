@@ -3383,6 +3383,12 @@ fn providerKeys(
             .stdout = "1\n",
             .stderr = "zeptos: login groq reads one line of stdin, the key\n",
         },
+        // The user's own `groq` takes the place of the list's.
+        .{
+            .command = "echo '{\"groq\":{\"baseUrl\":\"http://x\"}}' >$HOME/.zeptos/providers.json; " ++
+                "$ZEPTOS providers | grep '^groq ' | tr -s ' '",
+            .stdout = "groq own ZEPTOS_GROQ_API_KEY groq\n",
+        },
         // A string holds a model on each line, as `Provider.define` takes it.
         .{
             .command = "printf '%s' '{\"lines\":{\"baseUrl\":\"http://x\",\"models\":\"\\nm 9 chat\\n" ++
@@ -3446,11 +3452,11 @@ fn providerKeys(
             io,
             .{ .argv = &.{ "/bin/sh", "-c", step.command }, .environ_map = &env },
         );
-        if (std.mem.eql(u8, result.stdout, step.stdout) and
+        if (result.term.success() and std.mem.eql(u8, result.stdout, step.stdout) and
             std.mem.eql(u8, result.stderr, step.stderr)) continue;
         std.debug.print(
-            "  {s}\n  stdout {s}\n  stderr {s}\n",
-            .{ step.command, result.stdout, result.stderr },
+            "  {s}\n  {any}\n  stdout {s}\n  stderr {s}\n",
+            .{ step.command, result.term, result.stdout, result.stderr },
         );
         return false;
     }
