@@ -380,7 +380,8 @@
     // results).
     // The `instructions` and `skills` settings and their place in each harness: +4,657 bytes
     // plus 256 (2026-12-25, rules and skills).
-    .wasm_bytes = 701_476,
+    // Leaving out cell output that a provider refuses adds 495 bytes (2026-12-25, cell output).
+    .wasm_bytes = 701_971,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -453,7 +454,9 @@
     // sandbox).
     // Reports of ended nested calls add 193 bytes (nested events).
     // The bound on a reply's length adds 2 bytes (long replies).
-    .hand_server_wasm_bytes = 198_661,
+    // Leaving out cell output that a provider refuses adds 931 bytes, as wasm_bytes above
+    // (2026-12-25, cell output).
+    .hand_server_wasm_bytes = 199_592,
     // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
     // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
     // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read
@@ -883,7 +886,9 @@
     // Logged compactions add 155 bytes, as wasm_bytes above.
     // Held results add 611 bytes, as wasm_bytes above.
     // Rules and skills add 1,528 bytes, plus 256, as wasm_bytes above.
-    .wasm_anthropic_bytes = 426_689,
+    // Leaving out cell output that a provider refuses adds 505 bytes, as wasm_bytes above
+    // (2026-12-25, cell output).
+    .wasm_anthropic_bytes = 427_194,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -971,7 +976,9 @@
     // Logged compactions add 155 bytes, as wasm_bytes above.
     // Held results add 605 bytes, as wasm_bytes above.
     // Rules and skills add 3,996 bytes, plus 256, as wasm_bytes above.
-    .wasm_openai_bytes = 505_670,
+    // Leaving out cell output that a provider refuses adds 499 bytes, as wasm_bytes above
+    // (2026-12-25, cell output).
+    .wasm_openai_bytes = 506_169,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).

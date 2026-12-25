@@ -224,6 +224,7 @@ const Checker = struct {
                 if (isString(get(block, "type"), "tool_result")) {
                     results += 1;
                     try answered.append(c.arena, try jsString(c.arena, get(block, "tool_use_id")));
+                    try c.toolResult(where, i, block);
                 } else if (leading == null) leading = i;
             }
             if (results > 0) if (leading) |l| if (l < results)
@@ -242,18 +243,7 @@ const Checker = struct {
                 const image = isString(get(block, "type"), "image");
                 if (!image and !isString(get(block, "type"), "document")) continue;
                 if (!is_user) try c.push("{s}[{d}] is a file block outside a user message", .{ where, i });
-                const source = get(block, "source") orelse .null;
-                const media = get(source, "media_type");
-                const known = if (image) for ([_][]const u8{
-                    "image/png",
-                    "image/jpeg",
-                    "image/gif",
-                    "image/webp",
-                }) |m| {
-                    if (isString(media, m)) break true;
-                } else false else isString(media, "application/pdf");
-                if (!isString(get(source, "type"), "base64") or !known or
-                    !nonEmptyString(get(source, "data")))
+                if (!readable(block, image))
                     try c.push("{s}[{d}] needs a base64 source of a supported media type", .{ where, i });
             }
 
@@ -275,6 +265,51 @@ const Checker = struct {
             "{d} cache_control breakpoints, more than 4",
             .{c.breakpoints},
         );
+    }
+
+    /// Whether the API reads the source of an image or a PDF block.
+    fn readable(block: Value, image: bool) bool {
+        const source = get(block, "source") orelse .null;
+        const media = get(source, "media_type");
+        const known = if (image) for ([_][]const u8{
+            "image/png",
+            "image/jpeg",
+            "image/gif",
+            "image/webp",
+        }) |m| {
+            if (isString(media, m)) break true;
+        } else false else isString(media, "application/pdf");
+        const data = get(source, "data") orelse return false;
+        if (!isString(get(source, "type"), "base64") or !known or !nonEmptyString(data)) return false;
+        const body = std.mem.trimEnd(u8, data.string, "=");
+        for (body) |ch| switch (ch) {
+            'A'...'Z', 'a'...'z', '0'...'9', '+', '/' => {},
+            else => return false,
+        };
+        return true;
+    }
+
+    /// The API answers 400 to an error without content, and inside a result to a text block without
+    /// text and to an image it cannot read.
+    fn toolResult(c: *Checker, where: []const u8, index: usize, block: Value) Error!void {
+        const content = get(block, "content") orelse .null;
+        const failed = get(block, "is_error");
+        const empty = switch (content) {
+            .string => |text| text.len == 0,
+            .array => |list| list.items.len == 0,
+            else => true,
+        };
+        if (empty and failed != null and failed.? == .bool and failed.?.bool)
+            try c.push("{s}[{d}] is an error without content", .{ where, index });
+        if (content != .array) return;
+        for (content.array.items) |part| {
+            if (isString(get(part, "type"), "image") and !readable(part, true))
+                try c.push("{s}[{d}] holds an image it cannot read", .{ where, index });
+            if (!isString(get(part, "type"), "text")) continue;
+            const text = get(part, "text") orelse .null;
+            if (text != .string or jsTrim(text.string).len == 0)
+                try c.push("{s}[{d}] holds a text block without text", .{ where, index });
+        }
     }
 
     /// Checks one system prompt or message content and returns its blocks. A string content stands
