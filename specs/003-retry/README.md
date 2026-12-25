@@ -52,7 +52,7 @@ HTTP 402 counts as `server` when the body names a payment problem that can pass.
 The other protocols share the kinds and the waits, with these differences:
 
 - **Responses.** HTTP 529 is `server`. A body or event with a terminal code, such as `insufficient_quota` or `invalid_prompt`, rejects the call. A rate limit or overload event is `stream_throttled`, and its own delay is not read.
-- **Chat Completions.** Of the statuses, only 429 and 500 to 599 without 501 and 505 are transient. HTTP 529 is `server`, and `insufficient_quota` rejects. An error chunk, or a stream that ends before `[DONE]`, ends the call. `x-should-retry` and `retry-after-ms` are not read.
+- **Chat Completions.** Of the statuses, only 429 and 500 to 599 without 501 and 505 are transient. HTTP 529 is `server`, and `insufficient_quota` rejects. An error chunk, or a stream that ends before `[DONE]`, ends the call. `x-should-retry` is not read.
 
 A refusal for the size of the request never reaches this core.
 [Compaction](../005-compaction/README.md) handles it.
@@ -87,8 +87,7 @@ $$
 
 `retry-after-ms` wins over `retry-after`. The host turns an HTTP date into `retry-after-ms`, since
 the core reads no clock. The native host reads the one date form that RFC 9110 lets a sender write,
-and TypeScript every form its `Date` parses. On Chat Completions, a delay that arrived as a date is
-lost.
+and TypeScript every form its `Date` parses.
 
 ### Jitter
 
@@ -165,7 +164,7 @@ per second, which take 1,600 s.
 Two timeouts end the call, even with another failure between them, and the error ends with
 `, twice in a row`. A provider that never answers thus costs two head deadlines and one wait, about
 20 minutes. A deadline missed inside the body of an error response does not count, since the HTTP
-status decides there.
+status decides there. The cut body names no quota and no payment problem.
 
 No attempt outlasts its deadline $D$, so the attempts and waits of a call end within
 
@@ -209,7 +208,7 @@ each process that runs the call.
 
 ## Laws and invariants
 
-`R` names the laws of **retries**. R1 to R7 are state invariants. R5 and R7 read history variables.
+`R` names the laws of **retries**. R1 to R7, R11 and R12 are state invariants. R5 and R7 read history variables.
 R8 constrains transitions. R9 and R10 promise progress.
 
 - **R1. A call makes at most 11 attempts, 3 with tools off.** Inv `AttemptsBounded`. Mutation `spec:off_by_one_attempts`, `code:off_by_one_attempts`. Test `scenario:retry-attempts`.
@@ -222,6 +221,8 @@ R8 constrains transitions. R9 and R10 promise progress.
 - **R8. An ended call stays ended.** Property `EndsAreFinal`. Mutation `spec:retry_after_success`, `code:retry_after_success`. Test `zig:src/core/retry.zig#an ended call stays ended for every event`.
 - **R9. Every call ends.** Property `CallEnds` under weak fairness of the host's timers only. Mutation `spec:lost_timer`, `code:lost_timer`. Test `scenario:rate-limit`.
 - **R10. An attempt ends by the host's attempt deadline however often its stream sends bytes, and a missed deadline counts as a timeout, before the head as after it.** Property `CallEnds`. Mutation `spec:deadline_resets`, `code:head_timeout_uncounted`. Test `scenario:retry-deadline`.
+- **R11. The provider's protocol decides which HTTP errors are transient: the Messages and Responses lanes obey `x-should-retry` first, Chat Completions never reads it, and Responses and Chat Completions end the call on a used-up quota.** Inv `LaneDecides`. Mutation `spec:chat_reads_header`, `spec:retry_quota`, `code:server_verdict_ignored`, `code:responses_quota_retries`, `code:chat_quota_retries`, `code:chat_retries_conflict`. Test `scenario:retry-server-decides`, `scenario:codex-quota`, `scenario:generic-quota`, `scenario:generic-conflict`. Status: pending jxom approval.
+- **R12. A deadline missed inside an error body keeps the kind of its HTTP status and counts as no timeout.** Inv `LateBodyKeepsKind`. Mutation `spec:late_body_stalls`, `code:late_body_stalls`. Test `scenario:retry-error-body-stall`. Status: pending jxom approval.
 
 In R4, each total is the call's whole waiting time $W$ when the wait starts.
 
@@ -271,41 +272,66 @@ values, since every distinct sum of waits is a new state.
 | `retry-throttled-lab` | The two throttled kinds, otherwise the same | 545,216 states, no violation |
 | `retry-lab` | `retry` without the throttled kinds | 106,000 states, no violation |
 | `retry-tools-off` | 3 attempts, all kinds, Retry-After 0 or 90 s | 320 states, no violation |
+| `retry-lane-messages` | 3 attempts, one lane's 54 HTTP errors, late error bodies | 2,888 states, no violation |
+| `retry-lane-responses` | The same for Responses | 2,696 states, no violation |
+| `retry-lane-chat` | The same for Chat Completions | 2,456 states, no violation |
 
-A Retry-After of 90 s ends a call that is not patient and lets a patient one wait. Two witnesses
-show that the graph reaches the eleventh attempt and a patient wait above 60 s.
+An HTTP error is one of nine statuses, an absent, `true` or `false` `x-should-retry`, and a body
+that names a used-up quota or none.
 
-Ten planted faults in the model each violate their law. The [lab](../../tests/labs/retry_lab.zig)
-walks the core along every edge of the last three graphs and of `retry-hint`. It compares each wait
+A Retry-After of 90 s ends a call that is not patient and lets a patient one wait. Three witnesses
+show that the graph reaches the eleventh attempt, a patient wait above 60 s and a retry after a late
+body.
+
+Thirteen planted faults in the model each violate their law. The [lab](../../tests/labs/retry_lab.zig)
+walks the core along every edge of `retry-throttled-lab`, `retry-lab`, `retry-tools-off` and `retry-hint`. It compares each wait
 to the millisecond.
 
-Eleven planted faults in the core fail the lab or, for R8, a unit test over every event. Nine also
-fail the scenario or simulation in their row.
+[Retry.lean](lean/Retry.lean) proves R1 to R5 and R7 to R9 for every seed, call index, failure and
+Retry-After that fits a `u64`. It also proves what the model only checks at its bounds:
+
+- A call waits at most 1,140 s in total, and one sequence of failures reaches exactly that wait.
+- A call takes at most 22 events that change it, so it ends once its timers fire and its attempts end.
+- No sum or product in the core overflows a `u64`.
+- Two seeds that differ modulo 26 separate at every attempt.
+- A status that no lane retries ends the call, and the lanes agree on every status but five.
+
+The proof speaks about a Lean copy of `step` and `classify`. The
+[differential lab](../../tests/labs/retry_model_lab.zig) gives 259,345 cases to the copy and to the
+core, and requires equal plans, states and classes. Fifteen planted faults in the copy each break a
+proof.
+
+Fifteen planted faults in the core fail a lab or, for R8, a unit test over every event. Thirteen also
+fail the scenario or simulation in their row. A sixteenth sits in the engine and fails its scenario.
 
 No host reaches those of R5 and R8, since the engine drops a stale timer first. A planted fault in
 that guard fails the engine simulation.
 
 The [retry simulation](../../src/sim/retry.zig) refuses 32 engines with one 429 and reads the waits
-they ask for. It requires at least 8 distinct waits across a tenth of the shortest one. One planted
-fault makes the engine ignore its seed, and the simulation catches it.
+they ask for. It requires at least 8 distinct waits across a tenth of the shortest one. Its first 81
+seeds also answer one call with each of the 162 errors that R11 speaks about, on every lane, and
+compare the engine with a table written from the providers' rules. Four planted faults in the engine
+ignore its seed, a header or a body, and the simulation catches each.
 
-The scenarios drive every kind but `unavailable` through the Zig, TypeScript and Swift hosts. No
-fixture answers with a 502, 503 or 504, and only an engine test sends a 503.
+The scenarios drive every kind through the Zig, TypeScript and Swift hosts, and the three patient
+statuses on each lane that waits for them.
 
 The differential case `throttle-hold` checks the limiter in TypeScript and Swift. A fuzz target
 compares the Retry-After parsers with the standard library's.
 
 The model leaves out:
 
-- Classification, which scenarios and recorded sessions cover.
+- The names of error events and the text of an error body. The differential lab classifies real JSON for both.
 - The length of an attempt. A deadline is an event, so the bound on $T$ rests on the host's timers.
 - The limiter, which only delays an attempt that the world may already delay.
 - A 429 and a 503 with a Retry-After in one call, other seeds and call indices above 2.
-- A deadline missed inside an error body. The model counts every missed deadline as a timeout.
 
 ```sh
 # Model-check the chapter, walk its labs, check its laws and plant its bugs.
 zig build spec lab trace mutate -Dpackets=retry -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=retry -Dlean="$LEAN"
 
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=retry
@@ -321,7 +347,7 @@ zig build mutate -Dpackets=sim-retry
 - [Engine](../../src/engine.zig): `attemptFailed`, `backoff`, `send`
 - Hosts: [native deadlines and limiter](../../src/host/net.zig), [native timers](../../src/host/drive.zig), [TypeScript](../../bindings/ts/src/internal/Engine.ts) with its [limiter](../../bindings/ts/src/Provider.ts), and [Swift](../../bindings/swift/Sources/Zeptos/Engine.swift)
 - [Turns](../001-turn/README.md), [compaction](../005-compaction/README.md) and [journal](../006-journal/README.md)
-- [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [planted simulation bugs](dst/retry.mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json), and [planted simulation bugs](dst/retry.mutations.json)
 
 jxom approved R1 to R9 on 2026-11-18, R10 and the changes to R3, R4, R7 and R9 on 2026-12-07, and
 the jittered share on 2026-12-08. A change to a law reopens its model, its code and its planted

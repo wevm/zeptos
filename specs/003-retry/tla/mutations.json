@@ -105,6 +105,57 @@
         "scenarios",
         "-Dscenario=retry-deadline"
       ]
+    },
+    {
+      "id": "server_verdict_ignored",
+      "breaks": "R11",
+      "find": "            const transient = shouldRetry(http.should_retry) orelse transient: {",
+      "replace": "            const transient = transient: {",
+      "check": [
+        "scenarios",
+        "-Dscenario=retry-server-decides"
+      ]
+    },
+    {
+      "id": "responses_quota_retries",
+      "breaks": "R11",
+      "find": "(retryableStatus(http.status) and !responsesTerminal(http.body));",
+      "replace": "retryableStatus(http.status);",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-quota"
+      ]
+    },
+    {
+      "id": "chat_quota_retries",
+      "breaks": "R11",
+      "find": "(http.status == 429 and !quotaBody(http.body));",
+      "replace": "http.status == 429;",
+      "check": [
+        "scenarios",
+        "-Dscenario=generic-quota"
+      ]
+    },
+    {
+      "id": "chat_retries_conflict",
+      "breaks": "R11",
+      "find": "    const transient = server_status or (http",
+      "replace": "    const transient = server_status or http.status == 409 or (http",
+      "check": [
+        "scenarios",
+        "-Dscenario=generic-conflict"
+      ]
+    },
+    {
+      "id": "late_body_stalls",
+      "breaks": "R12",
+      "find": "                if (self.http_status / 100 != 2) return self.errorBody(status, bytes);",
+      "replace": "                if (self.http_status / 100 != 2 and status != 2) return self.errorBody(status, bytes);",
+      "check": [
+        "scenarios",
+        "-Dscenario=retry-error-body-stall"
+      ],
+      "file": "src/engine.zig"
     }
   ]
 }
