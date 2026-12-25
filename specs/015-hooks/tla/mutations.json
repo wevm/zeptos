@@ -232,11 +232,21 @@
     {
       "id": "denial_lost_at_cancel",
       "breaks": "K11",
-      "find": "        if (self.phase != .tools or !self.unstoredDenial(n)) return;",
-      "replace": "        if (self.phase == .tools or !self.unstoredDenial(n)) return;",
+      "find": "        if (!due or !self.unstoredDenial(n)) return;",
+      "replace": "        if (!due or self.phase == .tools or !self.unstoredDenial(n)) return;",
       "check": [
         "sdk",
         "-Dsdk-filter=a denial keeps its reason"
+      ]
+    },
+    {
+      "id": "denial_lost_at_hold",
+      "breaks": "K11",
+      "find": "        const due = self.phase == .tools or self.phase == .holding or self.phase == .hooking;",
+      "replace": "        const due = self.phase == .tools;",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a denial beside the structured output"
       ]
     },
     {

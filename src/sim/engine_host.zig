@@ -33,6 +33,8 @@ const Call = struct {
     verdict: Verdict = .unasked,
     /// What the model reads for a denied call. Empty when a cancel denied it.
     denial: []const u8 = "",
+    /// How many records the store held or had taken when the call was denied.
+    denied_at: u32 = 0,
     ran: bool = false,
     /// A model call went out after the denial, so its intent holds the call's result.
     settled: bool = false,
@@ -63,13 +65,16 @@ parallel: bool = false,
 eager: bool = false,
 limits: engine_mod.Limits = .{},
 calls: std.StringHashMapUnmanaged(Call) = .empty,
+/// How many records the store holds or has taken.
+records: u32 = 0,
 /// Prompts whose UserPromptSubmit hook blocked them, by text.
 blocked: std.StringHashMapUnmanaged(void) = .empty,
 /// SessionStart answered in this process.
 session: bool = false,
 /// The last hook or model call to answer was a Stop hook that let the turn end.
 stop_ok: bool = false,
-/// Stop hooks blocked this turn this many times in this process.
+/// Stop hooks blocked this turn this many times. The log keeps the count, and a crash may lose the
+/// last of them, so the engine counts no more than this (L10).
 stops: u8 = 0,
 /// A compaction started, as a recovery from an overflow may in any world.
 compacted: bool = false,
@@ -196,6 +201,7 @@ pub fn permitAnswered(host: *Host, payload: []const u8, allowed: bool, reason: [
     const c = host.call(op.id) catch return;
     c.verdict = if (allowed) .allowed else .denied;
     c.denial = if (allowed) "" else if (reason.len > 0) reason else denied_text;
+    c.denied_at = host.records;
 }
 
 /// T3: the call goes out only once it was allowed.
@@ -332,6 +338,7 @@ fn pre(host: *Host, r: std.Random, h: Hook, calm: bool) Answer {
         9 => .allowed,
         else => .denied,
     };
+    c.denied_at = host.records;
     c.denial = if (c.verdict != .denied) "" else switch (roll) {
         5 => denied_text,
         6 => "denied by the hook",
@@ -366,16 +373,46 @@ pub fn fetched(host: *Host) Result {
     return null;
 }
 
-/// A new process holds the session, from the store.
-pub fn opened(host: *Host) void {
+/// A new process holds the session, from the store's records.
+pub fn opened(host: *Host, durable: []const []const u8) void {
     host.session = false;
     host.stop_ok = false;
-    host.stops = 0;
-    var it = host.calls.valueIterator();
-    while (it.next()) |c| {
+    host.records = @intCast(durable.len);
+    var it = host.calls.iterator();
+    while (it.next()) |entry| {
+        const c = entry.value_ptr;
         c.taken = false;
         if (c.verdict == .hook or c.verdict == .permit) c.verdict = .unasked;
+        // The crash took every record that held the denial, so the engine may ask again.
+        if (c.verdict == .denied and !c.settled and !holdsDenial(durable, entry.key_ptr.*, c.*))
+            c.verdict = .unasked;
     }
+}
+
+/// Whether `durable` has a record that must show that call `id` was denied: a later model call or
+/// summary, the record of a cancel, or the intent of a later call of its reply.
+fn holdsDenial(durable: []const []const u8, id: []const u8, c: Call) bool {
+    const number = numberOf(id) orelse return false;
+    for (durable[@min(c.denied_at, durable.len)..]) |record| switch (record[12]) {
+        0 => switch (record[13]) {
+            0, 3 => return true,
+            1, 2 => if (numberOf(record[16..])) |later| if (later > number) return true,
+            else => {},
+        },
+        // The record of a cancel must list the denial, whether it does or not.
+        5 => return true,
+        else => {},
+    };
+    return false;
+}
+
+/// N of the first `toolu_N` in `text`. The sim numbers calls in the order it writes them.
+fn numberOf(text: []const u8) ?u32 {
+    const label = "toolu_";
+    const at = (std.mem.indexOf(u8, text, label) orelse return null) + label.len;
+    var end = at;
+    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    return std.fmt.parseInt(u32, text[at..end], 10) catch null;
 }
 
 /// The run was cancelled or failed: a call that waits for its verdict never gets one.
@@ -473,7 +510,10 @@ fn resultOf(host: *Host, b: std.json.ObjectMap) Result {
     const content = b.get("content") orelse return null;
     const text = if (content == .string) content.string else return null;
     const c = host.calls.get(id) orelse return null;
-    if (c.verdict == .denied and std.mem.indexOf(u8, text, c.denial) == null)
+    // A small limit can leave no room for the reason, which fails the turn. The next request then
+    // reads that the call has no message.
+    const no_room = host.large and std.mem.indexOf(u8, text, "no message") != null;
+    if (c.verdict == .denied and !no_room and std.mem.indexOf(u8, text, c.denial) == null)
         return host.fail("the denied call {s} reads {s} (K11)", .{ id, text[0..@min(80, text.len)] });
     const mark = "output of call ";
     const at = std.mem.indexOf(u8, text, mark) orelse {

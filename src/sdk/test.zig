@@ -3231,7 +3231,7 @@ test "a permit refused for a nested call stops that call, not the cell it runs i
     try testing.expect(std.mem.indexOf(u8, request, "Writes are closed.") != null);
 }
 
-/// A hook that cancels its session the first time it meets `event` for a Bash call.
+/// A hook that cancels its session the first time it meets `event`, for a Bash call if for any.
 const Canceler = struct {
     event: []const u8,
     session: *zeptos.Session = undefined,
@@ -3243,7 +3243,8 @@ const Canceler = struct {
         const self: *Canceler = @ptrCast(@alignCast(ctx.?));
         if (self.cancelled) self.late += 1;
         const mine = std.mem.eql(u8, input.hook_event_name, self.event);
-        if (!self.cancelled and mine and std.mem.eql(u8, input.tool_name, "Bash")) {
+        const bash = std.mem.eql(u8, input.tool_name, "Bash") or input.tool_name.len == 0;
+        if (!self.cancelled and mine and bash) {
             self.cancelled = true;
             _ = try self.session.cancel(.{});
         }
@@ -3489,6 +3490,57 @@ test "a denial keeps its reason when the process ends after the cancelling recor
     const results = try resultsBefore(arena, record, "go on");
     try testing.expectEqualStrings("Not this one.", results[0]);
     try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
+}
+
+test "a denial beside the structured output keeps its reason when a cancel ends the held turn" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    // The store took the cancel, which came while the Stop hooks answered, and refused the finished
+    // record.
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 4 };
+    defer disk.memory.deinit();
+    {
+        var mock: Mock = try .start("zeptos/structured-output-bash.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var hook: Canceler = .{ .event = "Stop" };
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
+            .hooks = .{ .stop = &.{.{ .hooks = &.{.{ .ctx = &hook, .run = Canceler.run }} }} },
+            .permission_mode = .ask,
+            .permit = .{ .call = permitNone },
+            .store = disk.store(),
+        });
+        defer client.deinit();
+        const opened: zeptos.Session.Options = .{
+            .id = "s1",
+            .model = "custom-claude",
+            .orchestration = .direct,
+            .output_schema =
+            \\{"type":"object","properties":{"city":{"type":"string"},"population":{"type":"integer"}}}
+            ,
+        };
+        {
+            const session = try client.session(opened);
+            defer session.deinit();
+            hook.session = session;
+            _ = try session.send(.{ .prompt = "Capital of France?", .request_id = "r1" });
+            while (session.next() catch null) |_| {}
+            try testing.expect(hook.cancelled);
+        }
+        const session = try client.session(opened);
+        defer session.deinit();
+        hook.session = session;
+        try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        _ = try session.send(.{ .prompt = "go on", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    const results = try resultsBefore(arena, record, "go on");
+    try testing.expectEqualStrings("Not this one.", results[1]);
 }
 
 test "a cancel keeps the hook texts of the calls that finished for the next prompt" {

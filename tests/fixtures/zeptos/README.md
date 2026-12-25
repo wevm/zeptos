@@ -230,6 +230,7 @@ The `generic-` scripts derive from the chunk shapes fx's `Reducer` reads (`src/g
 - `generic-tool-same-id.json`: two Chat Completions replies whose `weather` calls have the same id and the same input, then `Done.` three times.
 - `agents-child-window.json`: `agents-spawn.json` with an agent on `acme-claude-small` whose first reply reports 90,000 input tokens, then a summary for the request that asks for one. Built with `.amp/in/orb-backup/child_window_fixture.py`.
 - `bash-structured-output.json`: one Messages reply with the Bash call `echo one` and a valid StructuredOutput call, then `Done.`.
+- `structured-output-bash.json`: the two calls in the other order, then a reply with a StructuredOutput call alone.
 - `hook-restart.json`: one Messages reply with the Bash calls `echo one` and `echo two`, then `Done.` four times.
 - `codex-unknown-items.json`: a Responses event and two items of types no client knows, whose fields have other shapes than the known ones, then a `weather` call, then `Done.`.
 - `retry-unavailable.json`: Messages HTTP 502, 503 with `retry-after-ms: 900`, and 504, then `Done.`. This entry and the eleven after it have hand-written bodies in the shapes the providers document.
