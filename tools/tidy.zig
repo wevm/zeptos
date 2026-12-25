@@ -17,8 +17,8 @@
 //! 7. `src/hand/tools.json` is the bytes whose sha256 `src/hand/README.md` records.
 //! 8. Each numbered chapter under `specs` follows the section order in `specs/template.md`, and
 //!    `specs/README.md` links it.
-//! 9. CI runs every packet and simulation of `build.zig`: Verify its models and planted bugs, Main
-//!    its mutants, full seeds, and deep rows, and Nightly its simulation's new seeds.
+//! 9. CI runs every packet and simulation of `build.zig`: Verify its models and planted bugs, and
+//!    Main its mutants, deep rows, full seeds, and new seeds.
 //!
 //! zempo's `src/tidy.zig` at its pinned revision does the same job.
 const std = @import("std");
@@ -88,7 +88,6 @@ pub fn main(init: std.process.Init) !void {
         .build = try cwd.readFileAlloc(io, "build.zig", arena, .limited(1 << 20)),
         .verify = try cwd.readFileAlloc(io, workflows ++ "verify.yml", arena, .limited(1 << 20)),
         .main = main_yml,
-        .nightly = try cwd.readFileAlloc(io, workflows ++ "nightly.yml", arena, .limited(1 << 20)),
     });
     var programs: std.ArrayList([]const u8) = .empty;
     for ([_][]const u8{ "bindings/ts/examples", "examples" }) |root| try collect(
@@ -376,7 +375,6 @@ const Workflows = struct {
     build: []const u8,
     verify: []const u8,
     main: []const u8,
-    nightly: []const u8,
 };
 
 /// Requires a job for each packet and simulation that `build.zig` registers. A packet's entry holds
@@ -400,7 +398,7 @@ fn checkWorkflows(files: Workflows) usize {
         if (std.mem.startsWith(u8, after, ".seeds = ")) {
             names += 1;
             problems += requireJob("main.yml", files.main, "sims: '", name);
-            problems += requireJob("nightly.yml", files.nightly, "args: ", name);
+            problems += requireJob("main.yml", files.main, "args: ", name);
         }
     }
     if (names == 0) problems += report("build.zig", 1, "packets and simulations", "none found");
