@@ -6,6 +6,9 @@ Retry	retry-tools-off	-
 Retry	retry-throttled	-
 Retry	retry-throttled-lab	-
 Retry	retry-lab	-
+Retry	retry-lane-messages	-
+Retry	retry-lane-responses	-
+Retry	retry-lane-chat	-
 Retry	retry-mutation-off-by-one-attempts	AttemptsBounded
 Retry	retry-mutation-retry-rejected	OnlyTransientRetries
 Retry	retry-mutation-ignore-retry-after	DelayFollowsSchedule
@@ -16,5 +19,9 @@ Retry	retry-mutation-stall-forgotten	SecondStallEnds
 Retry	retry-mutation-retry-after-success	EndsAreFinal
 Retry	retry-mutation-lost-timer	CallEnds
 Retry	retry-mutation-deadline-resets	CallEnds
+Retry	retry-mutation-chat-reads-header	LaneDecides
+Retry	retry-mutation-retry-quota	LaneDecides
+Retry	retry-mutation-late-body-stalls	LateBodyKeepsKind
 Retry	retry-witness-last-attempt	WitnessLastAttempt
 Retry	retry-witness-long-patient-wait	WitnessLongPatientWait
+Retry	retry-witness-late-body	WitnessLateBody

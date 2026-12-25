@@ -1,0 +1,96 @@
+{
+  "about": "Planted bugs in the Lean model of a model call's attempts. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/003-retry/lean/Retry.lean",
+  "code": [
+    {
+      "id": "attempt_past_limit",
+      "breaks": "R1",
+      "find": "  else if f.attempts c ≤ s.attempt then .attempts\n",
+      "replace": "  else if f.attempts c < s.attempt then .attempts\n"
+    },
+    {
+      "id": "retry_rejected",
+      "breaks": "R2",
+      "find": "  if f.kind = .rejected then .rejected\n",
+      "replace": "  if f.kind = .rejected ∧ f.retryAfter = .none then .rejected\n"
+    },
+    {
+      "id": "jitter_below",
+      "breaks": "R3",
+      "find": "def jitter (c : Call) (n : Nat) : Nat := 100 + (c.seed",
+      "replace": "def jitter (c : Call) (n : Nat) : Nat := 87 + (c.seed"
+    },
+    {
+      "id": "clamp_undercuts",
+      "breaks": "R3",
+      "find": "  if patient then spread else min spread (max after 60000)",
+      "replace": "  if patient then spread else min spread 60000"
+    },
+    {
+      "id": "jitter_repeats",
+      "breaks": "R3",
+      "find": "(c.seed + c.index * 31 + n * 17) % 26",
+      "replace": "(c.seed + c.index * 31 + n * 13) % 26"
+    },
+    {
+      "id": "patience_per_wait",
+      "breaks": "R4",
+      "find": "    else if 600000 < sat (s.waited + delay c s f) then .patience",
+      "replace": "    else if 600000 < delay c s f then .patience"
+    },
+    {
+      "id": "plain_wait_unbounded",
+      "breaks": "R4",
+      "find": "  else if 60000 < delay c s f then .wait_too_long\n",
+      "replace": ""
+    },
+    {
+      "id": "bound_too_low",
+      "breaks": "R4",
+      "find": "(run c {} es).waited ≤ 1140000 :=",
+      "replace": "(run c {} es).waited ≤ 1139999 :="
+    },
+    {
+      "id": "send_after_cancel",
+      "breaks": "R5",
+      "find": "  | .waiting, .timer => send s\n",
+      "replace": "  | .waiting, .timer | .cancelled, .timer => send s\n"
+    },
+    {
+      "id": "stall_forgotten",
+      "breaks": "R7",
+      "find": "  let marked := { s with stalled := s.stalled || f.kind == .timeout }",
+      "replace": "  let marked := { s with stalled := f.kind == .timeout }"
+    },
+    {
+      "id": "lost_timer",
+      "breaks": "R9",
+      "find": "  | .waiting, .timer => send s\n",
+      "replace": "  | .waiting, .timer => (s, .none)\n"
+    },
+    {
+      "id": "unclamped_backoff",
+      "breaks": "R4",
+      "find": "min (500 * 2 ^ (n - 1)) 32000 * jitter c n / 100\n",
+      "replace": "500 * 2 ^ (n - 1) * jitter c n / 100\n"
+    },
+    {
+      "id": "chat_reads_header",
+      "breaks": "R11",
+      "find": "  if l = .chat then h.hopeful l\n  else match h.shouldRetry with",
+      "replace": "  match h.shouldRetry with"
+    },
+    {
+      "id": "quota_retries",
+      "breaks": "R11",
+      "find": "      (h.status == 429 && h.body != .quota)",
+      "replace": "      h.status == 429"
+    },
+    {
+      "id": "patience_for_any_server_error",
+      "breaks": "R4",
+      "find": "  else if 502 ≤ h.status ∧ h.status ≤ 504 then .unavailable",
+      "replace": "  else if 500 ≤ h.status ∧ h.status ≤ 504 then .unavailable"
+    }
+  ]
+}
