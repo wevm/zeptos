@@ -47,6 +47,13 @@
       "unreachable": "Table.restore in src/tree/tree.zig rebuilds no routed count from the log, so every finished revision is above it at recover, and the parent's journal (`known`) decides whether the route is delivered"
     },
     {
+      "id": "confirm_latest",
+      "breaks": "E3",
+      "find": "            node.routed = @max(node.routed, @min(e.revision, node.revision));",
+      "replace": "            node.routed = node.revision;",
+      "unreachable": "src/tree/tree.zig delivers and confirms a revision under one lock, so no newer revision finishes between the two"
+    },
+    {
       "id": "any_caller",
       "breaks": "E4",
       "find": "        return state.policy.allows(action, r.up, r.down);",

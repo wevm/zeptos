@@ -300,27 +300,30 @@ uses.
 [Tree.tla](tla/Tree.tla) models up to 4 nodes and a crash that loses every route in flight. All
 features at once exceed what a lab can walk, so each config turns on a part.
 
-| Config | Nodes | Unread cap | Budget | Grants | Spends | Messages | Crashes | Distinct states |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `tree` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 29,175 |
-| `tree-crashy` | 3 | 1 | 2 | 1 | 1 | 1 | 1 | 34,156 |
-| `tree-messages` | 3 | 2 | 2 | 1 | 0 | 2 | 0 | 19,709 |
-| `tree-budget` | 3 | 1 | 3 | 1 or 2 | 2 | 0 | 0 | 5,848 |
-| `tree-kin` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 54,023 |
+| Config | Nodes | Unread cap | Budget | Grants | Spends | Messages | Crashes | Finishes | Distinct states |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `tree` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 1 | 29,175 |
+| `tree-crashy` | 3 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 34,156 |
+| `tree-messages` | 3 | 2 | 2 | 1 | 0 | 2 | 0 | 1 | 19,709 |
+| `tree-budget` | 3 | 1 | 3 | 1 or 2 | 2 | 0 | 0 | 1 | 5,848 |
+| `tree-again` | 3 | 1 | 2 | 1 | 0 | 1 | 1 | 2 | 14,355 |
+| `tree-kin` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 1 | 54,023 |
 
-Every config has depth 2. The first four use the default policy. `tree-kin` lets a node close others
+Every config has depth 2. The first five use the default policy. `tree-kin` lets a node close others
 up to two steps up, so siblings, uncles and cousins close each other. It runs only under `-Dfull`.
 
-Twelve planted faults in the model each violate their law. Three witnesses reach a dropped message,
-a route repeated after a crash and a close outside the caller's descendants.
+Thirteen planted faults in the model each violate their law. Four witnesses reach a dropped message,
+a route repeated after a crash, a finish that overtakes a delivery and a close outside the caller's
+descendants.
 
-The [lab](../../tests/labs/tree_lab.zig) walks the core along every edge of the five graphs. After
+The [lab](../../tests/labs/tree_lab.zig) walks the core along every edge of the six graphs. After
 each walk it also tries each close, message, spawn and spend. The core must accept exactly what the
 model enables.
 
-Ten planted bugs in the core fail the lab, and seven of them also fail a check through a host. No
-host reaches the other three. Hosts pass one message per read (`newest_first`), rebuild no confirmed
-routes (`recover_always`) and never meter (`overspend`).
+Eleven planted bugs in the core fail the lab, and seven of them also fail a check through a host. No
+host reaches the other four. Hosts pass one message per read (`newest_first`), rebuild no confirmed
+routes (`recover_always`), confirm a route in the step that delivers it (`confirm_latest`) and never
+meter (`overspend`).
 
 The [simulation](../../src/sim/tree.zig) runs the real [mail and tool code](../../src/tree/tree.zig)
 on trees of up to 12 nodes, with turns, closes, host prompts and crashes in seeded order. A full run
@@ -333,7 +336,6 @@ The model and the hosts differ in these places:
 
 - **Dropped messages.** E2 promises the sender a notice. The hosts report a refusal, but they drop unread mail at a close without a notice.
 - **Order.** E2 promises the sender's order. An urgent message overtakes the deferred ones, as its purpose requires.
-- **Revisions.** The model gives each child one finish. The simulation covers repeated finishes.
 - **Absent from the model.** It has no interrupt, delegate, budget change, capacity per depth, parking or named recipient. No check reaches 16 resident nodes at one depth.
 - **Conversations.** An agent in a conversation cannot call `close_agent`, since the core counts it as not running.
 
@@ -355,7 +357,7 @@ zig build mutate -Dpackets=sim-tree
 - [Mail, tools and restore](../../src/tree/tree.zig): `Table`, `Hooks`, `serve`, `closeSubtree`
 - [Native host](../../src/host/tree.zig) and [SDK snapshot](../../src/sdk/tree.zig)
 - [Journal](../006-journal/README.md), [prompt queue](../004-queue/README.md), [session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md)
-- [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [simulation bugs](dst/tree.mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the mail code](dst/tree.mutations.json)
 
 jxom approved the laws, the policy and the amended E4 on 2026-11-19, D-2, D-8 and D-9 on 2026-11-22,
 and D-10 on 2026-11-23. A change to a law reopens its model, its code and its planted bugs.

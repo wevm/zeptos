@@ -109,6 +109,7 @@ const packets = [_]Packet{
         .{ .config = "tree-crashy", .args = &.{ "2", "1", "2", "0" } },
         .{ .config = "tree-messages", .args = &.{ "2", "2", "2", "0" } },
         .{ .config = "tree-budget", .args = &.{ "2", "1", "3", "0" } },
+        .{ .config = "tree-again", .args = &.{ "2", "1", "2", "0" } },
         .{ .config = "tree-kin", .args = &.{ "2", "1", "3", "2" }, .deep = true },
     }, .integration = true },
     // The argument is each config's `Limit`.

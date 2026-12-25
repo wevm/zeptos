@@ -902,7 +902,7 @@ pub const Table = struct {
                 .existing => a.received = revision,
                 else => continue,
             }
-            _ = tree.step(&t.state, .{ .routed = id });
+            _ = tree.step(&t.state, .{ .routed = .{ .node = id, .revision = revision } });
         }
     }
 
@@ -1080,7 +1080,7 @@ pub const Table = struct {
         t.nodes[id].parked = a.create_id.len != 0 and a.mail.items.len == 0;
         if (a.host_only) {
             a.waited = node.revision;
-            _ = tree.step(&t.state, .{ .routed = id });
+            _ = tree.step(&t.state, .{ .routed = .{ .node = id, .revision = node.revision } });
             return;
         }
         switch (tree.step(&t.state, .{ .deliver = .{ .node = id, .known = false } })) {
@@ -1089,7 +1089,7 @@ pub const Table = struct {
         }
         a.waited = 0;
         _ = t.post(node.parent, .{ .completion = id }) catch {};
-        _ = tree.step(&t.state, .{ .routed = id });
+        _ = tree.step(&t.state, .{ .routed = .{ .node = id, .revision = node.revision } });
     }
 
     /// Reads a run event of child `id`'s engine: a turn's start reopens a finished node, and its

@@ -80,7 +80,7 @@ pub const Node = struct {
     held: u64 = 0,
     /// Finished revisions.
     revision: u32 = 0,
-    /// Revisions whose route the host confirmed.
+    /// The last revision whose route the host confirmed.
     routed: u32 = 0,
 };
 
@@ -239,8 +239,8 @@ pub const Event = union(enum) {
     /// The host delivered the node's completion into its parent. `known`: the parent's journal
     /// holds its key, the node and its revision.
     deliver: struct { node: Id, known: bool },
-    /// The host stored that the node's route is delivered.
-    routed: Id,
+    /// The host stored that the parent holds this revision of the node.
+    routed: struct { node: Id, revision: u32 },
     /// After a restore, the host asks whether the node owes its parent a completion.
     recover: Id,
     /// The node spent `units` of its budget.
@@ -357,9 +357,11 @@ pub fn step(state: *State, event: Event) Plan {
             // E3: the parent admits a completion once, and answers a key its journal holds.
             return if (e.known) .existing else .admit;
         },
-        .routed => |id| {
-            const node = state.get(id) orelse return .{ .refused = .unknown };
-            node.routed = node.revision;
+        .routed => |e| {
+            const node = state.get(e.node) orelse return .{ .refused = .unknown };
+            // E3: only what the parent holds counts, so a revision that finished since still
+            // has its route.
+            node.routed = @max(node.routed, @min(e.revision, node.revision));
             return .none;
         },
         .recover => |id| {
@@ -384,10 +386,12 @@ pub fn step(state: *State, event: Event) Plan {
             if (e.grant < node.spent + node.held) return .{ .refused = .over_budget };
             if (node.parent != none) {
                 const parent = &state.nodes[node.parent];
-                if (parent.spent + parent.held - node.grant + e.grant > parent.grant) return .{
+                // Subtracted, not summed: two grants near the largest u64 overflow a sum.
+                const others = parent.held - node.grant;
+                if (e.grant > parent.grant - parent.spent - others) return .{
                     .refused = .over_budget,
                 };
-                parent.held = parent.held - node.grant + e.grant;
+                parent.held = others + e.grant;
             }
             node.grant = e.grant;
             return .none;
@@ -532,7 +536,7 @@ test "a completion is routed once, routed again after a restore, and admitted on
         Plan.existing,
         step(&state, .{ .deliver = .{ .node = a, .known = true } }),
     );
-    try testing.expectEqual(Plan.none, step(&state, .{ .routed = a }));
+    try testing.expectEqual(Plan.none, step(&state, .{ .routed = .{ .node = a, .revision = 1 } }));
     try testing.expectEqual(Plan.none, step(&state, .{ .recover = a }));
     try testing.expectEqual(
         Plan{ .refused = .busy },
@@ -803,7 +807,7 @@ fn walkDomain(policy: Policy) !u32 {
         try events.append(a, .{ .finish = .{ .node = id, .outcome = .completed } });
         try events.append(a, .{ .deliver = .{ .node = id, .known = false } });
         try events.append(a, .{ .deliver = .{ .node = id, .known = true } });
-        try events.append(a, .{ .routed = id });
+        try events.append(a, .{ .routed = .{ .node = id, .revision = 1 } });
         try events.append(a, .{ .recover = id });
         try events.append(a, .{ .spend = .{ .node = id, .units = 1 } });
         try events.append(a, .{ .stopped = id });

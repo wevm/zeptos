@@ -413,7 +413,8 @@
     // Per-request completion and recovery, as zeptos_bytes above.
     // The agent tools share route parsing with host commands.
     // The tree's harness flag and backend name add 98 bytes, as zeptos_bytes above.
-    .tree_wasm_bytes = 142_972,
+    // A budget checked without overflow, and the revision a completion confirms: +48 bytes.
+    .tree_wasm_bytes = 143_020,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
