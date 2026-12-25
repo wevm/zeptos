@@ -160,8 +160,8 @@ answer, a second start and a given-up server occur, so no law holds for want of 
 
 The [simulation](../../src/sim/mcp.zig) runs the native host with seeded servers in virtual time. The
 servers run as processes with bounded pipes or listen for HTTP. Bytes arrive in pieces, and each
-answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 31
-[planted bugs](dst): 27 in the host, 3 in the client and 1 in the HTTP connections.
+answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 32
+[planted bugs](dst): 28 in the host, 3 in the client and 1 in the HTTP connections.
 
 Ten scenarios hold faulty servers against each host, which must send equal requests:
 
