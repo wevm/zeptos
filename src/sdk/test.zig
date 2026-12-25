@@ -3231,6 +3231,78 @@ test "a permit refused for a nested call stops that call, not the cell it runs i
     try testing.expect(std.mem.indexOf(u8, request, "Writes are closed.") != null);
 }
 
+/// A hook that cancels its session the first time it meets `event` for a Bash call.
+const Canceler = struct {
+    event: []const u8,
+    session: *zeptos.Session = undefined,
+    cancelled: bool = false,
+    /// How often the hook ran after the cancel, before the next prompt.
+    late: u32 = 0,
+
+    fn run(ctx: ?*anyopaque, input: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
+        const self: *Canceler = @ptrCast(@alignCast(ctx.?));
+        if (self.cancelled) self.late += 1;
+        const mine = std.mem.eql(u8, input.hook_event_name, self.event);
+        if (!self.cancelled and mine and std.mem.eql(u8, input.tool_name, "Bash")) {
+            self.cancelled = true;
+            _ = try self.session.cancel(.{});
+        }
+        return .{ .hook_specific_output = .{
+            .hook_event_name = input.hook_event_name,
+            .additional_context = "Checked by the hook.",
+        } };
+    }
+};
+
+/// Cancels a Code Mode cell while the hook of its first nested call, a Bash, answers `event`.
+/// Returns the messages of the next prompt's request.
+fn cancelNested(arena: std.mem.Allocator, event: []const u8) ![]const std.json.Value {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var records = testing.tmpDir(.{});
+    defer records.cleanup();
+    const record = try records.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("zeptos/claude-cell.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var hook: Canceler = .{ .event = event };
+        const matchers: []const zeptos.hooks.Matcher =
+            &.{.{ .hooks = &.{.{ .ctx = &hook, .run = Canceler.run }} }};
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
+            .hooks = .{ .pre_tool_use = matchers, .post_tool_use = matchers },
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        hook.session = session;
+        _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+        try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        try testing.expect(hook.cancelled);
+        try testing.expectEqual(0, hook.late);
+        // The cell went on to no later call.
+        try testing.expectError(error.FileNotFound, tmp.dir.access(io, "notes.txt", .{}));
+        _ = try session.send(.{ .prompt = "go on", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    return (try recorded(arena, record, 1)).object.get("messages").?.array.items;
+}
+
+test "a cancel while the hook of a nested call answers ends the turn, its cell and its later calls" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "PreToolUse", "PostToolUse" }) |event| {
+        const text = try std.json.Stringify.valueAlloc(arena, try cancelNested(arena, event), .{});
+        // The cell's result is unknown. Only the Bash call that ran keeps its hook's text.
+        try testing.expectEqual(1, std.mem.count(u8, text, "outcome is unknown"));
+        const kept: u32 = if (std.mem.eql(u8, event, "PreToolUse")) 0 else 1;
+        try testing.expectEqual(kept, std.mem.count(u8, text, "Checked by the hook."));
+    }
+}
+
 /// `store.Memory` that refuses one append to a journal, after `after` of them.
 const RefusesOnce = struct {
     memory: zeptos.store.Memory,
