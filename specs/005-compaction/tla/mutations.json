@@ -170,11 +170,22 @@
       "id": "replayed_fallback_commits",
       "breaks": "C19",
       "file": "src/engine.zig",
-      "find": "self.cstate.asking = if (stored.server) .provider else .local;",
-      "replace": "if (stored.server) self.cstate.asking = .provider;",
+      "find": "        if (logged == .compact) self.cstate.provider = self.loggedServer();\n",
+      "replace": "",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-fallback"
+      ]
+    },
+    {
+      "id": "logged_switch_forgotten",
+      "breaks": "C18",
+      "file": "src/engine.zig",
+      "find": "self.headForeign() or self.loggedSwitch()",
+      "replace": "self.headForeign()",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-switch-restart"
       ]
     }
   ]

@@ -2128,13 +2128,17 @@ pub const Engine = struct {
         if (self.cstate.phase == .tools) std.debug.assert(self.cstate.len == self.history.items.len);
         var tokens: u64 = 0;
         for (steers) |known| tokens +|= estimateTokens(self.requests.items[known].text);
-        switch (self.cstep(
-            .{ .boundary = .{
-                .steers = @intCast(steers.len),
-                .tokens = tokens,
-                .logged = self.loggedChoice(),
-            } },
-        )) {
+        const logged = self.loggedChoice();
+        // The model or the provider may have changed since the log's summary was written, or the
+        // provider wrote none, so the core asks as the first process did last (C16, C19).
+        if (logged == .compact) self.cstate.provider = self.loggedServer();
+        const plan = self.cstep(.{ .boundary = .{
+            .steers = @intCast(steers.len),
+            .tokens = tokens,
+            .logged = logged,
+        } });
+        if (logged == .compact) self.cstate.provider = self.providerCompacts();
+        switch (plan) {
             .call => {
                 self.readSteers(steers) catch return self.fail("out of memory for history", .{});
                 self.traceSync();
@@ -2151,12 +2155,26 @@ pub const Engine = struct {
 
     /// Whether the resumed log holds a model call or a summary call as the turn's next step.
     fn loggedChoice(self: *const Engine) compaction.Logged {
-        for (self.jstate.log) |r| {
+        for (self.jlog) |r| {
             if (r.type != .intent or r.step != self.jstate.step or r.kind == .nested) continue;
             // Any other step here was stored for another turn's input, which `begin` refuses.
             return if (r.kind == .compact) .compact else .call;
         }
         return .none;
+    }
+
+    /// Whether the provider wrote the summary of the resumed log's next step, or would write it
+    /// when the log holds none.
+    fn loggedServer(self: *const Engine) bool {
+        for (self.jlog, self.jpayloads) |r, payload| {
+            if (r.type != .result or r.step != self.jstate.step or r.kind != .compact) continue;
+            var reader: reply_mod.Reader = .{ .bytes = payload };
+            // Zero marks a call that ended without a reply.
+            if ((reader.int(u8) catch 0) == 0) break;
+            const stored = readStoredSummary(&reader) catch break;
+            return stored.server;
+        }
+        return self.providerCompacts();
     }
 
     /// Tells the compaction core about segments added at a step boundary outside a prompt, a
@@ -2281,7 +2299,14 @@ pub const Engine = struct {
     fn syncForeign(self: *Engine) void {
         std.debug.assert(self.cstate.phase == .idle);
         if (!self.on(.codex)) return;
-        _ = self.cstep(.{ .switched = self.headForeign() });
+        _ = self.cstep(.{ .switched = self.headForeign() or self.loggedSwitch() });
+    }
+
+    /// Whether the resumed turn's log starts with the summary of a block that stands alone. Only a
+    /// model that could not read the block asks for one, whatever model resumes the turn (C18).
+    fn loggedSwitch(self: *const Engine) bool {
+        if (!self.cstate.summary or self.cstate.len != 1) return false;
+        return self.loggedChoice() == .compact;
     }
 
     /// C18: the block at history's head belongs to a model the current one cannot read. Both
@@ -8046,9 +8071,6 @@ pub const Engine = struct {
                 );
                 s.usage = stored.usage;
                 s.server = stored.server;
-                // The model or the provider may have changed since, and the stored reply is what
-                // the first process asked for (C16, C19).
-                self.cstate.asking = if (stored.server) .provider else .local;
                 self.applySummary(stored.message, stored.writer);
             },
             .interrupted => |index| {
@@ -8616,7 +8638,10 @@ pub const Engine = struct {
         if (self.manual_resumed) {
             self.cstate.threshold = self.compactThreshold();
             self.syncForeign();
-            if (self.cstep(.compact) != .compact) return error.Corrupt;
+            self.cstate.provider = self.loggedServer();
+            const plan = self.cstep(.compact);
+            self.cstate.provider = self.providerCompacts();
+            if (plan != .compact) return error.Corrupt;
             self.manual = true;
             self.phase = .queued;
         }
