@@ -19,7 +19,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -45,7 +45,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install tools
         uses: ./.github/actions/tools
@@ -65,7 +65,7 @@ jobs:
         run: tar -cf "$RUNNER_TEMP/build.tar" zig-out/bin bindings/ts/src/internal/*.wasm
 
       - name: Upload build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-${{ runner.os }}
           path: ${{ runner.temp }}/build.tar
@@ -102,7 +102,7 @@ jobs:
       # The report draws each category's and metric's trend from main's earlier notes, so the clone
       # takes the whole history.
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -116,18 +116,18 @@ jobs:
         run: dpkg -s libsqlite3-dev > /dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y libsqlite3-dev)
 
       - name: Install pnpm
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       # The TypeScript row runs the built package on Bun.
       - name: Install Bun
-        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           bun-version: '1.4.4'
 
@@ -160,7 +160,7 @@ jobs:
       # comments with both revisions' scores. On main, `--note` keeps the run's scores, values,
       # and report.json as notes on its commit. `--update` keeps the baselines artifact current.
       - name: Run Uphill
-        uses: wevm/uphill@v0.0.14
+        uses: wevm/uphill@v0.0.15
         with:
           args: ${{ github.event_name == 'push' && '--update --note' || '--update' }}
           publish: true
@@ -171,7 +171,7 @@ jobs:
 
       - name: Upload baselines
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           include-hidden-files: true
           name: baselines
@@ -236,10 +236,10 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -263,10 +263,10 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-${{ runner.os }}
           path: ${{ runner.temp }}
@@ -285,7 +285,7 @@ jobs:
       # The Postgres store cases and example, as the TypeScript job runs them.
       - name: Start Postgres
         id: postgres
-        uses: ikalnytskyi/action-setup-postgres@v8
+        uses: ikalnytskyi/action-setup-postgres@v9
 
       - name: Run tests
         env:
@@ -300,7 +300,7 @@ jobs:
       # A failing scenario writes its transcript to /tmp/zeptos-scenarios/swift.
       - name: Upload transcripts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           if-no-files-found: ignore
           name: scenarios-swift
@@ -327,10 +327,10 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-${{ runner.os }}
           path: ${{ runner.temp }}
@@ -344,23 +344,23 @@ jobs:
         run: dpkg -s libsqlite3-dev > /dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y libsqlite3-dev)
 
       - name: Install pnpm
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Install Bun
-        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           bun-version: '1.4.4'
 
       - name: Install Deno
         if: runner.os == 'macOS'
-        uses: wevm/actions/vendor/denoland/setup-deno/v2@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/denoland/setup-deno/v2@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           deno-version: '2.9.8'
 
@@ -375,7 +375,7 @@ jobs:
       - name: Install Postgres
         id: postgres
         if: runner.os == 'macOS'
-        uses: ikalnytskyi/action-setup-postgres@v8
+        uses: ikalnytskyi/action-setup-postgres@v9
 
       - name: Install dependencies
         working-directory: bindings/ts
@@ -393,7 +393,7 @@ jobs:
 
       - name: Upload results
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           include-hidden-files: true
           name: vitest-${{ strategy.job-index }}
@@ -435,10 +435,10 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download build
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: build-Linux
           path: ${{ runner.temp }}
@@ -447,28 +447,28 @@ jobs:
         run: tar -xf "$RUNNER_TEMP/build.tar"
 
       - name: Install pnpm
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Install Bun
-        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           bun-version: '1.4.4'
 
       - name: Install Deno
-        uses: wevm/actions/vendor/denoland/setup-deno/v2@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/denoland/setup-deno/v2@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           deno-version: '2.9.8'
 
       - name: Install Chrome
         id: chrome
-        uses: browser-actions/setup-chrome@v1
+        uses: browser-actions/setup-chrome@v2
         with:
           chrome-version: stable
 
@@ -504,20 +504,20 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pnpm
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Download results
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: bindings/ts/.vitest/blob
@@ -557,7 +557,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # Each Debug example links Zembed's Python and shell, about 250 MB, and the examples
       # step keeps two copies of 37 of them, which fills the Ubuntu runner's free disk.
@@ -576,7 +576,7 @@ jobs:
       # A failing scenario writes its transcript to /tmp/zeptos-scenarios, which a timing flake needs.
       - name: Upload transcripts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           if-no-files-found: ignore
           name: scenarios-${{ matrix.os }}-${{ strategy.job-index }}

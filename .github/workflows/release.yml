@@ -68,14 +68,14 @@ jobs:
           echo "Commit $sha has $runs passing verify runs." | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         if: steps.verify.outputs.passed == 'true' || inputs.dry-run
         with:
           fetch-depth: 0
           ref: ${{ steps.verify.outputs.sha }}
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         if: steps.verify.outputs.passed == 'true' || inputs.dry-run
         with:
           node-version: '24'
@@ -122,7 +122,7 @@ jobs:
             src/cli/main.zig
 
       - name: Upload plan
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: steps.plan.outputs.publish
         with:
           name: release-plan
@@ -158,12 +158,12 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.ref }}
 
       - name: Download plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-plan
           path: ${{ runner.temp }}/plan
@@ -186,7 +186,7 @@ jobs:
         run: shasum -a 256 -c SHA256SUMS
 
       - name: Upload binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: zeptos-${{ matrix.triple }}
           path: zig-out/release
@@ -205,12 +205,12 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.ref }}
 
       - name: Download plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-plan
           path: ${{ runner.temp }}/plan
@@ -224,12 +224,12 @@ jobs:
           cache: release
 
       - name: Install pnpm
-        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@a48ae01b0813ecd847b1edfaaff27c7271c9a6fb # v1.0.6
         with:
           package_json_file: bindings/ts/package.json
 
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -245,7 +245,7 @@ jobs:
           tar -xOf "$tarball" package/package.json | jq -e '.dependencies.zembed | test("^[0-9]")'
 
       - name: Upload package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: npm-package
           path: ${{ runner.temp }}/npm
@@ -264,7 +264,7 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.ref }}
 
@@ -297,7 +297,7 @@ jobs:
         run: swift build --product Basic
 
       - name: Upload xcframework
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: swift-xcframework
           path: Zeptos.xcframework.zip
@@ -317,12 +317,12 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.ref }}
 
       - name: Download plan
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-plan
           path: ${{ runner.temp }}/plan
@@ -390,19 +390,19 @@ jobs:
 
     steps:
       - name: Clone repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: ${{ needs.plan.outputs.ref }}
 
       # npm's trusted publishing needs npm 11.5 or later, which Node 24 ships.
       - name: Install Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/artifacts
 
