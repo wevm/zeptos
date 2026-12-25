@@ -41,6 +41,9 @@ pack() {
   printf '%s\n^%s\n' "$1" "$2" |
     g pack-objects --revs --thin --stdout -q >"$call.out" 2>"$call.err"
 }
+# The file that git holds while it writes ref $1. A git that is killed leaves it, and every later
+# write of the ref then fails.
+reflock() { printf '%s.lock' "$(g rev-parse --git-path "$refs/$1")"; }
 # When process $1 started, as its system states it, and nothing for one that ended. Linux counts
 # from the boot, where `ps` rounds to a wall clock that can step.
 started() {
@@ -155,7 +158,8 @@ run)
     was=$(g rev-parse -q --verify 'HEAD^{tree}')
     cp "$(g rev-parse --git-path index)" "$index" 2>/dev/null
   fi
-  rm -f "$index.lock"
+  # Only the holder of the workspace writes these two, so their lock files are a dead call's.
+  rm -f "$index.lock" "$(reflock synced)"
   tree=$(snapshot) || fail "git could not read its workspace: $(why)"
   # A call that was cut leaves `running`, and its half-made changes give way to this call's files.
   if [ ! -e "$dir/running" ] && [ "$tree" != "$was" ]; then
@@ -164,16 +168,16 @@ run)
   fi
   : >"$dir/running"
   i read-tree --reset -u "$1" 2>"$call.err" || fail "git could not write the files: $(why)"
-  g update-ref "$refs/synced" "$1"
+  g update-ref "$refs/synced" "$1" 2>"$call.err" || fail "git could not write its ref: $(why)"
   (cd -- "$root" && exec bash -c "$3") </dev/null >"$call.log" 2>&1
   status=$?
   result=$1 bytes=0
   if ! tree=$(snapshot); then
     bytes=-1
   elif [ "$tree" != "$(g rev-parse "$1^{tree}")" ]; then
-    if result=$(g commit-tree "$tree" -p "$1" -m zeptos) && pack "$result" "$1"; then
+    if result=$(g commit-tree "$tree" -p "$1" -m zeptos) && pack "$result" "$1" &&
+      g update-ref "$refs/synced" "$result" 2>"$call.err"; then
       bytes=$(size "$call.out")
-      g update-ref "$refs/synced" "$result"
     else
       result=$1 bytes=-1
     fi
@@ -218,7 +222,10 @@ land)
     try=$((try + 1))
     [ $try -lt 5 ] || fail "git could not write the files: $(why)"
   done
-  g update-ref "$refs/$1" "$3"
+  # The changes are here already, and without the ref the next call only copies more. Another call
+  # can be writing it now, so only an old lock file is a dead call's.
+  find "$(reflock "$1")" -mmin +1 -exec rm -f {} + 2>/dev/null
+  g update-ref "$refs/$1" "$3" 2>/dev/null
   echo ok
   report() {
     count=$(wc -l <"$1" | tr -d ' ')
