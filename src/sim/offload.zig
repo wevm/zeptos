@@ -128,11 +128,14 @@ const shims =
 ;
 
 /// The command of call `$k`, which logs its run outside every clone. `$L` is the log's prefix.
+/// In a container whose first process reaps no children, a killed command stays as a zombie, which
+/// `kill -0` finds. It runs nothing, so `alive` leaves it out, as `offload.sh` does.
 const command =
+    \\alive() { kill -0 "$1" 2>/dev/null && ! grep -q ') Z ' "/proc/$1/stat" 2>/dev/null; }
     \\other=$(cat "$L.holder" 2>/dev/null)
-    \\if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+    \\if [ -n "$other" ] && alive "$other"; then
     \\  sleep 0.2
-    \\  ! kill -0 "$other" 2>/dev/null || echo "$k beside $other" >>"$L.overlap"
+    \\  ! alive "$other" || echo "$k beside $other" >>"$L.overlap"
     \\fi
     \\echo $$ >"$L.holder"
     \\lock=$(cat .git/zeptos/lock)
