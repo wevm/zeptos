@@ -5,7 +5,8 @@
 //!
 //! The server starts a brain in three cases: an input lands for a session whose lease nobody
 //! holds, a device asks with `wake`, or a lease reaches its deadline without a release
-//! (`specs/009-follow` F9).
+//! (`specs/009-follow` F9). A brain that fails starts again after `retry_ms`, and one that finds
+//! the lease held starts again at its deadline.
 //!
 //! Bounds: `Options.max_connections` open connections, each on a thread with one arena,
 //! `rules.max_append_bytes` for one body, and `max_messages` channel messages for each reader, of
@@ -49,6 +50,8 @@ const ping_ms = 15_000;
 const poll_ms = 1000;
 /// A lease that ended this long ago is over on every clock the owner's margin allows.
 const expired_ms = 250;
+/// How long a session waits after its brain failed, and a namespace after its recall did.
+const retry_ms = 2000;
 /// How long a fallback brain waits for another input before it releases the lease.
 const linger_ms = 1000;
 /// The most a request's head holds, as Node bounds it. Each connection keeps a buffer this long.
@@ -165,6 +168,8 @@ const Lease = struct {
     count: u64 = 0,
     /// The last message in the inbox.
     asked: u64 = 0,
+    /// When a brain starts again after one that failed. It may have failed before its lease.
+    retry: u64 = 0,
 };
 
 /// The new sessions of one namespace, whose rows go to its index together.
@@ -363,9 +368,15 @@ pub const Server = struct {
     /// Starts a brain for each lease that reached its deadline without a release, first those an
     /// earlier server left.
     fn watch(s: *Server, tasks: *std.Io.Group) std.Io.Cancelable!void {
-        for (s.options.namespaces) |namespace| if (s.brains())
-            s.recall(tasks, .{ .server = s, .namespace = namespace }) catch |err| s.report(err);
+        var left: std.ArrayList([]const u8) = .empty;
+        defer left.deinit(s.gpa);
+        if (s.brains()) left.appendSlice(s.gpa, s.options.namespaces) catch |err| s.report(err);
+        var recall_at: u64 = 0;
         while (true) {
+            if (left.items.len > 0 and boot(s.io) >= recall_at) {
+                s.recallAll(tasks, &left);
+                recall_at = boot(s.io) + retry_ms;
+            }
             try s.io.sleep(.fromMilliseconds(expired_ms), .awake);
             while (s.expired()) |key| {
                 defer s.gpa.free(key);
@@ -373,6 +384,19 @@ pub const Server = struct {
                 s.wake(tasks, .{ .server = s, .namespace = key[0..at] }, key[at + 1 ..]);
             }
         }
+    }
+
+    /// Recalls each namespace, and keeps those whose store failed.
+    fn recallAll(s: *Server, tasks: *std.Io.Group, left: *std.ArrayList([]const u8)) void {
+        var kept: u32 = 0;
+        for (left.items) |namespace| {
+            s.recall(tasks, .{ .server = s, .namespace = namespace }) catch |err| {
+                s.report(err);
+                left.items[kept] = namespace;
+                kept += 1;
+            };
+        }
+        left.shrinkRetainingCapacity(kept);
     }
 
     /// Reads the last lease of each session in the index.
@@ -419,7 +443,8 @@ pub const Server = struct {
         defer s.mutex.unlock(s.io);
         var it = s.leases.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.until +| expired_ms > now) continue;
+            const lease = entry.value_ptr;
+            if (@max(lease.until +| expired_ms, lease.retry) > now) continue;
             const key = entry.key_ptr.*;
             s.leases.removeByPtr(entry.key_ptr);
             return key;
@@ -586,6 +611,19 @@ pub const Server = struct {
         };
     }
 
+    /// Starts another brain for a session in `retry_ms`, or at the deadline of its lease.
+    fn later(s: *Server, name: Key) error{OutOfMemory}!void {
+        const key = try s.gpa.dupe(u8, name);
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const known = s.leases.getOrPut(s.gpa, key) catch |err| {
+            s.gpa.free(key);
+            return err;
+        };
+        if (known.found_existing) s.gpa.free(key) else known.value_ptr.* = .{};
+        known.value_ptr.retry = wall(s.io) +| retry_ms;
+    }
+
     fn settled(s: *Server, key: Key) void {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
@@ -610,8 +648,11 @@ pub const Server = struct {
     /// The task of one session's fallback brain, until nothing is left of the session.
     fn runBrain(s: *Server, tasks: *std.Io.Group, key: Key) std.Io.Cancelable!void {
         while (true) {
-            // A brain that failed leaves its lease to end, and the deadline starts another.
-            s.brain(tasks, key) catch |err| s.report(err);
+            // A brain may fail before it took the lease, so no deadline would start another.
+            s.brain(tasks, key) catch |err| {
+                s.report(err);
+                s.later(key) catch |full| s.report(full);
+            };
             if (!s.again(key)) return;
         }
     }
@@ -636,8 +677,12 @@ pub const Server = struct {
         settings.id = id;
         settings.inbox = true;
         const session = client.session(settings) catch |err| switch (err) {
-            // Another process runs the session, so nothing is left to do.
-            error.LeaseHeld => return,
+            // Another process runs the session, until its lease ends. This server heard no row of
+            // a holder that appends elsewhere, or that took the lease before this server started.
+            error.LeaseHeld => {
+                _ = try s.recallOne(space, id);
+                return;
+            },
             else => return err,
         };
         defer session.deinit();

@@ -18,13 +18,48 @@ const authorize: server.Options['authorize'] = (request) => {
   return caller === 'guest' ? { forbidden: true } : { caller, namespace }
 }
 
-function serve(options: Partial<server.Options> & { store?: Store.Store } = {}) {
-  const { store = Store.memory(), ...rest } = options
-  const client = Client.create({ plugins: [server({ authorize, ...rest })], providers: [], store })
+function serve(
+  options: Partial<server.Options> & {
+    providers?: Client.create.Options['providers']
+    store?: Store.Store
+  } = {},
+) {
+  const { providers = [], store = Store.memory(), ...rest } = options
+  const client = Client.create({ plugins: [server({ authorize, ...rest })], providers, store })
   client.on('error', (failure) => {
-    throw failure.error
+    if (failure.error !== refusal) throw failure.error
   })
   return client
+}
+
+const refusal = new Error('The store refused the call.')
+
+/** A store that refuses the first append of a row `at` accepts, or the first read of scope `at`. */
+function refusing(at: string | ((row: string) => boolean)) {
+  const inner = Store.memory()
+  let failures = 0
+  const refuse = () => {
+    if (failures > 0) return
+    failures++
+    throw refusal
+  }
+  const store = Store.from({
+    ...inner,
+    async append(scope, expected, rows) {
+      if (typeof at !== 'string' && at(rows[0]!)) refuse()
+      return inner.append(scope, expected, rows)
+    },
+    async read(scope, from, limit) {
+      if (scope === at) refuse()
+      return inner.read(scope, from, limit)
+    },
+  })
+  return { failures: () => failures, store }
+}
+
+/** Whether a turn of the session `s1` of `viem` ended. */
+async function completed(store: Store.Store): Promise<boolean> {
+  return (await store.read('log/viem/s1', 0, 100)).some((row) => row.includes('"run.completed"'))
 }
 
 describe('server', () => {
@@ -266,6 +301,44 @@ describe('server', () => {
     await remote.send('s1', JSON.stringify({ request_id: 'r2', text: 'ping', type: 'send' }))
     await remote.append('app/a', 0, ['1'])
     expect((await rows()).at(-1)).toContain('"request_id":"r2"')
+  })
+
+  test('runs a prompt after the store refused the lease of its brain', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const { failures, store } = refusing((row) => row.startsWith('{"lease":'))
+    const brain = serve({ providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })], store })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    await expect.poll(() => completed(store), { timeout: 10_000 }).toBe(true)
+    expect(failures()).toBe(1)
+    await brain.dispose()
+  })
+
+  test('runs a prompt that landed under a lease it never heard', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const lease = { lease: 'gone', open: [], until: Date.now() + 1500 }
+    await store.append('inbox/viem/s1', 0, [JSON.stringify(lease)])
+    const brain = serve({ providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })], store })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    await expect.poll(() => completed(store), { timeout: 10_000 }).toBe(true)
+    await brain.dispose()
+  })
+
+  test('recalls its namespaces after the store refused the first read', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const { failures, store } = refusing('sessions/viem')
+    const prompt = { request_id: 'r1', text: 'ping', type: 'send' }
+    await store.append('sessions/viem', 0, ['{"session":"s1"}'])
+    await store.append('inbox/viem/s1', 0, [JSON.stringify({ msg: prompt })])
+    const providers = [anthropic({ apiKey: 'fixture', baseUrl: mock.url })]
+    const brain = serve({ namespaces: ['viem'], providers, store })
+    await expect.poll(() => completed(store), { timeout: 10_000 }).toBe(true)
+    expect(failures()).toBe(1)
+    await brain.dispose()
   })
 
   test('runs on a turn that an earlier server left in the middle', async () => {
