@@ -28,6 +28,10 @@
 //! has saved its login. A third of those sign-ins sleep past their own lease then, and either fail or
 //! leave their login in the file.
 //!
+//! In a tenth of the seeds with three processes or more, the first holder sleeps between its last
+//! look at the lock and the release, past its lease. It wakes while the process that broke the
+//! lock is at the issuer.
+//!
 //! A rotation whose successor no process saved, after a crash, a lost reply, or a failed save,
 //! leaves a spent refresh token in the login file. No client can recover from it
 //! (`specs/013-login/README.md`, What no client can close), so it excuses the checks below.
@@ -187,6 +191,9 @@ const World = struct {
     /// The sign-in itself sleeps past its lease, while another process refreshes the old login.
     joiner_late: bool = false,
     joiner_sleeps: bool = false,
+    /// The first holder sleeps inside its release of the lock, and wakes while the process that
+    /// broke the lock is at the issuer and another one waits.
+    releases: bool = false,
     /// Draws the pauses, so a seed's other choices stay.
     sleeps: std.Random.DefaultPrng,
     failure: ?[]const u8 = null,
@@ -269,6 +276,9 @@ const World = struct {
         else if (w.leaves or w.joins)
             // The user signs out or in as the lock goes stale, and the holder wakes later.
             27_000 + w.sleeps.random().uintLessThan(u32, 20_000)
+        else if (w.releases)
+            // A waiter breaks the lock within two polls of the end of its lease.
+            25_500 + w.sleeps.random().uintLessThan(u32, 2500)
         else if (w.sleeps.random().boolean())
             // The sleep ends while the lock's next owner may still run.
             24_000 + w.sleeps.random().uintLessThan(u32, 8000)
@@ -695,6 +705,8 @@ fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) vo
         // The holder opens it once more to unlock, after its second write.
         const lock = std.mem.endsWith(u8, bytes, ".node-lock");
         if (lock and p.stamps < 2) p.checked_at = w.elapsedMs();
+        // The save wrote the third token, so this holder is about to let its lock go.
+        if (lock and w.releases and p.stamps == 3 and process != w.sim.unlocked) w.sleep(p);
         if (lock and p.refused and p.deleting_at == null) p.deleting_at = w.elapsedMs();
         const login_file = std.mem.endsWith(u8, bytes, "claude.json");
         if (login_file and p.refused and p.deleting_at == null) p.reread_ms = w.nowMs();
@@ -885,6 +897,19 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         if (w.leaves) _ = try sim.spawnProcess(user_process, leave, .{&w});
         if (w.joins) _ = try sim.spawnProcess(user_process, join, .{&w});
     }
+    w.releases = !w.leaves and !w.joins and procs.len > 2 and
+        leaving.random().uintLessThan(u32, 10) == 0;
+    if (w.releases) {
+        w.edge = false;
+        w.max_pauses = 1;
+        // The holder saves a login that expires during its sleep, so each waiter redeems.
+        w.fault = 0;
+        w.save_fault = 0;
+        w.ttl_s = 5 + leaving.random().uintLessThan(u32, 15);
+        w.think_ms = 3000;
+        sim.unlocked = 2;
+        for (procs, 0..) |*p, i| p.start_ms = @intCast(i * 100);
+    }
     const max_crashes = random.uintAtMost(u32, 2);
     while (true) {
         sleepMs(io, 1 + random.uintLessThan(u32, 500));
@@ -903,7 +928,7 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         const drowsy = &procs[w.sleeps.random().uintLessThan(u64, procs.len)];
         const odds: u32 = if (drowsy.refreshing) 4 else 40;
         const drowse = w.sleeps.random().uintLessThan(u32, odds) == 0;
-        if (drowse and !w.joins) w.sleep(drowsy);
+        if (drowse and !w.joins and !w.releases) w.sleep(drowsy);
         if (w.crashes < max_crashes and random.uintLessThan(u32, 20) == 0) {
             const p = &procs[random.uintLessThan(u64, procs.len)];
             if (!p.done and !p.killed) {

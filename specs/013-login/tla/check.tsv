@@ -22,9 +22,11 @@ Break	break-native	-
 Break	break	-
 Break	break-mixed	-
 Break	break-frozen	-
+Break	break-wake	-
 Break	break-mutation-keep-moved	Settles
 Break	break-mutation-break-fresh	Settles
 Break	break-mutation-delete-fresh	ExclusiveRedeem
+Break	break-mutation-delete-by-name	ExclusiveRedeem
 Break	break-witness-back	WitnessBack
 Break	break-witness-frozen	WitnessFrozen
 Break	break-witness-orphan	WitnessOrphan

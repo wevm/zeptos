@@ -728,10 +728,7 @@ fn ageMs(io: std.Io, mtime: std.Io.Timestamp) i64 {
     return std.Io.Clock.real.now(io).toMilliseconds() - mtime.toMilliseconds();
 }
 
-/// Removes `node_path` when its stamp is older than `stale_ms`. Two waiters may find it stale at
-/// once, so each renames it to a name of its own, and keeps the renamed file only when it is the
-/// stale one. A rename that took a fresh lock another waiter created links it back, and that
-/// lock's holder finds it gone or another's when it checks before redeeming (`owns`, G6).
+/// Removes `node_path` when its stamp is older than `stale_ms`.
 fn breakStale(
     io: std.Io,
     dir: std.Io.Dir,
@@ -741,13 +738,40 @@ fn breakStale(
     std.debug.assert(node_path.len > 0);
     std.debug.assert(token.len == token_len);
     const stat = dir.statFile(io, node_path, .{}) catch return;
-    if (ageMs(io, stat.mtime) <= stale_ms) return;
+    if (ageMs(io, stat.mtime) > stale_ms) remove(io, dir, node_path, token, .stale);
+}
+
+/// Removes `node_path` while it is `which`: a stale lock, or the one that holds `token`. Another
+/// process may have replaced the file since the caller looked, so it is renamed to a name of the
+/// caller's own and looked at again. A lock that is not `which` is linked back, and its holder
+/// finds it gone or another's when it checks before redeeming (`owns`, G6).
+fn remove(
+    io: std.Io,
+    dir: std.Io.Dir,
+    node_path: []const u8,
+    token: *const Token,
+    which: enum { mine, stale },
+) void {
+    std.debug.assert(node_path.len > 0);
+    std.debug.assert(token.len == token_len);
     var aside_buffer: [256]u8 = undefined;
     const aside = std.fmt.bufPrint(&aside_buffer, "{s}.{s}", .{ node_path, token }) catch return;
     dir.rename(node_path, dir, aside, io) catch return;
-    const moved = dir.statFile(io, aside, .{}) catch return;
-    if (ageMs(io, moved.mtime) <= stale_ms) dir.hardLink(aside, dir, node_path, io, .{}) catch {};
+    const back = switch (which) {
+        .mine => !holds(io, dir, aside, token),
+        .stale => if (dir.statFile(io, aside, .{})) |s| ageMs(io, s.mtime) <= stale_ms else |_| false,
+    };
+    if (back) dir.hardLink(aside, dir, node_path, io, .{}) catch {};
     dir.deleteFile(io, aside) catch {};
+}
+
+/// Whether the file at `path` holds `token`.
+fn holds(io: std.Io, dir: std.Io.Dir, path: []const u8, token: *const Token) bool {
+    std.debug.assert(path.len > 0);
+    std.debug.assert(token.len == token_len);
+    var buffer: [token_len + 1]u8 = undefined;
+    const bytes = dir.readFile(io, path, &buffer) catch return false;
+    return std.mem.eql(u8, bytes, token);
 }
 
 /// Whether the `node-lock` still holds this process's token. With `.stamp` it also writes the
@@ -771,7 +795,7 @@ fn owns(io: std.Io, lock: Lock, mode: enum { check, stamp }) bool {
 }
 
 fn unlock(io: std.Io, lock: Lock) void {
-    if (owns(io, lock, .check)) lock.dir.deleteFile(io, lock.node_path) catch {};
+    if (owns(io, lock, .check)) remove(io, lock.dir, lock.node_path, &lock.token, .mine);
     lock.file.unlock(io);
     lock.file.close(io);
 }
