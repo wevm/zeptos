@@ -1,0 +1,18 @@
+{
+  "about": "Planted bugs in src/hand/memory.zig that src/sim/hands.zig must catch. tools/mutate.zig applies one at a time to a copy and requires src/sim/hands_check.sh to fail.",
+  "file": "src/hand/memory.zig",
+  "code": [
+    {
+      "id": "rerun_repeated",
+      "breaks": "at most once, a request sent again under its id runs again",
+      "find": "        if (m.retained.get(key)) |kept| return .{ .reply = kept };\n",
+      "replace": ""
+    },
+    {
+      "id": "resume_ignores_kept",
+      "breaks": "not received means it never ran, a resume of a kept reply reads NOT_RECEIVED",
+      "find": "        if (kept) |text| return .{ .reply = text };\n",
+      "replace": ""
+    }
+  ]
+}

@@ -25,7 +25,7 @@ and a **reply** carries its result back.
 
 The **ledger** is the brain's table of requests in memory. The [core](../../src/core/hands.zig)
 decides each move from it. The hand has its own rules for what to run and what to
-[remember](../../src/hand/server.zig).
+[remember](../../src/hand/memory.zig).
 
 ```text
         brain                                             hand
@@ -293,9 +293,9 @@ zig build sim -Dsim=hands -Dseed=7
 - [Ledger](../../src/core/hands.zig): `State`, `Event`, `Plan`, `step`, `act`, `writeRequest`, `writeAck`, `writeResume`
 - [Frames](../../src/core/remote.zig) and [WebSocket framing](../../src/core/websocket.zig)
 - [Native brain](../../src/host/hand.zig): `Hand.dial`, `Hand.spawn`, `Hand.lazy`, `Hand.request`
-- [Hand's decisions](../../src/hand/server.zig): `Server.receive`, `retain`, `resumed`, `repeated`, and the [native server](../../src/host/hand_server.zig) that runs them
+- [Hand's decisions](../../src/hand/server.zig): `Server.receive`, its [memory](../../src/hand/memory.zig): `keep`, `acked`, `repeated`, `resumed`, and the [native server](../../src/host/hand_server.zig) that runs them
 - [Journal](../006-journal/README.md), [cells](../007-cells/README.md) and [delegated commands](../012-delegate/README.md)
-- [Model verdicts](tla/check.tsv), [planted bugs in the core](tla/mutations.json), [in the hand](dst/hands.mutations.json) and [in the connection](dst/hands_brain.mutations.json)
+- [Model verdicts](tla/check.tsv), [planted bugs in the core](tla/mutations.json), in the hand's [server](dst/hands.mutations.json) and [memory](dst/hands_memory.mutations.json) and [in the connection](dst/hands_brain.mutations.json)
 
 jxom approved the laws on 2026-11-19, and the restated H4 and H5 on 2026-12-07.
 A change to a law reopens its model, its code and its planted bugs.
