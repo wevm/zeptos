@@ -164,6 +164,11 @@ The tolerated skew is a quarter of the term **less $g$**, so 7.5 s less $g$ by d
 tool call the owner checks every 100 ms, so $g$ is about 100 ms plus the time to stop the call. A
 challenger that runs behind takes over later.
 
+A check may wait for the store, and a network that swallows packets may hold that call for longer
+than the term. So a session ends each store call at the margin while a tool call runs, and stops the
+tool call. The row may land all the same, as after a lost reply. A check that starts past the margin,
+as after a machine slept, waits for the store for at most $\lfloor T/4 \rfloor$.
+
 **Sources of skew.** The owner reads its wall clock once, when it takes the lease. Later deadlines
 add monotonic time, so no later step of that clock moves them.
 

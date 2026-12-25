@@ -403,7 +403,8 @@ import Foundation
       leased
       ? try await InboxCore.acquire(leaseMs: leaseMs, sessionId: id, store: base) : nil
     if leased && owner == nil { throw LeaseHeldError(sessionId: id) }
-    let store = base.scoped(owner?.fence)
+    let scoped = base.scoped(owner?.fence)
+    let store = owner?.bounded(scoped) ?? scoped
     let journal: [String]
     let log: [String]
     do {

@@ -165,6 +165,39 @@ pub const Session = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
         mutex: std.Io.Mutex = .init,
+        /// When the lease's margin passes, on the owner's clock, while a call that the lease fences
+        /// runs. A store call that lasts longer than that ends without an answer.
+        until: std.atomic.Value(u64) = .init(unbounded),
+        /// The `until` that ended a store call, after which each other call fails at once.
+        cut: std.atomic.Value(u64) = .init(unbounded),
+        /// How long a call may take that starts past `until`, as after a machine slept.
+        grace_ms: u32 = 0,
+
+        const unbounded = std.math.maxInt(u64);
+
+        /// Whether a store call outlasted the term that still stands.
+        fn silent(self: *const Locked) bool {
+            const cut = self.cut.load(.acquire);
+            return cut != unbounded and cut == self.until.load(.acquire);
+        }
+
+        /// Calls the store, and gives up once the lease's margin passes, as its owner must stop
+        /// what runs before another process may take the lease. The row may land all the same.
+        fn call(
+            self: *Locked,
+            comptime function: anytype,
+            args: std.meta.ArgsTuple(@TypeOf(function)),
+        ) @typeInfo(@TypeOf(function)).@"fn".return_type.? {
+            const until = self.until.load(.acquire);
+            if (until == unbounded) return @call(.auto, function, args);
+            if (self.silent()) return error.Unavailable;
+            const now = inbox.monotonic(self.io);
+            const left = if (now < until) until - now else self.grace_ms;
+            return host.login.within(self.io, left, function, args) orelse {
+                self.cut.store(until, .release);
+                return error.Unavailable;
+            };
+        }
 
         fn store(self: *Locked) Store {
             return .{ .ctx = self, .append = lockedAppend, .read = read };
@@ -181,13 +214,42 @@ pub const Session = struct {
             defer self.mutex.unlock(self.io);
             if (self.fence) |guard| if (!std.mem.eql(u8, scope, guard.scope)) {
                 if (self.rejected.load(.acquire)) return error.Conflict;
-                self.inner.append_fenced.?(self.inner.ctx, scope, expected, rows, guard) catch |err| {
+                self.call(sendFenced, .{ self.inner, scope, expected, rows, guard }) catch |err| {
                     if (err == error.Conflict) self.rejected.store(true, .release);
                     return err;
                 };
                 return;
             };
-            return self.inner.append(self.inner.ctx, scope, expected, rows);
+            return self.call(sendRows, .{ self.inner, scope, expected, rows });
+        }
+
+        fn sendFenced(
+            inner: Store,
+            scope: []const u8,
+            expected: u32,
+            rows: []const []const u8,
+            guard: Store.Fence,
+        ) Store.Error!void {
+            return inner.append_fenced.?(inner.ctx, scope, expected, rows, guard);
+        }
+
+        fn sendRows(
+            inner: Store,
+            scope: []const u8,
+            expected: u32,
+            rows: []const []const u8,
+        ) Store.Error!void {
+            return inner.append(inner.ctx, scope, expected, rows);
+        }
+
+        fn readRows(
+            inner: Store,
+            scope: []const u8,
+            from: u32,
+            limit: u32,
+            arena: std.mem.Allocator,
+        ) Store.Error![]const []const u8 {
+            return inner.read(inner.ctx, scope, from, limit, arena);
         }
 
         fn read(
@@ -200,7 +262,7 @@ pub const Session = struct {
             const self: *Locked = @ptrCast(@alignCast(ctx.?));
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            return self.inner.read(self.inner.ctx, scope, from, limit, arena);
+            return self.call(readRows, .{ self.inner, scope, from, limit, arena });
         }
 
         /// The store as the agent tree's journals use it. A child's `journal/<session>` holds each
@@ -833,6 +895,7 @@ pub const Session = struct {
                 error.LeaseHeld => error.LeaseHeld,
                 error.StoreUnavailable => error.StoreUnavailable,
             };
+            self.locked.grace_ms = options.lease_ms / 4;
             if (self.locked.inner.append_fenced != null) self.locked.fence = .{
                 .scope = self.owner.?.scope,
                 .owner = self.owner.?.log.me,
@@ -1972,6 +2035,7 @@ pub const Session = struct {
             };
             try self.checkLost();
             try self.checkDeadline();
+            self.boundStore();
             std.debug.assert(self.event_head <= self.events.items.len);
             std.debug.assert(self.op_head <= self.ops.items.len);
             if (self.event_head < self.events.items.len) {
@@ -2581,8 +2645,10 @@ pub const Session = struct {
 
     /// Another process took the lease, so the session closes before its next operation and
     /// stops the calls that run, as after a refused journal append (X1).
+    /// So does a store that stayed silent until the lease's margin.
     fn ownerFailed(self: *Session, err: inbox.OwnerError) Error {
-        return switch (err) {
+        const lost = err == error.StoreUnavailable and self.locked.silent();
+        return switch (if (lost) error.LeaseLost else err) {
             error.OutOfMemory => error.OutOfMemory,
             error.StoreUnavailable => error.StoreUnavailable,
             error.LeaseLost => {
@@ -3167,6 +3233,15 @@ pub const Session = struct {
     /// its own, so both cross the network at once. The engine reads the call's answer in turn.
     fn launch(self: *Session) void {
         if (self.client.options.eager_calls) self.model.depart(&self.net, &self.ops, self.op_head);
+    }
+
+    /// While a call runs that the lease fences, no store call outlasts the lease's margin (X1).
+    fn boundStore(self: *Session) void {
+        const owner = if (self.owner) |*o| o else return;
+        const works = self.calls.len > 0 or self.agents != null or self.remote.busy() or
+            (if (self.workspace) |*w| w.busy() else false);
+        const until = if (works and !owner.lost) owner.dispatchUntil() else Locked.unbounded;
+        self.locked.until.store(until, .release);
     }
 
     /// The lease's fence, with `inbox`: an error once this process no longer holds the lease.

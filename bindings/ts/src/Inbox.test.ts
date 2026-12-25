@@ -13,6 +13,7 @@ import * as Path from 'node:path'
 import * as Readline from 'node:readline'
 import { DatabaseSync } from 'node:sqlite'
 import { Client, Inbox, Session, Store } from 'zeptos'
+import { workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 import * as Replay from '../test/Replay.js'
 
@@ -140,6 +141,58 @@ describe('send', () => {
 
     await owner.dispose()
     await server.close()
+  })
+
+  test('stops its call before the lease ends although the store never answers', async () => {
+    const directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-inbox-'))
+    const server = await Replay.start({ fixture: 'zeptos/crash-pid.json', mode: 'script' })
+    const memory = Store.memory()
+    let down = false
+    const reach = <value>(call: () => value) => (down ? new Promise<never>(() => {}) : call())
+    const store = Store.from({
+      append: (scope, expected, rows) => reach(() => memory.append(scope, expected, rows)),
+      appendFenced: (scope, expected, rows, fence) =>
+        reach(() => memory.appendFenced!(scope, expected, rows, fence)),
+      read: (scope, from, limit) => reach(() => memory.read(scope, from, limit)),
+    })
+    const client = Client.create({
+      plugins: [workspace({ root: directory })],
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: server.url })],
+      store,
+    })
+    try {
+      const leaseMs = 2000
+      const session = await client.session.create({
+        id: 's1',
+        inbox: true,
+        leaseMs,
+        model: 'custom-claude',
+        orchestration: 'direct',
+      })
+      await session.send({ prompt: 'go', requestId: 'r1' })
+      // `echo $$ > pid; sleep 30`.
+      const written = () => Fs.readFile(Path.join(directory, 'pid'), 'utf8').catch(() => '')
+      await expect.poll(written, { timeout: 10_000 }).toMatch(/^\d+\n$/)
+      const pid = Number(await written())
+      down = true
+
+      // Another process may take the lease this long after its last row.
+      const until = performance.now() + leaseMs
+      const runs = () => {
+        try {
+          return process.kill(pid, 0)
+        } catch {
+          return false
+        }
+      }
+      await expect.poll(runs, { timeout: 10_000 }).toBe(false)
+      expect(performance.now()).toBeLessThan(until)
+      expect(session.status).toBe('closed')
+    } finally {
+      await client.dispose()
+      await server.close()
+      await Fs.rm(directory, { force: true, recursive: true })
+    }
   })
 
   test('a renewal from a journal append during a poll ingests each row once', async () => {

@@ -489,10 +489,46 @@ export async function acquire(options: {
   sessionId: string
   store: Store.Store
 }): Promise<Owner | undefined> {
-  const log = open(options.module, options)
-  const leaseMs = options.leaseMs
-  let renewed: Moment = { monotonic: 0, wall: 0 }
-  let tookAt: Moment = renewed
+  const { leaseMs, store } = options
+  const untaken: Moment = { monotonic: 0, wall: 0 }
+  let renewed = untaken
+  let tookAt = untaken
+  /** The renewal whose term a store call outlasted, after which every other call fails at once. */
+  let outlasted: Moment | undefined
+
+  /**
+   * Fails a store call that lasts past the lease's margin, since the owner must stop what runs
+   * before another process may take the lease (X1). The row may land all the same. A call that
+   * starts past the margin, as after a machine slept, gets a quarter of the term.
+   */
+  const bounded = async <value>(call: () => Promise<value> | value): Promise<value> => {
+    const term = renewed
+    const silent = () => new Errors.BaseError('The store did not answer within the lease.')
+    if (outlasted === term) throw silent()
+    const answer = call()
+    if (term === untaken || !(answer instanceof Promise)) return answer
+    const quarter = Math.floor(leaseMs / 4)
+    const left = leaseMs - quarter - age(term)
+    const ended = new AbortController()
+    try {
+      return await Promise.race([
+        answer,
+        Rows.pause(left > 0 ? Math.ceil(left) : quarter, ended.signal).then(() => {
+          if (!ended.signal.aborted) outlasted = term
+          throw silent()
+        }),
+      ])
+    } finally {
+      ended.abort()
+    }
+  }
+  const log = open(options.module, {
+    sessionId: options.sessionId,
+    store: {
+      append: (scope, expected, rows) => bounded(() => store.append(scope, expected, rows)),
+      read: (scope, from, limit) => bounded(() => store.read(scope, from, limit)),
+    },
+  })
   // No read yet. A process may be younger than the wait between two reads.
   let readAt = Number.NEGATIVE_INFINITY
   let claimed = 0
@@ -529,7 +565,6 @@ export async function acquire(options: {
     return new LeaseLostError({ sessionId: options.sessionId })
   }
 
-  const store = options.store
   const readMs = store.follow || store.wait ? watchedMs : pollMs
   const append = store.appendFenced?.bind(store)
   const scoped = append
@@ -537,7 +572,7 @@ export async function acquire(options: {
         async append(scope, expected, rows) {
           if (lost) throw lose()
           try {
-            await append(scope, expected, rows, log.fence)
+            await bounded(() => append(scope, expected, rows, log.fence))
           } catch (error) {
             if (error instanceof Store.FenceError) throw lose()
             throw error

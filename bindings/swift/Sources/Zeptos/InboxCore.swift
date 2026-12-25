@@ -202,6 +202,8 @@ enum InboxCore {
   @ZeptosActor final class Owner {
     let fence: Store.Fence
     let answer: (Claim, String) async throws -> Void
+    /// A view of a store whose calls fail once they last past the lease's margin.
+    let bounded: (Store) -> Store
     /// The last message this process claimed, by its row's position plus one, or 0.
     let claimed: () -> UInt64
     /// Holds the lease and reads the rows since the last read, so a lease that another process took
@@ -223,7 +225,8 @@ enum InboxCore {
 
     init(
       fence: Store.Fence,
-      answer: @escaping (Claim, String) async throws -> Void, claimed: @escaping () -> UInt64,
+      answer: @escaping (Claim, String) async throws -> Void,
+      bounded: @escaping (Store) -> Store, claimed: @escaping () -> UInt64,
       confirm: @escaping () async throws -> Void, existing: @escaping (Bool) -> Bool,
       hold: @escaping () throws -> Future<Result<Void, Error>>?, lost: @escaping () -> Bool,
       poll: @escaping (Bool) async throws -> Claim?, release: @escaping (Bool) async -> Void,
@@ -231,6 +234,7 @@ enum InboxCore {
     ) {
       self.fence = fence
       self.answer = answer
+      self.bounded = bounded
       self.claimed = claimed
       self.confirm = confirm
       self.existing = existing
@@ -281,9 +285,20 @@ enum InboxCore {
   @ZeptosActor static func acquire(leaseMs: Int, sessionId: String, store: Store) async throws
     -> Owner?
   {
-    let log = try Log(sessionId: sessionId, store: store)
     let state = OwnerState()
     let lease = Double(leaseMs)
+    let bounded = { (base: Store) -> Store in
+      Store.from(
+        append: { scope, expected, rows in
+          try await state.within(lease) { try await base.append(scope, expected, rows) }
+        },
+        follow: base.follow,
+        read: { scope, from, limit in
+          try await state.within(lease) { try await base.read(scope, from, limit) }
+        },
+        send: base.send, session: base.session, treeSnapshot: base.treeSnapshot, wake: base.wake)
+    }
+    let log = try Log(sessionId: sessionId, store: bounded(store))
     let taken: Bool
     do {
       taken = try await {
@@ -299,6 +314,7 @@ enum InboxCore {
             continue
           }
           state.renewed = started
+          state.taken = true
           state.tookAt = started
           return log.owned()
         }
@@ -361,6 +377,7 @@ enum InboxCore {
         }
         log.answered()
       },
+      bounded: bounded,
       claimed: { state.claimed },
       confirm: {
         if let renewal = try hold() { try await renewal.value.get() }
@@ -415,6 +432,35 @@ enum InboxCore {
     var claimed: UInt64 = 0
     var readAt: Double = 0
     var lost = false
+    var taken = false
+    /// The renewal whose term a store call outlasted, after which every other call fails at once.
+    var outlasted: Double?
+
+    /// Fails a store call that lasts past the lease's margin, since the owner must stop what runs
+    /// before another process may take the lease (X1). The row may land all the same. A call that
+    /// starts past the margin, as after a machine slept, gets a quarter of the term.
+    func within<Value: Sendable>(
+      _ lease: Double, _ call: @escaping @ZeptosActor () async throws -> Value
+    ) async throws -> Value {
+      if !taken { return try await call() }
+      let term = renewed.monotonic
+      let silent = BaseError("The store did not answer within the lease.")
+      if outlasted == term { throw silent }
+      let quarter = (lease / 4).rounded(.down)
+      let left = lease - quarter - InboxCore.age(renewed)
+      let answer = Future<Result<Value, Error>>.run {
+        do { return .success(try await call()) } catch { return .failure(error) }
+      }
+      let ended = Future<Result<Value, Error>>()
+      let timer = Task { @ZeptosActor in
+        await sleep(ms: left > 0 ? left : quarter)
+        if Task.isCancelled { return }
+        self.outlasted = term
+        ended.resolve(.failure(silent))
+      }
+      defer { timer.cancel() }
+      return try await Future.race([answer, ended]).value.get()
+    }
   }
 
   /// What an owner throws once another process holds its lease.
