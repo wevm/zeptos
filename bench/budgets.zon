@@ -958,7 +958,9 @@
     // (2026-12-25, model notice).
     // SessionStart texts that history holds stay out of a prompt: 438,528 bytes, plus 256
     // (2026-12-25, session texts).
-    .wasm_anthropic_bytes = 438_784,
+    // System messages go after the user messages that follow them: 438,865 bytes, plus 256
+    // (2026-12-25, message order).
+    .wasm_anthropic_bytes = 439_121,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls

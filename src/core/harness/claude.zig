@@ -396,12 +396,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
 
     try out.raw("],\"messages\":[");
     const messages_start: u32 = @intCast(out.len);
-    for (history, 0..) |segment, i| {
-        if (i != 0) try out.byte(',');
-        if (i == 0 and options.project_head) try writeProjectedHead(out, segment) else try out.raw(
-            segment,
-        );
-    }
+    try writeMessages(out, options, history);
     const messages_end: u32 = @intCast(out.len);
     std.debug.assert(messages_start <= messages_end);
 
@@ -489,6 +484,44 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     try out.raw("\\\"}\"},\"stream\":true}");
 }
 
+/// Writes the conversation's messages, joined by commas. The API answers 400 when a user message
+/// follows a system one, and a turn that ends without a reply leaves the next prompt there. So the
+/// system messages of the segments between two replies go after their user messages, where Claude
+/// Code 2.1.337 sends them.
+fn writeMessages(out: *json.Out, options: Options, history: []const []const u8) json.Error!void {
+    std.debug.assert(history.len <= std.math.maxInt(u32));
+    const total: u32 = @intCast(history.len);
+    const start = out.len;
+    var i: u32 = 0;
+    while (i < total) {
+        // The run up to the next reply, and its last segment with a user message.
+        var last = i;
+        var end = i;
+        while (end < total) : (end += 1) {
+            if (std.mem.startsWith(u8, history[end], "{\"role\":\"assistant\"")) break;
+            if (std.mem.startsWith(u8, history[end], "{\"role\":\"user\"")) last = end;
+        }
+        // Only a user message past the first segment can follow a system one.
+        const moves = last > i;
+        for (history[i .. last + 1], i..) |segment, k| {
+            const at = if (moves) trailingSystem(segment) else null;
+            // A comma precedes a system message that follows another one.
+            const users = if (at) |system| segment[0..system -| 1] else segment;
+            if (users.len == 0) continue;
+            if (out.len != start) try out.byte(',');
+            if (k == 0 and options.project_head)
+                try writeProjectedHead(out, users)
+            else
+                try out.raw(users);
+        }
+        if (moves) for (history[i .. last + 1]) |segment| if (trailingSystem(segment)) |at| {
+            try out.byte(',');
+            try out.raw(segment[at..]);
+        };
+        i = last + 1;
+    }
+}
+
 /// Claude Code's summary prompt (`claude/compact.md`), the last user message of a summary request
 /// on the prompt path.
 pub const compact_instructions = @embedFile("claude/compact.md");
@@ -530,11 +563,10 @@ pub fn writeCompactInstructions(out: *json.Out) json.Error!void {
 }
 
 /// Where the `role: "system"` messages that end a history segment start, or null when it ends
-/// with another role. A summary request moves a system message after the user messages that
-/// follow it, so its instructions go before them.
+/// with another role.
 /// The segments are the engine's own JSON, where `},{"role":"system","content":[` can only be a
 /// message boundary, since a quote inside a string is escaped.
-pub fn trailingSystem(segment: []const u8) ?u32 {
+fn trailingSystem(segment: []const u8) ?u32 {
     // A segment lies in a request body of at most `Limits.request_bytes`, a `u32`.
     std.debug.assert(segment.len <= std.math.maxInt(u32));
     const head = "{\"role\":\"system\",\"content\":[";

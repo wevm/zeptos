@@ -124,20 +124,20 @@
       ]
      },
      {
-      "role": "system",
-      "content": [
-       {
-        "type": "text",
-        "text": "You are powered by the model claude-opus-5-5.\n\nToday's date is <date>."
-       }
-      ]
-     },
-     {
       "role": "user",
       "content": [
        {
         "type": "text",
         "text": "again"
+       }
+      ]
+     },
+     {
+      "role": "system",
+      "content": [
+       {
+        "type": "text",
+        "text": "You are powered by the model claude-opus-5-5.\n\nToday's date is <date>."
        }
       ]
      }

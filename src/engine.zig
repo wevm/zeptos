@@ -2907,8 +2907,7 @@ pub const Engine = struct {
     }
 
     /// The messages of the next request: history, or for a summary call the history before the
-    /// cut, which the prompt path follows with `compact.md`. The system messages that end that
-    /// history move after it, so `compact.md` follows the conversation it summarizes.
+    /// cut, which the prompt path follows with `compact.md`.
     fn requestHistory(self: *Engine) error{OutOfMemory}![]const []const u8 {
         const s = self.summarizing orelse return self.history.items;
         const before = self.history.items[s.from..s.cut];
@@ -2939,34 +2938,11 @@ pub const Engine = struct {
             messages.writeTextMessage(&out, .user, claude.compact_instructions) catch unreachable;
             self.compact_message.items.len = out.len;
         }
-        // Segments from `whole` on are system messages, and `split` marks the system messages that
-        // end the segment before them.
-        var whole = before.len;
-        var split: ?u32 = null;
-        if (self.on(.claude)) while (whole > 0) {
-            const at = claude.trailingSystem(before[whole - 1]) orelse break;
-            if (at != 0) {
-                // A segment fits a request of at most `limits.request_bytes`, a u32.
-                split = @intCast(at);
-                break;
-            }
-            whole -= 1;
-        };
         const parts = &self.summary_parts;
         parts.clearRetainingCapacity();
-        try parts.ensureTotalCapacity(self.gpa, before.len + 2);
-        if (split) |at| {
-            const mixed = before[whole - 1];
-            parts.appendSliceAssumeCapacity(before[0 .. whole - 1]);
-            // `at` follows the comma between the last message of another role and the system one.
-            parts.appendAssumeCapacity(mixed[0 .. at - 1]);
-            parts.appendAssumeCapacity(self.compact_message.items);
-            parts.appendAssumeCapacity(mixed[at..]);
-        } else {
-            parts.appendSliceAssumeCapacity(before[0..whole]);
-            parts.appendAssumeCapacity(self.compact_message.items);
-        }
-        parts.appendSliceAssumeCapacity(before[whole..]);
+        try parts.ensureTotalCapacity(self.gpa, before.len + 1);
+        parts.appendSliceAssumeCapacity(before);
+        parts.appendAssumeCapacity(self.compact_message.items);
         return parts.items;
     }
 
