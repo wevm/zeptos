@@ -5,6 +5,7 @@
  * @module
  */
 import * as ChildProcess from 'node:child_process'
+import * as FsSync from 'node:fs'
 import * as Fs from 'node:fs/promises'
 import * as Http from 'node:http'
 import type * as Net from 'node:net'
@@ -596,6 +597,51 @@ describe('plan', () => {
       expect(await Fs.readFile(file, 'utf8').catch(() => undefined)).toBe(left)
       expect((await Fs.readdir(home)).filter((entry) => entry.endsWith('.tmp'))).toStrictEqual([])
       await expect(Replay.verify()).rejects.toThrow('access token')
+    },
+  )
+
+  test.each(['its last check of the lock', 'it lists the files'])(
+    'a save that sleeps past its lease before %s keeps the file of the next owner',
+    async (moment) => {
+      const { home } = await directories()
+      const server = await Replay.start({
+        fixture: 'anthropic/hello.json',
+        issuer: true,
+        mode: 'script',
+      })
+      await Fs.mkdir(home)
+      const lock = Path.join(home, 'claude.node-lock')
+      const next = Path.join(home, 'claude.json.next.tmp')
+      await Fs.writeFile(
+        Path.join(home, 'claude.json'),
+        '{"version":1,"access_token":"access-1","refresh_token":"refresh-1","expires_at_ms":0,' +
+          '"account_id":null}',
+      )
+      // Between two file calls of the save, another process breaks the lock and reserves its file.
+      let taken = false
+      const take = (reached: () => boolean) => {
+        if (!reached()) return void setImmediate(take, reached)
+        FsSync.writeFileSync(lock, 'next')
+        FsSync.writeFileSync(next, 'the next login')
+        taken = true
+      }
+      const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, {
+        async after() {
+          const reserved = `${home}/claude.json.${await Fs.readFile(lock, 'utf8')}.tmp`
+          const stamp = FsSync.statSync(lock, { bigint: true }).mtimeNs
+          take(() =>
+            moment === 'it lists the files'
+              ? FsSync.readFileSync(reserved, 'utf8').startsWith('{"version"')
+              : FsSync.statSync(lock, { bigint: true }).mtimeNs !== stamp,
+          )
+        },
+      })
+
+      const login = Login.create({ home, issuer: 'claude', tokenUrl })
+      expect(await login.plan()).toBe('access-2')
+      expect(taken).toBe(true)
+      expect(await Fs.readFile(next, 'utf8')).toBe('the next login')
+      expect(await Fs.readFile(lock, 'utf8')).toBe('next')
     },
   )
 

@@ -23,7 +23,10 @@
 //! `specs/013-login/tla/check.tsv`).
 //!
 //! In a tenth of the seeds a user signs out on a process without `flock` while a holder sleeps,
-//! with its lock checked or with the reply about to be saved.
+//! with its lock checked or with the reply about to be saved. In another tenth the user signs in
+//! there instead, while a holder sleeps inside its save, and the holder wakes before the sign-in
+//! has saved its login. A third of those sign-ins sleep past their own lease then, and either fail or
+//! leave their login in the file.
 //!
 //! A rotation whose successor no process saved, after a crash, a lost reply, or a failed save,
 //! leaves a spent refresh token in the login file. No client can recover from it
@@ -37,6 +40,8 @@
 //! - **Signed out only with a cause (G4).** The login file is gone only in a run with a crash, or
 //!   after the issuer refused a token whose successor was lost.
 //! - **A sign-out lasts (G4).** The login file never comes back after a sign-out that returned.
+//! - **A sign-in lasts (G4).** A sign-in saves its login beside a holder that slept inside its
+//!   save, and the login file still holds it at the end.
 //! - **One process at the issuer (G6).** No refresh reaches the issuer while another one of a
 //!   live process is there, unless one of the two was paused since it checked its lock.
 //! - **Every process settles (G5).** Every process that was not killed ends within 10 minutes of
@@ -62,7 +67,10 @@ const max_procs = 5;
 const deadline_ms = 600_000;
 const issuer_process = 100;
 const reader_process = 101;
-const leaver_process = 102;
+/// The user who signs out or in.
+const user_process = 102;
+/// The access token of that user's sign-in.
+const joined_access = "access-joined";
 /// The run's home, from `scratch`.
 var home: []const u8 = undefined;
 
@@ -77,6 +85,7 @@ var totals: struct {
     pauses: u64 = 0,
     late: u64 = 0,
     left: u64 = 0,
+    joined: u64 = 0,
 } = .{};
 
 const Proc = struct {
@@ -169,6 +178,15 @@ const World = struct {
     /// A user signs out while the first holder sleeps, and has signed out.
     leaves: bool = false,
     left: bool = false,
+    /// A user signs in while the first holder sleeps inside its save, and has signed in. How often
+    /// that sign-in wrote its token into the lock file, the last time with its own temporary file
+    /// reserved.
+    joins: bool = false,
+    joined: bool = false,
+    joiner_stamps: u32 = 0,
+    /// The sign-in itself sleeps past its lease, while another process refreshes the old login.
+    joiner_late: bool = false,
+    joiner_sleeps: bool = false,
     /// Draws the pauses, so a seed's other choices stay.
     sleeps: std.Random.DefaultPrng,
     failure: ?[]const u8 = null,
@@ -216,14 +234,14 @@ const World = struct {
 
     /// Whether a crash, or a refusal of a token whose successor was lost, excuses a missing login.
     fn excused(w: *World) bool {
-        return w.crashes != 0 or w.refused_lost or w.raced or w.leaves;
+        return w.crashes != 0 or w.refused_lost or w.raced or w.leaves or w.joins;
     }
 
     /// Whether the process that redeemed the newest login saved it for certain. The login's refresh
     /// token is unspent then, so the issuer refuses no owner of the lock, and no process may
     /// delete it. Only one that slept between its check of the lock and the deletion still can.
     fn savedNewest(w: *World) bool {
-        if (w.crashes != 0 or w.leaves or w.issued.items.len == 1) return false;
+        if (w.crashes != 0 or w.leaves or w.joins or w.issued.items.len == 1) return false;
         for (w.procs) |*p| if (p.deleting_at) |at| if (p.pausedSince(at)) return false;
         for (w.procs) |*p| {
             if (p.redeemed.len == 0 or p.rotation != w.issued.items.len - 1) continue;
@@ -248,8 +266,8 @@ const World = struct {
         const ms = if (w.edge)
             // The holder wakes just as a waiter finds its lock stale.
             24_900 + w.sleeps.random().uintLessThan(u32, 900)
-        else if (w.leaves)
-            // The user signs out as the lock goes stale, and the holder wakes later.
+        else if (w.leaves or w.joins)
+            // The user signs out or in as the lock goes stale, and the holder wakes later.
             27_000 + w.sleeps.random().uintLessThan(u32, 20_000)
         else if (w.sleeps.random().boolean())
             // The sleep ends while the lock's next owner may still run.
@@ -455,6 +473,58 @@ fn leave(w: *World) void {
     w.note("the user signed out", .{});
 }
 
+/// Pastes the code of a sign-in, with the state from the URL that the sign-in printed.
+const Paste = struct {
+    interface: Io.Reader,
+    printed: *const Io.Writer,
+
+    fn stream(r: *Io.Reader, w: *Io.Writer, limit: Io.Limit) Io.Reader.StreamError!usize {
+        const paste: *Paste = @alignCast(@fieldParentPtr("interface", r));
+        const url = paste.printed.buffered();
+        const at = std.mem.find(u8, url, "&state=") orelse return error.EndOfStream;
+        // 32 bytes in unpadded base64url.
+        const state = url[at + "&state=".len ..][0..43];
+        assert(@backingInt(limit) > "code#\n".len + state.len);
+        try w.print("code#{s}\n", .{state});
+        return "code#\n".len + state.len;
+    }
+};
+
+/// A user who signs in, once a holder sleeps, on a process that can break its lock.
+fn join(w: *World) void {
+    const io = w.sim.io();
+    while (w.pauses == 0) sleepMs(io, 100);
+    var heap: std.heap.ArenaAllocator = .init(w.arena);
+    var client: std.http.Client = .{ .allocator = heap.allocator(), .io = io };
+    var issuer = login.claude;
+    issuer.token_url = heap.allocator().print(
+        "http://127.0.0.1:{d}/v1/oauth/token?p=0",
+        .{w.port},
+    ) catch return w.fail("out of memory", .{});
+    const source: login.Source = .{ .home = home, .name = "claude.json", .issuer = issuer };
+    var printed: [2048]u8 = undefined;
+    var out: Io.Writer = .fixed(&printed);
+    var line: [256]u8 = undefined;
+    var paste: Paste = .{
+        .interface = .{ .vtable = &.{ .stream = Paste.stream }, .buffer = &line, .seek = 0, .end = 0 },
+        .printed = &out,
+    };
+    login.signIn(heap.allocator(), io, &client, source, .{
+        .manual = true,
+        .browser = false,
+        .out = &out,
+        .input = &paste.interface,
+    }) catch |err| {
+        // Holders before it that wait for a slow issuer may outlast its own wait.
+        if (err == error.LockTimeout or w.joiner_late)
+            return w.note("the sign-in fails: {t}", .{err});
+        return w.fail("G4: a sign-in beside a holder that slept fails: {t}", .{err});
+    };
+    w.joined = true;
+    totals.joined += 1;
+    w.note("the user signed in", .{});
+}
+
 /// The issuer: accepts connections and answers each in its own task.
 fn issue(w: *World, server: *Io.net.Server) void {
     const io = w.sim.io();
@@ -484,6 +554,7 @@ fn answer(w: *World, stream: Io.net.Stream) void {
         return w.fail("the issuer read a path without a process", .{});
     const id = std.fmt.parseInt(u32, request.head.target[query + 1 ..], 10) catch
         return w.fail("the issuer read a path without a process", .{});
+    if (id == 0) return grant(w, &request);
     const p = &w.procs[id - 1];
     var body_buffer: [1024]u8 = undefined;
     const body_reader = request.readerExpectContinue(&body_buffer) catch return;
@@ -583,10 +654,41 @@ fn answer(w: *World, stream: Io.net.Stream) void {
     request.respond(text, .{ .status = .ok, .keep_alive = false }) catch {};
 }
 
+/// Answers a sign-in with a login that outlives the run. It stands beside the saved login, whose
+/// refresh token still redeems.
+fn grant(w: *World, request: *std.http.Server.Request) void {
+    w.issued.insert(w.arena, 0, .{
+        .access = joined_access,
+        .expires_ms = w.nowMs() + std.time.ms_per_hour,
+    }) catch return w.fail("out of memory", .{});
+    const text = "{\"access_token\":\"" ++ joined_access ++ "\",\"refresh_token\":" ++
+        "\"refresh-joined\",\"expires_in\":3600,\"scope\":\"user:profile user:inference\"}";
+    request.respond(text, .{ .status = .ok, .keep_alive = false }) catch {};
+}
+
 /// Notes when a process opens its lock file to check it, and when it writes its token there, the
 /// only write of 32 bytes.
 fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) void {
     const w: *World = @ptrCast(@alignCast(ctx));
+    const saving = kind == .write and std.mem.startsWith(u8, bytes, "{\"version\"");
+    const stamping = kind == .write and bytes.len == 32;
+    if (w.joins and process == user_process and (saving or stamping)) {
+        w.joiner_stamps += @intFromBool(stamping);
+        // The sign-in holds the lock and has reserved its file, so the holder wakes beside it,
+        // while the sign-in itself may sleep for much less than its lease. One that sleeps for
+        // longer does so before its last check of the lock, since no check can follow the rename.
+        const now = if (w.joiner_late) saving else w.joiner_stamps == 2 or
+            saving and w.sleeps.random().boolean();
+        if (now) for (w.procs) |*p| if (p.pausedSince(w.elapsedMs())) {
+            w.note("p{d} wakes beside the sign-in", .{p.id});
+            w.sim.pause(p.id, 1) catch return w.fail("out of memory", .{});
+            const ms = if (w.joiner_late) 60_000 else 1 + w.sleeps.random().uintLessThan(u32, 1000);
+            w.sim.pause(process, ms) catch return w.fail("out of memory", .{});
+            w.joiner_sleeps = w.joiner_late;
+            p.paused_until = w.elapsedMs() + 1;
+        };
+        return;
+    }
     if (process == 0 or process > w.procs.len) return;
     const p = &w.procs[process - 1];
     if (kind == .open) {
@@ -605,10 +707,12 @@ fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) vo
         }
         return;
     }
-    if (w.leaves and std.mem.startsWith(u8, bytes, "{\"version\"")) return w.sleep(p);
-    if (bytes.len != 32) return;
+    // The save then removes other temporary files, checks its lock with a last write, and renames.
+    if (w.leaves and saving or w.joins and saving and w.sleeps.random().boolean()) return w.sleep(p);
+    if (!stamping) return;
     p.token = bytes[0..32].*;
     p.stamps += 1;
+    if (w.joins) return if (p.stamps == 3) w.sleep(p);
     // The two moments that matter to a lease: with the lock just taken, and with it checked.
     const odds: u32 = if (w.edge and p.stamps == w.edge_stamp and process != w.sim.unlocked) 1 else 6;
     if (w.sleeps.random().uintLessThan(u32, odds) == 0) w.sleep(p);
@@ -623,6 +727,11 @@ fn arrive(w: *World, p: *Proc) void {
     const now = w.elapsedMs();
     p.posted_at = now;
     p.late = p.sleptPastCheck();
+    // The sign-in wakes while another process, which broke its lock, waits for the issuer.
+    if (w.joiner_sleeps) {
+        w.joiner_sleeps = false;
+        w.sim.pause(user_process, 1) catch return w.fail("out of memory", .{});
+    }
     // The first write takes the lock and the second one checks it.
     if (p.stamps < 2) w.fail("G6: p{d}'s refresh reached the issuer with its lock unchecked", .{p.id});
     for (w.procs) |*q| {
@@ -767,11 +876,14 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     // Its own draw, so the other seeds stay as they are.
     var leaving: std.Random.DefaultPrng = .init(seed ^ 0x51e_0a7);
     w.leaves = leaving.random().uintLessThan(u32, 10) == 0;
-    if (w.leaves) {
+    w.joins = !w.leaves and leaving.random().uintLessThan(u32, 10) == 0;
+    if (w.leaves or w.joins) {
         w.edge = false;
+        w.joiner_late = w.joins and leaving.random().uintLessThan(u32, 3) == 0;
         w.max_pauses = 1;
-        sim.unlocked = leaver_process;
-        _ = try sim.spawnProcess(leaver_process, leave, .{&w});
+        sim.unlocked = user_process;
+        if (w.leaves) _ = try sim.spawnProcess(user_process, leave, .{&w});
+        if (w.joins) _ = try sim.spawnProcess(user_process, join, .{&w});
     }
     const max_crashes = random.uintAtMost(u32, 2);
     while (true) {
@@ -790,7 +902,8 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         }
         const drowsy = &procs[w.sleeps.random().uintLessThan(u64, procs.len)];
         const odds: u32 = if (drowsy.refreshing) 4 else 40;
-        if (w.sleeps.random().uintLessThan(u32, odds) == 0) w.sleep(drowsy);
+        const drowse = w.sleeps.random().uintLessThan(u32, odds) == 0;
+        if (drowse and !w.joins) w.sleep(drowsy);
         if (w.crashes < max_crashes and random.uintLessThan(u32, 20) == 0) {
             const p = &procs[random.uintLessThan(u64, procs.len)];
             if (!p.done and !p.killed) {
@@ -808,7 +921,7 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     };
     sim.killProcess(issuer_process);
     sim.killProcess(reader_process);
-    if (w.leaves) sim.killProcess(leaver_process);
+    if (w.leaves or w.joins) sim.killProcess(user_process);
 
     if (w.failure == null and w.left) {
         var dir = try Io.Dir.cwd().openDir(real_io, home, .{});
@@ -817,6 +930,16 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
             "G4: the login is back after a sign-out",
             .{},
         ) else |_| {}
+    }
+    if (w.failure == null and w.joined) {
+        var dir = try Io.Dir.cwd().openDir(real_io, home, .{});
+        defer dir.close(real_io);
+        var buffer: [512]u8 = undefined;
+        const saved = dir.readFile(real_io, "claude.json", &buffer) catch "nothing";
+        if (std.mem.find(u8, saved, joined_access) == null) w.fail(
+            "G4: a sign-in's login is gone, and the file holds {s}",
+            .{saved},
+        );
     }
     if (w.failure == null and (!w.excused() or w.savedNewest())) {
         // G4: the login is still saved.
@@ -867,7 +990,7 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print(
         "login sim: {d} seeds from {d}, {d} failures ({d} rotations, {d} spent refresh tokens " ++
             "refused, {d} recoveries, {d} failed recoveries, {d} crashes, {d} lost logins, " ++
-            "{d} pauses, {d} refreshes after one, {d} sign-outs)\n",
+            "{d} pauses, {d} refreshes after one, {d} sign-outs, {d} sign-ins)\n",
         .{
             seeds,
             first,
@@ -881,6 +1004,7 @@ pub fn main(init: std.process.Init) !void {
             totals.pauses,
             totals.late,
             totals.left,
+            totals.joined,
         },
     );
     if (failures != 0) std.process.exit(1);

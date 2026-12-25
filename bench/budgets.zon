@@ -257,7 +257,9 @@
     // shared-session gaps).
     // 16,642,512 bytes on CI with #122, plus 16 KiB, so merges that land together do not each move
     // the row (2026-12-25, headroom).
-    .zeptos_bytes = 16_658_896,
+    // The login's list of temporary files before its lock check: 16,644,176 bytes on an orb, +3,200, plus
+    // 1 KiB (2026-12-25, next owner's file).
+    .zeptos_bytes = 16_662_096,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -684,7 +686,8 @@
     // (2026-12-25, media review).
     // Shared-session gaps, as zeptos_bytes above: 15,895,248 bytes, plus 1 KiB.
     // 15,897,040 bytes on an orb with #135, plus 16 KiB, as zeptos_bytes above.
-    .zeptos_anthropic_bytes = 15_913_424,
+    // The login's list of temporary files, as zeptos_bytes above: 15,897,936 bytes, plus 1 KiB.
+    .zeptos_anthropic_bytes = 15_916_112,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -854,7 +857,8 @@
     // Shared-session gaps, as zeptos_bytes above: 16,127,184 bytes, plus 1 KiB.
     // An event buffer and a scratch that grow add 936 bytes to `zeptos.wasm`, as wasm_bytes above.
     // The row is the measured size and a margin (2026-12-25, large events).
-    .zeptos_openai_bytes = 16_129_488,
+    // The login's list of temporary files, as zeptos_bytes above: 16,128,336 bytes, plus 1 KiB.
+    .zeptos_openai_bytes = 16_130_640,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

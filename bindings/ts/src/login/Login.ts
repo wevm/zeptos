@@ -383,10 +383,11 @@ export async function signOut(login: Login): Promise<boolean> {
   const fs = process.getBuiltinModule('node:fs/promises')
   const path = process.getBuiltinModule('node:path')
   const file = path.join(internal.home, issuers[internal.issuer].file)
-  const saved = await locked(internal, async () => {
+  const saved = await locked(internal, async (owner) => {
     const saved = await load(internal).catch(() => undefined)
-    // A refresh that slept past its lease then has nothing to save.
-    await sweep(internal, { except: '' }).catch(() => undefined)
+    // A refresh that slept past its lease then has nothing to save. The next owner may be about to
+    // save one, which would undo a sign-out that lost the lock itself.
+    if (!(await deleteOthers(internal, { owner }))) throw new LoginError({ code: 'lock-timeout' })
     const existed = await fs.rm(file).then(
       () => true,
       () => false,
@@ -507,13 +508,7 @@ async function save(
   options: { owner: Owner; record: Omit<Record, 'version'> },
 ): Promise<Record> {
   const { owner, record } = options
-  const reserved = await reserve(login, owner)
-  // A sign-in that slept past its lease leaves the login to the lock's next owner.
-  if (!(await owns(owner, { stamp: true }))) {
-    await discard(reserved)
-    throw new LoginError({ code: 'lock-timeout' })
-  }
-  return commit(login, { owner, record, reserved })
+  return commit(login, { lost: 'fail', owner, record, reserved: await reserve(login, owner) })
 }
 
 /**
@@ -529,7 +524,7 @@ type Reserved = { handle: FsPromises.FileHandle; path: string }
  */
 async function reserve(login: Internal, owner: Owner): Promise<Reserved> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  await sweep(login, 'leftover').catch(() => undefined)
+  await sweep(login).catch(() => undefined)
   const path = `${filePath(login)}.${owner.token}.tmp`
   const reserved: Reserved = { handle: await fs.open(path, 'w', 0o600), path }
   try {
@@ -542,34 +537,63 @@ async function reserve(login: Internal, owner: Owner): Promise<Reserved> {
   }
 }
 
-/** Deletes the login's temporary files: those older than `leftoverAge`, or all but one. */
-async function sweep(login: Internal, which: 'leftover' | { except: string }): Promise<void> {
+/** Deletes the login's temporary files that are older than `leftoverAge`. */
+async function sweep(login: Internal): Promise<void> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  const path = process.getBuiltinModule('node:path')
-  const name = issuers[login.issuer].file
-  for (const entry of await fs.readdir(login.home)) {
-    if (!entry.startsWith(name) || !entry.endsWith('.tmp')) continue
-    const file = path.join(login.home, entry)
-    if (which !== 'leftover') {
-      if (file !== which.except) await fs.rm(file, { force: true })
-      continue
-    }
+  for (const file of await temporaries(login)) {
     const stat = await fs.stat(file).catch(() => undefined)
     if (stat && Date.now() - stat.mtimeMs > leftoverAge) await fs.rm(file, { force: true })
   }
 }
 
 /**
+ * Deletes every temporary file of the login but `mine`, for the lock's `owner`. Resolves whether
+ * it still holds the lock then. The files are listed before the check of the lock. The next owner
+ * creates its file after it took the lock, so a holder that sleeps anywhere in here never deletes
+ * that file.
+ */
+async function deleteOthers(
+  login: Internal,
+  options: { mine?: string | undefined; owner: Owner },
+): Promise<boolean> {
+  const { mine, owner } = options
+  const fs = process.getBuiltinModule('node:fs/promises')
+  const files = await temporaries(login).catch(() => [])
+  if (!(await owns(owner, { stamp: true }))) return false
+  for (const file of files)
+    if (file !== mine) await fs.rm(file, { force: true }).catch(() => undefined)
+  return owns(owner, { stamp: true })
+}
+
+/** The paths of the login's temporary files. */
+async function temporaries(login: Internal): Promise<readonly string[]> {
+  const fs = process.getBuiltinModule('node:fs/promises')
+  const path = process.getBuiltinModule('node:path')
+  const name = issuers[login.issuer].file
+  const entries = await fs.readdir(login.home)
+  return entries
+    .filter((entry) => entry.startsWith(name) && entry.endsWith('.tmp'))
+    .map((entry) => path.join(login.home, entry))
+}
+
+/**
  * Writes `record` into the reserved file, syncs it, and renames it over the login. An earlier
  * holder that wakes later finds its own temporary file gone, so it cannot rename an older login
- * over this one. A holder that lost the lock itself deletes no other file.
+ * over this one. A holder that lost the lock itself fails when `lost` is `fail`, as for a sign-in,
+ * and leaves the login to the lock's next owner. With `save` it still renames its file, since no
+ * other process can learn the login it redeemed.
  */
 async function commit(
   login: Internal,
-  options: { owner: Owner; record: Omit<Record, 'version'>; reserved: Reserved },
+  options: {
+    lost: 'fail' | 'save'
+    owner: Owner
+    record: Omit<Record, 'version'>
+    reserved: Reserved
+  },
 ): Promise<Record> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  const { owner, record, reserved } = options
+  const { lost, owner, record, reserved } = options
   const saved: Record = {
     version: 1,
     access_token: record.access_token,
@@ -582,8 +606,8 @@ async function commit(
     await reserved.handle.write(bytes, 0, bytes.length, 0)
     await reserved.handle.truncate(bytes.length)
     await reserved.handle.sync()
-    if (await owns(owner, { stamp: true }))
-      await sweep(login, { except: reserved.path }).catch(() => undefined)
+    if (!(await deleteOthers(login, { mine: reserved.path, owner })) && lost === 'fail')
+      throw new LoginError({ code: 'lock-timeout' })
     await fs.rename(reserved.path, filePath(login))
   } catch (error) {
     await discard(reserved)
@@ -726,7 +750,7 @@ async function refresh(login: Internal, held: string): Promise<Record> {
       throw error
     })
     if (redeemed !== 'refused')
-      return commit(login, { owner, record: redeemed, reserved }).catch(() => ({
+      return commit(login, { lost: 'save', owner, record: redeemed, reserved }).catch(() => ({
         ...redeemed,
         version: 1 as const,
       }))
