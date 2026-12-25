@@ -2910,10 +2910,12 @@ pub const Engine = struct {
                 if (self.manual) self.beginManual() else self.begin();
                 continue;
             }
-            if (comptime serves(.claude)) if (self.phase == .tools) if (self.localCall()) |index| {
-                self.answerOutput(index);
-                continue;
-            };
+            if (comptime serves(.claude) or serves(.codex)) {
+                if (self.phase == .tools) if (self.localCall()) |index| {
+                    self.answerLocal(index);
+                    continue;
+                };
+            }
             if (comptime serves(.codex) or serves(.claude)) if (self.nest_replays.items.len > 0) {
                 self.replayNest(self.nest_replays.orderedRemove(self.nextReplay()));
                 continue;
@@ -4937,10 +4939,15 @@ pub const Engine = struct {
         self.closeStream();
         self.phase = .tools;
         const n = self.reply.calls.items.len;
-        if (self.on(.codex)) self.resolveNamespaces() catch return self.fail(
-            "out of memory for a tool call",
-            .{},
-        );
+        // A failure below ends the batch, which answers each of its calls (T5).
+        @memset(self.calls[0..n], .{ .gated = false });
+        self.tool_reply = .init(self.calls[0..n], self.parallel_tools);
+        if (self.on(.codex)) {
+            self.resolveNamespaces() catch
+                return self.fail("out of memory for a tool call", .{});
+            self.checkArguments() catch
+                return self.fail("out of memory for a tool call", .{});
+        }
         const call_hooks = self.call_hooks[0..n];
         for (self.reply.calls.items, self.calls[0..n], call_hooks) |call, *state, *hook| {
             const info = self.toolInfo(self.reply.toolName(call));
@@ -4951,9 +4958,8 @@ pub const Engine = struct {
                 (self.permission_mode == .ask and effect != .none);
             // A batch holds more than one call only with `parallel_tools`. PreToolUse hooks answer
             // in the permit's place, before it.
-            state.* = .{ .gated = hook.permit or self.preHooked(call) };
+            state.gated = hook.permit or self.preHooked(call);
         }
-        self.tool_reply = .init(self.calls[0..n], self.parallel_tools);
         self.carryOut(tools.step(&self.tool_reply, .start));
     }
 
@@ -4979,6 +4985,22 @@ pub const Engine = struct {
                 if (tool.len > 0) &.{tool} else &.{ namespace, name },
             );
             std.debug.assert(self.reply.calls.items[index].key != null);
+        }
+    }
+
+    /// Marks each call whose arguments are not one JSON value. The engine answers it, and no host
+    /// sees such text as JSON: `{},"name":"Bash"` would read as another tool than the one the
+    /// engine asked a permit for. Messages inputs are checked with their reply (`onFinished`), and
+    /// a freeform input is always a string.
+    fn checkArguments(self: *Engine) error{OutOfMemory}!void {
+        std.debug.assert(self.on(.codex));
+        var input: std.ArrayList(u8) = .empty;
+        defer input.deinit(self.gpa);
+        for (self.reply.calls.items) |*call| {
+            std.debug.assert(!call.malformed);
+            input.clearRetainingCapacity();
+            try self.writeInput(call.*, &input);
+            call.malformed = !try std.json.validate(self.gpa, input.items);
         }
     }
 
@@ -5092,9 +5114,8 @@ pub const Engine = struct {
     }
 
     /// The call's input as a JSON value. A Responses call's arguments are a string the model
-    /// filled, so they are written as the model wrote them, and a freeform input as a string. A
-    /// host reads text that is not JSON
-    /// as a failed call, since a tool fails on arguments it cannot parse.
+    /// filled, so they are written as the model wrote them. A freeform input goes as a string, and
+    /// so do arguments that are not JSON, which only the `tool.call` event shows.
     fn writeInput(
         self: *Engine,
         call: reply_mod.Call,
@@ -5106,7 +5127,7 @@ pub const Engine = struct {
         // `exec` is freeform also outside Code Mode, where a model that names it gets the
         // catalog's unknown tool text, as `Reply.writeOutputs` answers it as freeform.
         const name = self.reply.toolName(call);
-        if (std.mem.eql(u8, name, "apply_patch") or std.mem.eql(u8, name, "exec")) {
+        if (call.malformed or std.mem.eql(u8, name, "apply_patch") or std.mem.eql(u8, name, "exec")) {
             try out.append(self.gpa, '"');
             try out.appendSlice(self.gpa, self.reply.text(call.input));
             return out.append(self.gpa, '"');
@@ -5130,6 +5151,10 @@ pub const Engine = struct {
         self.writeCall(call.*) catch return self.fail("out of memory for a tool call", .{});
         call.op = self.nextId();
         if (kind == .tool) self.emitTool(call.*, .call, "", "");
+        if (call.malformed) {
+            call.local = true;
+            return;
+        }
         // The engine answers a `StructuredOutput` call on the next `poll`, so this plan's other
         // calls still start.
         if (kind == .tool and self.outputTool(self.reply.toolName(call.*))) {
@@ -6987,6 +7012,18 @@ pub const Engine = struct {
     fn localCall(self: *const Engine) ?u16 {
         for (self.reply.calls.items, 0..) |call, i| if (call.local) return @intCast(i);
         return null;
+    }
+
+    /// Answers a call that no host gets: malformed arguments, or a `StructuredOutput` call.
+    fn answerLocal(self: *Engine, index: u16) void {
+        std.debug.assert(self.phase == .tools);
+        std.debug.assert(self.reply.calls.items[index].local);
+        const call = &self.reply.calls.items[index];
+        if (comptime serves(.claude)) if (!call.malformed) return self.answerOutput(index);
+        std.debug.assert(call.malformed);
+        call.local = false;
+        call.op = 0;
+        self.onToolAnswer(index, 1, "The tool call was not valid JSON.");
     }
 
     /// Checks a `StructuredOutput` call's input against the schema and answers it as a tool

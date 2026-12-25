@@ -10785,5 +10785,45 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "codex-arguments-invalid",
+    "note": "Arguments that are not JSON reach neither the permit nor the tool. The first call's text would name another tool in the host's operation.",
+    "fixture": "zeptos/codex-arguments-invalid.json",
+    "provider": "openai",
+    "permissionMode": "ask",
+    "permit": "allow",
+    "parallelTools": true,
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
   }
 ]
