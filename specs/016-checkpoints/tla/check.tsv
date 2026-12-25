@@ -1,0 +1,22 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated.
+Checkpoints	checkpoints	-
+Checkpoints	checkpoints-mutation-no-sync	Durable
+Checkpoints	checkpoints-mutation-no-dir-sync	Durable
+Checkpoints	checkpoints-mutation-no-tmp-sync	TornOpens
+Checkpoints	checkpoints-mutation-no-open-sync	Durable
+Checkpoints	checkpoints-mutation-no-open-dir-sync	Durable
+Checkpoints	checkpoints-mutation-no-tail-rewrite	Durable
+Checkpoints	checkpoints-mutation-torn-returned	WholeAppends
+Checkpoints	checkpoints-mutation-torn-as-corrupt	TornOpens
+Checkpoints	checkpoints-mutation-damage-as-torn	DamageRefused
+Checkpoints	checkpoints-mutation-checkpoint-as-torn	DamageRefused
+Checkpoints	checkpoints-mutation-stuck-open	OpensAgain
+Checkpoints	checkpoints-mutation-no-copy	CopyKept
+Checkpoints	checkpoints-mutation-copy-unsynced	CopyKept
+Checkpoints	checkpoints-witness-checkpoint-after-power	WitnessCheckpointAfterPower
+Checkpoints	checkpoints-witness-old-file-after-rename	WitnessOldFileAfterRename
+Checkpoints	checkpoints-witness-torn-tail	WitnessTornTail
+Checkpoints	checkpoints-witness-unanswered-kept	WitnessUnansweredKept
+Checkpoints	checkpoints-witness-salvaged	WitnessSalvaged
+Checkpoints	checkpoints-witness-skipped	WitnessSkipped

@@ -142,60 +142,9 @@ answers that are ready, up to 1,024, so parallel scripts share syncs.
 
 ### The native file
 
-The [native host](../../src/host/journal.zig) keeps one file per session,
-`<home>/sessions/<id>.journal`. The home is `--home` or `$HOME/.zeptos`. Each append writes one
-**frame**:
-
-```text
- +-------------------+------------------+------------------+----
- | "zeptosJ" 0x01    | frame, append 1  | frame, append 2  | ...
- | 8 bytes           |                  |                  |
- +-------------------+------------------+------------------+----
-                      |
-                      v
-   0            4              8               12
-   +------------+--------------+---------------+------------------------+
-   | payload    | CRC-32 of    | CRC-32 of     | entries: u32 length,   |
-   | length u32 | payload      | bytes 0 to 8  | then one record, again |
-   +------------+--------------+---------------+------------------------+
-```
-
-A frame with entries of lengths $e_1, \dots, e_k$ takes $12 + \sum_i (4 + e_i)$ bytes. The intent of one
-tool call takes $12 + 4 + 16 = 32$.
-
-On macOS the sync adds `F_FULLFSYNC`, since `fsync` alone leaves data in the drive's cache. A new
-or renamed file also syncs its directory. The file has no lock, since the
-[inbox](../008-inbox/README.md) decides which process owns a session.
-
-A file without the 8-byte header is version 0, which framed each record alone. The host rewrites it at
-open. A later version is refused with `Unsupported`.
-
-### Torn tails and corruption
-
-Every append syncs before the next one starts, so a crash can damage only the last frame. The drive may
-keep any subset of its pages. The host therefore reads a bad frame by what follows it:
-
-- **No valid frame follows.** The frame is a **torn tail**, an append without an acknowledgement. The
-  host drops it, truncates the file and syncs.
-- **A valid frame follows.** An acknowledged append is damaged. The host refuses the file with
-  `Corrupt`.
-- **The frame starts the file and holds a checkpoint.** The host refuses the file too. A
-  [checkpoint](#checkpoints) reaches the drive before the file has its name, so no crash cuts one. Most
-  sessions rest as one checkpoint, and dropping it would drop the whole session.
-
-`zeptos exec --resume ID --salvage` keeps the frames before the damage. It first copies the whole file
-to `<name>.corrupt`.
-
-The rule has two blind spots. A flipped bit in the last acknowledged append, other than such a
-checkpoint, looks like a torn tail, and the host drops that append. A torn append that lost its head and
-whose payload holds the bytes of a whole frame looks like damage, and the host refuses the file. Salvage
-then loses no acknowledged record. If the head survives, the host trusts its length and searches only
-after the payload.
-
-An open must not return a record that a power loss can still take. A process that died before its sync
-left the last frame in the page cache alone. A failed sync is worse, since the kernel marks the pages
-clean and a later sync skips them. The host therefore writes the last frame again, then syncs the file
-and its directory before `open` returns.
+The native host keeps one file per session. Each append is one checksummed frame, so a crash leaves an
+append whole or absent. The [journal file chapter](../016-checkpoints/README.md) specifies its frames,
+its syncs and how an open tells a torn append from a damaged one.
 
 ### Checkpoints
 
@@ -203,22 +152,10 @@ A log that only grows makes every resume slower. Between turns the engine may st
 history, the request table, the cell values and the compaction state. A resume reads the last checkpoint
 and the records after it.
 
-The engine waits until the records since the last checkpoint outweigh the state. Let $s_i$ be
-the size of checkpoint $i$ and $b_i$ the bytes appended before it since the previous one. The rule is
-$b_i \ge \max(s_i, 16\ \text{KiB})$, so over a session
-
-$$
-\sum_i s_i \le \sum_i b_i ,
-$$
-
-and all writes together stay within about twice the records. One case checkpoints early: a request that
-leaves the window of 1,024 remembered ids.
-
-The native host writes the checkpoint to `<name>.tmp`, syncs it, renames it over the journal and
-syncs the directory. A crash leaves the old file or the new one.
-
-The checkpoint carries its own format version. The engine writes the oldest version that can hold the
-state, up to 4, and refuses a later one with `unsupported`.
+The engine waits until the records since the last checkpoint outweigh the state. All checkpoints of a
+session together then take no more bytes than its records, as the
+[journal file chapter](../016-checkpoints/README.md#checkpoints) proves. The native host starts its file
+again from each checkpoint.
 
 ### Nested calls
 
@@ -465,9 +402,17 @@ The model stops at four steps and three crashes. [Journal.lean](lean/Journal.lea
 J9, J12 and J14 for every number of steps, every batch size and any sequence of crashes. A crash there
 keeps any records past the acknowledged ones, as a torn group of appends does.
 
-The [store simulation](../../src/sim/store.zig) runs the real file code on a model of a drive. A power loss
-keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
-power losses, crashes, checkpoints and flipped bits.
+`restart_reads` proves one more property: a restart can read every log that the core wrote, wherever a
+crash cuts it. The proof holds a second copy of the reader and shows that each new record keeps the
+log readable.
+
+The proof speaks about a Lean copy of `step` and `fold`. The
+[differential lab](../../tests/labs/journal_model_lab.zig) gives 49,148 cases to the copy and to the
+core: event sequences with crashes, and whole and damaged logs. The plans and states must be equal. All
+26 bugs of the core fail it, and 19 planted faults in the proof each break it.
+
+Of J10 the proof covers the core's part: a restart ends each nested call a crash cut off before any step
+begins. It covers no refusal of changed input, no yield law and no progress. Those stay with the model.
 
 The gate runs 200 seeds and the full run 2,000. All 17 [planted bugs](dst/store.mutations.json) fail it,
 such as a missing directory sync.
@@ -477,8 +422,11 @@ seeds cover the 16 pairs of cuts around two nested calls and the 4 choices of us
 
 ### What the model leaves out
 
-- **Files.** The simulations and the `checkpoint-*` scenarios check checkpoints, frames and salvage.
-- **Engine features.** The model has no hooks, compaction or steers.
+- **Files.** The [journal file chapter](../016-checkpoints/README.md) checks frames, syncs, checkpoints and salvage.
+- **Verdicts.** A restart reads whether a call may run from the records around it: a call that began has an
+  intent, and one without was denied when a later step has one. Neither model covers this rule, which the
+  `hook-restart-*` scenarios test. No record holds a denial's reason, so after a crash the model can read
+  a general text.
 - **Time.** A modeled act is instant, so a crash inside a command appears as a crash right after it.
 - **The nested barrier.** The modeled cell goes on before its nested result is stored, and the engine waits. The sandbox simulation and the cell scenarios check that barrier.
 - **Append groups.** The model stores one record at a time and hosts store groups, which hides three of the nine unreachable bugs.
