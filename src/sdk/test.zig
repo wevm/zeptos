@@ -2664,6 +2664,105 @@ test "cancel during a batch stops the workspace command still running" {
     try testing.expectEqual(null, try it.next(io));
 }
 
+/// A store whose network swallows each call once `down` is set, and fails it after 20 s.
+const Hung = struct {
+    inner: zeptos.Store,
+    down: std.atomic.Value(bool) = .init(false),
+
+    fn store(h: *Hung) zeptos.Store {
+        return .{ .ctx = h, .append = append, .append_fenced = appendFenced, .read = read };
+    }
+
+    fn of(ctx: ?*anyopaque) zeptos.Store.Error!zeptos.Store {
+        const h: *Hung = @ptrCast(@alignCast(ctx.?));
+        if (!h.down.load(.acquire)) return h.inner;
+        io.sleep(.fromSeconds(20), .awake) catch io.recancel();
+        return error.Unavailable;
+    }
+
+    fn append(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+    ) zeptos.Store.Error!void {
+        const inner = try of(ctx);
+        return inner.append(inner.ctx, scope, expected, rows);
+    }
+
+    fn appendFenced(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+        fence: zeptos.Store.Fence,
+    ) zeptos.Store.Error!void {
+        const inner = try of(ctx);
+        return inner.append_fenced.?(inner.ctx, scope, expected, rows, fence);
+    }
+
+    fn read(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        from: u32,
+        limit: u32,
+        arena: std.mem.Allocator,
+    ) zeptos.Store.Error![]const []const u8 {
+        const inner = try of(ctx);
+        return inner.read(inner.ctx, scope, from, limit, arena);
+    }
+};
+
+test "a session stops its call before the lease ends although the store never answers" {
+    keepCancels();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var hung: Hung = .{ .inner = memory.store() };
+    var mock: Mock = try .start("zeptos/crash-pid.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = hung.store(),
+    });
+    defer client.deinit();
+    const lease_ms = 2000;
+    const session = try client.session(.{
+        .id = "s1",
+        .inbox = true,
+        .lease_ms = lease_ms,
+        .model = "custom-claude",
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+    var driven = try io.concurrent(untilClosed, .{session});
+    // `echo $$ > pid; sleep 30`.
+    const pid = pid: for (0..1000) |_| {
+        const text = tmp.dir.readFileAlloc(io, "pid", arena, .limited(32)) catch "";
+        if (std.mem.endsWith(u8, text, "\n"))
+            break :pid try std.fmt.parseInt(std.posix.pid_t, std.mem.trim(u8, text, "\n"), 10);
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.TestTimeout;
+    hung.down.store(true, .release);
+
+    // Another process may take the lease this long after its last row.
+    try io.sleep(.fromMilliseconds(lease_ms), .awake);
+    try testing.expectError(error.ProcessNotFound, std.posix.kill(pid, @fromBackingInt(0)));
+    try testing.expectError(error.Closed, driven.await(io));
+}
+
+/// Drives the session until it closes on its own.
+fn untilClosed(session: *zeptos.Session) !void {
+    while (true) while (try session.next()) |_| {};
+}
+
 test "a session opened again on its store resumes, and a tool call a crash cut off ends interrupted" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

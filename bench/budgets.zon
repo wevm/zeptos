@@ -238,7 +238,9 @@
     // With the fixes of `main` at f78dc84 (2026-12-25).
     // Skipping unknown events of any shape adds 6,144 bytes (2026-12-25, unknown events).
     // Checking a Responses call's arguments adds 896 bytes (2026-12-25, malformed arguments).
-    .zeptos_bytes = 16_348_160,
+    // A bound on each store call while a command runs, for the task that ends a silent call at the
+    // lease's margin: +5,376 bytes on an orb (2026-12-25, silent store).
+    .zeptos_bytes = 16_353_536,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -755,7 +757,8 @@
     // unknown events).
     // Checking a Responses call's arguments adds 640 bytes, as zeptos_bytes above (2026-12-25,
     // malformed arguments).
-    .zeptos_openai_bytes = 15_844_816,
+    // The bound on a store call adds 5,376 bytes, as zeptos_bytes above.
+    .zeptos_openai_bytes = 15_850_192,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

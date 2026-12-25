@@ -670,7 +670,7 @@ fn wall(io: std.Io) u64 {
 }
 
 /// The clock that never steps back and counts suspended time, in ms, for the lease's age.
-fn monotonic(io: std.Io) u64 {
+pub fn monotonic(io: std.Io) u64 {
     return @intCast(@max(0, std.Io.Clock.boot.now(io).toMilliseconds()));
 }
 
