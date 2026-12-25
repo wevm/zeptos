@@ -3087,7 +3087,7 @@
   },
   {
     "name": "store-fails-log-lost-end",
-    "note": "The event log store refuses the request's last row once, after the journal stored the finished record, and a session created on the same store answers a send of the same request without waiting forever.",
+    "note": "The event log store refuses the request's last row once, after the journal stored the finished record, and a session created on the same store reports the end that the journal holds and ends the log with it.",
     "storeFails": {
       "prefix": "log/",
       "after": 6,

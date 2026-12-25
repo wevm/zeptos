@@ -1167,6 +1167,8 @@ pub const Engine = struct {
     /// History segments that summaries removed, so `history.items.len + dropped` counts every
     /// segment ever made, which numbers codex item ids.
     dropped: u32 = 0,
+    /// The end of the last finished turn a resume read, for a host whose log lost it (J15).
+    last_end: ?StoredEnd = null,
     /// Steers read at the boundary where the running compaction started (C11).
     held: [queue.max_limit]queue.Id = undefined,
     held_len: u8 = 0,
@@ -1318,6 +1320,7 @@ pub const Engine = struct {
         self.summary_parts.deinit(gpa);
         self.compact_message.deinit(gpa);
         self.manual_id.deinit(gpa);
+        self.forgetEnd();
         self.delta_call_id.deinit(gpa);
         self.delta_tool.deinit(gpa);
         for (self.edits.items) |edit| gpa.free(edit.id);
@@ -1409,7 +1412,9 @@ pub const Engine = struct {
     /// whole history between requests under its `request_id`, which starts on the next `poll`.
     /// `replace` sets a queued request's `text` once per `edit_id`: the same edit
     /// again changes nothing, the edit id with other text is a `Conflict`, and a request that is
-    /// not queued is `NotQueued`. It emits no event. `switch` sets `model` for the runs
+    /// not queued is `NotQueued`. It emits no event. `report`, after a `resume`, emits the stored end
+    /// of `request_id` again, for a host whose log lost it with the process: the last finished
+    /// turn's, or that of a request that never ran. `switch` sets `model` for the runs
     /// that start after it: at once between requests, and while one runs or waits, when the next
     /// one begins. `provider`, in `settings` or `switch`, is the host's id of the provider that
     /// serves the model. A `switch` without one stays on the provider. A `switch` may name the
@@ -1500,6 +1505,7 @@ pub const Engine = struct {
             @"resume",
             compact,
             replace,
+            report,
             move,
             @"switch",
             yield,
@@ -1689,14 +1695,18 @@ pub const Engine = struct {
                 // The SDK consumes these queue snapshots during open, outside the event log.
                 if (cmd.restore_queue orelse false) {
                     const next = self.seq;
-                    for (self.requests.items, 0..) |request, known| {
-                        if (request.state == .dequeued or request.state == .steered)
-                            self.reportEnd(@intCast(known));
-                    }
+                    for (self.requests.items, 0..) |_, known| self.reportStored(
+                        @intCast(known),
+                    ) catch continue;
                     for (self.inbox.queue[0..self.inbox.queued]) |known|
                         self.emitFor(self.requests.items[known].id, .queued);
                     self.seq = next;
                 }
+            },
+            // J15: the journal holds an end that the host's log lost with the process.
+            .report => {
+                const id = (cmd.request_id orelse return error.InvalidCommand).value;
+                try self.reportStored(self.findRequest(id) orelse return error.InvalidCommand);
             },
             .replace => {
                 const id = (cmd.request_id orelse return error.InvalidCommand).value;
@@ -2061,6 +2071,21 @@ pub const Engine = struct {
         const request = &self.requests.items[known];
         std.debug.assert(request.state == .steered or request.state == .dequeued);
         self.emitFor(request.id, .{ .result = .{ .steered = request.state == .steered } });
+    }
+
+    /// Reports the end of `known` that the journal holds: the last finished turn's, or that of a
+    /// request that ended outside a turn. `error.InvalidCommand` for any other request.
+    fn reportStored(self: *Engine, known: queue.Id) error{InvalidCommand}!void {
+        const request = &self.requests.items[known];
+        if (self.last_end) |*end| if (end.known == known)
+            return self.emitFor(request.id, end.report(self.model));
+        if (request.state != .steered and request.state != .dequeued) return error.InvalidCommand;
+        self.reportEnd(known);
+    }
+
+    fn forgetEnd(self: *Engine) void {
+        if (self.last_end) |*end| end.deinit(self.gpa);
+        self.last_end = null;
     }
 
     /// Writes the steers the queue core planned for the next model call into history, in order,
@@ -7400,7 +7425,7 @@ pub const Engine = struct {
         if (self.phase == .closing) return;
         const message = std.fmt.bufPrint(
             &self.failure_buffer,
-            "the turn reached its model call limit ({d})",
+            capped_format,
             .{self.limits.model_calls},
         ) catch unreachable;
         self.endRun(.{ .run_failed = .{
@@ -7652,6 +7677,7 @@ pub const Engine = struct {
     /// Frees the prompts of requests that ended, and forgets the oldest of them once more than
     /// twice `request_window` lie before every request that waits or runs (Q9).
     fn retire(self: *Engine) bool {
+        self.forgetEnd();
         self.prompt = &.{};
         self.prompt_files = &.{};
         for (self.requests.items) |*request| if (request.state != .queued and request.text.len > 0) {
@@ -7946,7 +7972,7 @@ pub const Engine = struct {
         std.debug.assert(self.journal_on);
         std.debug.assert(self.jstate.phase == .running);
         if (self.jstate.cancelling) return self.cancel();
-        self.fail("the turn ended before this model call replied", .{});
+        self.fail(unreplied_text, .{});
     }
 
     /// A model call may act, and the host asked for a yield: the turn stops here if this is a
@@ -8826,8 +8852,14 @@ pub const Engine = struct {
                 self.requests.items[k] = request;
             } else self.requests.appendAssumeCapacity(request);
             self.prompts += 1;
+            self.forgetEnd();
+            self.last_end = .{
+                .known = held orelse @intCast(self.requests.items.len - 1),
+                .cancelled = cancelled,
+            };
         }
         for (records, payloads) |record, payload| {
+            if (self.last_end) |*end| if (text.len > 0) try end.take(self, record, payload);
             var r: reply_mod.Reader = .{ .bytes = payload };
             switch (record.type) {
                 .intent, .finished => if (record.kind.call() or record.type == .finished) {
@@ -8887,6 +8919,7 @@ pub const Engine = struct {
 
     /// Drops what a failed `restore` added.
     fn forget(self: *Engine) void {
+        self.forgetEnd();
         self.cell_loop.clearStored();
         for (self.history.items) |segment| self.gpa.free(segment);
         self.history.clearRetainingCapacity();
@@ -9166,6 +9199,8 @@ pub const max_resume_bytes: u64 = 256 << 20;
 /// The ended requests the engine keeps, each as its id and digest, so a resend of one queues
 /// nothing (Q9).
 const request_window: u32 = 1024;
+const capped_format = "the turn reached its model call limit ({d})";
+const unreplied_text = "the turn ended before this model call replied";
 
 /// A record as the `store` operation carries it, little endian: input u64, step u32, type u8,
 /// kind u8, and the step's offset in its batch, u16.
@@ -9176,6 +9211,125 @@ fn encodeRecord(record: journal.Record, out: *[16]u8) void {
     out[13] = @backingInt(record.kind);
     std.mem.writeInt(u16, out[14..16], record.offset, .little);
 }
+
+/// The end of a finished turn, read back from its records. The finished record keeps no end, so a
+/// failure whose text only the process knew reads as the turn that `endUnreplied` ends.
+const StoredEnd = struct {
+    known: queue.Id,
+    cancelled: bool,
+    input_tokens: u64 = 0,
+    output_tokens: u64 = 0,
+    calls: u32 = 0,
+    last: enum { completed, tools, stopped, unreplied } = .unreplied,
+    /// The failure that the last reply gave the turn, if it gave one.
+    message: std.ArrayList(u8) = .empty,
+    output: std.ArrayList(u8) = .empty,
+    /// The structured outputs the last reply's calls offered, each with its call's step.
+    offers: std.ArrayList(struct { step: u32, input: []u8 }) = .empty,
+
+    fn deinit(end: *StoredEnd, gpa: std.mem.Allocator) void {
+        end.message.deinit(gpa);
+        end.output.deinit(gpa);
+        end.dropOffers(gpa);
+        end.offers.deinit(gpa);
+    }
+
+    fn dropOffers(end: *StoredEnd, gpa: std.mem.Allocator) void {
+        for (end.offers.items) |offer| gpa.free(offer.input);
+        end.offers.clearRetainingCapacity();
+    }
+
+    /// Follows one record of the turn, whose payload `checkPayloads` accepted.
+    fn take(
+        end: *StoredEnd,
+        engine: *Engine,
+        record: journal.Record,
+        payload: []const u8,
+    ) Error!void {
+        if (record.type != .result) return;
+        switch (record.kind) {
+            .model => {
+                end.last = .unreplied;
+                end.dropOffers(engine.gpa);
+                if (payload[0] == 1) try end.takeReply(engine, record.step, payload[1..]);
+            },
+            .compact => {
+                end.last = .unreplied;
+                if (payload[0] == 0) return;
+                var r: reply_mod.Reader = .{ .bytes = payload[1..] };
+                const summary = readStoredSummary(&r) catch return error.Corrupt;
+                end.input_tokens +|= summary.usage.input;
+                end.output_tokens +|= summary.usage.output;
+            },
+            .external, .safe => for (end.offers.items) |offer| {
+                if (offer.step != record.step or payload[0] != 0) continue;
+                end.output.clearRetainingCapacity();
+                try end.output.appendSlice(engine.gpa, offer.input);
+                // L7: the round that brought the output is the turn's last.
+                end.last = .completed;
+            },
+            .nested => {},
+        }
+    }
+
+    fn takeReply(end: *StoredEnd, engine: *Engine, step: u32, payload: []const u8) Error!void {
+        const gpa = engine.gpa;
+        const reply = &engine.reply;
+        var r: reply_mod.Reader = .{ .bytes = payload };
+        const stored = readStoredReply(reply, &r) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Corrupt => error.Corrupt,
+        };
+        defer reply.reset();
+        end.input_tokens +|= stored.usage.input_tokens;
+        end.output_tokens +|= stored.usage.output_tokens;
+        end.calls += 1;
+        end.last = switch (stored.reason) {
+            .stop, .other => .completed,
+            .tool_calls => if (reply.calls.items.len == 0) .completed else .tools,
+            .length, .content_filter, .pause => .stopped,
+        };
+        end.message.clearRetainingCapacity();
+        if (end.last == .stopped)
+            try end.message.print(gpa, "model stopped with {s}", .{stored.raw});
+        if (end.last == .tools and end.calls >= engine.limits.model_calls)
+            try end.message.print(gpa, capped_format, .{engine.limits.model_calls});
+        if (engine.on(.codex) and engine.output_schema.len > 0) {
+            try engine.textOutput();
+            end.output.clearRetainingCapacity();
+            try end.output.appendSlice(gpa, engine.output.items);
+        }
+        for (reply.calls.items, 1..) |call, i| {
+            if (end.last != .tools or !engine.outputTool(reply.toolName(call))) continue;
+            const input = reply.text(call.input);
+            const copy = try gpa.dupe(u8, if (input.len == 0) "{}" else input);
+            errdefer gpa.free(copy);
+            try end.offers.append(gpa, .{ .step = step + @as(u32, @intCast(i)), .input = copy });
+        }
+    }
+
+    fn report(end: *const StoredEnd, model: []const u8) events.Payload {
+        if (end.cancelled) return .{ .run_failed = .{
+            .status = .cancelled,
+            .model = model,
+            .message = "cancelled",
+        } };
+        if (end.last == .completed) return .{ .run_completed = .{
+            .status = .completed,
+            .model = model,
+            .input_tokens = end.input_tokens,
+            .output_tokens = end.output_tokens,
+            .output = end.output.items,
+        } };
+        const failed = end.message.items.len > 0 and end.last != .unreplied;
+        return .{ .run_failed = .{
+            .status = .failed,
+            .model = model,
+            .message = if (failed) end.message.items else unreplied_text,
+            .code = if (failed and end.last == .tools) "model_calls" else null,
+        } };
+    }
+};
 
 /// The index of the last checkpoint record among `entries`, each a record as base64, or 0. The
 /// first 24 characters hold the record's 16-byte head.

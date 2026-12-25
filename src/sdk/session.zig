@@ -1048,6 +1048,9 @@ pub const Session = struct {
             if (event.payload != .result) message = "";
             try self.requests.put(self.gpa, request.id, request);
         }
+        // A turn whose end the log lost keeps its message for the end the engine reports.
+        self.message.clearRetainingCapacity();
+        try self.message.appendSlice(self.gpa, message);
     }
 
     /// The request that `event` ended, copied into `data`, or null for another event.
@@ -1106,18 +1109,7 @@ pub const Session = struct {
         }
         w.print("],\"seq\":{d}}}", .{self.log_rows}) catch return error.OutOfMemory;
         try self.engine.command(bytes.written());
-        // A request's log can lag its admission. Only the restored queue decides what can run.
-        for (self.engine.requests.items) |request| {
-            if (request.state != .dequeued and request.state != .steered) continue;
-            if (self.requests.contains(request.id)) continue;
-            const id = try self.data.allocator().dupe(u8, request.id);
-            try self.requests.put(self.gpa, id, .{
-                .id = id,
-                .status = .cancelled,
-                .result = .{ .err = "cancelled" },
-                .steered = request.state == .steered,
-            });
-        }
+        try self.reportEnds();
         const inbox_state = &self.engine.inbox;
         if (inbox_state.turn != .idle) {
             const id = try self.data.allocator().dupe(u8, self.engine.request_id);
@@ -1129,6 +1121,32 @@ pub const Session = struct {
             std.debug.assert(request.state == .queued);
             const id = try self.data.allocator().dupe(u8, request.id);
             try self.requests.put(self.gpa, id, .{ .id = id, .status = .queued });
+        }
+    }
+
+    /// Reports each end that the journal holds and the log lost with the process, so the log
+    /// ends every request (J15). A request's log can lag its admission, and only the restored queue
+    /// decides what can run.
+    fn reportEnds(self: *Session) OpenError!void {
+        for (self.engine.requests.items, 0..) |request, known| {
+            const ran = if (self.engine.last_end) |end| end.known == known else false;
+            if (!ran and request.state != .dequeued and request.state != .steered) continue;
+            if (self.requests.contains(request.id)) continue;
+            const id = try self.data.allocator().dupe(u8, request.id);
+            // A turn's end carries its result, which `wait` reads once the log holds it.
+            try self.requests.put(self.gpa, id, if (ran) .{ .id = id, .status = .running } else .{
+                .id = id,
+                .status = .cancelled,
+                .result = .{ .err = "cancelled" },
+                .steered = request.state == .steered,
+            });
+            const report = try std.json.Stringify.valueAlloc(
+                self.gpa,
+                .{ .type = "report", .request_id = id },
+                .{},
+            );
+            defer self.gpa.free(report);
+            try self.engine.command(report);
         }
     }
 
@@ -3177,6 +3195,8 @@ pub const Session = struct {
             for (self.events.items[self.event_head..]) |bytes| self.gpa.free(bytes);
             self.events.clearRetainingCapacity();
             self.event_head = 0;
+            // J15: a checkpoint drops the records that a lost end is read back from.
+            if (self.log_failed) return;
             if (!(self.flushStores() catch return)) return;
             _ = self.engine.poll();
         }

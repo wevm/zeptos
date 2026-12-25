@@ -749,6 +749,7 @@ import Foundation
       ]
 
     let messages = MessageMap()
+    messages.text = logged
     let stream = configured.stream
     var hookHost: (@ZeptosActor (String, AbortSignal) async -> String)?
     if let hooks {
@@ -833,6 +834,11 @@ import Foundation
         if node != 0 {
           await session.saving.value
           if let failure = session.storeFailure { throw failure }
+        } else {
+          // J15: a checkpoint drops the records that a lost end is read back from, so the journal
+          // goes on only once the log holds each end before it, and a finished turn's message.
+          await current.ending?.value
+          if current.logFailed { throw session.storeFailure ?? ClosedError() }
         }
         try await owner?.held()
         try await store.append(
@@ -899,6 +905,12 @@ import Foundation
           ("restore_queue", .bool(true)), ("seq", .number(Double(state.written))),
         ])) : first
     state.restoring = false
+    if resumed == "ok" {
+      for requestId in state.lost {
+        _ = session.engine.command(
+          .object([("type", "report"), ("request_id", .string(requestId))]))
+      }
+    }
     if resumed != "ok" {
       session.agents?.close()
       session.agents = nil
@@ -926,6 +938,10 @@ import Foundation
     var written: Int
     var logFailed = false
     var unwritten: [String] = []
+    /// Settles once the log holds the last message or end the engine published.
+    var ending: Future<Void>?
+    /// Requests the journal ended, whose end the log lost with the process.
+    var lost: [String] = []
 
     init(journaled: Int, written: Int) {
       self.journaled = journaled
@@ -942,9 +958,16 @@ import Foundation
     _ json: String, state: OpenState, messages: MessageMap, stream: Plugin.Stream?
   ) {
     let event = Event.fromWire((try? JSON.parse(json)) ?? .object([]))
-    if state.restoring, case .result = event.payload {
+    if state.restoring, Session.endsRequest(event) {
+      // The journal can hold an end that its event outlived. Keep the end the log has.
       if requests[event.requestId]?.result == nil {
-        requests[event.requestId] = Session.ended(event, nil)
+        state.lost.append(event.requestId)
+        if case .result = event.payload {
+          requests[event.requestId] = Session.ended(event, nil)
+        } else {
+          requests[event.requestId] = Request(
+            requestId: event.requestId, result: nil, status: .running)
+        }
       }
       known?.requests.insert(event.requestId)
       return
@@ -969,7 +992,11 @@ import Foundation
       }
     }
     record(json, node: 0, id: id, state: state)
-    if case let .assistantMessage(text) = event.payload { messages.text[event.requestId] = text.text }
+    if Session.endsRequest(event) { state.ending = writing }
+    if case let .assistantMessage(text) = event.payload {
+      state.ending = writing
+      messages.text[event.requestId] = text.text
+    }
     if starts[event.requestId] == nil { starts[event.requestId] = event.seq }
 
     emit(.events, [event])
