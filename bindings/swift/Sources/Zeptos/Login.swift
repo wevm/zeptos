@@ -289,6 +289,8 @@ extension Login {
   nonisolated static let pollMax = 640.0
   /// The bytes a saved login takes at most, as `zeptos`'s `record_bytes`.
   nonisolated static let recordBytes = 8192
+  /// The age past which a temporary file belongs to no live holder, in ms.
+  nonisolated static let leftoverAge = 10 * 60_000.0
   /// The longest an issuer call takes, in ms, as `zeptos`'s `issuer_wait_ms`.
   nonisolated static let issuerWait = 20_000.0
   /// A token must outlive the refresh margin, 5 minutes, when a sign-in returns it.
@@ -389,24 +391,46 @@ extension Login {
       refreshToken: value["refresh_token"]?.string ?? "")
   }
 
-  /// Creates `<name>.tmp` with mode 0600, filled with `recordBytes` spaces and synced, so a later
-  /// `commit` overwrites blocks the file already holds.
-  func reserve() throws -> Int32 {
-    let fd = open("\(file).tmp", O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+  /// A temporary file, `<name>.<token>.tmp`. A holder that slept past its lease may still write
+  /// one while the lock's next holder writes another, so no two holders share a file.
+  struct Reserved: Sendable {
+    let fd: Int32
+    let path: String
+  }
+
+  /// Creates a file with mode 0600, filled with `recordBytes` spaces and synced, so a later
+  /// `commit` overwrites blocks the file already holds. Deletes what holders that died left
+  /// behind.
+  func reserve(_ owner: Owner) throws -> Reserved {
+    sweep()
+    let path = "\(file).\(owner.token).tmp"
+    let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
     if fd < 0 { throw LoginError("issuer-unreachable") }
+    let reserved = Reserved(fd: fd, path: path)
     let spaces = [UInt8](repeating: 0x20, count: Login.recordBytes)
     let written = spaces.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
     if written != spaces.count || fsync(fd) != 0 {
-      discard(fd)
+      discard(reserved)
       throw LoginError("issuer-unreachable")
     }
-    return fd
+    return reserved
+  }
+
+  /// Deletes the login's temporary files that are older than `leftoverAge`.
+  func sweep() {
+    let name = Login.issuers[issuer]!.file
+    let entries = (try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []
+    for entry in entries where entry.hasPrefix(name) && entry.hasSuffix(".tmp") {
+      let path = (home as NSString).appendingPathComponent(entry)
+      if let stamp = Login.mtime(path), wallMs() - stamp > Login.leftoverAge { unlink(path) }
+    }
   }
 
   /// Writes `record` into the reserved file with fields in the order `version`, `access_token`,
   /// `refresh_token`, `expires_at_ms`, `account_id`, syncs it, and renames it over the login.
   @discardableResult
-  func commit(_ fd: Int32, _ record: Record) throws -> Record {
+  func commit(_ reserved: Reserved, _ record: Record) throws -> Record {
+    let fd = reserved.fd
     let bytes = Array(
       JSON.object([
         ("version", .number(1)), ("access_token", .string(record.accessToken)),
@@ -416,19 +440,19 @@ extension Login {
       ]).text.utf8)
     let written = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
     if written != bytes.count || ftruncate(fd, off_t(bytes.count)) != 0 || fsync(fd) != 0
-      || rename("\(file).tmp", file) != 0
+      || rename(reserved.path, file) != 0
     {
-      discard(fd)
+      discard(reserved)
       throw LoginError("issuer-unreachable")
     }
     close(fd)
     return record
   }
 
-  /// Closes a reserved file and deletes `<name>.tmp`.
-  func discard(_ fd: Int32) {
-    close(fd)
-    unlink("\(file).tmp")
+  /// Closes a reserved file and deletes it.
+  func discard(_ reserved: Reserved) {
+    close(reserved.fd)
+    unlink(reserved.path)
   }
 
   /// The holder of a login's lock: the lock file's path and the token it wrote there.
@@ -489,7 +513,9 @@ extension Login {
   }
 
   /// Whether the lock file still holds the owner's token. With `stamp` it writes the token
-  /// again, which moves the file's `mtime`, so no waiter finds a live holder stale.
+  /// again, which moves the file's `mtime`, so no waiter finds a live holder stale. A holder back
+  /// from a sleep of `issuerWait` or more has lost the lock even with its token there, since a
+  /// waiter may have found it stale and be about to move it.
   static func owns(_ owner: Owner, stamp: Bool) -> Bool {
     let fd = open(owner.path, O_RDWR)
     if fd < 0 { return false }
@@ -498,7 +524,10 @@ extension Login {
     var buffer = [UInt8](repeating: 0, count: token.count + 1)
     let n = buffer.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
     guard n == token.count, Array(buffer[0..<n]) == token else { return false }
-    if stamp { _ = token.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) } }
+    if stamp {
+      guard let stamped = mtime(owner.path), wallMs() - stamped < issuerWait else { return false }
+      _ = token.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
+    }
     return true
   }
 
@@ -509,23 +538,25 @@ extension Login {
       if saved.accessToken != held && saved.expiresAt > wallMs() { return saved }
       // G6: a holder whose lock a waiter broke never reaches the issuer.
       if !Login.owns(owner, stamp: true) { throw LoginError("lock-timeout") }
-      let fd: Int32
-      do { fd = try self.reserve() } catch { throw LoginError("issuer-unreachable") }
+      let reserved: Reserved
+      do { reserved = try self.reserve(owner) } catch { throw LoginError("issuer-unreachable") }
       let redeemed: Record?
       do {
         redeemed = try await self.redeem(saved)
       } catch {
-        self.discard(fd)
+        self.discard(reserved)
         throw error
       }
       if let redeemed {
         // A save that fails after the issuer answered still returns the new login.
-        return (try? self.commit(fd, redeemed)) ?? redeemed
+        return (try? self.commit(reserved, redeemed)) ?? redeemed
       }
-      self.discard(fd)
+      self.discard(reserved)
       guard let now = try? self.load() else { throw LoginError("signed-out") }
       if now.accessToken == saved.accessToken {
-        unlink(self.file)
+        // G4: a holder whose lock a waiter broke leaves the login to the lock's owner, which may
+        // be about to save the token's successor.
+        if Login.owns(owner, stamp: false) { unlink(self.file) }
         throw LoginError("signed-out")
       }
       if now.expiresAt > wallMs() { return now }
@@ -615,7 +646,7 @@ extension Login {
     else { throw LoginError("issuer-unreachable") }
     let record = Record(
       accessToken: access, accountId: nil, expiresAt: wallMs() + lifetime, refreshToken: refresh)
-    try await locked { _ in try self.commit(try self.reserve(), record) }
+    try await locked { try self.commit(try self.reserve($0), record) }
   }
 
   /// The ChatGPT code exchange, a form body in Codex CLI's field order, and an answer whose
@@ -638,7 +669,7 @@ extension Login {
     let record = Record(
       accessToken: access, accountId: account,
       expiresAt: Login.chatGptDeadline(tokens["expires_in"], access), refreshToken: refresh)
-    try await locked { _ in try self.commit(try self.reserve(), record) }
+    try await locked { try self.commit(try self.reserve($0), record) }
   }
 
   /// POSTs `body` and reads the answer within `issuerWait`. A network failure or a missed

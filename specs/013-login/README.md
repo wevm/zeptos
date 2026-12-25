@@ -29,12 +29,14 @@ $HOME/.zeptos
                        expires_at_ms, account_id
   claude.json.lock     taken with flock, by native processes only
   claude.node-lock     created exclusively, holds its owner's token
-  claude.json.tmp      reserved before a redemption, renamed over the login
+  claude.json.<token>.tmp   reserved before a redemption, renamed over the login
   chatgpt.json         the same four files for ChatGPT
 ```
 
 A login file has mode 0600 and at most 8,192 bytes. A save writes the temporary file and renames it,
-so a reader finds the old login or the new one, never a part.
+so a reader finds the old login or the new one, never a part. The temporary name holds the lock's
+token, so a holder back from a sleep cannot write into the file of the next holder. The next save
+removes a temporary file older than 10 minutes, which a process that died left.
 
 `expires_at_ms` is the **refresh deadline**. It comes from the issuer's `expires_in`. A ChatGPT token
 without that field takes the expiry inside the token itself, and one with neither has no deadline.

@@ -84,6 +84,9 @@ const pollMax = 640
 /** The bytes a saved login takes at most, as `zeptos`'s `record_bytes`. */
 const recordBytes = 8192
 
+/** The age past which a temporary file belongs to no live holder, in milliseconds. */
+const leftoverAge = 10 * 60_000
+
 /**
  * The longest an issuer call takes, from sending to the end of its answer, in milliseconds, as
  * `zeptos`'s `issuer_wait_ms`. It stays below `lockWait`, so a stalled refresh ends before a waiting
@@ -494,39 +497,63 @@ async function load(login: Internal): Promise<Record | undefined> {
 }
 
 /**
- * Saves `record` with mode 0600 through `<name>.tmp` and a rename, with fields in the order
- * `version`, `access_token`, `refresh_token`, `expires_at_ms`, `account_id`.
+ * Saves `record` with mode 0600 through a temporary file of the lock's `owner` and a rename, with
+ * fields in the order `version`, `access_token`, `refresh_token`, `expires_at_ms`, `account_id`.
  */
-async function save(login: Internal, record: Omit<Record, 'version'>): Promise<Record> {
-  return commit(login, { handle: await reserve(login), record })
+async function save(
+  login: Internal,
+  options: { owner: Owner; record: Omit<Record, 'version'> },
+): Promise<Record> {
+  const reserved = await reserve(login, options.owner)
+  return commit(login, { record: options.record, reserved })
 }
 
 /**
- * Creates `<name>.tmp` with mode 0600, filled with `recordBytes` spaces and synced, so a later
- * {@link commit} overwrites blocks the file already holds.
+ * A temporary file, `<name>.<token>.tmp`. A holder that slept past its lease may still write one
+ * while the lock's next holder writes another, so no two holders share a file.
  */
-async function reserve(login: Internal): Promise<FsPromises.FileHandle> {
+type Reserved = { handle: FsPromises.FileHandle; path: string }
+
+/**
+ * Creates a file with mode 0600, filled with `recordBytes` spaces and synced, so a later
+ * {@link commit} overwrites blocks the file already holds. Deletes what holders that died left
+ * behind.
+ */
+async function reserve(login: Internal, owner: Owner): Promise<Reserved> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  const tmp = `${filePath(login)}.tmp`
-  const handle = await fs.open(tmp, 'w', 0o600)
+  await sweep(login).catch(() => undefined)
+  const path = `${filePath(login)}.${owner.token}.tmp`
+  const reserved: Reserved = { handle: await fs.open(path, 'w', 0o600), path }
   try {
-    await handle.write(Buffer.alloc(recordBytes, ' '), 0, recordBytes, 0)
-    await handle.sync()
-    return handle
+    await reserved.handle.write(Buffer.alloc(recordBytes, ' '), 0, recordBytes, 0)
+    await reserved.handle.sync()
+    return reserved
   } catch (error) {
-    await discard(login, handle)
+    await discard(reserved)
     throw error
+  }
+}
+
+/** Deletes the login's temporary files that are older than `leftoverAge`. */
+async function sweep(login: Internal): Promise<void> {
+  const fs = process.getBuiltinModule('node:fs/promises')
+  const path = process.getBuiltinModule('node:path')
+  const name = issuers[login.issuer].file
+  for (const entry of await fs.readdir(login.home)) {
+    if (!entry.startsWith(name) || !entry.endsWith('.tmp')) continue
+    const file = path.join(login.home, entry)
+    const stat = await fs.stat(file).catch(() => undefined)
+    if (stat && Date.now() - stat.mtimeMs > leftoverAge) await fs.rm(file, { force: true })
   }
 }
 
 /** Writes `record` into the reserved file, syncs it, and renames it over the login. */
 async function commit(
   login: Internal,
-  options: { handle: FsPromises.FileHandle; record: Omit<Record, 'version'> },
+  options: { record: Omit<Record, 'version'>; reserved: Reserved },
 ): Promise<Record> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  const record = options.record
-  const file = filePath(login)
+  const { record, reserved } = options
   const saved: Record = {
     version: 1,
     access_token: record.access_token,
@@ -536,23 +563,23 @@ async function commit(
   }
   const bytes = Buffer.from(JSON.stringify(saved))
   try {
-    await options.handle.write(bytes, 0, bytes.length, 0)
-    await options.handle.truncate(bytes.length)
-    await options.handle.sync()
-    await fs.rename(`${file}.tmp`, file)
+    await reserved.handle.write(bytes, 0, bytes.length, 0)
+    await reserved.handle.truncate(bytes.length)
+    await reserved.handle.sync()
+    await fs.rename(reserved.path, filePath(login))
   } catch (error) {
-    await discard(login, options.handle)
+    await discard(reserved)
     throw error
   }
-  await options.handle.close()
+  await reserved.handle.close()
   return saved
 }
 
-/** Closes a reserved file and deletes `<name>.tmp`. */
-async function discard(login: Internal, handle: FsPromises.FileHandle): Promise<void> {
+/** Closes a reserved file and deletes it. */
+async function discard(reserved: Reserved): Promise<void> {
   const fs = process.getBuiltinModule('node:fs/promises')
-  await handle.close().catch(() => undefined)
-  await fs.rm(`${filePath(login)}.tmp`, { force: true })
+  await reserved.handle.close().catch(() => undefined)
+  await fs.rm(reserved.path, { force: true })
 }
 
 /** The login file's path. */
@@ -629,7 +656,9 @@ async function breakStale(owner: Owner): Promise<void> {
 
 /**
  * Whether the lock file still holds the owner's token. With `stamp` it writes the token again,
- * which moves the file's `mtime`, so no waiter finds a live holder stale.
+ * which moves the file's `mtime`, so no waiter finds a live holder stale. A holder back from a
+ * sleep of `issuerWait` or more has lost the lock even with its token there, since a waiter may
+ * have found it stale and be about to move it.
  */
 async function owns(owner: Owner, options: { stamp: boolean }): Promise<boolean> {
   const fs = process.getBuiltinModule('node:fs/promises')
@@ -639,7 +668,11 @@ async function owns(owner: Owner, options: { stamp: boolean }): Promise<boolean>
     const buffer = Buffer.alloc(owner.token.length + 1)
     const read = await handle.read(buffer, 0, buffer.length, 0)
     if (buffer.subarray(0, read.bytesRead).toString() !== owner.token) return false
-    if (options.stamp) await handle.write(owner.token, 0)
+    if (options.stamp) {
+      const stat = await handle.stat()
+      if (Date.now() - stat.mtimeMs >= issuerWait) return false
+      await handle.write(owner.token, 0)
+    }
     return true
   } catch {
     return false
@@ -661,23 +694,26 @@ async function refresh(login: Internal, held: string): Promise<Record> {
     if (saved.access_token !== held && saved.expires_at_ms > Date.now()) return saved
     // G6: a holder whose lock a waiter broke never reaches the issuer.
     if (!(await owns(owner, { stamp: true }))) throw new LoginError({ code: 'lock-timeout' })
-    const handle = await reserve(login).catch(() => {
+    const reserved = await reserve(login, owner).catch(() => {
       throw new LoginError({ code: 'issuer-unreachable' })
     })
     const redeemed = await redeem(login, saved).catch(async (error: unknown) => {
-      await discard(login, handle)
+      await discard(reserved)
       throw error
     })
     if (redeemed !== 'refused')
-      return commit(login, { handle, record: redeemed }).catch(() => ({
+      return commit(login, { record: redeemed, reserved }).catch(() => ({
         ...redeemed,
         version: 1 as const,
       }))
-    await discard(login, handle)
+    await discard(reserved)
     const now = await load(login).catch(() => undefined)
     if (!now) throw new LoginError({ code: 'signed-out' })
     if (now.access_token === saved.access_token) {
-      await process.getBuiltinModule('node:fs/promises').rm(filePath(login), { force: true })
+      // G4: a holder whose lock a waiter broke leaves the login to the lock's owner, which may be
+      // about to save the token's successor.
+      if (await owns(owner, { stamp: false }))
+        await process.getBuiltinModule('node:fs/promises').rm(filePath(login), { force: true })
       throw new LoginError({ code: 'signed-out' })
     }
     if (now.expires_at_ms > Date.now()) return now
@@ -826,12 +862,15 @@ async function finishChatGpt(
     throw new LoginError({ code: 'issuer-unreachable' })
   const access = tokens.access_token
   const refreshToken = tokens.refresh_token
-  await locked(login, () =>
+  await locked(login, (owner) =>
     save(login, {
-      access_token: access,
-      account_id: account,
-      expires_at_ms: chatGptDeadline(tokens.expires_in, access),
-      refresh_token: refreshToken,
+      owner,
+      record: {
+        access_token: access,
+        account_id: account,
+        expires_at_ms: chatGptDeadline(tokens.expires_in, access),
+        refresh_token: refreshToken,
+      },
     }),
   )
 }
@@ -867,12 +906,15 @@ async function saveClaude(
     throw new LoginError({ code: 'issuer-unreachable' })
   const access = tokens.access_token
   const refreshToken = tokens.refresh_token
-  await locked(login, () =>
+  await locked(login, (owner) =>
     save(login, {
-      access_token: access,
-      account_id: null,
-      expires_at_ms: Date.now() + lifetime,
-      refresh_token: refreshToken,
+      owner,
+      record: {
+        access_token: access,
+        account_id: null,
+        expires_at_ms: Date.now() + lifetime,
+        refresh_token: refreshToken,
+      },
     }),
   )
 }

@@ -17,8 +17,14 @@
     {
       "id": "save_in_place",
       "breaks": "G4, a reader sees a login half written",
-      "find": "    return std.fmt.bufPrint(buffer, \"{s}.tmp\", .{name});",
-      "replace": "    return std.fmt.bufPrint(buffer, \"{s}\", .{name});"
+      "find": "\"{s}.{s}.tmp\", .{ name, token });",
+      "replace": "\"{s}\", .{name});\n    _ = token;"
+    },
+    {
+      "id": "shared_temporary",
+      "breaks": "G4, a holder back from a sleep writes into the file that the next holder saved",
+      "find": "\"{s}.{s}.tmp\", .{ name, token });",
+      "replace": "\"{s}.tmp\", .{name});\n    _ = token;"
     },
     {
       "id": "refuse_on_fault",
@@ -35,8 +41,50 @@
     {
       "id": "drop_on_failed_save",
       "breaks": "G5, a failed save fails the request and drops the tokens the issuer handed out",
-      "find": "                commit(self.io, self.dir, self.name, file, got.?) catch {};",
-      "replace": "                commit(self.io, self.dir, self.name, file, got.?) catch return error.IssuerUnreachable;"
+      "find": "                } else |_| {}",
+      "replace": "                } else |_| return error.IssuerUnreachable;"
+    },
+    {
+      "id": "redeem_unchecked",
+      "breaks": "G6, a holder that slept past its lease goes to the issuer with a lock that another process broke",
+      "find": "                if (!owns(self.io, lock.?, .stamp)) break :blk machine.step(&state, .lock_lost);\n",
+      "replace": ""
+    },
+    {
+      "id": "short_lease",
+      "breaks": "G6, a waiter breaks the lock of a holder that waits for the issuer",
+      "find": "const stale_ms = issuer_wait_ms + 5_000;",
+      "replace": "const stale_ms = 3_000;"
+    },
+    {
+      "id": "unlock_any",
+      "breaks": "G6, a holder back from a sleep deletes the lock of the process that broke its own",
+      "find": "    if (owns(io, lock, .check)) lock.dir.deleteFile",
+      "replace": "    lock.dir.deleteFile"
+    },
+    {
+      "id": "never_break",
+      "breaks": "G5, a lock that a dead holder left stops every later refresh",
+      "find": "            error.PathAlreadyExists => breakStale(io, dir, node_path, &token),",
+      "replace": "            error.PathAlreadyExists => {},"
+    },
+    {
+      "id": "any_token",
+      "breaks": "G3, a holder back from a sleep takes the lock of the process that broke its own for its own",
+      "find": "    if (!std.mem.eql(u8, buffer[0..n], &lock.token)) return false;\n",
+      "replace": "    if (n == 0) return false;\n"
+    },
+    {
+      "id": "late_check",
+      "breaks": "G3, a holder back from a sleep finds its token in a lock that a waiter has already found stale",
+      "find": "        if (ageMs(io, stat.mtime) >= issuer_wait_ms) return false;\n",
+      "replace": "        _ = stat;\n"
+    },
+    {
+      "id": "delete_without_lock",
+      "breaks": "G4, a holder back from a sleep deletes the login that the lock's next owner is about to replace",
+      "find": "if (owns(self.io, lock.?, .check)) self.dir",
+      "replace": "self.dir"
     }
   ]
 }

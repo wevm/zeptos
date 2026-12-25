@@ -16,7 +16,8 @@
 //! Faults a world turns on: `stepClock` moves one process's wall clock, as an NTP step or the
 //! skew between two machines does, while the monotonic clocks (`awake`, `boot`) stay on virtual
 //! time. `file_faults` makes a share of file reads fail with `InputOutput` and of file writes
-//! and renames with `NoSpaceLeft`, as a failing or full disk does.
+//! and renames with `NoSpaceLeft`, as a failing or full disk does. `pause` stops one process for a
+//! while, which keeps what it holds, and `unlocked` names a process without `flock`.
 //!
 //! When every task waits and no timer is set, the code under test deadlocked: `deadlock` holds
 //! the tasks' count, and the sim panics with the seed so the run can be replayed.
@@ -90,6 +91,8 @@ const Endpoint = union(enum) {
     closed,
 };
 
+pub const Move = enum { open, write };
+
 pub const Sim = struct {
     backing: Io.Threaded,
     gpa: std.mem.Allocator,
@@ -133,6 +136,17 @@ pub const Sim = struct {
     stall_ms: u32 = 0,
     /// Each process's wall clock offset from virtual time, in ns, which `stepClock` moves.
     clock_offsets: std.AutoHashMapUnmanaged(u32, i96) = .empty,
+    /// When each paused process runs again, in virtual ns, which `pause` sets.
+    pauses: std.AutoHashMapUnmanaged(u32, i96) = .empty,
+    /// The process whose `flock` calls succeed and lock nothing, as in a runtime without `flock`.
+    /// 0 for none.
+    unlocked: u32 = 0,
+    /// Hears the path of each file that a process opens, and the first bytes of each positional
+    /// write.
+    moved: ?struct {
+        ctx: *anyopaque,
+        call: *const fn (*anyopaque, u32, Move, []const u8) void,
+    } = null,
     /// Out of 256, how often a process's file read fails with `InputOutput`, and its file write
     /// or rename with `NoSpaceLeft`. 0 for none.
     file_faults: u8 = 0,
@@ -167,7 +181,7 @@ pub const Sim = struct {
             "netAccept",           "netConnectIp",         "netClose",              "netShutdown",    "processSpawn",
             "netLookup",           "netBindIp",            "netListenUnix",         "netConnectUnix", "netSocketCreatePair",
             "dirOpenDir",          "dirCreateDirPathOpen", "dirCreateFile",         "dirOpenFile",    "dirClose",
-            "fileWritePositional", "fileSetLength",        "fileReadPositional",    "dirRename",
+            "fileWritePositional", "fileSetLength",        "fileReadPositional",    "dirRename",      "fileTryLock",
         }) |name| @field(vtable, name) = @field(Impl, name);
         sim.vtable = vtable;
     }
@@ -209,6 +223,28 @@ pub const Sim = struct {
         }
         sim.channels.deinit(sim.gpa);
         sim.clock_offsets.deinit(sim.gpa);
+        sim.pauses.deinit(sim.gpa);
+    }
+
+    /// Stops process `process` for `ms` of virtual time, as SIGSTOP or a suspended machine does.
+    /// It keeps its files, locks, and sockets, and its timers fire once it runs again. A process
+    /// that pauses itself stops at its next file call.
+    pub fn pause(sim: *Sim, process: u32, ms: u32) error{OutOfMemory}!void {
+        std.debug.assert(process != 0);
+        try sim.pauses.put(sim.gpa, process, sim.clock + @as(i96, ms) * std.time.ns_per_ms);
+    }
+
+    /// A ready fiber of a process that is not paused, or null.
+    fn takeReady(sim: *Sim) ?*Fiber {
+        if (sim.ready.items.len == 0) return null;
+        const first = sim.random().uintLessThan(u64, sim.ready.items.len);
+        if (sim.pauses.count() == 0) return sim.ready.swapRemove(first);
+        for (0..sim.ready.items.len) |k| {
+            const i = (first + k) % sim.ready.items.len;
+            const until = sim.pauses.get(sim.ready.items[i].process) orelse sim.clock;
+            if (until <= sim.clock) return sim.ready.swapRemove(i);
+        }
+        return null;
     }
 
     /// Moves process `process`'s wall clock by `delta_ns`, forward or back. Its monotonic clocks
@@ -383,14 +419,13 @@ pub const Sim = struct {
     /// timer. The caller has already set its state and queued itself where it waits.
     fn schedule(sim: *Sim) void {
         while (true) {
-            if (sim.ready.items.len > 0) {
-                const next = sim.ready.swapRemove(
-                    sim.random().uintLessThan(u64, sim.ready.items.len),
-                );
-                return sim.switchTo(next);
-            }
-            // Every task waits: the earliest timer fires.
+            if (sim.takeReady()) |next| return sim.switchTo(next);
+            // Every task waits: the earliest timer fires, or the earliest pause ends.
             var earliest: ?i96 = null;
+            var paused = sim.pauses.valueIterator();
+            while (paused.next()) |until| if (until.* > sim.clock) {
+                earliest = if (earliest) |e| @min(e, until.*) else until.*;
+            };
             for (sim.blocked.items) |f| if (f.wake_at) |at| {
                 earliest = if (earliest) |e| @min(e, at) else at;
             };
@@ -453,6 +488,12 @@ pub const Sim = struct {
 
     /// A preemption point for a file call: maybe another task runs first, or the call stalls.
     fn maybeStall(sim: *Sim) void {
+        if (sim.pauses.get(sim.current.process)) |until| if (until > sim.clock) {
+            const protection = sim.current.protection;
+            sim.current.protection = .blocked;
+            defer sim.current.protection = protection;
+            while (sim.clock < until) sim.block(null, until);
+        };
         if (sim.stall_ms == 0 or sim.current == &sim.main or sim.random().int(
             u8,
         ) >= sim.preempt) return sim.maybeYield();
@@ -977,6 +1018,12 @@ const Impl = struct {
             offset,
         );
         stamp(sim, file);
+        if (sim.moved) |m| m.call(
+            m.ctx,
+            sim.current.process,
+            .write,
+            if (header.len > 0) header[0..@min(n, header.len)] else data[0][0..@min(n, data[0].len)],
+        );
         return n;
     }
 
@@ -1183,11 +1230,23 @@ const Impl = struct {
         sim.maybeStall();
         const opened = try sim.backing.io().vtable.dirOpenFile(&sim.backing, dir, path, options);
         held(sim, opened.handle, false);
+        if (sim.moved) |m| m.call(m.ctx, sim.current.process, .open, path);
         return opened;
     }
 
     /// `flock` blocks the thread, which would stop every task, so the sim retries the
     /// non-blocking lock and lets other tasks run between tries.
+    fn fileTryLock(
+        userdata: ?*anyopaque,
+        file: Io.File,
+        lock: Io.File.Lock,
+    ) Io.File.LockError!bool {
+        const sim = Sim.of(userdata);
+        sim.maybeStall();
+        if (sim.unlocked != 0 and sim.current.process == sim.unlocked) return true;
+        return sim.backing.io().vtable.fileTryLock(&sim.backing, file, lock);
+    }
+
     fn fileLock(userdata: ?*anyopaque, file: Io.File, lock: Io.File.Lock) Io.File.LockError!void {
         const sim = Sim.of(userdata);
         while (!try sim.backing.io().vtable.fileTryLock(&sim.backing, file, lock)) {

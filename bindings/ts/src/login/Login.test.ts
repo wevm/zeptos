@@ -535,9 +535,10 @@ describe('plan', () => {
       '"account_id":null}'
     await Fs.writeFile(Path.join(home, 'claude.json'), saved)
     // The disk loses the temporary file the reply's save goes into.
-    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, () =>
-      Fs.rm(Path.join(home, 'claude.json.tmp')),
-    )
+    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, async () => {
+      const token = await Fs.readFile(Path.join(home, 'claude.node-lock'), 'utf8')
+      await Fs.rm(Path.join(home, `claude.json.${token}.tmp`))
+    })
     const login = Login.create({ home, issuer: 'claude', tokenUrl })
 
     expect(await login.plan()).toBe('access-2')
@@ -578,6 +579,30 @@ describe('plan', () => {
     await expect(login.plan()).rejects.toMatchObject({ code: 'signed-out' })
     expect(await login.read()).toBe(undefined)
     await expect(login.plan()).rejects.toMatchObject({ code: 'signed-out' })
+    await expect(Replay.verify()).rejects.toThrow('the refresh token is not the newest')
+  })
+
+  test('a refused refresh keeps the login once another process holds the lock', async () => {
+    const { home } = await directories()
+    const server = await Replay.start({
+      fixture: 'anthropic/hello.json',
+      issuer: true,
+      mode: 'script',
+    })
+    await Fs.mkdir(home)
+    const file = Path.join(home, 'claude.json')
+    const saved =
+      '{"version":1,"access_token":"access-0","refresh_token":"refresh-0","expires_at_ms":0,' +
+      '"account_id":null}'
+    await Fs.writeFile(file, saved)
+    // A waiter broke the lock and redeemed the token, whose successor it is about to save.
+    const tokenUrl = await forwardingIssuer(`${server.url}/v1/oauth/token`, () =>
+      Fs.writeFile(Path.join(home, 'claude.node-lock'), 'another-owner'),
+    )
+    const login = Login.create({ home, issuer: 'claude', tokenUrl })
+
+    await expect(login.plan()).rejects.toMatchObject({ code: 'signed-out' })
+    expect(await Fs.readFile(file, 'utf8')).toBe(saved)
     await expect(Replay.verify()).rejects.toThrow('the refresh token is not the newest')
   })
 
