@@ -5,11 +5,11 @@
     "build": "pnpm build:wasm && zile",
     "build:docs": "pnpm --filter zeptos-docs build",
     "build:wasm": "node scripts/wasm.ts",
-    "changeset:version": "changeset version",
     "check": "vp check --fix",
     "check:types": "tsc",
     "dev": "zile dev",
     "example": "node --env-file-if-exists=.env --import ./scripts/internal/resolve.ts",
+    "release:plan": "node scripts/release.ts",
     "test": "vp test",
     "test:bun": "bun --bun run vitest run src/plugins/workspace.test.ts",
     "test:coverage": "vp test --run --coverage",
@@ -17,11 +17,11 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "catalog:",
-    "@changesets/cli": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "@types/ws": "catalog:",
     "@vitest/coverage-v8": "catalog:",
+    "en-inflectors": "catalog:",
     "pg": "catalog:",
     "publint": "catalog:",
     "typescript": "catalog:",
@@ -48,6 +48,7 @@
   "files": [
     "dist",
     "src",
+    "THIRD_PARTY_NOTICES.md",
     "!src/**/*.test-d.ts",
     "!src/**/*.test.ts"
   ],

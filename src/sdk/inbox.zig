@@ -281,7 +281,8 @@ pub const Mailbox = struct {
     letters: std.ArrayList(Letter) = .empty,
     ending: bool = false,
 
-    const Letter = struct { command: []u8, answer: ?Answer = null };
+    /// `after` counts the inbox rows that the asker had read.
+    const Letter = struct { command: []u8, after: u32, answer: ?Answer = null };
 
     /// Hears that a command was queued, answered, or that the mailbox stopped. From any thread.
     pub const Listener = struct { ctx: ?*anyopaque, heard: *const fn (ctx: ?*anyopaque) void };
@@ -296,14 +297,19 @@ pub const Mailbox = struct {
     }
 
     /// The answer to `command`, or null while there is none. The first call queues it, and the
-    /// caller asks again with the same bytes.
-    pub fn ask(m: *Mailbox, command: []const u8) error{OutOfMemory}!?Answer {
-        const answer, const queued = try m.askLocked(command);
+    /// caller asks again with the same bytes. `after` is how many rows of the inbox the caller had
+    /// read when it queued the command.
+    pub fn ask(m: *Mailbox, command: []const u8, after: u32) error{OutOfMemory}!?Answer {
+        const answer, const queued = try m.askLocked(command, after);
         if (queued) m.listener.heard(m.listener.ctx);
         return answer;
     }
 
-    fn askLocked(m: *Mailbox, command: []const u8) error{OutOfMemory}!struct { ?Answer, bool } {
+    fn askLocked(
+        m: *Mailbox,
+        command: []const u8,
+        after: u32,
+    ) error{OutOfMemory}!struct { ?Answer, bool } {
         m.mutex.lockUncancelable(m.io);
         defer m.mutex.unlock(m.io);
         for (m.letters.items, 0..) |letter, i| {
@@ -315,16 +321,38 @@ pub const Mailbox = struct {
         }
         const copy = try m.gpa.dupe(u8, command);
         errdefer m.gpa.free(copy);
-        try m.letters.append(m.gpa, .{ .command = copy });
+        try m.letters.append(m.gpa, .{ .command = copy, .after = after });
         return .{ null, true };
     }
 
-    /// The oldest command without an answer. It lives until `reply`.
-    pub fn take(m: *Mailbox) ?[]const u8 {
+    /// The oldest command without an answer. It lives until `reply`. `claimed` is the last message
+    /// the owner claimed. A command queued before its asker read that message is dropped, since the
+    /// message may carry the same request with an answer already, so its asker reads on and asks
+    /// again (`specs/009-follow` F7).
+    pub fn take(m: *Mailbox, claimed: u64) ?[]const u8 {
+        const command, const dropped = m.takeLocked(claimed);
+        if (dropped) m.listener.heard(m.listener.ctx);
+        return command;
+    }
+
+    fn takeLocked(m: *Mailbox, claimed: u64) struct { ?[]const u8, bool } {
         m.mutex.lockUncancelable(m.io);
         defer m.mutex.unlock(m.io);
-        for (m.letters.items) |letter| if (letter.answer == null) return letter.command;
-        return null;
+        var dropped = false;
+        var i: u32 = 0;
+        while (i < m.letters.items.len) {
+            const letter = m.letters.items[i];
+            if (letter.answer != null) {
+                i += 1;
+                continue;
+            }
+            // A message's number is its row's position plus one.
+            if (claimed <= letter.after) return .{ letter.command, dropped };
+            m.gpa.free(letter.command);
+            _ = m.letters.orderedRemove(i);
+            dropped = true;
+        }
+        return .{ null, dropped };
     }
 
     /// Answers the command that `take` returned.
@@ -382,6 +410,8 @@ pub const Owner = struct {
     /// Another process took the lease, or the term ran out without a renewal. The owner then
     /// acts on nothing: `hold`, `poll`, and `answer` return `error.LeaseLost`.
     lost: bool = false,
+    /// The last message this process claimed, by its row's position plus one, or 0.
+    claimed: u64 = 0,
 
     pub const AcquireOptions = struct {
         /// How long the lease lasts unless the owner renews it, in ms. At least 3.
@@ -519,6 +549,7 @@ pub const Owner = struct {
                 try readNew(&self.log, self.store, self.scope);
                 continue;
             }
+            self.claimed = seq;
             // A withdraw that came first leaves the message to its sender (X2).
             const command = self.log.claimed(seq) orelse continue;
             if (command.len > 0) return .{ .seq = seq, .command = command };
@@ -639,7 +670,7 @@ fn wall(io: std.Io) u64 {
 }
 
 /// The clock that never steps back and counts suspended time, in ms, for the lease's age.
-fn monotonic(io: std.Io) u64 {
+pub fn monotonic(io: std.Io) u64 {
     return @intCast(@max(0, std.Io.Clock.boot.now(io).toMilliseconds()));
 }
 

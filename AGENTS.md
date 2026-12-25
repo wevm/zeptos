@@ -26,11 +26,16 @@ zig build sim                     # each deterministic simulation in src/sim ove
 zig build sim spec lab -Dfull -Dtla2tools=$JAR   # full seeds, ReleaseSafe, and the deep rows and walks, as main runs
 zig build sim -Dsim=inbox -Dseed=N   # replay one seed of one simulation with its trace
 zig build wasm                    # zig-out/bin/zeptos.wasm, wasm32-freestanding ReleaseSmall, then wasm-opt -Oz
+zig build recordings              # replies recorded from real providers, tests/fixtures/providers, through the Zig SDK
 zig build replay                  # recorded exchanges through the native engine and zeptos exec, against tests/golden
 zig build scenarios               # tests/scenarios through the Zig SDK, against the goldens the TypeScript suite also checks
 ZEPTOS_SCENARIO_UPDATE=1 zig build scenarios   # record tests/scenarios/golden from the Zig SDK, then review the diff
 zig build coverage -Dkcov=kcov    # line coverage of src under kcov, in zig-out/coverage/summary.md
 ZEPTOS_REPLAY_UPDATE=1 zig build replay   # record tests/golden from the current zeptos, then review the diff
+zig build providers               # write each binding's provider index from src/core/providers.zig
+zig build providers -Dmodels=LIST # import src/core/providers.zig first, from tools/providers/list.ts
+zig build providers-check         # the weekly update's tools on inputs with a known outcome
+zig build addresses               # post an empty request without a key to each listed provider
 zig build capture                 # capture Claude Code's and Codex CLI's prompts and tools into src/core/harness
 zig build record-mcp              # record the reference MCP servers into tests/fixtures/mcp for zeptos-mock mcp
 zig build eval                    # outcome graders on evals/workspace for zeptos and examples/basic, against zeptos-mock, free
@@ -60,23 +65,25 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 
 ## CI
 
-Three workflows split the checks, and a fourth deploys the site.
+Three workflows split the checks, a fourth deploys the site, and a fifth updates the provider index.
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
-| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts per platform, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
+| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts on Linux and four on macOS, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
 | Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
 | Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
+| Providers (`providers.yml`) | Mondays at 05:23 UTC, and dispatch | the import of the newest provider list, `addresses`, and a pull request when the index changed |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |
 
-Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. Both platforms must pass. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
+Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
 
-- **Release publishes each push to `main` that adds a changeset, and waits for no tests.** If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every changeset added since the last tag.
+- **Release publishes each push to `main`, and waits for no tests.** Commits of type `docs`, `test`, and `ci` alone start no release. If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
-- **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify run that has not started, so the newest run covers both commits.
+- **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify or Main run that has not started, so the newest run covers both commits.
 - **Replay a failed Seed search on the previous commit first.** Each Main run searches new seeds, so a failure can predate the merge. If the seed also fails there, report it as an older bug. Otherwise the merge caused it.
-- **Main searches new seeds on macOS only in its daily run and on dispatch.** The organization runs five macOS jobs at a time, and the search needs over 90 minutes of them.
+- **A pull request runs no macOS job.** The organization runs five macOS jobs at a time, and Release waits for one. Verify runs the macOS suites on `main`, where both platforms must pass. Before merging a change to platform code, run its checks on a Mac.
+- **Main searches new seeds on macOS only in its daily run and on dispatch.** The search needs over 90 minutes of macOS jobs.
 
 ```sh
 # Check the latest Main, and dispatch a release or a dry run of one.
@@ -552,7 +559,6 @@ The package in `bindings/ts`, published as `zeptos`, hosts the engine from TypeS
 - **Prettier is banned.** Vite Plus formats with oxfmt and lints with oxlint, configured in `vite.config.ts`.
 - **zile builds the package, and TypeScript 7 checks it.** `zile` rewrites `package.json` to point at `dist`, so it runs only to pack, on a manifest restored afterwards.
 - **Put scripts, devDependencies, and packageManager before `[!start-pkg]` in `package.json`.** Package metadata and runtime dependencies follow it, and only they are published.
-- **Add or update a changeset** when a change affects public API or existing behavior (**Release notes**).
 
 ## Abstractions
 
@@ -638,17 +644,39 @@ Apply its writing rules, not its dictionary.
 - **Keep a pull request title conventional and accurate as the branch grows,** since a squash merge makes it the commit on `main`. Keep the body short: the problem, the resulting behavior, one small example, and one validation line.
 - **A pull request that changes the public API has an API changes section:** each change in its own `ts` fence as used, followed by one sentence. Mark a breaking change with **Breaking**, the old shape, and the migration.
 - **Open a pull request for each change, and merge it without waiting for CI.** First run the checks in **Verification** for what the change touches. Keep each pull request to one logical change, not a record of iterations.
+- **Address every open automated review comment before merging, for up to five rounds.** Codex comments on a pull request's lines. A lower Uphill score or a Socket alert counts as a comment too. Fix each problem, or reply with the reason it stays. A round is one push and the reviews it brings. After the fifth round, merge and list what remains open in a comment.
+- **Merge without waiting for a review that has not arrived.** Whoever merged the pull request still handles its late comments, in a follow-up pull request. A follow-up continues the same count of rounds.
 - **Push every commit.** jxom's rule: no work stays unpushed.
 - **Preserve work you did not make.** Never revert, clean, or overwrite changes in the tree unless asked.
 - **Never commit generated output:** `zig-out/`, `.zig-cache/`, `node_modules/`, or `/tmp` graphs.
 
 ### Release notes
 
-- **Changesets.** Add or update a changeset (`.changeset/*.md`) when a change affects public API or existing behavior. If the branch already has one for the same area, update it. Release reads only the changesets added since the last tag.
-- **Bump.** Mark `'zeptos'` with `patch`, `minor`, or `major`. Release raises the version by the highest bump among the new changesets.
-- **New features.** Write each entry as one sentence in the past tense, such as "Added `sandbox({ files })`, which starts each session's sandbox with files under `/workspace`."
-- **Breaking changes.** Show the migration in a `diff` fence after the sentence.
-- **Preview.** Run `node bindings/ts/scripts/release.ts` after committing. It prints the next version's changelog entry, or nothing when no changeset is pending.
+Release writes the changelog and the GitHub release from the commits since the last tag, as wevm/zembed does. `feat` and `perf` commits list under Features, `fix` under Fixes, and `!` under Breaking changes. `refactor`, `build`, and `chore` appear only in a release that has none of these. `docs`, `test`, and `ci` commits start no release and never appear, so use them only for a change that ships nothing.
+
+- **Version.** A breaking change bumps the minor version and resets the patch. Any other release bumps the patch. Only the tag carries the version commit.
+- **Subject.** Write an imperative subject that a user of the package understands, since its past tense becomes the release note. A squash merge takes the pull request's title. Use `test` or `ci`, not `fix`, for a repair to a simulation, a check, or a tool, so it stays out of the notes.
+- **Commit body.** Put `Release example:` on its own line before each triple-backtick block. The planner copies only marked blocks. Keep them in the final commit when squashing.
+- **New features.** Show each feature with a minimal call in the language of the example. Copy it from a working example.
+- **Breaking changes.** For each `!` change, show the migration in a `diff` block.
+- **Preview.** Run `pnpm --dir bindings/ts release:plan` after committing, and check each bullet.
+
+````text
+feat(sdk): add sandbox files
+
+Release example:
+```ts
+sandbox({ files: { 'notes.md': '# Notes' } })
+```
+
+refactor(sdk)!: rename run to send
+
+Release example:
+```diff
+-await session.run('Fix the test')
++await session.send('Fix the test')
+```
+````
 
 ## Host safety
 
@@ -763,3 +791,4 @@ Apply its writing rules, not its dictionary.
 - **A refused append must undo what its row stood for.** `Session.retire` moved the inbox core to done before the release row landed, and a prompt that landed first left the lease held for 30 s, in about 1 of 1,000 turns under load. `Owner.quit` decides after the append.
 - **A hand runs `sh.command` calls one at a time.** `serial` in `src/host/hand_server.zig` holds every call but `exec_command` and `apply_patch`, so two `run_on_hand` calls of one session never meet at the lock in `src/core/offload.sh`. Two sessions on one workspace do.
 - **A simulation's mutation needs enough seeds after a timing change.** A faster `inbox.send` moved the seeds that catch `down_store_holds` past the first 200, and the check on the unchanged seeds 200 to 599 still caught it.
+- **A record read back is not yet durable.** After a process dies between a write and its sync, the next `open` reads the frame from the page cache, and a power loss still takes it. After a failed `fsync`, Linux counts the pages as clean, so the next `fsync` succeeds without them. `Journal.settle` writes the last frame again and syncs the file and its directory.

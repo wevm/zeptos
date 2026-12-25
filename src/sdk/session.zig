@@ -37,6 +37,8 @@ const engine = @import("engine");
 const host = @import("host");
 const sandbox = @import("sandbox");
 const Client = @import("client.zig").Client;
+const Provider = @import("provider.zig").Provider;
+const catalog = @import("core").catalog;
 const event_mod = @import("event.zig");
 const pages = @import("history.zig");
 const plugin = @import("plugin.zig");
@@ -64,6 +66,15 @@ pub const Session = struct {
     net: host.net.Net,
     /// A subscription login authorizes the requests, so the engine shapes them for it.
     plan: bool = false,
+    /// The id of the client's provider the session opened on.
+    provider: []const u8 = "",
+    /// Its index in the client's providers, and what the session runs on it.
+    provider_at: u32 = 0,
+    harness: Harness = .claude,
+    /// The caller set the context window, so a model switch keeps it.
+    window_set: bool = false,
+    /// The provider and harness the session opened on, which its agents keep.
+    opened: Opened,
     workspace: ?host.workspace.Workspace,
     /// The session reads the rules and skills of the workspace and the user.
     rules: bool = false,
@@ -156,6 +167,39 @@ pub const Session = struct {
         gpa: std.mem.Allocator,
         io: std.Io,
         mutex: std.Io.Mutex = .init,
+        /// When the lease's margin passes, on the owner's clock, while a call that the lease fences
+        /// runs. A store call that lasts longer than that ends without an answer.
+        until: std.atomic.Value(u64) = .init(unbounded),
+        /// The `until` that ended a store call, after which each other call fails at once.
+        cut: std.atomic.Value(u64) = .init(unbounded),
+        /// How long a call may take that starts past `until`, as after a machine slept.
+        grace_ms: u32 = 0,
+
+        const unbounded = std.math.maxInt(u64);
+
+        /// Whether a store call outlasted the term that still stands.
+        fn silent(self: *const Locked) bool {
+            const cut = self.cut.load(.acquire);
+            return cut != unbounded and cut == self.until.load(.acquire);
+        }
+
+        /// Calls the store, and gives up once the lease's margin passes, as its owner must stop
+        /// what runs before another process may take the lease. The row may land all the same.
+        fn call(
+            self: *Locked,
+            comptime function: anytype,
+            args: std.meta.ArgsTuple(@TypeOf(function)),
+        ) @typeInfo(@TypeOf(function)).@"fn".return_type.? {
+            const until = self.until.load(.acquire);
+            if (until == unbounded) return @call(.auto, function, args);
+            if (self.silent()) return error.Unavailable;
+            const now = inbox.monotonic(self.io);
+            const left = if (now < until) until - now else self.grace_ms;
+            return host.login.within(self.io, left, function, args) orelse {
+                self.cut.store(until, .release);
+                return error.Unavailable;
+            };
+        }
 
         fn store(self: *Locked) Store {
             return .{ .ctx = self, .append = lockedAppend, .read = read };
@@ -172,13 +216,42 @@ pub const Session = struct {
             defer self.mutex.unlock(self.io);
             if (self.fence) |guard| if (!std.mem.eql(u8, scope, guard.scope)) {
                 if (self.rejected.load(.acquire)) return error.Conflict;
-                self.inner.append_fenced.?(self.inner.ctx, scope, expected, rows, guard) catch |err| {
+                self.call(sendFenced, .{ self.inner, scope, expected, rows, guard }) catch |err| {
                     if (err == error.Conflict) self.rejected.store(true, .release);
                     return err;
                 };
                 return;
             };
-            return self.inner.append(self.inner.ctx, scope, expected, rows);
+            return self.call(sendRows, .{ self.inner, scope, expected, rows });
+        }
+
+        fn sendFenced(
+            inner: Store,
+            scope: []const u8,
+            expected: u32,
+            rows: []const []const u8,
+            guard: Store.Fence,
+        ) Store.Error!void {
+            return inner.append_fenced.?(inner.ctx, scope, expected, rows, guard);
+        }
+
+        fn sendRows(
+            inner: Store,
+            scope: []const u8,
+            expected: u32,
+            rows: []const []const u8,
+        ) Store.Error!void {
+            return inner.append(inner.ctx, scope, expected, rows);
+        }
+
+        fn readRows(
+            inner: Store,
+            scope: []const u8,
+            from: u32,
+            limit: u32,
+            arena: std.mem.Allocator,
+        ) Store.Error![]const []const u8 {
+            return inner.read(inner.ctx, scope, from, limit, arena);
         }
 
         fn read(
@@ -191,7 +264,7 @@ pub const Session = struct {
             const self: *Locked = @ptrCast(@alignCast(ctx.?));
             self.mutex.lockUncancelable(self.io);
             defer self.mutex.unlock(self.io);
-            return self.inner.read(self.inner.ctx, scope, from, limit, arena);
+            return self.call(readRows, .{ self.inner, scope, from, limit, arena });
         }
 
         /// The store as the agent tree's journals use it. A child's `journal/<session>` holds each
@@ -358,8 +431,9 @@ pub const Session = struct {
         /// `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex`
         /// Codex CLI's prompt and tools as Responses requests, for `providers.openai`,
         /// and `generic` the generic harness's prompt and tools as Chat Completions requests, for
-        /// `providers.openaiCompatible`.
-        harness: Harness = .claude,
+        /// `providers.openaiCompatible`. Null takes the harness the provider names for the model,
+        /// such as `generic` on `providers.groq`, and `claude` when it names none.
+        harness: ?Harness = null,
         /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's
         /// base prompt on `codex`, and the generic one on `generic`. The harness keeps its wire
         /// format, Code Mode texts, and summary prompt. A Claude subscription refuses it, since it
@@ -368,10 +442,11 @@ pub const Session = struct {
         /// The most tokens one model response may hold. Null keeps the engine's, 32,768.
         max_tokens: ?u32 = null,
         /// The reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's
-        /// `model_reasoning_effort` set it: `output_config.effort` on the claude harness and
-        /// `reasoning.effort` on the codex harness, so the provider decides which levels a model
-        /// takes. Agents the model starts use it unless it names another. Null keeps each
-        /// harness's default for the model. TypeScript's `effort` option is the same.
+        /// `model_reasoning_effort` set it: `output_config.effort` on the claude harness,
+        /// `reasoning.effort` on codex, and `reasoning_effort` on generic, so the provider decides
+        /// which levels a model takes. Agents the model starts use it unless it names another.
+        /// Null keeps each harness's default for the model, and on generic the provider's.
+        /// TypeScript's `effort` option is the same.
         effort: ?Effort = null,
         /// A JSON Schema, as JSON, that each request's answer follows, as Claude Code's
         /// `--json-schema` and Codex CLI's `--output-schema` ask for one. The claude harness offers
@@ -448,6 +523,10 @@ pub const Session = struct {
         NoProvider,
         /// `provider` names no provider of the client.
         UnknownProvider,
+        /// The provider serves many models, and `model` names none.
+        NoModel,
+        /// The provider does not serve the protocol `harness` speaks.
+        HarnessUnavailable,
         /// The workspace root cannot be resolved.
         InvalidRoot,
         /// The client's store cannot be read.
@@ -542,12 +621,77 @@ pub const Session = struct {
         return attached;
     }
 
+    /// What an agent's window is read from.
+    const Opened = struct {
+        provider: *const Provider,
+        harness: Harness,
+
+        fn window(ctx: *const anyopaque, model: []const u8) u32 {
+            const self: *const Opened = @ptrCast(@alignCast(ctx));
+            const target = Target.of(self.provider, model, self.harness) catch return 0;
+            return target.context_window;
+        }
+    };
+
+    /// Where a session sends a model's requests, and the harness that writes them.
+    const Target = struct {
+        net: host.net.Provider,
+        harness: Harness,
+        /// The model's window in tokens, or 0 when the provider does not say.
+        context_window: u32 = 0,
+
+        /// A provider that `Provider.define` made picks by its model, which it therefore needs.
+        fn of(
+            provider: *const Provider,
+            model: ?[]const u8,
+            harness: ?Harness,
+        ) error{ NoModel, HarnessUnavailable }!Target {
+            var target: Target = .{
+                .net = .{
+                    .base_url = provider.base_url,
+                    .api_key = provider.api_key,
+                    .bearer = provider.bearer,
+                    .transport = provider.transport,
+                },
+                .harness = harness orelse .claude,
+            };
+            if (provider.definition == null) return target;
+            const wanted: ?catalog.Harness = if (harness) |h| switch (h) {
+                inline else => |named| @field(catalog.Harness, @tagName(named)),
+            } else null;
+            const route = provider.route(
+                model orelse return error.NoModel,
+                wanted,
+            ) orelse return error.HarnessUnavailable;
+            target.net.base_url = route.base_url;
+            target.net.base_path = route.path;
+            target.net.bearer = route.bearer();
+            target.context_window = route.context_window;
+            target.harness = switch (route.harness) {
+                inline else => |named| @field(Harness, @tagName(named)),
+            };
+            return target;
+        }
+    };
+
     /// Opens a session of `client` on its own engine. Its slices are copied.
-    pub fn open(client: *const Client, options: Options) OpenError!*Session {
+    pub fn open(client: *const Client, given: Options) OpenError!*Session {
         const gpa = client.gpa;
         const io = client.io;
         const providers = client.options.providers;
         if (providers.len == 0) return error.NoProvider;
+        const at = if (given.provider) |id| (for (providers, 0..) |p, i| {
+            if (std.mem.eql(u8, p.id, id)) break i;
+        } else return error.UnknownProvider) else 0;
+        const provider = providers[at];
+        const runs = try Target.of(&provider, given.model, given.harness);
+        var options = given;
+        options.harness = runs.harness;
+        // A window the caller set stays through a model switch.
+        const window_set = if (given.compaction orelse client.options.compaction) |c|
+            c.window_tokens != null
+        else
+            false;
         if (client.hands.count() > 0 and (options.deadline_ms != null or
             (client.hands.count() > 1 and options.hand == null))) return error.HandUnavailable;
         const workspace = if (options.hand) |id|
@@ -612,11 +756,6 @@ pub const Session = struct {
                 };
             break :cells null;
         };
-        const at = if (options.provider) |id| (for (providers, 0..) |p, i| {
-            if (std.mem.eql(u8, p.id, id)) break i;
-        } else return error.UnknownProvider) else 0;
-        const provider = providers[at];
-
         const self = try gpa.create(Session);
         errdefer gpa.destroy(self);
         self.* = .{
@@ -628,17 +767,16 @@ pub const Session = struct {
             .deadline_ms = options.deadline_ms,
             .mailbox = options.mailbox,
             .id = undefined,
+            .provider_at = @intCast(at),
+            .harness = runs.harness,
+            .window_set = window_set,
+            .opened = .{ .provider = &providers[at], .harness = runs.harness },
             .engine = undefined,
             .net = net: {
                 var net: host.net.Net = .init(
                     gpa,
                     io,
-                    .{
-                        .base_url = provider.base_url,
-                        .api_key = provider.api_key,
-                        .bearer = provider.bearer,
-                        .transport = provider.transport,
-                    },
+                    runs.net,
                 );
                 net.deadlines = client.options.deadlines;
                 // A throttled answer to one session holds the provider's other sessions too.
@@ -658,6 +796,7 @@ pub const Session = struct {
         const data = self.data.allocator();
         self.id = if (options.id) |id| try data.dupe(u8, id) else try randomId(data, io);
         self.net.session = self.id;
+        self.provider = try identityOf(data, provider);
         // A plan's login authorizes every request, read and refreshed as `zeptos` reads it.
         const login: ?host.login.Source = if (provider.plan) |plan| .{
             .home = plan.home,
@@ -726,7 +865,11 @@ pub const Session = struct {
             .{ .ctx = self, .op = onOp, .emit = onEmit },
         );
         errdefer self.engine.close();
-        const shared = try self.openSettings(options, facts);
+        const shared = try self.openSettings(
+            options,
+            facts,
+            if (window_set) 0 else runs.context_window,
+        );
         if (client.options.store) |whole| {
             // A store over HTTP names the session in each call, also for its agents' scopes.
             const store = if (whole.session) |scope|
@@ -755,6 +898,7 @@ pub const Session = struct {
                 error.LeaseHeld => error.LeaseHeld,
                 error.StoreUnavailable => error.StoreUnavailable,
             };
+            self.locked.grace_ms = options.lease_ms / 4;
             if (self.locked.inner.append_fenced != null) self.locked.fence = .{
                 .scope = self.owner.?.scope,
                 .owner = self.owner.?.log.me,
@@ -787,16 +931,18 @@ pub const Session = struct {
             .root_id = self.id,
             // With its transport, so a child of a session on Claude Code runs on it too.
             .provider = .{
-                .base_url = provider.base_url,
-                .api_key = provider.api_key,
-                .bearer = provider.bearer,
-                .transport = provider.transport,
+                .base_url = runs.net.base_url,
+                .base_path = runs.net.base_path,
+                .api_key = runs.net.api_key,
+                .bearer = runs.net.bearer,
+                .transport = runs.net.transport,
             },
             .login = login,
             .deadlines = client.options.deadlines,
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
             .settings = shared,
+            .window = if (window_set) null else .{ .ctx = &self.opened, .of = Opened.window },
             .max_depth = options.max_depth,
             .max_nodes = options.max_agents + 1,
             .max_drives = options.max_drives,
@@ -1867,7 +2013,8 @@ pub const Session = struct {
     /// Returns null once the engine waits for nothing. The event lives until the next call. A
     /// journal append that fails stops the engine with its request open, as a crash does, so the
     /// session closes and this returns `error.Closed`. A session opened on the same store resumes
-    /// the request. An event log append that fails closes the session the same way.
+    /// the request. An event log append that fails closes the session the same way, and so does
+    /// the cancelation of the task that calls it.
     ///
     /// After `yield`, or once `Options.deadline_ms` passed, it returns the events up to the
     /// running request's `run_yielded` or end, then closes the session and returns null.
@@ -1883,8 +2030,15 @@ pub const Session = struct {
         }
         self.release();
         while (true) {
+            // Every wait of a canceled task ends at once, so a turn that went on would spin.
+            self.io.checkCancel() catch {
+                self.close();
+                self.io.recancel();
+                return error.Closed;
+            };
             try self.checkLost();
             try self.checkDeadline();
+            self.boundStore();
             std.debug.assert(self.event_head <= self.events.items.len);
             std.debug.assert(self.op_head <= self.ops.items.len);
             if (self.event_head < self.events.items.len) {
@@ -2129,7 +2283,8 @@ pub const Session = struct {
     /// and the queue stay. On the `claude` harness, the next prompt carries the environment
     /// message again, naming the new model.
     ///
-    /// Another `harness` needs an idle session and returns `error.Busy` otherwise. History,
+    /// Another `harness` or `provider` needs an idle session and returns `error.Busy` otherwise,
+    /// since a running turn's requests carry what only its provider may read. History,
     /// written in the old harness's wire shape, becomes one message that holds its transcript,
     /// without reasoning or images, and a journaled session stores it in one checkpoint. A
     /// session reopened on that store names the new harness, since the old one's resume returns
@@ -2139,6 +2294,8 @@ pub const Session = struct {
     pub const SettingsError = Error || error{
         /// `provider` names no provider of the client.
         UnknownProvider,
+        /// The provider does not serve the protocol `harness` speaks.
+        HarnessUnavailable,
         /// The provider's `plan` names no login this build reads.
         NoLogin,
     };
@@ -2147,25 +2304,34 @@ pub const Session = struct {
         if (self.status == .closed) return error.Closed;
         const harness = options.harness orelse {
             if (options.provider != null) return error.InvalidCommand;
-            if (options.model) |model| try self.command(.{ .type = "switch", .model = model });
-            return;
+            const model = options.model orelse return;
+            const provider = &self.client.options.providers[self.provider_at];
+            // The session stays on its base URL, so the model must be one that harness serves.
+            const target = try self.targetOf(provider, model, self.harness);
+            return self.command(.{
+                .type = "switch",
+                .model = model,
+                .context_window_tokens = self.windowOf(target),
+            });
         };
         const model = options.model orelse return error.InvalidCommand;
         const hands = self.hand != null or self.default_hand != null;
         if (hands and harness != .claude and harness != .codex) return error.HandUnavailable;
         var net: ?host.net.Net = null;
+        var identity: ?[]const u8 = null;
         var plan = self.plan;
-        if (options.provider) |id| {
-            const providers = self.client.options.providers;
-            const at = for (providers, 0..) |p, i| {
-                if (std.mem.eql(u8, p.id, id)) break i;
-            } else return error.UnknownProvider;
-            const provider = providers[at];
-            net = .init(self.gpa, self.io, .{
-                .base_url = provider.base_url,
-                .api_key = provider.api_key,
-                .bearer = provider.bearer,
-            });
+        const providers = self.client.options.providers;
+        const at = if (options.provider) |id| (for (providers, 0..) |p, i| {
+            if (std.mem.eql(u8, p.id, id)) break i;
+        } else return error.UnknownProvider) else self.provider_at;
+        const provider = &providers[at];
+        const target = try self.targetOf(provider, model, harness);
+        // A provider that serves several protocols may serve each at its own base URL.
+        if (options.provider != null or (provider.definition != null and harness != self.harness)) {
+            if (self.engine.phase != .idle) return error.Busy;
+            identity = try identityOf(self.data.allocator(), provider.*);
+            net = .init(self.gpa, self.io, target.net);
+            net.?.session = self.id;
             net.?.deadlines = self.client.options.deadlines;
             net.?.limiter = provider.limiter orelse &self.client.limiters[at];
             plan = provider.plan != null;
@@ -2186,6 +2352,8 @@ pub const Session = struct {
             .type = "switch",
             .model = model,
             .harness = @tagName(harness),
+            .provider = identity,
+            .context_window_tokens = self.windowOf(target),
             .instructions = rules.instructions,
             .skills = rules.skills,
         });
@@ -2202,6 +2370,37 @@ pub const Session = struct {
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
         if (hands) self.hand_context.harness = @tagName(harness);
+        self.harness = harness;
+        self.provider_at = @intCast(at);
+    }
+
+    /// Where `model` runs on `provider`, for a switch.
+    fn targetOf(
+        self: *const Session,
+        provider: *const Provider,
+        model: []const u8,
+        harness: Harness,
+    ) SettingsError!Target {
+        std.debug.assert(self.provider_at < self.client.options.providers.len);
+        return Target.of(provider, model, harness) catch |err| switch (err) {
+            error.HarnessUnavailable => error.HarnessUnavailable,
+            // `model` is not null.
+            error.NoModel => unreachable,
+        };
+    }
+
+    /// The window a switch names: none when the caller set one, which every model keeps, and 0 for
+    /// a model whose window the provider does not know, which drops the last model's.
+    fn windowOf(self: *const Session, target: Target) ?u32 {
+        if (self.window_set) return null;
+        return target.context_window;
+    }
+
+    /// The name the engine knows `provider` by, which decides whose reasoning a request may hold:
+    /// its id and its base URL, since every server of `openaiCompatible` has the same id.
+    fn identityOf(arena: std.mem.Allocator, provider: Provider) error{OutOfMemory}![]const u8 {
+        std.debug.assert(provider.id.len > 0);
+        return arena.print("{s} {s}", .{ provider.id, provider.base_url });
     }
 
     /// The rules and skills `harness` sends, in `arena`, or none when the session reads none.
@@ -2227,6 +2426,7 @@ pub const Session = struct {
         self: *Session,
         options: Options,
         facts: host.environment.Environment,
+        window: u32,
     ) engine.Error![]const u8 {
         // A model without a workspace learns the sandbox's tools from their declaration.
         const workspace = self.workspace != null or self.hand != null or self.default_hand != null;
@@ -2241,7 +2441,7 @@ pub const Session = struct {
         shared.writer.undo(1);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        const rules = try self.loadRules(arena.allocator(), options.harness);
+        const rules = try self.loadRules(arena.allocator(), self.harness);
         if (rules.instructions.len + rules.skills.len > 0) {
             const text = std.json.Stringify.valueAlloc(arena.allocator(), rules, .{}) catch
                 return error.OutOfMemory;
@@ -2251,7 +2451,7 @@ pub const Session = struct {
         const prefix = try self.data.allocator().dupe(u8, shared.written());
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
-        writeOwn(&bytes.writer, self, prefix) catch return error.OutOfMemory;
+        writeOwn(&bytes.writer, self, prefix, window) catch return error.OutOfMemory;
         try self.engine.command(bytes.written());
         return prefix;
     }
@@ -2261,8 +2461,11 @@ pub const Session = struct {
         w: *std.Io.Writer,
         self: *const Session,
         prefix: []const u8,
+        window: u32,
     ) std.Io.Writer.Error!void {
         try w.writeAll(prefix);
+        // Each agent takes the window of its own model.
+        if (window > 0) try w.print(",\"context_window_tokens\":{d}", .{window});
         if (self.default_hand) |name| {
             try w.writeAll(",\"default_hand\":");
             try std.json.Stringify.value(name, .{}, w);
@@ -2338,8 +2541,9 @@ pub const Session = struct {
         try json.beginObject();
         // Null options keep the engine's defaults.
         try put(&json, "type", "settings");
-        try put(&json, "harness", @tagName(options.harness));
+        try put(&json, "harness", @tagName(options.harness.?));
         try put(&json, "model", options.model);
+        try put(&json, "provider", self.provider);
         if (self.plan) try put(&json, "plan", true);
         try put(&json, "system", options.system);
         try put(&json, "max_tokens", options.max_tokens);
@@ -2451,7 +2655,7 @@ pub const Session = struct {
         var ran = false;
         if (self.mailbox) |mailbox| {
             if (mailbox.stopped()) return error.Closed;
-            while (mailbox.take()) |bytes| : (ran = true) {
+            while (mailbox.take(owner.claimed)) |bytes| : (ran = true) {
                 const answer = try self.answerFor(bytes, false);
                 _ = self.engine.poll();
                 try self.checkLost();
@@ -2474,8 +2678,10 @@ pub const Session = struct {
 
     /// Another process took the lease, so the session closes before its next operation and
     /// stops the calls that run, as after a refused journal append (X1).
+    /// So does a store that stayed silent until the lease's margin.
     fn ownerFailed(self: *Session, err: inbox.OwnerError) Error {
-        return switch (err) {
+        const lost = err == error.StoreUnavailable and self.locked.silent();
+        return switch (if (lost) error.LeaseLost else err) {
             error.OutOfMemory => error.OutOfMemory,
             error.StoreUnavailable => error.StoreUnavailable,
             error.LeaseLost => {
@@ -2753,7 +2959,11 @@ pub const Session = struct {
                 if (comptime engine.serves(.codex)) if (self.client.offloads(call.name))
                     return self.offload(op);
                 if (self.client.route(call.name)) |r| {
-                    const result = try self.runPluginTool(r, call);
+                    // A tool that a cancelation cut has no result yet, so its call stays open.
+                    const result = self.runPluginTool(r, call) catch |err| switch (err) {
+                        error.Canceled => return self.io.recancel(),
+                        error.OutOfMemory => |e| return e,
+                    };
                     // A background task that ended during the call is written after its results.
                     if (self.workspace) |*w| _ = try host.drive.pushNotices(self.engine, w);
                     return self.engine.complete(
@@ -2891,7 +3101,7 @@ pub const Session = struct {
         call_id: []const u8,
     ) error{OutOfMemory}!host.hand.HostResult {
         const self: *Session = @ptrCast(@alignCast(ctx));
-        const result = try self.runPluginTool(
+        const result = self.runPluginTool(
             self.client.route(name).?,
             .{
                 .call_id = call_id,
@@ -2901,7 +3111,13 @@ pub const Session = struct {
                 .session_id = self.id,
                 .arena = arena,
             },
-        );
+        ) catch |err| switch (err) {
+            error.Canceled => {
+                self.io.recancel();
+                return .{ .text = @errorName(err), .failed = true };
+            },
+            error.OutOfMemory => |e| return e,
+        };
         return .{ .text = result.text, .failed = result.is_error };
     }
 
@@ -2911,16 +3127,16 @@ pub const Session = struct {
         self: *Session,
         r: Client.Route,
         call: plugin.ToolCall,
-    ) error{OutOfMemory}!plugin.Result {
+    ) error{ OutOfMemory, Canceled }!plugin.Result {
         const run = r.run();
         const server = r.tool.server;
         var guarded = call;
         if (self.owner) |*o| guarded.fence = .{ .scope = o.scope, .owner = o.log.me };
         const start = std.Io.Timestamp.now(self.io, .awake);
-        const result = run.call(
-            run.ctx,
-            guarded,
-        ) catch |err| plugin.Result{ .text = @errorName(err), .is_error = true };
+        const result = run.call(run.ctx, guarded) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => plugin.Result{ .text = @errorName(err), .is_error = true },
+        };
         if (server.len == 0 or result.is_error) return result;
         const wall_ns = start.durationTo(std.Io.Timestamp.now(self.io, .awake)).toNanoseconds();
         const wall_us: u64 = @intCast(@max(@divTrunc(wall_ns, 1000), 0));
@@ -3050,6 +3266,15 @@ pub const Session = struct {
     /// its own, so both cross the network at once. The engine reads the call's answer in turn.
     fn launch(self: *Session) void {
         if (self.client.options.eager_calls) self.model.depart(&self.net, &self.ops, self.op_head);
+    }
+
+    /// While a call runs that the lease fences, no store call outlasts the lease's margin (X1).
+    fn boundStore(self: *Session) void {
+        const owner = if (self.owner) |*o| o else return;
+        const works = self.calls.len > 0 or self.agents != null or self.remote.busy() or
+            (if (self.workspace) |*w| w.busy() else false);
+        const until = if (works and !owner.lost) owner.dispatchUntil() else Locked.unbounded;
+        self.locked.until.store(until, .release);
     }
 
     /// The lease's fence, with `inbox`: an error once this process no longer holds the lease.

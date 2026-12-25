@@ -34,8 +34,8 @@
 //!   without the flag when `ZEPTOS_CHAT_BASE_URL` is the only one of the three base URLs set.
 //! - `--provider NAME` routes `--model` through the provider catalog (`src/core/catalog.zig`): it
 //!   picks the harness, the endpoint, its auth rule, and the provider's base URL and key
-//!   variables, and `--harness` picks the endpoint of that harness's protocol instead. Only an
-//!   endpoint with a recorded exchange is served, and the others are refused with what they need.
+//!   variables, and `--harness` picks the endpoint of that harness's protocol instead. A provider
+//!   that zeptos never completed a turn on runs after one line on stderr that says so.
 //! - Without an Anthropic key, the Claude login saved in `<home>/claude.json`, the login record
 //!   of `src/host/login.zig`, authorizes the requests, and the engine sends them as Claude Code's
 //!   (`plan`). A 401 refreshes it under the file's lock, shared with every other `zeptos`, and the
@@ -59,6 +59,7 @@
 const std = @import("std");
 const core = @import("core");
 const permit = @import("permit.zig");
+const providers = @import("providers.zig");
 const serve = @import("serve.zig");
 const sandbox = @import("sandbox");
 const engine = @import("engine");
@@ -103,8 +104,8 @@ const usage =
     \\      --trajectory FILE     also write the session as a Harbor ATIF trajectory to FILE
     \\      --harness NAME        claude (default), plain, codex (OpenAI Responses, needs -m),
     \\                            or generic (Chat Completions, needs -m)
-    \\      --provider NAME       route -m through the provider catalog: anthropic, ollama
-    \\                            (built in), openai, google, xai, openrouter, vercel
+    \\      --provider NAME       run -m on the provider NAME of `zeptos providers`, on its
+    \\                            harness for the model unless --harness names one
     \\      --permission-mode M   bypass (default) or ask, which asks on the terminal before
     \\                            each call and denies it without a terminal
     \\      --parallel-tools      run a reply's tool calls together
@@ -178,9 +179,16 @@ const usage =
     \\                          <home>/chatgpt.json (--no-browser and --home as above)
     \\      --device              show a code to enter at auth.openai.com instead, which
     \\                          needs no local port
-    \\  login status            show which logins are saved
+    \\  login PROVIDER          save the key of a provider of `zeptos providers`, read from one
+    \\                          line of stdin, in <home>/keys/PROVIDER
+    \\      --key                 save a key for anthropic or openai, which otherwise sign in
+    \\  login status            show which logins and keys are saved
     \\  logout [claude|chatgpt] delete a saved login (default claude), revoking a Claude
     \\                          login's refresh token
+    \\  logout PROVIDER         delete a provider's saved key (--key for anthropic or openai)
+    \\  providers               list the providers --provider takes, how far zeptos has checked
+    \\                          each, and the variable of its key. <home>/providers.json adds
+    \\                          more, by id, with the fields of Provider.define
     \\  version                 print the version
     \\
     \\environment:
@@ -201,7 +209,7 @@ const usage =
     \\  ZEPTOS_CHAT_BASE_URL or OPENAI_BASE_URL          default https://api.openai.com/v1
     \\  ZEPTOS_CHAT_API_KEY or OPENAI_API_KEY            sent as a bearer token when set
     \\  with --provider NAME: ZEPTOS_<NAME>_BASE_URL and ZEPTOS_<NAME>_API_KEY, then the
-    \\  vendor's own
+    \\  vendor's own, which `zeptos providers` names, then the key `zeptos login NAME` saved
     \\  ZEPTOS_CONNECT_TIMEOUT_MS, ZEPTOS_FIRST_BYTE_TIMEOUT_MS, ZEPTOS_STALL_TIMEOUT_MS
     \\                                                  model call deadlines (default 30000,
     \\                                                  600000, 300000)
@@ -256,6 +264,16 @@ pub fn main(init: std.process.Init) !void {
     } else if (serves_store and std.mem.eql(u8, command, "serve")) {
         const ok = try serveStore(init, out, args[2..]);
         try out.flush();
+        if (!ok) std.process.exit(1);
+    } else if (std.mem.eql(u8, command, "providers")) {
+        const options: Options = .{ .home = if (args.len == 4 and
+            std.mem.eql(u8, args[2], "--home")) args[3] else null };
+        const ok = providers.list(init, homePath(init, options), out) catch |err| switch (err) {
+            // The reader closed the pipe, as `head` does once it has its lines.
+            error.WriteFailed => std.process.exit(1),
+            else => return err,
+        };
+        out.flush() catch std.process.exit(1);
         if (!ok) std.process.exit(1);
     } else if (std.mem.eql(u8, command, "login") or std.mem.eql(u8, command, "logout")) {
         const ok = try login(init, out, command, args[2..]);
@@ -849,12 +867,10 @@ fn exec(
         return false;
     };
     const env = init.environ_map;
-    const routed = if (options.provider) |id| (routeProvider(
-        init.arena.allocator(),
-        env,
-        id,
-        options,
-    ) orelse return false) else null;
+    const routed = if (options.provider) |id| (try providers.route(init, homePath(init, options), id, .{
+        .harness = options.harness,
+        .model = options.model,
+    }) orelse return false) else null;
     const harness: ?[]const u8 = if (routed) |r| r.harness else options.harness orelse
         if (engine.serves(
             .generic,
@@ -1266,6 +1282,10 @@ fn exec(
         .type = "settings",
         .harness = harness,
         .model = options.model,
+        .provider = try init.arena.allocator().print(
+            "{s} {s}",
+            .{ options.provider orelse "", provider.base_url },
+        ),
         .max_tokens = options.max_tokens,
         .retry_seed = retry_seed,
         .effort = options.effort,
@@ -1322,6 +1342,14 @@ fn exec(
             output_schema,
         },
     );
+    // Each agent takes the window of its own model.
+    if (routed) |*r| {
+        const window = providers.Routed.window(r, options.model.?);
+        if (window > 0) try e.command(try init.arena.allocator().print(
+            "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}",
+            .{window},
+        ));
+    }
     e.command(settings) catch |err| {
         if (err != error.InvalidCommand or output_schema.len == 0) return err;
         std.debug.print("zeptos: {s} is not a JSON Schema zeptos can apply\n", .{options.output_schema.?});
@@ -1375,6 +1403,7 @@ fn exec(
         .environ = init.environ_map,
         .counted_task_ids = build_options.counted_task_ids,
         .settings = shared.written(),
+        .window = if (routed) |*r| .{ .ctx = r, .of = providers.Routed.window } else null,
         .max_depth = options.max_depth,
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,
@@ -1469,59 +1498,6 @@ fn exec(
         std.debug.print("zeptos: session {s}\n", .{session_id});
     }
     return ok;
-}
-
-/// The harness and the provider that `--provider` picks from the catalog, or null after printing
-/// why it cannot.
-fn routeProvider(
-    arena: std.mem.Allocator,
-    env: *const std.process.Environ.Map,
-    id: []const u8,
-    options: Options,
-) ?struct { harness: []const u8, provider: host_mod.net.Provider } {
-    const catalog = core.catalog;
-    const model = options.model orelse {
-        std.debug.print("zeptos: --provider needs --model\n", .{});
-        return null;
-    };
-    const route = catalog.resolve(id, model) catch {
-        std.debug.print("zeptos: unknown provider {s}\n", .{id});
-        return null;
-    };
-    const harness = options.harness orelse @tagName(route.harness);
-    const protocol: catalog.Protocol = if (std.mem.eql(
-        u8,
-        harness,
-        "codex",
-    )) .@"openai-responses" else if (std.mem.eql(
-        u8,
-        harness,
-        "generic",
-    )) .@"openai-chat-completions" else .@"anthropic-messages";
-    const endpoint = route.provider.endpoint(protocol) orelse {
-        std.debug.print("zeptos: {s} does not serve {s}\n", .{ id, @tagName(protocol) });
-        return null;
-    };
-    // A provider enters the built-in catalog only with a recorded exchange that replays.
-    if (endpoint.recorded == null) {
-        std.debug.print(
-            "zeptos: {s} over {s} is not built in yet: it needs {s}\n",
-            .{ id, @tagName(protocol), route.provider.needs },
-        );
-        return null;
-    }
-    const first = struct {
-        fn of(map: *const std.process.Environ.Map, names: []const []const u8) ?[]const u8 {
-            for (names) |name| if (map.get(name)) |v| return v;
-            return null;
-        }
-    }.of;
-    const base = first(env, route.provider.base_url_env) orelse route.provider.base_url;
-    return .{ .harness = harness, .provider = .{
-        .base_url = std.mem.concat(arena, u8, &.{ base, endpoint.path }) catch return null,
-        .api_key = if (endpoint.auth == .none) "" else first(env, route.provider.key_env) orelse "",
-        .bearer = endpoint.auth == .bearer,
-    } };
 }
 
 /// Takes the session's lease, or for `zeptos send` queues the prompt for the process that holds it.
@@ -1805,6 +1781,7 @@ fn login(
     var manual = false;
     var device = false;
     var browser = true;
+    var key = false;
     var target: ?[]const u8 = null;
     var i: u32 = 0;
     while (i < args.len) : (i += 1) {
@@ -1818,6 +1795,8 @@ fn login(
             device = true;
         } else if (std.mem.eql(u8, arg, "--no-browser")) {
             browser = false;
+        } else if (std.mem.eql(u8, arg, "--key")) {
+            key = true;
         } else if (target == null and arg.len != 0 and arg[0] != '-') {
             target = arg;
         } else {
@@ -1828,16 +1807,28 @@ fn login(
     const logout = std.mem.eql(u8, command, "logout");
     const what = target orelse if (logout) "claude" else "";
     const status = !logout and std.mem.eql(u8, what, "status");
-    // Each login takes its provider's name and its harness's as aliases.
-    const kind: ?Login = if (status) null else if (oneOf(
+    if (key and (target == null or status)) {
+        std.debug.print("zeptos: --key needs a provider that zeptos providers lists\n", .{});
+        return false;
+    }
+    // Each login takes its provider's name and its harness's as aliases. With `--key` a name is
+    // always a provider's, whose key it saves or deletes.
+    const kind: ?Login = if (status) null else if (!key and oneOf(
         what,
         &.{ "claude", "anthropic" },
-    )) .claude else if (oneOf(what, &.{ "chatgpt", "codex", "openai" })) .chatgpt else {
-        std.debug.print(
-            "zeptos: usage: zeptos login claude|chatgpt|status, zeptos logout [claude|chatgpt]\n",
-            .{},
-        );
-        return false;
+    )) .claude else if (!key and oneOf(what, &.{ "chatgpt", "codex", "openai" })) .chatgpt else {
+        const home = homePath(init, options) orelse {
+            std.debug.print("zeptos: HOME is not set, so pass --home DIR\n", .{});
+            return false;
+        };
+        if (manual or device or !browser) {
+            std.debug.print("zeptos: a provider's key takes no sign-in option\n", .{});
+            return false;
+        }
+        return if (logout)
+            providers.forgetKey(init, home, what, out)
+        else
+            providers.saveKey(init, home, what, out);
     };
     const home = homePath(init, options) orelse {
         std.debug.print("zeptos: HOME is not set, so pass --home DIR\n", .{});
@@ -1850,7 +1841,8 @@ fn login(
             if (!try showLogin(init, out, home, k)) return false;
         };
         if (!any) std.debug.print("zeptos: this build links no harness that signs in\n", .{});
-        return any;
+        try providers.listKeys(init, home, out);
+        return true;
     }
     const k = kind.?;
     if (!k.linkedAtRuntime()) {

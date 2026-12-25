@@ -100,6 +100,11 @@ result before it decides again.
 A reply with more than `Limits.tool_calls` calls, 64 by default, fails the turn before any call
 starts. So do results past `Limits.result_bytes`, 8 MiB across the reply, once they arrive.
 
+A reply that ends for another reason than its calls, such as the output limit, fails the turn and
+runs none of them. Every complete call still receives a result, `This tool call did not run, since
+the reply that asked for it ended early.` A provider refuses a request that leaves a call without
+one. For the same reason, a turn that fails during a batch first interrupts its open calls.
+
 ### Cancellation
 
 A cancel moves every call that is not done to `interrupted` and finishes the reply in the same step.
@@ -108,6 +113,9 @@ operation, and it drops an answer that arrives later.
 
 A call that still waited has done nothing, and it receives the same text. The error is on the safe
 side: the model may check a call that never ran, and never assumes that a running one stopped.
+
+A call whose tool already answered keeps that result, although its PostToolUse hooks still run. The
+engine then takes the result without what the hooks would add.
 
 A crash is different. No core survives it, and the [journal](../006-journal/README.md) decides which
 calls read as interrupted.

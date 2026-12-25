@@ -28,7 +28,8 @@ comptime {
         @compileError(std.fmt.comptimePrint("zeptos needs Zig {f}, found {f}", .{ zig_version, builtin.zig_version }));
 }
 
-/// A packet: a pure core with a TLA+ model, a lab, and planted bugs.
+/// A packet: a pure core with a TLA+ model, a lab, and planted bugs. Without `labs` its laws span
+/// more than one core, so it has no lab, and `mutants` alone plants its bugs.
 const Packet = struct {
     name: []const u8,
     /// Its chapter, `specs/<number>-<name>`, which holds the laws in `README.md` and the model in
@@ -134,6 +135,8 @@ const packets = [_]Packet{
         .{ .config = "delegate", .args = &.{} },
         .{ .config = "delegate-touch", .args = &.{} },
     }, .integration = true },
+    // Its laws span the Chat Completions reducer, the engine, and the host.
+    .{ .name = "providers", .dir = "specs/014-providers", .labs = &.{}, .integration = true },
 };
 
 /// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
@@ -306,7 +309,7 @@ pub fn build(b: *std.Build) void {
 
     // Examples import the SDK by the name a dependent package uses. `tools/examples.zig` runs
     // each against zeptos-mock, as `zig build examples` and `verify` do.
-    const example_names = [_][]const u8{ "basic", "attachments", "providers", "tools", "background", "rules", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "local", "inbox", "shared", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
+    const example_names = [_][]const u8{ "basic", "attachments", "providers", "vendors", "tools", "background", "rules", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "local", "inbox", "shared", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
     var example_exes: [example_names.len]*std.Build.Step.Compile = undefined;
     const examples = b.step("examples", "Build examples/ into zig-out/bin and run each against zeptos-mock");
     for (example_names, &example_exes) |name, *exe| {
@@ -407,6 +410,48 @@ pub fn build(b: *std.Build) void {
     conventions_run.has_side_effects = true;
     b.step("conventions", "Write the unit-test and parity checks as Uphill metric lines").dependOn(&conventions_run.step);
 
+    // The provider index of every binding. With `-Dmodels=FILE`, the list that
+    // `tools/providers/list.ts` writes from the revision in oracle.lock, it first imports the
+    // definitions into `src/core/providers.zig`, and a second run without it writes the bindings.
+    const core_import: std.Build.Module.Import = .{ .name = "core", .module = core };
+    const providers = b.step("providers", "Write each binding's provider index, or import -Dmodels=FILE");
+    if (b.option([]const u8, "models", "The provider list `zig build providers` imports")) |list| {
+        const import = b.addRunArtifact(devTool(b, "providers-import", "tools/providers/import.zig", &.{core_import}));
+        import.setCwd(b.path("."));
+        import.addArgs(&.{ list, "tests/fixtures/providers", "src/core/providers.zig" });
+        import.has_side_effects = true;
+        providers.dependOn(&import.step);
+    } else {
+        const write = devTool(b, "providers-write", "tools/providers/write.zig", &.{core_import});
+        const write_run = b.addRunArtifact(write);
+        write_run.setCwd(b.path("."));
+        write_run.has_side_effects = true;
+        providers.dependOn(&write_run.step);
+        // A committed index that differs from the definitions fails tidy.
+        const written = parallel(b.addRunArtifact(write));
+        written.setCwd(b.path("."));
+        written.addArg("--check");
+        tidy.dependOn(&written.step);
+    }
+    const addresses_exe = devTool(b, "providers-addresses", "tools/providers/addresses.zig", &.{ core_import, .{ .name = "host", .module = host } });
+    const addresses = b.addRunArtifact(addresses_exe);
+    addresses.setCwd(b.path("."));
+    addresses.addPassthruArgs();
+    addresses.has_side_effects = true;
+    b.step("addresses", "Post an empty request without a key to each listed provider, and report the silent ones").dependOn(&addresses.step);
+    const pull_exe = devTool(b, "providers-pull", "tools/providers/pull.zig", &.{});
+    const pull = b.addRunArtifact(pull_exe);
+    pull.setCwd(b.path("."));
+    pull.addPassthruArgs();
+    pull.has_side_effects = true;
+    b.step("providers-pull", "Pin the list an import read, and write its pull request's text").dependOn(&pull.step);
+    const providers_check_run = parallel(b.addRunArtifact(devTool(b, "providers-check", "tools/providers/check.zig", &.{})));
+    providers_check_run.addArtifactArg(devTool(b, "providers-import", "tools/providers/import.zig", &.{core_import}));
+    providers_check_run.addArtifactArg(addresses_exe);
+    providers_check_run.addArtifactArg(pull_exe);
+    const providers_check = b.step("providers-check", "Run the tools of the weekly provider update on inputs with a known outcome");
+    providers_check.dependOn(&providers_check_run.step);
+
     // Spec, lab, mutate, trace.
     const graph_mod = b.createModule(.{ .root_source_file = b.path("tools/graph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const tlc_exe = devTool(b, "tlc", "tools/tlc.zig", &.{});
@@ -435,6 +480,23 @@ pub fn build(b: *std.Build) void {
         // TLC dumps each lab config's graph while it checks the config's row.
         const dumps = modelCheck(b, .{ .step = spec, .exe = tlc_exe, .java = java, .jar = tla2tools, .dir = dir, .labs = packet.labs, .spec = capitalized(b, packet.name), .full = full, .rows = only_rows });
 
+        if (packet.integration) {
+            const tree_run = b.addRunArtifact(mutate_exe);
+            tree_run.setCwd(b.path("."));
+            tree_run.addArgs(&.{ b.fmt("{s}/mutations.json", .{dir}), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
+            tree_run.has_side_effects = true;
+            // One tree copy at a time: every packet's run writes `/tmp/zeptos-mutant-tree`.
+            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
+            last_tree_run = tree_run;
+            mutants.dependOn(&tree_run.step);
+        }
+
+        const trace_run = parallel(b.addRunArtifact(trace_exe));
+        trace_run.setCwd(b.path("."));
+        trace_run.addArg(packet.dir);
+        trace.dependOn(&trace_run.step);
+        if (packet.labs.len == 0) continue;
+
         const lab_exe = b.addExecutable(.{
             .name = b.fmt("{s}_lab", .{packet.name}),
             .root_module = b.createModule(.{
@@ -450,16 +512,6 @@ pub fn build(b: *std.Build) void {
         // The check script gets each lab's graph and arguments, in the order of `labs`.
         var lab_check: std.ArrayList([]const u8) = .empty;
         lab_check.appendSlice(b.allocator, &.{ b.fmt("tests/labs/{s}_check.sh", .{packet.name}), b.graph.zig_exe }) catch @panic("OOM");
-        if (packet.integration) {
-            const tree_run = b.addRunArtifact(mutate_exe);
-            tree_run.setCwd(b.path("."));
-            tree_run.addArgs(&.{ b.fmt("{s}/mutations.json", .{dir}), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
-            tree_run.has_side_effects = true;
-            // One tree copy at a time: every packet's run writes `/tmp/zeptos-mutant-tree`.
-            if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
-            last_tree_run = tree_run;
-            mutants.dependOn(&tree_run.step);
-        }
 
         for (packet.labs, dumps) |config, dump| {
             // The lab walks the graph TLC dumps for the config.
@@ -478,11 +530,6 @@ pub fn build(b: *std.Build) void {
         var rss: u64 = 0;
         for (packet.labs) |config| rss = @max(rss, config.rss);
         plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}/mutations.json", .{dir}), .name = packet.name, .check = lab_check.items, .after = dumps, .rss = rss, .shard = mutate_shard });
-
-        const trace_run = parallel(b.addRunArtifact(trace_exe));
-        trace_run.setCwd(b.path("."));
-        trace_run.addArg(packet.dir);
-        trace.dependOn(&trace_run.step);
     }
     // Lean checks each proof with no output, so a `sorry` or a warning fails as an error does, and
     // each planted bug in its model must break it. The model then answers generated cases that the
@@ -566,7 +613,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "host", .module = sim_host },
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
         }, .tables = &.{} },
-        .{ .name = "store", .seeds = 200, .gate_seeds = 100, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
+        // Each seed runs real git and bash processes over real clones, about 0.8 s.
+        .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "core", .module = sim_core }}, .tables = &.{} },
+        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
     };
     var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;
     for (sims, &sim_exes) |sim, *sim_exe| {
@@ -885,6 +934,23 @@ pub fn build(b: *std.Build) void {
         scenarios.dependOn(&scenarios_run.step);
     }
 
+    // Every reply recorded from a real provider through a session of the Zig SDK.
+    const recordings_exe = b.addExecutable(.{
+        .name = "recordings",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/recordings/recordings.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zeptos", .module = sdk }},
+        }),
+    });
+    check.dependOn(&recordings_exe.step);
+    const recordings_run = parallel(b.addRunArtifact(recordings_exe));
+    recordings_run.addArtifactArg(mock);
+    recordings_run.addDirectoryArg(b.path("tests/fixtures/providers"));
+    const recordings = b.step("recordings", "Run every recorded provider reply through the Zig SDK");
+    recordings.dependOn(&recordings_run.step);
+
     // Trace validation (tools/tracecheck.zig): the scenarios through an SDK, and the engine sim's
     // gate seeds, on an engine that records each step of a traced core, then each packet's trace
     // spec over the records, so what the
@@ -927,7 +993,7 @@ pub fn build(b: *std.Build) void {
             if (!packet.traced or !selected(only_packets, packet.name)) continue;
             const check_run = parallel(b.addRunArtifact(tracecheck));
             check_run.setName(b.fmt("tracecheck {s}", .{packet.name}));
-            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", b.fmt("{s}/tla", .{packet.dir}), dir });
+            check_run.addArgs(&.{ java, tla2tools orelse "missing: pass -Dtla2tools= or set TLA2TOOLS_JAR", packet.name, b.fmt("{s}/tla", .{packet.dir}), dir });
             check_run.setCwd(b.path("."));
             for (runs) |run| check_run.step.dependOn(&run.step);
             traces.dependOn(&check_run.step);
@@ -1232,6 +1298,8 @@ pub fn build(b: *std.Build) void {
         const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{b.fmt("{s}.test.fuzz:", .{name})} });
         fuzz_step.dependOn(&b.addRunArtifact(t).step);
     }
+    const details = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"openai_chat.test.details fuzz:"} });
+    if (selected(fuzz_only, "openai_chat")) fuzz_step.dependOn(&b.addRunArtifact(details).step);
     // The structured output checker reads the model's tool input, so it is fuzzed too.
     const schema_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/schema.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{"schema.test.fuzz:"} });
     if (selected(fuzz_only, "schema")) fuzz_step.dependOn(&b.addRunArtifact(schema_fuzz).step);
@@ -1241,7 +1309,7 @@ pub fn build(b: *std.Build) void {
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
     // of their own (AGENTS.md, Commands).
     const verify = b.step("verify", "Compile everything and run the integration checks, in under 5 minutes");
-    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, examples, eval_step }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples, eval_step }) |s| verify.dependOn(s);
 
     // Line coverage of `src` under kcov (tools/coverage.zig): the unit tests, the SDK's tests,
     // replay, and the scenarios, each built with LLVM, and every `zeptos` and `zeptos-counted` they

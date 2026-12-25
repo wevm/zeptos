@@ -440,8 +440,8 @@ pub const Queue = struct {
     }
 
     /// Answers permit operation `id` with what `permit` decides. It runs beside the loop, which
-    /// serves the inbox and the lease every `tick_ms` while a person thinks, so a cancel ends the
-    /// question.
+    /// serves the inbox, the lease, and the agent's mail every `tick_ms` while a person thinks, so
+    /// a cancel ends the question.
     fn ask(
         self: *Queue,
         e: *engine.Engine,
@@ -469,9 +469,13 @@ pub const Queue = struct {
                 const text = if (first.done) "" else "The user denied this tool call.";
                 return e.complete(id, @intFromBool(!first.done), text);
             }
-            // A cancel, a steer, or a yield reaches the engine during the question.
+            // A cancel, a steer, or a yield reaches the engine during the question, also from the
+            // agent that started this one.
             try self.checkYield(e, permit.io);
             if (self.inbox) |inbox| _ = try serve(inbox, e, false);
+            if (agents_served) if (self.agent) |agent| {
+                _ = try agent.serve(e);
+            };
             _ = e.poll();
             if (cancelled(self.items.items[self.head..], id)) return;
         }

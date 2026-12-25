@@ -200,21 +200,42 @@ pub const Journal = struct {
             if (std.mem.eql(u8, bytes[0 .. magic.len - 1], magic[0 .. magic.len - 1]))
                 return error.Unsupported;
             // Version 0 frames each entry alone. It is read once and rewritten as version 1.
-            const end = try parse(gpa, bytes, 0, 0, mode == .salvage, entries);
-            if (end < bytes.len and mode == .salvage) try j.keepCopy(bytes);
+            const read_to = try parse(gpa, bytes, 0, 0, mode == .salvage, entries);
+            if (read_to.end < bytes.len and mode == .salvage) try j.keepCopy(bytes);
             try j.rewrite(@ptrCast(entries.items[first..]));
             return j;
         }
-        const end = try parse(gpa, bytes, magic.len, 1, mode == .salvage, entries);
-        j.end = end;
-        if (end == bytes.len) return j;
-        if (mode == .salvage) try j.keepCopy(bytes);
-        // A torn frame was never answered. Its bytes go, so an append shorter than it leaves
-        // no tail that a later open reads as a frame (`src/sim/store.zig`). The cut is synced,
-        // so a salvaged file's damage does not come back after a power loss.
-        file.setLength(io, end) catch return error.Unavailable;
-        syncFile(io, file) catch |err| return if (err == error.Canceled) error.Canceled else error.Unavailable;
+        const valid = try parse(gpa, bytes, magic.len, 1, mode == .salvage, entries);
+        j.end = valid.end;
+        if (valid.end < bytes.len) {
+            if (mode == .salvage) try j.keepCopy(bytes);
+            // A torn frame was never answered. Its bytes go, so an append shorter than it leaves
+            // no tail that a later open reads as a frame (`src/sim/store.zig`).
+            file.setLength(io, valid.end) catch return error.Unavailable;
+        }
+        // `replace` syncs a checkpoint's frame before it names the file, so that frame alone
+        // needs no second write.
+        const replaced = valid.last == magic.len and entries.items.len > first and
+            isCheckpoint(entries.items[first]);
+        try j.settle(if (replaced) &.{} else bytes[@intCast(valid.last)..@intCast(valid.end)]);
         return j;
+    }
+
+    /// Makes what `open` read durable before it returns: writes `tail`, the last frame, again,
+    /// then syncs the file and its name. A process that died between an append's write and its
+    /// sync, or between a rename and the directory's, left bytes that only the page cache holds.
+    /// A sync that failed marked them clean, so a later sync alone skips them. The host acts on
+    /// every record it reads here, so a power loss must not take one back. The cut of a torn or
+    /// damaged tail is synced with them.
+    fn settle(self: *Journal, tail: []const u8) OpenError!void {
+        const file = self.file.?;
+        std.debug.assert(tail.len <= self.end);
+        file.writePositionalAll(self.io, tail, self.end - tail.len) catch |err|
+            return if (err == error.Canceled) error.Canceled else error.Unavailable;
+        syncFile(self.io, file) catch |err|
+            return if (err == error.Canceled) error.Canceled else error.Unavailable;
+        syncDir(self.io, self.dir.?) catch |err|
+            return if (err == error.Canceled) error.Canceled else error.Unavailable;
     }
 
     /// A journal with no file that keeps each appended entry in `kept`.
@@ -495,8 +516,11 @@ fn frameAt(bytes: []const u8, at: u64, version: u8) ?u64 {
     return at + 12 + len;
 }
 
-/// Reads the frames of `version` from `at` in `bytes` into `entries` and returns the end of the
-/// valid ones. A bad frame with a valid one after it is `Corrupt`, unless `salvage`.
+/// Where the valid frames of a file end, and where the last of them starts, or `end` for none.
+const Valid = struct { last: u64, end: u64 };
+
+/// Reads the frames of `version` from `start` in `bytes` into `entries` and returns the extent
+/// of the valid ones. A bad frame with a valid one after it is `Corrupt`, unless `salvage`.
 fn parse(
     gpa: std.mem.Allocator,
     bytes: []const u8,
@@ -504,7 +528,7 @@ fn parse(
     version: u8,
     salvage: bool,
     entries: *std.ArrayList([]u8),
-) Journal.OpenError!u64 {
+) Journal.OpenError!Valid {
     std.debug.assert(version <= 1);
     std.debug.assert(start <= bytes.len);
     const first = entries.items.len;
@@ -513,6 +537,7 @@ fn parse(
         entries.shrinkRetainingCapacity(first);
     }
     var at = start;
+    var last = start;
     while (at < bytes.len) {
         const end = frameAt(bytes, at, version) orelse break;
         const payload = bytes[at + 12 .. end];
@@ -526,14 +551,22 @@ fn parse(
                 p += 4 + len;
             }
         }
+        last = at;
         at = end;
     }
-    if (salvage) return at;
+    if (salvage) return .{ .last = last, .end = at };
     // Only the last append can be cut, so a valid frame after a bad one means an answered
-    // append went bad.
+    // append went bad. A head whose CRC holds gives the frame's real length, so the search starts
+    // after it: the payload may hold the bytes of a frame, as a tool result that printed a
+    // journal does.
     var p = at + 1;
+    if (bytes.len - at >= 12) {
+        const head = bytes[at..][0..12];
+        if (Crc.hash(head[0..8]) == std.mem.readInt(u32, head[8..12], .little))
+            p = at + 12 + std.mem.readInt(u32, head[0..4], .little);
+    }
     while (p < bytes.len) : (p += 1) if (frameAt(bytes, p, version) != null) return error.Corrupt;
-    return at;
+    return .{ .last = last, .end = at };
 }
 
 const testing = std.testing;

@@ -9,10 +9,11 @@
 //!   filesystem root to the working directory gives `CLAUDE.md`, `.claude/CLAUDE.md`,
 //!   `.claude/rules/**.md`, and `CLAUDE.local.md`.
 //! - `AGENTS.md` counts only when no directory gave a `CLAUDE.md` or `CLAUDE.local.md` with text.
-//! - A rule with `paths` is left out, unless its one path is `**`.
+//! - A rule with `paths` is left out, unless each path is empty or `**`.
 //! - Front matter and block comments are cut, and the text is trimmed.
 //! - `@path` imports a file, up to four levels deep, after the file that names it. A project
-//!   file imports only from inside the working directory. Code spans and fences import nothing.
+//!   file imports only from inside the working directory, also through a symlink. Code spans and
+//!   fences import nothing.
 //! - Skills are `~/.claude/skills/NAME/SKILL.md`, then `.claude/skills` from the working directory
 //!   up to the git root. The first of a name wins, and `disable-model-invocation` hides one.
 //!
@@ -66,6 +67,9 @@ pub const Rules = struct { instructions: []const u8 = "", skills: []const u8 = "
 const max_file = 256 << 10;
 /// The bytes the rules of one session may hold together, on any harness.
 const max_total = 256 << 10;
+/// The bytes one load reads of all files together, most of which a rule for some paths or a
+/// skill's own text never sends. The files past it are skipped.
+const max_read = 8 << 20;
 /// Codex's `project_doc_max_bytes`.
 const codex_total = 32 << 10;
 /// fx's `project_instruction_file_bytes`.
@@ -75,6 +79,8 @@ const max_files = 256;
 const max_imports = 4;
 /// Codex's bound on the levels below a skill root, which also bounds Claude Code's rules.
 const max_levels = 6;
+/// The names one load reads in directories, which also bounds a directory that links to itself.
+const max_names = 64 << 10;
 /// The directories one scan opens.
 const max_directories = 1024;
 const max_skills = 256;
@@ -86,6 +92,7 @@ const max_description = 1536;
 comptime {
     assert(codex_total <= max_total);
     assert(generic_file <= max_file);
+    assert(max_total <= max_read);
 }
 
 const claude_heading = "Codebase and user instructions are shown below. Be sure to adhere to " ++
@@ -173,6 +180,10 @@ const Reader = struct {
     repository: ?u32 = null,
     /// The canonical paths read so far, so no file is sent twice.
     seen: std.ArrayList([]const u8) = .empty,
+    /// The bytes still to read of `max_read`.
+    left: u32 = max_read,
+    /// The names still to read of `max_names`.
+    names_left: u32 = max_names,
 
     fn join(r: *Reader, parts: []const []const u8) Allocator.Error![]const u8 {
         assert(parts.len > 0);
@@ -205,9 +216,9 @@ const Reader = struct {
             .ok => |stat| stat,
             .not_found, .failed => return null,
         };
-        if (stat.kind != .file) return null;
+        if (stat.kind != .file or r.left == 0) return null;
         // One byte more than the file, so the read that finds its end needs no second buffer.
-        const buffer = try r.arena.alloc(u8, @intCast(@min(stat.size + 1, limit)));
+        const buffer = try r.arena.alloc(u8, @intCast(@min(stat.size + 1, limit, r.left)));
         var length: u32 = 0;
         while (length < buffer.len) {
             const got = switch (try r.files.read(r.arena, path, length, buffer[length..])) {
@@ -217,6 +228,7 @@ const Reader = struct {
             if (got == 0) break;
             length += @intCast(got);
         }
+        r.left -= length;
         const bytes = buffer[0..length];
         if (std.mem.indexOfScalar(u8, bytes, 0) != null) return null;
         return try lossy(r.arena, whole(bytes));
@@ -249,6 +261,8 @@ const Reader = struct {
                 .not_found, .failed => continue,
             };
             for (names) |name| {
+                if (r.names_left == 0) break;
+                r.names_left -= 1;
                 if (name.len == 0 or name[0] == '.') continue;
                 const relative = if (at.path.len == 0) name else try r.join(&.{ at.path, name });
                 if (keep.matches(name)) {
@@ -338,19 +352,20 @@ const Claude = struct {
         for (0..max_files) |_| {
             const at = pending.pop() orelse break;
             assert(at.level <= max_imports);
+            if (c.out.items.len >= max_total) break;
             if (try r.kind(at.path) != .file) continue;
             if (!try r.fresh(at.path)) continue;
             const file = try r.text(at.path, max_file) orelse continue;
             const front = frontMatter(file);
             // A rule for some paths waits for a file on them, which zeptos does not track.
-            if (front.head) |head| if (try value(r.arena, head, "paths")) |paths| {
-                if (!std.mem.eql(u8, paths, "**")) continue;
-            };
-            const body = trimmed(try withoutComments(r.arena, front.body));
+            if (front.head) |head| if (forSomePaths(head)) continue;
+            // The indent of the first line decides whether it is code, so imports read it whole.
+            const text = try withoutComments(r.arena, front.body);
+            const body = trimmed(text);
             if (at.level == 0) held = body.len > 0;
             try c.write(at.path, origin, body);
             if (at.level == max_imports) continue;
-            const imports = try importsOf(r, at.path, body, origin == .user);
+            const imports = try importsOf(r, at.path, text, origin == .user);
             // The last pushed is read first, so an import's own imports follow it.
             var i = imports.len;
             while (i > 0) : (i -= 1) try pending.append(
@@ -443,9 +458,11 @@ fn value(arena: Allocator, head: []const u8, key: []const u8) Allocator.Error!?[
         if (line.len == key.len or line[key.len] != ':') continue;
         break trimmed(line[key.len + 1 ..]);
     } else return null;
+    const mark: u8 = if (first.len > 0) first[0] else 0;
+    const block = mark == '>' or mark == '|';
+    const quoted = mark == '"' or mark == '\'';
     var out: std.ArrayList(u8) = .empty;
-    const block = first.len > 0 and (first[0] == '>' or first[0] == '|');
-    if (!block) try out.appendSlice(arena, first);
+    if (!block) try out.appendSlice(arena, if (quoted) first else withoutNote(first));
     while (lines.next()) |line| {
         const part = trimmed(line);
         if (part.len == 0) continue;
@@ -453,31 +470,111 @@ fn value(arena: Allocator, head: []const u8, key: []const u8) Allocator.Error!?[
         // An indented list or map under a bare key is no scalar.
         if (!block and first.len == 0) break;
         if (out.items.len > 0) try out.append(arena, ' ');
-        try out.appendSlice(arena, part);
+        try out.appendSlice(arena, if (block or quoted) part else withoutNote(part));
     }
-    const text = out.items;
-    assert(text.len <= head.len + 1);
-    if (text.len < 2 or text[0] != text[text.len - 1]) return text;
-    if (text[0] != '"' and text[0] != '\'') return text;
-    return text[1 .. text.len - 1];
+    assert(out.items.len <= head.len + 1);
+    return if (quoted) try unquoted(arena, out.items) else out.items;
 }
 
-/// Tracks code fences line by line.
+/// A line of a plain scalar without its YAML comment.
+fn withoutNote(line: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, line, "#")) return "";
+    const end = std.mem.indexOf(u8, line, " #") orelse return line;
+    assert(end < line.len);
+    return trimmed(line[0..end]);
+}
+
+/// The text of a quoted scalar, up to its closing quote. A single quote doubles to escape itself,
+/// and a backslash escapes a character between double quotes.
+fn unquoted(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    assert(text.len > 0);
+    const mark = text[0];
+    var out: std.ArrayList(u8) = .empty;
+    var i: u32 = 1;
+    // Each step passes a character or more, so the loop ends with the text.
+    while (i < text.len) : (i += 1) {
+        const next = if (i + 1 < text.len) text[i + 1] else 0;
+        const escape = (mark == '"' and text[i] == '\\') or (mark == '\'' and next == '\'');
+        if (text[i] == mark and !escape) break;
+        if (!escape or (text[i] != '\\' and text[i] != mark) or next == 0) {
+            try out.append(arena, text[i]);
+            continue;
+        }
+        try out.append(arena, if (mark == '"' and (next == 'n' or next == 't')) ' ' else next);
+        i += 1;
+    }
+    assert(out.items.len < text.len);
+    return out.items;
+}
+
+/// Whether the `paths` of a rule's front matter, a scalar or a list, name less than everything.
+fn forSomePaths(head: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, head, '\n');
+    var line = while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "paths:")) break line["paths:".len..];
+    } else return false;
+    // Each step takes a line, so the loop ends with the front matter.
+    while (true) {
+        const end = if (std.mem.startsWith(u8, trimmed(line), "#")) 0 else line.len;
+        const text = line[0 .. std.mem.indexOf(u8, line[0..end], " #") orelse end];
+        var paths = std.mem.splitScalar(u8, text, ',');
+        while (paths.next()) |part| {
+            // The marks of a list and of a string, and YAML's null.
+            const path = std.mem.trim(u8, part, " \t\r-[]\"'~");
+            const base = if (std.mem.endsWith(u8, path, "/**")) path[0 .. path.len - 3] else path;
+            if (base.len > 0 and !std.mem.eql(u8, base, "**")) return true;
+        }
+        line = lines.next() orelse return false;
+        if (line.len > 0 and std.mem.indexOfScalar(u8, " \t\r-#", line[0]) == null) return false;
+        if (std.mem.startsWith(u8, line, "---")) return false;
+    }
+}
+
+/// Tracks Markdown's code blocks, fenced and indented, line by line.
 const Fence = struct {
     mark: u8 = 0,
+    /// The marks that opened the fence. Fewer do not close it.
+    length: u32 = 0,
+    /// The last line was blank, or inside an indented block.
+    open: bool = true,
+    /// The last line without an indent starts a list item, whose content is indented too.
+    list: bool = false,
 
-    /// Whether `line` is inside a fence or opens or closes one.
+    /// Whether `line` is inside a code block or opens or closes one.
     fn code(f: *Fence, line: []const u8) bool {
-        const start = std.mem.trimStart(u8, line, " ");
-        const mark: u8 = if (std.mem.startsWith(u8, start, "```"))
-            '`'
-        else if (std.mem.startsWith(u8, start, "~~~")) '~' else 0;
-        if (f.mark == 0) {
-            f.mark = mark;
-            return mark != 0;
+        const start = std.mem.trim(u8, line, " \t\r");
+        const first = if (start.len > 0) start[0] else 0;
+        const mark = if (first == '`' or first == '~') first else 0;
+        const marks: [1]u8 = .{mark};
+        const length = std.mem.indexOfNone(u8, start, &marks) orelse start.len;
+        const rest = start[length..];
+        if (f.mark != 0) {
+            if (mark == f.mark and length >= f.length and rest.len == 0) f.mark = 0;
+            return true;
         }
-        if (mark == f.mark) f.mark = 0;
+        if (start.len == 0) {
+            f.open = true;
+            return false;
+        }
+        const indented = std.mem.startsWith(u8, line, "    ") or line[0] == '\t';
+        if (indented and f.open and !f.list) return true;
+        f.open = false;
+        if (line[0] != ' ' and line[0] != '\t') f.list = listItem(line);
+        // A backtick after the marks makes them a code span.
+        if (length < 3 or mark == 0) return false;
+        if (mark == '`' and std.mem.indexOfScalar(u8, rest, '`') != null) return false;
+        f.mark = mark;
+        f.length = @intCast(length);
+        assert(f.length >= 3);
         return true;
+    }
+
+    fn listItem(line: []const u8) bool {
+        assert(line.len > 0);
+        const end = std.mem.indexOfNone(u8, line, "0123456789") orelse return false;
+        if (end + 1 >= line.len or line[end + 1] != ' ') return false;
+        const marks: []const u8 = if (end == 0) "-*+" else ".)";
+        return std.mem.indexOfScalar(u8, marks, line[end]) != null;
     }
 };
 
@@ -546,7 +643,14 @@ fn importsOf(
                 )
             else
                 try generic.resolve(r.arena, directory, name);
-            if (anywhere or inside(r.options.root, target)) try found.append(r.arena, target);
+            // The canonical path, so a symlink in a repository names no file outside it.
+            const real = switch (try r.files.realPath(r.arena, target)) {
+                .ok => |real| real,
+                .not_found, .failed => continue,
+            };
+            if (!anywhere and !inside(r.options.root, target)) continue;
+            if (!anywhere and !inside(r.options.root, real)) continue;
+            try found.append(r.arena, target);
         }
     }
     assert(found.items.len <= max_files);
@@ -649,8 +753,9 @@ fn claudeRoot(
         const front = frontMatter(file);
         const head = front.head orelse "";
         const hidden = try value(r.arena, head, "disable-model-invocation") orelse "";
-        if (std.mem.eql(u8, hidden, "true")) continue;
-        var description = try value(r.arena, head, "description") orelse firstLine(front.body);
+        if (std.ascii.eqlIgnoreCase(hidden, "true")) continue;
+        var description = try value(r.arena, head, "description") orelse "";
+        if (description.len == 0) description = firstLine(front.body);
         if (try value(r.arena, head, "when_to_use")) |when| if (when.len > 0) {
             description = try r.arena.print("{s} - {s}", .{ description, when });
         };

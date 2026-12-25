@@ -183,8 +183,15 @@ keep any subset of its pages. The host therefore reads a bad frame by what follo
 `zeptos exec --resume ID --salvage` keeps the frames before the damage. It first copies the whole file
 to `<name>.corrupt`.
 
-The rule has one blind spot. A flipped bit in the last acknowledged append looks like a torn tail, and
-the host drops that append.
+The rule has two blind spots. A flipped bit in the last acknowledged append looks like a torn tail, and
+the host drops that append. A torn append that lost its head and whose payload holds the bytes of a
+whole frame looks like damage, and the host refuses the file. Salvage then loses no acknowledged
+record. If the head survives, the host trusts its length and searches only after the payload.
+
+An open must not return a record that a power loss can still take. A process that died before its sync
+left the last frame in the page cache alone. A failed sync is worse, since the kernel marks the pages
+clean and a later sync skips them. The host therefore writes the last frame again, then syncs the file
+and its directory before `open` returns.
 
 ### Checkpoints
 
@@ -265,6 +272,14 @@ therefore never runs a request that already ended.
 A **cancel** decides how the turn ends, and a crash must not undo that decision. The `cancelling` record
 goes out ahead of everything else. The calls then stop, and each open step receives an outcome without
 new work. A restart that finds the record ends the turn cancelled.
+
+The turn can also end while a restart still replays it. A `finished` record would then name a step
+before the last stored one, and no open could read the log. A cancel therefore takes the stored outcomes
+first and ends the turn at the first step without one. A failure in the turn's last tool batch begins the
+batch's other steps without acting, so each has its outcome before the finished record.
+
+A failure before a later model call, as when the host allows fewer calls, has no history for that call.
+The engine leaves the turn open and refuses more work until the next open, which goes on from the log.
 
 A **yield** stops the process and leaves the turn open for a later one. It waits for a **safe point**,
 where a model call may go out and all of these hold:
@@ -405,8 +420,8 @@ The [lab](../../tests/labs/journal_lab.zig) drives the real core along every edg
 1,000 random walks each. It also offers events that the model forbids, such as a log with two records
 swapped, and requires a refusal.
 
-The [bug table](tla/mutations.json) holds 34 planted bugs: 20 in the core and 14 in the engine. The lab or a
-unit test catches each core bug. A scenario or simulation catches 25 of the 34. No host reaches the
+The [bug table](tla/mutations.json) holds 38 planted bugs: 22 in the core and 16 in the engine. The lab, a
+unit test or a host test catches each core bug. Host tests catch 29 of the 38. No host reaches the
 other nine, and the table states why for each.
 
 The `journal-fails-*` [scenarios](../../tests/scenarios/scenarios.json) refuse one chosen append, reopen

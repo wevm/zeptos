@@ -24,9 +24,10 @@ pub const Terminal = struct {
     tty: File,
     /// One question at a time, since each agent of a tree asks on a thread of its own.
     mutex: std.Io.Mutex = .init,
-    /// The tools that `always` allowed, by a hash of the name.
+    /// The tools that `always` allowed, by a hash of the name. `ask` appends under `mutex`, and
+    /// reads what `allowed_count` covers without it.
     allowed: [max_allowed]u64 = @splat(0),
-    allowed_count: u32 = 0,
+    allowed_count: std.atomic.Value(u32) = .init(0),
 
     /// The terminal that started `zeptos`, or null without one.
     pub fn open(io: std.Io) ?Terminal {
@@ -48,14 +49,16 @@ pub const Terminal = struct {
     fn ask(ctx: *anyopaque, call: Call) bool {
         const t: *Terminal = @ptrCast(@alignCast(ctx));
         std.debug.assert(call.name.len > 0);
+        const name = std.hash.Wyhash.hash(0, call.name);
+        // An allowed tool does not wait for another agent's question.
+        if (t.allows(name)) return true;
         t.mutex.lock(t.io) catch {
             t.io.recancel();
             return false;
         };
         defer t.mutex.unlock(t.io);
-        std.debug.assert(t.allowed_count <= max_allowed);
-        const name = std.hash.Wyhash.hash(0, call.name);
-        if (std.mem.indexOfScalar(u64, t.allowed[0..t.allowed_count], name) != null) return true;
+        // The question before this one may have allowed the tool.
+        if (t.allows(name)) return true;
         t.drop();
         t.question(call) catch return false;
         const answer = t.line() catch |err| {
@@ -65,14 +68,21 @@ pub const Terminal = struct {
         switch (answer) {
             'y', 'Y' => return true,
             'a', 'A' => {
-                if (t.allowed_count < max_allowed) {
-                    t.allowed[t.allowed_count] = name;
-                    t.allowed_count += 1;
+                const count = t.allowed_count.load(.monotonic);
+                if (count < max_allowed) {
+                    t.allowed[count] = name;
+                    t.allowed_count.store(count + 1, .release);
                 }
                 return true;
             },
             else => return false,
         }
+    }
+
+    fn allows(t: *const Terminal, name: u64) bool {
+        const count = t.allowed_count.load(.acquire);
+        std.debug.assert(count <= max_allowed);
+        return std.mem.indexOfScalar(u64, t.allowed[0..count], name) != null;
     }
 
     /// Drops what was typed before the question, which cannot answer it. `poll` reads no terminal

@@ -31,6 +31,9 @@ const login_mod = @import("login.zig");
 pub const Provider = struct {
     /// Scheme and host, such as `https://api.anthropic.com`. The engine's path is appended.
     base_url: []const u8,
+    /// Follows `base_url`, before the engine's path, such as `/anthropic` on a caller's own base
+    /// URL (`catalog.Route.rebase`).
+    base_path: []const u8 = "",
     /// Sent as `x-api-key`, Anthropic's API key header, or with `bearer` as
     /// `authorization: Bearer KEY`, as OpenAI takes it. Empty sends none.
     api_key: []const u8,
@@ -200,8 +203,10 @@ const Stream = struct {
         while (stream.len == 0) {
             if (stream.end) |end| return if (end) |err| .{ .failed = err } else .end;
             // A canceled wait ends as a missed deadline, as `within` returns null for it.
-            stream.filled.waitTimeout(io, &stream.mutex, .{ .deadline = deadline }) catch
+            stream.filled.waitTimeout(io, &stream.mutex, .{ .deadline = deadline }) catch |err| {
+                if (err == error.Canceled) io.recancel();
                 return .timeout;
+            };
         }
         const n: u32 = @intCast(@min(buffer.len, stream.len));
         const first = @min(n, ring_bytes - stream.start);
@@ -605,8 +610,13 @@ pub const Net = struct {
         }
 
         // A throttled answer to any session on this provider holds this request too.
-        if (self.limiter) |l| l.ready(self.io) catch return error.RequestFailed;
-        const url = try std.mem.concat(self.gpa, u8, &.{ self.provider.base_url, path });
+        if (self.limiter) |l| l.ready(self.io) catch {
+            self.io.recancel();
+            return error.RequestFailed;
+        };
+        const url = try std.mem.concat(self.gpa, u8, &.{
+            self.provider.base_url, self.provider.base_path, path,
+        });
         defer self.gpa.free(url);
         const uri = std.Uri.parse(url) catch return error.InvalidUrl;
 
@@ -669,7 +679,7 @@ pub const Net = struct {
                 .extra_headers = headers[0..count],
                 .redirect_behavior = .unhandled,
             } }) orelse return error.ConnectTimedOut) catch |err| return self.failed(err);
-            errdefer h.request.deinit();
+            errdefer dialer.abandon(&h.request);
             boundUnacked(h.request.connection.?.stream_reader.stream.socket.handle);
             h.request.transfer_encoding = .{
                 .content_length = if (chatgpt) zstdLen(body.len) else body.len,

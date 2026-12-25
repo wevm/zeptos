@@ -49,6 +49,9 @@ pub const Environment = struct {
 
 pub const Options = struct {
     model: []const u8,
+    /// The tag of the provider and model the request goes to. Reasoning and signatures in
+    /// history go out only when it wrote them.
+    reader: chat.Tag,
     env: Environment,
     /// The host asks before each tool call with an effect, fx's `ask` mode, rather than running
     /// every call, fx's full access.
@@ -66,6 +69,9 @@ pub const Options = struct {
     /// the permission text. Off, the request offers only the host's tools. Off is zeptos's own,
     /// for a host with no workspace to run fx's tools.
     tools: bool = true,
+    /// The reasoning effort the caller asked for, sent as `reasoning_effort`, the field of OpenAI's
+    /// Chat Completions that other providers read too. Empty sends none, zeptos's own.
+    effort: []const u8 = "",
 };
 
 /// Admission facts for a tool name in this catalog, or null for an unknown name. The tools that
@@ -105,7 +111,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     try chat.writeTextMessage(out, .system, response_language_control);
     for (history) |segment| {
         try out.byte(',');
-        try out.raw(segment);
+        try chat.writeSegment(out, segment, &options.reader);
     }
     try chat.writeTail(
         out,
@@ -114,6 +120,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
             .messages = &.{},
             .tools = if (options.tools) &catalog else &.{},
             .host_tools = options.host_tools,
+            .effort = options.effort,
         },
     );
     std.debug.assert(out.len > before);
@@ -323,6 +330,7 @@ test "the first request equals fx's generic-ping body without the messages and t
 
     const options: Options = .{
         .model = "custom-chat",
+        .reader = chat.tagOf("", "custom-chat"),
         .env = .{
             .workdir = "/tmp/fxgen-work",
             .os_version = "Linux 6.1.189+",
@@ -376,7 +384,7 @@ test "the turn context escapes each value as fx's writeScalar does, and ask mode
         .shell = "zsh",
         .date = "2026-01-02",
     };
-    try writeBody(&out, .{ .model = "m", .env = env, .ask = true }, &.{});
+    try writeBody(&out, .{ .model = "m", .reader = chat.tagOf("", "m"), .env = env, .ask = true }, &.{});
     const Body = struct { messages: []const struct { role: []const u8, content: []const u8 } };
     const parsed = try std.json.parseFromSlice(
         Body,

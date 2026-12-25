@@ -16,9 +16,9 @@
 //! has the same length on both sides. Both pin `SHELL`, `TMPDIR`, and `TZ` (see `main`). Six
 //! normalizations apply to
 //! every string, the same on both sides, since each names a machine fact: the workspace's root
-//! directory reads `<root>`, today's date reads `<date>`, a command's time and a chunk or task
-//! id read `<n>` (`markers`), the kernel version, platform, and zone read `<fact>` (`facts`), a
-//! random UUID reads `<uuid>`, and an agent's random session id reads `<hex>` in its scopes,
+//! directory reads `<root>`, today's date reads `<date>`, a command's time, the time a landing gives
+//! a file, a chunk or task id and the size of a reply too long to send read `<n>` (`markers`), the
+//! kernel version, platform, and zone read `<fact>` (`facts`), a random UUID reads `<uuid>`, and an agent's random session id reads `<hex>` in its scopes,
 //! node, input, request metadata and spawn result, and on the codex harness everywhere in its own
 //! requests and scopes, whose item ids, cache key, and client metadata name it. A journal field that holds a cell's snapshot
 //! reads `<snapshot>`, since native
@@ -44,6 +44,33 @@
 //! reviewed like code: it records zeptos's own behavior, and the TypeScript side checks it.
 const std = @import("std");
 const zeptos = @import("zeptos");
+
+/// The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
+/// and Messages at a path of its own.
+const acme = zeptos.Provider.define(.{
+    .id = "acme",
+    .base_url = "https://api.acme.example/v1",
+    .endpoints = &.{
+        .{ .protocol = .@"anthropic-messages", .base_url = "https://api.acme.example/anthropic" },
+        .{ .protocol = .@"openai-responses", .base_url = "https://api.acme.example/v1" },
+    },
+    .models = &.{
+        .{ .id = "acme-chat", .context_window = 200_000 },
+        .{ .id = "acme-claude", .protocol = .@"anthropic-messages" },
+        .{
+            .id = "acme-claude-long",
+            .context_window = 1_000_000,
+            .protocol = .@"anthropic-messages",
+        },
+        .{
+            .id = "acme-claude-small",
+            .context_window = 100_000,
+            .protocol = .@"anthropic-messages",
+        },
+        .{ .id = "acme-gpt", .protocol = .@"openai-responses" },
+        .{ .id = "acme-long", .context_window = 1_000_000 },
+    },
+});
 
 const Scenario = struct {
     name: []const u8,
@@ -588,6 +615,8 @@ fn run(
         zeptos.providers.openai(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "openaiCompatible"))
         zeptos.providers.openaiCompatible(.{ .api_key = key, .base_url = mock.url })
+    else if (std.mem.eql(u8, scenario.provider, "acme"))
+        acme(.{ .api_key = key, .base_url = try arena.print("{s}/v1", .{mock.url}) })
     else
         return error.UnknownProvider;
 
@@ -752,7 +781,7 @@ fn run(
         .harness = if (scenario.session.harness) |h| std.meta.stringToEnum(
             zeptos.Session.Harness,
             h,
-        ) orelse return error.UnknownHarness else .claude,
+        ) orelse return error.UnknownHarness else null,
         .system = scenario.session.system,
         .max_tokens = scenario.session.maxTokens,
         .effort = if (scenario.session.effort) |e| std.meta.stringToEnum(
@@ -1331,6 +1360,10 @@ const markers = [_][]const u8{
     "\"clock\":",
     "\"chunk_id\":\"",
     "\"wall_time_seconds\":",
+    // A file time in nanoseconds, which a delegated command's landing sets. An older one is 0.
+    "time\\\":1",
+    // A reply holds its request id, a random number of 15 or 16 digits.
+    "remote frame of ",
 };
 
 /// Text that names a fact of the machine the bindings run on: after each, the run up to a line

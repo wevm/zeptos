@@ -121,6 +121,17 @@
       ]
     },
     {
+      "id": "forget_sent",
+      "breaks": "F7, a send that got no answer, on a device that then becomes the brain",
+      "find": "        if (state.entries[i].sending) state.entries[i].fresh = false;\n        if (state.holding) {",
+      "replace": "        if (state.entries[i].sending and !state.holding) state.entries[i].fresh = false;\n        if (state.holding) {",
+      "check": [
+        "sim",
+        "-Dsim=follow",
+        "-Dseed=29094695"
+      ]
+    },
+    {
       "id": "no_cap",
       "breaks": "F8",
       "find": "if (state.count >= state.limit) return .pending_full;",

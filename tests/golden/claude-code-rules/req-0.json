@@ -65,7 +65,7 @@
     "type": "text"
    },
    {
-    "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <workdir>/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <workdir>/repo/AGENTS.md (project instructions, checked into the codebase):\n\nRun `make check`.\n\nContents of <workdir>/repo/app/AGENTS.md (project instructions, checked into the codebase):\n\nUse tabs.\n</system-reminder>",
+    "text": "<system-reminder>\nCodebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\nContents of <workdir>/.claude/CLAUDE.md (user's private global instructions for all projects):\n\nAnswer in English.\n\nContents of <workdir>/repo/AGENTS.md (project instructions, checked into the codebase):\n\nRun `make check`.\n\nContents of <workdir>/repo/app/AGENTS.md (project instructions, checked into the codebase):\n\nUse tabs. @secret.md @style.md\n\nContents of <workdir>/repo/app/style.md (project instructions, checked into the codebase):\n\nWrap at 100 columns.\n</system-reminder>",
     "type": "text"
    },
    {

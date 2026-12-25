@@ -114,9 +114,13 @@ sends nothing more in this process. A restart continues it from the journal.
 The engine reports `model_failed` only after the [retry core](../003-retry/README.md) stops. A reply cut off by the
 output limit fails the turn at once, since its tool calls may be incomplete.
 
-$s$ and the continuation count live in memory. The journal does not store them, so a restarted turn
-may send up to $M$ more calls. The bound above therefore holds for each process that runs the turn,
-not across all of them.
+The counts live in memory, and the [journal](../006-journal/README.md) does not store them. A
+restarted turn takes its stored replies through the core again, which restores $s$. The engine reads
+from the stored history whether a hold sent the enforcement message or a Stop hook's reason, so L8
+and L10 hold for the whole turn. No hook runs twice for one stop.
+
+A call whose reply no record holds goes out again. Each restart can therefore add one call to the
+$M$ that the core counts.
 
 ## Laws and invariants
 

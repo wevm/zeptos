@@ -159,6 +159,10 @@ pub const Event = union(enum) {
     result: u32,
     /// The turn has no step left.
     finish,
+    /// The run failed before it began every step its log holds, as on a stored result past a limit
+    /// the host lowered. Those steps begin without acting, so each gets its outcome and the
+    /// finished record follows all of them (J7).
+    skip,
     /// The host acknowledged the oldest record not yet stored.
     stored,
     /// The engine carried the plan of `stored`, and asks for the next step or nested call that
@@ -385,7 +389,19 @@ pub fn mayBegin(state: *const State, joins: bool) bool {
 /// J7: whether the turn may write its finished record now: every step has its outcome, and so
 /// does every nested call. Nested calls do not hold back the next batch (J9).
 pub fn mayFinish(state: *const State) bool {
-    return mayBegin(state, false) and open(state.nests) == 0;
+    return mayBegin(state, false) and open(state.nests) == 0 and replayed(state);
+}
+
+/// Whether the turn began every step its stored log holds. Until then it cannot finish: the log
+/// goes past the step a finished record would name, so no restart could read it (J7, J14).
+pub fn replayed(state: *const State) bool {
+    // A batch's intents follow each other, so the last intent names the last step.
+    var i = state.log.len;
+    while (i > 0) : (i -= 1) {
+        const r = state.log[i - 1];
+        if (r.type == .intent and r.kind != .nested) return r.step < state.step;
+    }
+    return true;
 }
 
 /// Whether a cell started by step `k` may make a nested call now, and the free nest slot it
@@ -393,6 +409,8 @@ pub fn mayFinish(state: *const State) bool {
 pub fn mayNest(state: *const State, k: u32) ?u16 {
     if (state.phase != .running or state.stage != .steps or state.cut > 0 or
         k >= state.step) return null;
+    // J12: no nested call begins after the cancel, as in a cell that thawed under one.
+    if (state.cancelling) return null;
     for (state.nests, 0..) |n, i| if (n.phase == .done) return @intCast(i);
     return null;
 }
@@ -435,6 +453,10 @@ pub fn step(state: *State, event: Event) Plan {
             state.made += 1;
             state.stage = .close;
             return .{ .append = r };
+        },
+        .skip => {
+            skip(state);
+            return .none;
         },
         .stored => {
             // J2: the host stores records in the order they were appended, so an acknowledgement
@@ -585,11 +607,12 @@ fn begin(state: *State, b: Begin) Plan {
     // their first step, so the scan stops at the first record of a later one.
     while (i < state.log.len) : (i += 1) {
         const r = state.log[i];
-        // The cancelling record names the next step and no batch, and outcomes follow it.
-        if (r.type == .cancelling) continue;
+        // The cancelling record names the next step and no batch, and outcomes follow it. So do a
+        // nested call's records, which name their cell's step: a later step of this batch may start
+        // a cell whose calls come before this step's outcome.
+        if (r.type == .cancelling or r.kind == .nested) continue;
         if (r.step - r.offset > k) break;
-        // A nested call's records belong to no batch, and are never replayed.
-        if (r.step != k or r.kind == .nested) continue;
+        if (r.step != k) continue;
         switch (r.type) {
             .intent => intent = r,
             .result, .interrupted => outcome = .{ .record = r, .at = i },
@@ -661,6 +684,28 @@ fn begin(state: *State, b: Begin) Plan {
     const r = record(state, k, .intent);
     state.made += 1;
     return .{ .append = r };
+}
+
+/// J7: begins every step the log holds past `step`. A step with a stored outcome is done, and one
+/// without it acts, so the run's end gives it one.
+fn skip(state: *State) void {
+    std.debug.assert(state.phase == .running);
+    std.debug.assert(state.stage == .steps);
+    std.debug.assert(state.cut == 0);
+    const first = state.step;
+    for (state.log[state.cursor..]) |r| {
+        // `fold` checked the log: batches come in order, and an outcome follows its intent.
+        if (r.type == .cancelling or r.kind == .nested or r.step < first) continue;
+        if (r.type != .intent) {
+            state.slots[r.step - state.batch].phase = .done;
+            continue;
+        }
+        std.debug.assert(r.step == state.step);
+        if (r.offset == 0) state.batch = r.step;
+        state.slots[r.offset] = .{ .kind = r.kind, .input = r.input, .phase = .act };
+        state.step += 1;
+    }
+    std.debug.assert(state.step >= first);
 }
 
 fn refuse(state: *State) Plan {

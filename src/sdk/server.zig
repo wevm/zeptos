@@ -5,7 +5,8 @@
 //!
 //! The server starts a brain in three cases: an input lands for a session whose lease nobody
 //! holds, a device asks with `wake`, or a lease reaches its deadline without a release
-//! (`specs/009-follow` F9).
+//! (`specs/009-follow` F9). A brain that fails starts again after `retry_ms`, and one that finds
+//! the lease held starts again at its deadline.
 //!
 //! Bounds: `Options.max_connections` open connections, each on a thread with one arena,
 //! `rules.max_append_bytes` for one body, and `max_messages` channel messages for each reader, of
@@ -49,6 +50,8 @@ const ping_ms = 15_000;
 const poll_ms = 1000;
 /// A lease that ended this long ago is over on every clock the owner's margin allows.
 const expired_ms = 250;
+/// How long a session waits after its brain failed, and a namespace after its recall did.
+const retry_ms = 2000;
 /// How long a fallback brain waits for another input before it releases the lease.
 const linger_ms = 1000;
 /// The most a request's head holds, as Node bounds it. Each connection keeps a buffer this long.
@@ -165,6 +168,8 @@ const Lease = struct {
     count: u64 = 0,
     /// The last message in the inbox.
     asked: u64 = 0,
+    /// When a brain starts again after one that failed. It may have failed before its lease.
+    retry: u64 = 0,
 };
 
 /// The new sessions of one namespace, whose rows go to its index together.
@@ -192,6 +197,8 @@ pub const Server = struct {
     connections: u32 = 0,
     /// The open streams, without the brains.
     streams: u32 = 0,
+    /// How often `close` ran, so a stream that opens meanwhile asks `authorize` again.
+    closes: u64 = 0,
     /// Who waits, by the hash of the place.
     listeners: [1024]?*Listener = @splat(null),
     indexes: std.StringHashMapUnmanaged(*Index) = .empty,
@@ -330,6 +337,19 @@ pub const Server = struct {
         };
     }
 
+    /// Whether a listener must end, without forgetting its news.
+    fn over(s: *Server, l: *const Listener) bool {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        return l.ended or s.stopping;
+    }
+
+    fn closed(s: *Server) u64 {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        return s.closes;
+    }
+
     fn report(s: *Server, err: Failure) void {
         if (err == error.Canceled) return;
         if (s.options.fail) |fail| fail(err);
@@ -343,10 +363,12 @@ pub const Server = struct {
     };
 
     /// Ends the open streams of a caller, for an app that revokes access. The app removes the
-    /// grant first, so the device's reconnect fails `authorize`. From any thread.
+    /// grant first, so the device's reconnect fails `authorize`. A stream that was admitted before
+    /// and opens now asks again. No row that lands after this reaches the caller. From any thread.
     pub fn close(s: *Server, options: CloseOptions) void {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
+        s.closes += 1;
         for (s.listeners) |first| {
             var it = first;
             while (it) |l| : (it = l.next) {
@@ -363,9 +385,15 @@ pub const Server = struct {
     /// Starts a brain for each lease that reached its deadline without a release, first those an
     /// earlier server left.
     fn watch(s: *Server, tasks: *std.Io.Group) std.Io.Cancelable!void {
-        for (s.options.namespaces) |namespace| if (s.brains())
-            s.recall(tasks, .{ .server = s, .namespace = namespace }) catch |err| s.report(err);
+        var left: std.ArrayList([]const u8) = .empty;
+        defer left.deinit(s.gpa);
+        if (s.brains()) left.appendSlice(s.gpa, s.options.namespaces) catch |err| s.report(err);
+        var recall_at: u64 = 0;
         while (true) {
+            if (left.items.len > 0 and boot(s.io) >= recall_at) {
+                s.recallAll(tasks, &left);
+                recall_at = boot(s.io) + retry_ms;
+            }
             try s.io.sleep(.fromMilliseconds(expired_ms), .awake);
             while (s.expired()) |key| {
                 defer s.gpa.free(key);
@@ -373,6 +401,19 @@ pub const Server = struct {
                 s.wake(tasks, .{ .server = s, .namespace = key[0..at] }, key[at + 1 ..]);
             }
         }
+    }
+
+    /// Recalls each namespace, and keeps those whose store failed.
+    fn recallAll(s: *Server, tasks: *std.Io.Group, left: *std.ArrayList([]const u8)) void {
+        var kept: u32 = 0;
+        for (left.items) |namespace| {
+            s.recall(tasks, .{ .server = s, .namespace = namespace }) catch |err| {
+                s.report(err);
+                left.items[kept] = namespace;
+                kept += 1;
+            };
+        }
+        left.shrinkRetainingCapacity(kept);
     }
 
     /// Reads the last lease of each session in the index.
@@ -419,7 +460,8 @@ pub const Server = struct {
         defer s.mutex.unlock(s.io);
         var it = s.leases.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.until +| expired_ms > now) continue;
+            const lease = entry.value_ptr;
+            if (@max(lease.until +| expired_ms, lease.retry) > now) continue;
             const key = entry.key_ptr.*;
             s.leases.removeByPtr(entry.key_ptr);
             return key;
@@ -467,6 +509,8 @@ pub const Server = struct {
         };
         if (known.until > wall(s.io)) return false;
         const waits = known.asked > known.count;
+        // A lease that ended without a release leaves a turn open, which `watch` finds (F9).
+        if (known.until != 0 and !waits) return false;
         const name = entry.key_ptr.*;
         s.leases.removeByPtr(entry.key_ptr);
         s.gpa.free(name);
@@ -584,6 +628,19 @@ pub const Server = struct {
         };
     }
 
+    /// Starts another brain for a session in `retry_ms`, or at the deadline of its lease.
+    fn later(s: *Server, name: Key) error{OutOfMemory}!void {
+        const key = try s.gpa.dupe(u8, name);
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const known = s.leases.getOrPut(s.gpa, key) catch |err| {
+            s.gpa.free(key);
+            return err;
+        };
+        if (known.found_existing) s.gpa.free(key) else known.value_ptr.* = .{};
+        known.value_ptr.retry = wall(s.io) +| retry_ms;
+    }
+
     fn settled(s: *Server, key: Key) void {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
@@ -608,8 +665,11 @@ pub const Server = struct {
     /// The task of one session's fallback brain, until nothing is left of the session.
     fn runBrain(s: *Server, tasks: *std.Io.Group, key: Key) std.Io.Cancelable!void {
         while (true) {
-            // A brain that failed leaves its lease to end, and the deadline starts another.
-            s.brain(tasks, key) catch |err| s.report(err);
+            // A brain may fail before it took the lease, so no deadline would start another.
+            s.brain(tasks, key) catch |err| {
+                s.report(err);
+                s.later(key) catch |full| s.report(full);
+            };
             if (!s.again(key)) return;
         }
     }
@@ -634,8 +694,12 @@ pub const Server = struct {
         settings.id = id;
         settings.inbox = true;
         const session = client.session(settings) catch |err| switch (err) {
-            // Another process runs the session, so nothing is left to do.
-            error.LeaseHeld => return,
+            // Another process runs the session, until its lease ends. This server heard no row of
+            // a holder that appends elsewhere, or that took the lease before this server started.
+            error.LeaseHeld => {
+                _ = try s.recallOne(space, id);
+                return;
+            },
             else => return err,
         };
         defer session.deinit();
@@ -944,6 +1008,7 @@ const Call = struct {
             .body => |body| body,
             .refused => |word| return refuse(request, word),
         };
+        const closes = c.s.closed();
         const authorize = c.s.options.authorize;
         const grant = authorize.call(authorize.ctx, headers.items, body.touched, c.arena);
         switch (grant) {
@@ -952,6 +1017,8 @@ const Call = struct {
             .allowed => |allowed| return c.serve(request, .{
                 .body = body,
                 .caller = allowed.caller,
+                .closes = closes,
+                .headers = headers.items,
                 .route = route,
                 .space = .{ .server = c.s, .namespace = allowed.namespace },
             }),
@@ -1014,6 +1081,9 @@ const Call = struct {
     const Admitted = struct {
         body: Body,
         caller: []const u8,
+        /// `Server.closes` before `authorize` ran.
+        closes: u64,
+        headers: []const http.Header,
         route: rules.Route,
         space: Space,
     };
@@ -1060,8 +1130,7 @@ const Call = struct {
             .follow, .subscribe => {
                 if (touched.action == .follow and !try c.mayRead(a))
                     return refuse(request, "forbidden");
-                try c.stream(request, a);
-                return false;
+                return c.stream(request, a);
             },
             .not_found, .invalid, .socket => unreachable,
         }
@@ -1113,8 +1182,19 @@ const Call = struct {
         return (try a.space.read(name, .{ .from = at, .limit = 1 }, c.arena)).len == 0;
     }
 
+    /// Whether `authorize` still admits a stream that opened while the app closed one.
+    fn admits(c: *Call, a: Admitted) bool {
+        if (c.s.closed() == a.closes) return true;
+        const authorize = c.s.options.authorize;
+        return switch (authorize.call(authorize.ctx, a.headers, a.body.touched, c.arena)) {
+            .unauthorized, .forbidden => false,
+            .allowed => |allowed| std.mem.eql(u8, allowed.caller, a.caller) and
+                std.mem.eql(u8, allowed.namespace, a.space.namespace),
+        };
+    }
+
     /// Answers with server-sent events until the stream ends or its reader goes.
-    fn stream(c: *Call, request: *http.Server.Request, a: Admitted) !void {
+    fn stream(c: *Call, request: *http.Server.Request, a: Admitted) !bool {
         const s = c.s;
         const touched = a.body.touched;
         const topic = touched.action == .subscribe;
@@ -1130,6 +1210,8 @@ const Call = struct {
         // A topic starts at the messages after this moment.
         s.listen(&entry);
         defer s.unlisten(&entry);
+        // From here on `close` finds the stream.
+        if (!c.admits(a)) return refuse(request, "forbidden");
         var next: u32 = a.route.from;
         var buffer: [4096]u8 = undefined;
         var out = try request.respondStreaming(&buffer, .{ .respond_options = .{
@@ -1162,6 +1244,7 @@ const Call = struct {
             pinged_at = boot(s.io);
         }
         try out.end();
+        return false;
     }
 
     const Next = union(enum) { none, ended, data: []const u8 };
@@ -1173,6 +1256,8 @@ const Call = struct {
             const from = next.*;
             const all = try space.read(entry.stream.?.name, .{ .from = from, .limit = 256 }, arena);
             const rows = cut(all);
+            // A row may have landed after the app closed the caller.
+            if (c.s.over(entry)) return .ended;
             if (rows.len > 0) {
                 next.* += @intCast(rows.len);
                 const data = .{ .from = from, .rows = rows };

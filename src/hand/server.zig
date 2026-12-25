@@ -15,8 +15,8 @@
 //! tools-only hand they answer with their refusal texts. `Cancel`, `CancelTurn`,
 //! and `CancelCall` stop the calls they name with `CALL_CANCELLED` before their own reply. A
 //! call's `selected_tools` set its session's tools, a tool left out answers as a failed call, and
-//! a new selection is refused while the session's calls run. A reply longer than the least
-//! `max_frame_bytes` a request named is sent as the error that says so. An `exec_command` reply
+//! a new selection is refused while the session's calls run. A reply longer than a brain's buffer,
+//! or than the least `max_frame_bytes` a request named, is sent as the error that says so. An `exec_command` reply
 //! carries a structured result and process trace, in compact or full form, and a resumable one
 //! keeps the full form for a resend. With pricing, each request is screened and each reply
 //! stamped as `pricing.zig` states. A successful Write, Edit, or apply_patch adds
@@ -38,6 +38,11 @@ pub const definitions = @embedFile("tools.json");
 
 /// The largest frame the hand reads, advertised as `max_frame_bytes`.
 pub const max_frame_bytes = 1 << 20;
+
+/// The longest reply. A brain reads a message and its header into a buffer of `max_frame_bytes`, and
+/// one past it ends the connection, so the same reply to the brain's `resume` would end each one
+/// after it.
+const max_reply_bytes = max_frame_bytes - core.websocket.max_header;
 
 /// Sessions whose selection the hand keeps. A new one past the bound replaces the oldest idle.
 const max_sessions = 256;
@@ -172,9 +177,9 @@ pub const Server = struct {
     /// The tools each session's calls may use: the names joined by newlines, or null for every
     /// tool, as a call without `selected_tools` asks.
     selections: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
-    /// The least `max_frame_bytes` a request named, which bounds every reply after it for
-    /// the hand's whole life.
-    limit: u64 = std.math.maxInt(u64),
+    /// The least of `max_reply_bytes` and every `max_frame_bytes` a request named, which bounds
+    /// every reply after it for the hand's whole life.
+    limit: u64 = max_reply_bytes,
     /// The calls started and not yet reaped, in start order.
     calls: std.ArrayList(Running) = .empty,
     /// One meter lasts the hand's life, so a quote outlives a connection.
