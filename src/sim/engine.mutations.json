@@ -113,14 +113,14 @@
     {
       "id": "resume_forgets_denial",
       "breaks": "asked once: a denied call stays denied across a crash (K4)",
-      "find": "        if (self.laterCall()) return .denied;\n",
+      "find": "        if (self.laterCall()) return .{ .denied = no_intent };\n",
       "replace": ""
     },
     {
       "id": "replaced_input_unrecorded",
       "breaks": "a resumed turn makes the steps its log holds, with the input a hook replaced (J6)",
-      "find": "                    if (hook.input != null or hook.parts.items.len > 0) {",
-      "replace": "                    if (false) {"
+      "find": "        if (hook.input == null and hook.parts.items.len == 0 and !denials) return;",
+      "replace": "        if (!denials) return;"
     },
     {
       "id": "resume_weighs_again",
