@@ -318,7 +318,9 @@
     // (2026-12-24, nested events).
     // The `zeptos_*` exports in place of `zc_*`, and the generic harness's texts naming zeptos:
     // +37 bytes (2026-12-25, zc renamed to zeptos).
-    .wasm_bytes = 674_196,
+    // A resumed turn reads the enforcement message or the Stop hook's reason of each replayed
+    // hold: +1,276 bytes (2026-12-25, replayed holds).
+    .wasm_bytes = 675_472,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -761,7 +763,8 @@
     // `meta` and eager model calls add 2,980 bytes, as wasm_bytes above.
     // Nested events add 4,018 bytes, as wasm_bytes above.
     // The `zeptos_*` exports add 10 bytes, as wasm_bytes above.
-    .wasm_anthropic_bytes = 414_683,
+    // Replayed holds add 1,264 bytes, as wasm_bytes above.
+    .wasm_anthropic_bytes = 415_947,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -924,7 +927,8 @@
     // `meta`, eager model calls, and parallel hand calls add 8,704 bytes, as zeptos_bytes above.
     // The wait for a silent model adds 6,016 bytes, as zeptos_bytes above.
     // The nested events option and event fields add 6,528 bytes. The events are compiled out.
-    .zeptos_chat_bytes = 1_810_512,
+    // The journal writes and syncs its last frame again on open: +256 bytes (2026-12-25).
+    .zeptos_chat_bytes = 1_810_768,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
