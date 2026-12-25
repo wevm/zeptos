@@ -85,6 +85,12 @@
       "breaks": "cancel stops waiting for a hung hold (F10)",
       "find": "if (self.phase == .holding or self.phase == .retrying or self.phase == .hooking or",
       "replace": "if (self.phase == .retrying or self.phase == .hooking or"
+    },
+    {
+      "id": "yield_drops_send",
+      "breaks": "a request sent while a yield waits for its stores survives the restart",
+      "find": " and !self.yield_asked) {\n                    // A hand",
+      "replace": ") {\n                    // A hand"
     }
   ]
 }
