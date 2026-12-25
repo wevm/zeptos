@@ -791,7 +791,7 @@ test "a transport's late head is canceled and retried, and its 429 holds for its
 /// Claude Code's processes in a test: `zeptos-mock claude` replays `recording`, a file in
 /// `tests/fixtures/claude-code`, as the `claude` program, with an environment of its own. With
 /// `-Dclaude-code=PATH` the test runs that `claude` instead, signed in with a stand-in key to
-/// `zeptos-mock script` answering from `answers/` with the recording's name, so the nightly contract
+/// `zeptos-mock script` answering from `answers/` with the recording's name, so main.yml's contract
 /// check holds the latest Claude Code to the same outcomes at no cost.
 const ClaudeRecording = struct {
     environ: std.process.Environ.Map,
