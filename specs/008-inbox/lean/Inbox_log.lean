@@ -10,7 +10,7 @@ its clock said. A writer's clock decides only when it writes a lease row or a wi
 -/
 
 inductive Status where
-  | queued | claimed | withdrawn | answered
+  | queued | claimed | withdrawn | answered | lost
   deriving DecidableEq
 
 inductive Row where
@@ -27,6 +27,8 @@ structure Message where
 
 structure Log where
   me : Nat
+  /-- The message that this process sent. -/
+  mine : Option Nat := none
   length : Nat := 0
   lease : Option (Nat × Nat) := none
   messages : List Message := []
@@ -42,13 +44,21 @@ def settle (seq : Nat) (was now : Status) (m : Message) : Message :=
 def join (position : Nat) (messages : List Message) (seq : Nat) : List Message :=
   if seq ≤ position ∧ messages.all (·.seq < seq) then messages ++ [{ seq }] else messages
 
+/-- A lease row of another process than the last holder ends the claim of this process's message. -/
+def strand (l : Log) (owner : Nat) (messages : List Message) : List Message :=
+  match l.lease, l.mine with
+  | some (holder, _), some n =>
+    if holder ≠ owner then messages.map (settle n .claimed .lost) else messages
+  | _, _ => messages
+
 def ingest (l : Log) (row : Row) : Log :=
   let position := l.length
   let l := { l with length := position + 1 }
   match row with
   | .lease owner until_ waiting =>
     { l with
-      messages := if l.based then l.messages else waiting.foldl (join position) l.messages
+      messages := strand l owner
+        (if l.based then l.messages else waiting.foldl (join position) l.messages)
       based := true
       taken := l.taken || (l.owning && owner ≠ l.me)
       owning := l.owning && owner = l.me
@@ -113,9 +123,23 @@ theorem find_join (position : Nat) (waiting : List Nat) (messages : List Message
 /-- How a message moves from one row to the next. -/
 def Follows : Status → Status → Prop
   | .queued, _ => True
-  | .claimed, s => s = .claimed ∨ s = .answered
+  | .claimed, s => s = .claimed ∨ s = .answered ∨ s = .lost
   | .withdrawn, s => s = .withdrawn
   | .answered, s => s = .answered
+  | .lost, s => s = .lost
+
+theorem follows_strand (l : Log) (owner : Nat) (messages : List Message) (n : Nat) (s : Status)
+    (h : (messages.find? (·.seq = n)).map (·.status) = some s) :
+    ∃ t, ((strand l owner messages).find? (·.seq = n)).map (·.status) = some t ∧ Follows s t := by
+  have refl : Follows s s := by cases s <;> simp [Follows]
+  unfold strand
+  split
+  · split
+    · rw [find_settle, h, Option.map_some]
+      refine ⟨_, rfl, ?_⟩
+      split <;> cases s <;> simp_all [Follows]
+    · exact ⟨s, h, refl⟩
+  · exact ⟨s, h, refl⟩
 
 theorem follows_step (l : Log) (row : Row) (n : Nat) (s : Status) (h : statusOf l n = some s) :
     ∃ t, statusOf (ingest l row) n = some t ∧ Follows s t := by
@@ -123,8 +147,8 @@ theorem follows_step (l : Log) (row : Row) (n : Nat) (s : Status) (h : statusOf 
   unfold statusOf at *
   cases row with
   | lease owner until_ waiting =>
-    refine ⟨s, ?_, refl⟩
     simp only [ingest]
+    apply follows_strand
     split
     · exact h
     · exact find_join _ _ _ _ _ h
@@ -174,8 +198,8 @@ theorem queued_settle (messages : List Message) (n : Nat) (now : Status) (h : no
     unfold settle at *
     by_cases q : m.status = .queued <;> by_cases e : m.seq = n <;> simp_all
 
-theorem queued_answer (messages : List Message) (n : Nat) :
-    ((messages.map (settle n .claimed .answered)).filter (·.status = .queued)).map (·.seq) =
+theorem queued_claimed (messages : List Message) (n : Nat) (now : Status) (h : now ≠ .queued) :
+    ((messages.map (settle n .claimed now)).filter (·.status = .queued)).map (·.seq) =
       (messages.filter (·.status = .queued)).map (·.seq) := by
   induction messages with
   | nil => rfl
@@ -184,6 +208,16 @@ theorem queued_answer (messages : List Message) (n : Nat) :
     unfold settle at *
     by_cases q : m.status = .claimed <;> by_cases e : m.seq = n <;> simp_all <;>
       cases hs : m.status <;> simp_all
+
+theorem queued_strand (l : Log) (owner : Nat) (messages : List Message) :
+    ((strand l owner messages).filter (·.status = .queued)).map (·.seq) =
+      (messages.filter (·.status = .queued)).map (·.seq) := by
+  unfold strand
+  split
+  · split
+    · exact queued_claimed _ _ _ (by decide)
+    · rfl
+  · rfl
 
 /-- What one row does to the waiting messages of a log read from its first row. -/
 def waits (position : Nat) (waiting : List Nat) : Row → List Nat
@@ -195,10 +229,11 @@ theorem queued_ingest (l : Log) (row : Row) (h : l.based = true) :
     queued (ingest l row) = waits l.length (queued l) row ∧ (ingest l row).based = true ∧
       (ingest l row).length = l.length + 1 := by
   cases row <;> simp only [ingest, waits, queued, h, and_true, ite_true]
+  · exact queued_strand _ _ _
   · exact queued_append _ _
   · exact queued_settle _ _ _ (by decide)
   · exact queued_settle _ _ _ (by decide)
-  · exact queued_answer _ _
+  · exact queued_claimed _ _ _ (by decide)
 
 /-- Two readers of the same rows see the same messages wait, whoever they are. -/
 theorem same_queue (rows : List Row) (a b : Log) (ha : a.based = true) (hb : b.based = true)
@@ -420,6 +455,156 @@ theorem one_owner (rows : List Row) (p q : Nat) (hp : (owned (view (fresh p) row
   obtain ⟨_, b, _⟩ := owner_is_last rows q hq
   simp_all
 
+/-! ## X5: no answer follows a lost message -/
+
+/-- Whether process `p` may answer message `n`. It claimed the message while it held the lease, and
+it read no lease row of another process since, which would have ended its hold (`Log.taken`). -/
+def Answerable (rows : List Row) (p n : Nat) : Prop :=
+  ∃ before after, rows = before ++ .claim n :: after ∧ n ∈ waitingAfter before ∧
+    (∃ until_, lastLease before = some (p, until_)) ∧
+    ∀ owner until_ waiting, .lease owner until_ waiting ∈ after → owner = p
+
+/-- The seqs of a log read from its first row ascend, so each names one message. -/
+def Ascends (l : Log) : Prop :=
+  l.based = true ∧ (l.messages.map (·.seq)).Pairwise (· < ·) ∧
+    ∀ n ∈ l.messages.map (·.seq), n ≤ l.length
+
+theorem settle_seqs (messages : List Message) (n : Nat) (was now : Status) :
+    (messages.map (settle n was now)).map (·.seq) = messages.map (·.seq) := by
+  rw [List.map_map]
+  apply List.map_congr_left
+  intro m _
+  simp only [Function.comp, settle]
+  split <;> rfl
+
+theorem strand_seqs (l : Log) (owner : Nat) (messages : List Message) :
+    (strand l owner messages).map (·.seq) = messages.map (·.seq) := by
+  unfold strand
+  split
+  · split
+    · exact settle_seqs _ _ _ _
+    · rfl
+  · rfl
+
+theorem ascends_step (l : Log) (row : Row) (h : Ascends l) : Ascends (ingest l row) := by
+  obtain ⟨based, order, within⟩ := h
+  have wide : ∀ n ∈ l.messages.map (·.seq), n ≤ l.length + 1 :=
+    fun n m => Nat.le_succ_of_le (within n m)
+  cases row with
+  | lease owner until_ waiting =>
+    simp only [Ascends, ingest, based, ite_true, strand_seqs]
+    exact ⟨trivial, order, wide⟩
+  | msg =>
+    simp only [Ascends, ingest, based, List.map_append, List.map_cons, List.map_nil]
+    refine ⟨trivial, ?_, ?_⟩
+    · rw [List.pairwise_append]
+      exact ⟨order, by simp, fun a m b k => by have := within a m; simp at k; omega⟩
+    · intro n m
+      rcases List.mem_append.mp m with m | m
+      · exact wide n m
+      · simp at m; omega
+  | unread => exact ⟨based, order, wide⟩
+  | claim n | withdraw n | answer n =>
+    simp only [Ascends, ingest, settle_seqs]
+    exact ⟨based, order, wide⟩
+
+theorem ascends_view (rows : List Row) (l : Log) (h : Ascends l) : Ascends (view l rows) := by
+  induction rows generalizing l with
+  | nil => exact h
+  | cons row rows ih => exact ih _ (ascends_step l row h)
+
+theorem find_queued (messages : List Message) (n : Nat)
+    (order : (messages.map (·.seq)).Pairwise (· < ·))
+    (h : n ∈ (messages.filter (·.status = .queued)).map (·.seq)) :
+    (messages.find? (·.seq = n)).map (·.status) = some .queued := by
+  induction messages with
+  | nil => simp at h
+  | cons m ms ih =>
+    rw [List.map_cons, List.pairwise_cons] at order
+    rw [List.find?_cons]
+    by_cases e : m.seq = n
+    · simp only [e, decide_true, Option.map_some]
+      by_cases q : m.status = .queued
+      · rw [q]
+      · simp only [List.filter_cons, q, decide_false] at h
+        obtain ⟨k, mem, same⟩ := List.mem_map.mp h
+        have := order.1 k.seq (List.mem_map_of_mem (List.mem_filter.mp mem).1)
+        omega
+    · simp only [e, decide_false]
+      apply ih order.2
+      by_cases q : m.status = .queued
+      · simp only [List.filter_cons, q, decide_true, ite_true, List.map_cons, List.mem_cons] at h
+        exact h.resolve_left (fun k => e k.symm)
+      · simpa [List.filter_cons, q] using h
+
+/-- While the claimer alone holds the lease, the sender reads its message as claimed or answered. -/
+def Held (l : Log) (p n : Nat) : Prop :=
+  l.based = true ∧ (∃ until_, l.lease = some (p, until_)) ∧
+    (statusOf l n = some .claimed ∨ statusOf l n = some .answered)
+
+theorem held_step (l : Log) (row : Row) (p n : Nat) (h : Held l p n)
+    (own : ∀ owner until_ waiting, row = .lease owner until_ waiting → owner = p) :
+    Held (ingest l row) p n := by
+  obtain ⟨based, ⟨until_, holds⟩, status⟩ := h
+  unfold statusOf at status
+  cases row with
+  | lease owner deadline waiting =>
+    have same := own owner deadline waiting rfl
+    subst same
+    refine ⟨rfl, ⟨deadline, rfl⟩, ?_⟩
+    have still : ∀ k : Log, k.lease = l.lease → strand k owner l.messages = l.messages := by
+      intro k e; unfold strand; rw [e, holds]; cases k.mine <;> simp
+    simp only [statusOf, ingest, based, ite_true]
+    rw [still]
+    · exact status
+    · rfl
+  | msg =>
+    exact ⟨based, ⟨until_, holds⟩, status.imp (find_append _ _ _ _) (find_append _ _ _ _)⟩
+  | unread => exact ⟨based, ⟨until_, holds⟩, status⟩
+  | claim seq | withdraw seq | answer seq =>
+    refine ⟨based, ⟨until_, holds⟩, ?_⟩
+    simp only [statusOf, ingest, find_settle]
+    rcases status with s | s <;> rw [s] <;> simp <;>
+      first
+        | (split <;> simp_all)
+        | exact (Decidable.em _).symm
+
+theorem held_view (rows : List Row) (l : Log) (p n : Nat) (h : Held l p n)
+    (own : ∀ owner until_ waiting, .lease owner until_ waiting ∈ rows → owner = p) :
+    Held (view l rows) p n := by
+  induction rows generalizing l with
+  | nil => exact h
+  | cons row rows ih =>
+    apply ih _ (held_step l row p n h fun o u w e => own o u w (by simp [e]))
+    exact fun o u w m => own o u w (List.mem_cons_of_mem _ m)
+
+/-- X5: a sender that reads its message as lost while another process holds the lease misses no
+answer, since no process may answer the message then. By `decided_once` it stays lost, so the
+sender queues it again at once. -/
+theorem lost_has_no_answer (rows : List Row) (me p n : Nat)
+    (lost : statusOf (view { me, mine := some n } rows) n = some .lost) :
+    ¬ Answerable rows p n := by
+  rintro ⟨before, after, rfl, waits, ⟨until_, holds⟩, own⟩
+  let reader : Log := { me, mine := some n }
+  have start : Ascends reader := ⟨rfl, by simp [reader], by simp [reader]⟩
+  have seen := ascends_view before reader start
+  have waiting : n ∈ queued (view reader before) := by
+    rw [same_queue before reader (fresh 0) rfl rfl rfl rfl]; exact waits
+  have first : statusOf (view reader before) n = some .queued :=
+    find_queued _ _ seen.2.1 waiting
+  have lease : (view reader before).lease = some (p, until_) := by
+    rw [lease_same before reader (fresh 0) rfl]; exact holds
+  have held : Held (ingest (view reader before) (.claim n)) p n := by
+    refine ⟨seen.1, ⟨until_, lease⟩, Or.inl ?_⟩
+    unfold statusOf at first
+    simp only [statusOf, ingest, find_settle, first, Option.map_some]
+    simp
+  have last := (held_view after _ p n held own).2.2
+  have same : view reader (before ++ .claim n :: after) =
+      view (ingest (view reader before) (.claim n)) after := by simp [view]
+  rw [show ({ me, mine := some n } : Log) = reader from rfl, same] at lost
+  rcases last with s | s <;> rw [s] at lost <;> simp at lost
+
 /-! ## A reader may start at a lease row -/
 
 theorem join_all (position : Nat) (waiting : List Nat) (messages : List Message)
@@ -467,7 +652,7 @@ theorem base_agrees (limit : Nat) (before after : List Row) (p owner until_ : Na
   · exact full.2.1
   · rw [full.2.2, base.2]; simp [ingest, fresh]
   · rw [full.1]
-    simp only [waits, queued, ingest]
+    simp only [waits, queued, ingest, strand]
     rw [ite_eq_right (by simp), join_all _ _ _ (by rw [names]; exact ascends)
       (by rw [names]; exact within) (by simp)]
     have all : ∀ ns : List Nat, ((ns.map (fun n => ({ seq := n } : Message))).filter
@@ -500,7 +685,7 @@ def parseRow (t : String) : Option Row :=
 
 def Status.name : Status → String
   | .queued => "queued" | .claimed => "claimed" | .withdrawn => "withdrawn"
-  | .answered => "answered"
+  | .answered => "answered" | .lost => "lost"
 
 def bit (b : Bool) : String := if b then "1" else "0"
 
@@ -518,7 +703,7 @@ def answer (line : String) : String := Id.run do
   let some me := (tokens[0]?).bind String.toNat? | return "bad process"
   let some start := (tokens[1]?).bind String.toNat? | return "bad position"
   let some mine := (tokens[2]?).bind String.toNat? | return "bad seq"
-  let mut l : Log := { me, length := start, based := start = 0 }
+  let mut l : Log := { me, mine := some mine, length := start, based := start = 0 }
   let mut out := ""
   for t in tokens.drop 3 do
     if t = "own" then

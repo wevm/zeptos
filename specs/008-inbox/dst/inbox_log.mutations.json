@@ -5,8 +5,8 @@
     {
       "id": "withdraw_while_held",
       "breaks": "X5, a sender withdraws its message while a live owner holds the lease",
-      "find": "                if (!free) return .wait;\n",
-      "replace": "",
+      "find": "                if (!free) {\n",
+      "replace": "                if (!free and m.status != .queued) {\n",
       "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
     },
     {
@@ -31,8 +31,8 @@
     {
       "id": "limit_unchecked",
       "breaks": "X7, a sender queues past the limit",
-      "find": "                return switch (Core.step(&state, .{ .held = .{ .unclaimed = self.unclaimed() } })) {",
-      "replace": "                return switch (Core.step(&state, .{ .held = .{ .unclaimed = 0 } })) {",
+      "find": "        return switch (Core.step(&state, .{ .held = .{ .unclaimed = self.unclaimed() } })) {",
+      "replace": "        return switch (Core.step(&state, .{ .held = .{ .unclaimed = 0 } })) {",
       "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
     },
     {
@@ -48,6 +48,27 @@
       "find": "        if (self.unread() != null) return false;\n",
       "replace": "",
       "unmodeled": "the Lean model reads rows and checks the lease, and leaves out what an owner remembers of its own claim"
+    },
+    {
+      "id": "wait_out_owner",
+      "breaks": "X5, a sender whose claimer stopped waits for as long as the next owner keeps the lease",
+      "find": "                    if (m.status != .lost) return .wait;\n",
+      "replace": "                    if (m.status != .withdrawn) return .wait;\n",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
+    },
+    {
+      "id": "lost_on_renewal",
+      "breaks": "X5, a sender reads a claimed message as lost at the next renewal of its live claimer",
+      "find": "            if (!std.mem.eql(u8, l.owner, owner)) self.strand();\n",
+      "replace": "            self.strand();\n",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
+    },
+    {
+      "id": "withdrawn_after_loss",
+      "breaks": "X5, a sender whose first copy an owner may have run reads that nothing ran",
+      "find": "                        return .{ .unowned = if (self.again) .lost else .withdrawn };",
+      "replace": "                        return .{ .unowned = .withdrawn };",
+      "unmodeled": "the Lean model reads rows and checks the lease, and leaves out `send`, a sender's own steps"
     }
   ]
 }

@@ -59,7 +59,9 @@ pub const Answer = enum {
     /// The lease ended before an owner claimed the message, which was withdrawn.
     withdrawn,
     /// An owner claimed the message and stopped before it answered. A resend with the same
-    /// request id is answered `existing` when the owner admitted it (X6).
+    /// request id is answered `existing` when the owner admitted it (X6). When another process takes
+    /// the lease from that owner, the send goes to it by itself, except a message to an agent
+    /// without a request id, which ends so.
     lost,
 
     /// The answer an owner wrote, in kebab case.

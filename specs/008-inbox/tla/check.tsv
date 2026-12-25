@@ -13,7 +13,9 @@ Inbox	inbox-mutation-release-queued	QuietRelease
 Inbox	inbox-mutation-admit-again	AdmittedOnce
 Inbox	inbox-mutation-no-cap	InboxBounded
 Inbox	inbox-mutation-never-acquire	EveryMessageEnds
+Inbox	inbox-mutation-wait-out-owner	EveryMessageEnds
 Inbox	inbox-witness-lost	WitnessLost
+Inbox	inbox-witness-stranded	WitnessStranded
 Inbox	inbox-witness-withdraw	WitnessWithdraw
 Inbox	inbox-witness-full	WitnessFull
 Inbox	inbox-mutation-act-after-expiry	OneOwner
@@ -25,6 +27,9 @@ Files	files-big	-
 Files	files-mutation-skip-answer	LostOnlyByStop
 Files	files-mutation-leave-message	TakenOnce
 Files	files-mutation-keep-lease	OneOwner
+Files	files-mutation-wait-out-owner	EveryMessageEnds
+Files	files-mutation-answer-unread	LostOnlyByStop
+Files	files-witness-stranded	WitnessStranded
 Files	files-witness-race	WitnessRace
 Files	files-witness-late	WitnessLate
 # A known gap. A change that closes it turns the verdict to "-".

@@ -31,9 +31,6 @@ pub const Id = follow.Id;
 /// An input of the pending list, whose strings are owned.
 const Input = struct { id: Id, request: []u8, command: []u8, tried: bool };
 
-/// The message on its way, and the lease that claimed it.
-const Way = struct { seq: inbox.Seq, by: ?[]u8 = null };
-
 const PendingRow = struct {
     add: json.Raw = .{},
     tried: bool = false,
@@ -77,7 +74,7 @@ pub const Device = struct {
     /// The pending list's rows read, the length the next append names.
     length: u32 = 0,
     inputs: std.ArrayList(Input) = .empty,
-    way: ?Way = null,
+    way: ?inbox.Seq = null,
     /// The host read every row that an earlier process wrote, so this process sends each input it
     /// reads from here on first.
     started: bool = false,
@@ -102,18 +99,12 @@ pub const Device = struct {
     pub fn deinit(d: *Device) void {
         for (d.inputs.items) |input| d.freeInput(input);
         d.inputs.deinit(d.gpa);
-        d.clearWay();
         d.log.deinit();
     }
 
     fn freeInput(d: *Device, input: Input) void {
         d.gpa.free(input.request);
         d.gpa.free(input.command);
-    }
-
-    fn clearWay(d: *Device) void {
-        if (d.way) |way| if (way.by) |by| d.gpa.free(by);
-        d.way = null;
     }
 
     /// Starts the pending list at `position`, a row `isBase` accepts. Before any row.
@@ -218,13 +209,7 @@ pub const Device = struct {
     pub fn ingest(d: *Device, row: []const u8) error{OutOfMemory}!void {
         try d.log.ingest(row);
         const seq: inbox.Seq = d.log.length;
-        if (std.mem.startsWith(u8, row, "{\"msg\":")) return d.track(row, seq);
-        const way = if (d.way) |*way| way else return;
-        if (way.by != null) return;
-        const message = d.find(way.seq) orelse return;
-        if (message.status != .claimed) return;
-        // Rows are in order, so the last lease row read is the claimer's.
-        if (d.log.lease) |lease| way.by = try d.gpa.dupe(u8, lease.owner);
+        if (std.mem.startsWith(u8, row, "{\"msg\":")) try d.track(row, seq);
     }
 
     fn track(d: *Device, row: []const u8, seq: inbox.Seq) error{OutOfMemory}!void {
@@ -235,8 +220,7 @@ pub const Device = struct {
         const id = d.named(request) orelse return;
         _ = follow.step(&d.state, .{ .sent = .{ .id = id, .seq = seq } });
         for (d.state.pending()) |entry| if (entry.id == id and entry.sent == seq) {
-            d.clearWay();
-            d.way = .{ .seq = seq };
+            d.way = seq;
             // The log keeps the message this device waits for.
             d.log.mine = seq;
         };
@@ -344,25 +328,25 @@ pub const Device = struct {
     /// Reports how the message on its way stands.
     fn answer(d: *Device, live: bool) error{OutOfMemory}!Plan {
         const way = d.way orelse return .{};
-        const m = d.find(way.seq) orelse return .{};
+        const m = d.find(way) orelse return .{};
         var ended = false;
         const word: []const u8 = m.answer orelse "";
         const status: follow.Status = switch (m.status) {
             .queued => .queued,
-            // Only a sender that gives up withdraws, so the input goes again.
-            .withdrawn => withdrawn: {
+            // Only a sender that gives up withdraws, and another process took the lease from the
+            // claimer of a lost message, so the input goes again.
+            .withdrawn, .lost => ended: {
                 ended = true;
-                break :withdrawn .claimed;
+                break :ended .claimed;
             },
             .claimed => claimed: {
                 // The claim is lost once the lease that wrote it ended.
-                const by = way.by orelse break :claimed .claimed;
-                ended = !live or !std.mem.eql(u8, by, d.log.lease.?.owner);
+                ended = !live;
                 break :claimed .claimed;
             },
             .answered => if (admits(word)) .admitted else .refused,
         };
-        if (ended or m.status == .answered) d.clearWay();
+        if (ended or m.status == .answered) d.way = null;
         return d.settle(follow.step(&d.state, .{
             .message = .{ .seq = m.seq, .status = status, .ended = ended },
         }), word);

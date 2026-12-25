@@ -72,6 +72,16 @@
         "sim",
         "-Dsim=inbox"
       ]
+    },
+    {
+      "id": "wait_out_owner",
+      "breaks": "X5",
+      "find": "            state.role = .idle;\n            return .again;\n",
+      "replace": "            return .none;\n",
+      "check": [
+        "sim",
+        "-Dsim=inbox"
+      ]
     }
   ]
 }

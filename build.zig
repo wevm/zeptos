@@ -97,7 +97,6 @@ const packets = [_]Packet{
     }, .integration = true },
     // The argument is each config's `Cap`.
     .{ .name = "inbox", .dir = "specs/008-inbox", .labs = &.{
-        .{ .config = "inbox", .args = &.{"2"} },
         .{ .config = "inbox-tight", .args = &.{"1"} },
         .{ .config = "inbox-crashy", .args = &.{"2"} },
     }, .integration = true },

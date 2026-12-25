@@ -47,8 +47,8 @@
     {
       "id": "answer_pins",
       "breaks": "X4, an owner that cannot write an answer keeps its slot and never releases",
-      "find": "        defer _ = Core.step(&self.state, .answered);\n        self.publish(seq, \"answer\", text) catch return;",
-      "replace": "        self.publish(seq, \"answer\", text) catch return;\n        _ = Core.step(&self.state, .answered);"
+      "find": "        self.publish(seq, \"answer\", text) catch {};\n",
+      "replace": "        self.publish(seq, \"answer\", text) catch return;\n"
     },
     {
       "id": "claim_pins",
@@ -67,6 +67,24 @@
       "breaks": "withdrawn messages and claims an owner left stay on disk forever",
       "find": "        if (self.held) self.sweep();\n",
       "replace": ""
+    },
+    {
+      "id": "wait_out_owner",
+      "breaks": "X5, a sender whose claimer crashed waits for as long as the next owner keeps the lease",
+      "find": "        return Core.step(&self.state, .stranded) == .again;\n",
+      "replace": "        return false;\n"
+    },
+    {
+      "id": "answer_unread",
+      "breaks": "X5, a sender reads a message answered after its last poll as lost",
+      "find": "\"msg\", \"claimed\", \"answer\" }) |kind|",
+      "replace": "\"msg\", \"claimed\" }) |kind|"
+    },
+    {
+      "id": "claim_outlives_owner",
+      "breaks": "X5, a claim that its owner will not answer holds its sender until the lease is free",
+      "find": "        self.dir.deleteFile(self.io, name(&buffer, seq, \"claimed\")) catch {};\n    }\n",
+      "replace": "        _ = name(&buffer, seq, \"claimed\");\n    }\n"
     }
   ]
 }

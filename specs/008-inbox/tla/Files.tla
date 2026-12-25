@@ -9,7 +9,8 @@
 (* Process p has one request, p. It tries the lease, and either owns the   *)
 (* session or queues message p and waits. A `flock` ends with its process, *)
 (* so no lease expires. A new owner deletes the claims that a dead one     *)
-(* left. `Whole` makes a listing one step. A listing that is not whole may *)
+(* left, and a sender that finds its claim gone queues its message again.  *)
+(* `Whole` makes a listing one step. A listing that is not whole may       *)
 (* miss a message that lands while it runs and still show a later one, as  *)
 (* readdir may. Bug selects one planted defect, and check.tsv names the    *)
 (* law that must catch it.                                                 *)
@@ -18,7 +19,7 @@ EXTENDS Naturals, FiniteSets
 
 CONSTANTS P, MaxCrash, Whole, Bug
 
-Bugs == {"none", "skip_answer", "leave_message", "keep_lease"}
+Bugs == {"none", "skip_answer", "leave_message", "keep_lease", "wait_out_owner", "answer_unread"}
 ASSUME /\ P \in 2..4 /\ MaxCrash \in 0..2 /\ Whole \in BOOLEAN /\ Bug \in Bugs
 
 Procs == 1..P
@@ -63,8 +64,10 @@ Try(p) ==
 \* The seq and the rename of the message are one step, since both run under the `lock` file.
 Queue(p) ==
     /\ pc[p] = "found" /\ pc' = [pc EXCEPT ![p] = "waiting"]
+    /\ end' = [end EXCEPT ![p] = "none"] /\ takes' = [takes EXCEPT ![p] = 0]
+    /\ by' = [by EXCEPT ![p] = 0]
     /\ file' = [file EXCEPT ![p] = "msg"] /\ seq' = [seq EXCEPT ![p] = clock] /\ clock' = clock + 1
-    /\ UNCHANGED <<lock, answer, by, old, got, open, end, takes, order, crashes>>
+    /\ UNCHANGED <<lock, answer, old, got, open, order, crashes>>
 
 \* The owner lists the messages, to claim them or, with none left to claim, to release.
 Begin(p, why) ==
@@ -117,6 +120,25 @@ Read(p) ==
     /\ file' = [file EXCEPT ![p] = "none"]
     /\ UNCHANGED <<lock, seq, clock, by, old, got, open, takes, order, crashes>>
 
+\* A waiting sender finds no answer, and later that its message and its claim are gone. The owner
+\* writes the answer before it deletes the claim, so the sender looks for the answer once more.
+\* Without one a new owner deleted the claim, and the sender queues its message again. Planted
+\* wait_out_owner waits for the lease, and answer_unread skips the last look.
+Poll(p) ==
+    /\ pc[p] = "waiting" /\ ~answer[p] /\ pc' = [pc EXCEPT ![p] = "polled"]
+    /\ UNCHANGED <<lock, file, answer, seq, clock, by, old, got, open, end, takes, order, crashes>>
+Look(p) ==
+    /\ pc[p] = "polled"
+    /\ pc' = [pc EXCEPT ![p] = IF file[p] = "none" /\ Bug # "wait_out_owner"
+                              THEN "looked" ELSE "waiting"]
+    /\ UNCHANGED <<lock, file, answer, seq, clock, by, old, got, open, end, takes, order, crashes>>
+Strand(p) ==
+    /\ pc[p] = "looked"
+    /\ IF answer[p] /\ Bug # "answer_unread"
+       THEN pc' = [pc EXCEPT ![p] = "waiting"] /\ UNCHANGED end
+       ELSE pc' = [pc EXCEPT ![p] = "found"] /\ end' = [end EXCEPT ![p] = "lost"]
+    /\ UNCHANGED <<lock, file, answer, seq, clock, by, old, got, open, takes, order, crashes>>
+
 \* A waiting sender takes the free lease. No owner runs, so its rename decides: the message was
 \* unclaimed and is withdrawn, or an answer came since the last look, or the claimer is gone.
 \* Planted skip_answer reads no answer, leave_message serves the request and keeps the message,
@@ -137,7 +159,7 @@ Withdraw(p) ==
 
 \* A process dies between any two steps, and its flock ends with it.
 Crash(p) ==
-    /\ crashes < MaxCrash /\ pc[p] \in Owner \cup {"found", "waiting"}
+    /\ crashes < MaxCrash /\ pc[p] \in Owner \cup {"found", "waiting", "polled", "looked"}
     /\ pc' = [pc EXCEPT ![p] = "crashed"] /\ crashes' = crashes + 1
     /\ lock' = IF lock = p THEN 0 ELSE lock
     /\ UNCHANGED <<file, answer, seq, clock, by, old, got, open, end, takes, order>>
@@ -146,18 +168,22 @@ Idle == (\A p \in Procs : pc[p] \in {"done", "crashed"}) /\ UNCHANGED vars
 
 Act(p) == \/ Try(p) \/ Queue(p) \/ Begin(p, "listing") \/ Begin(p, "counting") \/ Finish(p)
           \/ Claim(p) \/ Answer(p) \/ Unlink(p) \/ Unlock(p) \/ Read(p) \/ Withdraw(p)
+          \/ Poll(p) \/ Look(p) \/ Strand(p)
 Next == (\E p \in Procs : Act(p) \/ Crash(p)) \/ Idle
 
-\* An owner lists now and then for as long as it runs, and in the end it also tries to release.
+\* An owner lists now and then for as long as it runs, which may be forever. A sender polls and
+\* tries the lease in turn.
 Fairness == \A p \in Procs :
     /\ WF_vars(Queue(p)) /\ WF_vars(Finish(p)) /\ WF_vars(Claim(p)) /\ WF_vars(Answer(p))
-    /\ WF_vars(Unlink(p)) /\ WF_vars(Unlock(p)) /\ WF_vars(Read(p)) /\ WF_vars(Withdraw(p))
-    /\ SF_vars(Begin(p, "listing")) /\ SF_vars(Begin(p, "counting"))
+    /\ WF_vars(Unlink(p)) /\ WF_vars(Unlock(p)) /\ WF_vars(Read(p)) /\ SF_vars(Withdraw(p))
+    /\ WF_vars(Poll(p)) /\ WF_vars(Look(p)) /\ WF_vars(Strand(p))
+    /\ SF_vars(Begin(p, "listing"))
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 -----------------------------------------------------------------------------
 TypeOK == /\ lock \in 0..P /\ old \subseteq Procs /\ got \subseteq Procs /\ open \in 0..P
-          /\ \A p \in Procs : pc[p] \in Owner \cup {"idle", "found", "waiting", "done", "crashed"}
+          /\ \A p \in Procs : pc[p] \in Owner \cup {"idle", "found", "waiting", "polled", "looked", "done",
+                                                 "crashed"}
           /\ \A p \in Procs : by[p] \in 0..P /\ end[p] \in {"none", "served", "answered", "lost"}
 
 \* X1. The process that acts on the messages holds the flock, and no other one keeps it.
@@ -179,6 +205,8 @@ EveryMessageEnds == \A m \in Procs :
 \* listing). Its sender takes the lease and serves it.
 WitnessRace == ~(lock = 0 /\ \E m \in Waiting, p \in Procs : pc[p] = "done" /\ pc[m] = "waiting"
                     /\ crashes = 0)
+\* A sender whose claimer crashed queues its message again under another owner.
+WitnessStranded == ~\E m \in Procs : pc[m] = "found" /\ end[m] = "lost"
 \* A sender takes the lease and finds that the answer came first.
 WitnessLate == ~\E m \in Procs : pc[m] = "waiting" /\ lock = 0 /\ answer[m] /\ file[m] # "msg"
 =============================================================================

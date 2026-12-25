@@ -55,6 +55,18 @@
       "breaks": "X3, two messages share a seq",
       "find": "  | .msg => { l with messages := l.messages ++ [{ seq := position + 1 }] }",
       "replace": "  | .msg => { l with messages := l.messages ++ [{ seq := position }] }"
+    },
+    {
+      "id": "lost_on_renewal",
+      "breaks": "X5, a renewal by the live claimer ends its own claim",
+      "find": "    if holder ≠ owner then messages.map",
+      "replace": "    if holder = holder then messages.map"
+    },
+    {
+      "id": "answer_after_takeover",
+      "breaks": "X5, an owner answers after another process took its lease",
+      "find": "    ∀ owner until_ waiting, .lease owner until_ waiting ∈ after → owner = p\n\n/-- The seqs of",
+      "replace": "    ∀ owner until_ waiting, .lease owner until_ waiting ∈ after → until_ = until_\n\n/-- The seqs of"
     }
   ]
 }

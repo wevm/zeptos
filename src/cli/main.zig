@@ -1543,22 +1543,22 @@ fn awaitLease(
         );
         return false;
     }
-    switch (inbox.queue(command) catch |err| {
-        if (err == error.TooLarge) {
-            std.debug.print("zeptos: the prompt is longer than the inbox's 16 MiB\n", .{});
-            return false;
-        }
-        return failed(session_id);
-    }) {
-        .enqueue => {},
-        else => {
-            try out.writeAll("inbox-full\n");
-            return false;
-        },
-    }
     // An owner that hears of the row answers within a few milliseconds.
     var wait_ms: u32 = 1;
+    var queued = false;
     while (true) {
+        if (!queued) {
+            const plan = inbox.queue(command) catch |err| {
+                if (err != error.TooLarge) return failed(session_id);
+                std.debug.print("zeptos: the prompt is longer than the inbox's 16 MiB\n", .{});
+                return false;
+            };
+            if (plan != .enqueue) {
+                try out.writeAll("inbox-full\n");
+                return false;
+            }
+            queued = true;
+        }
         if (inbox.poll() catch return failed(session_id)) |answer| {
             defer init.gpa.free(answer);
             try out.print("{s}\n", .{answer});
@@ -1569,7 +1569,8 @@ fn awaitLease(
         // X5: the owner may have stopped, so the lease is tried again between polls.
         switch (inbox.tryLease() catch return failed(session_id)) {
             .withdraw, .lost => return null,
-            else => {},
+            // X6: the prompt keeps its request id, so the new owner admits it at most once.
+            else => queued = !inbox.stranded(),
         }
         try std.Io.sleep(init.io, .fromMilliseconds(wait_ms), .awake);
         wait_ms = @min(wait_ms * 2, 100);

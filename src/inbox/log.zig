@@ -26,7 +26,8 @@
 //!   fences its records the same way (X1).
 //! - A sender never takes the lease. It withdraws its message, or reads it as lost, once the
 //!   lease is free, then returns, and its host opens the session itself. A withdraw needs no
-//!   lease, since claim and withdraw rows are ordered in one log (X2).
+//!   lease, since claim and withdraw rows are ordered in one log (X2). When another
+//!   owner's lease row follows the claim of a message, its sender queues it again.
 //!
 //! Bounds: the log keeps only the messages that may still change for this process (those that
 //! wait, its own, and the one it claimed), so its memory follows the open messages, not the
@@ -44,7 +45,9 @@ pub const Seq = Core.Seq;
 /// Who holds the lease at a moment.
 pub const Holder = enum { free, mine, other };
 
-pub const Status = enum { queued, claimed, withdrawn, answered };
+/// `lost`: another process took the lease after an owner claimed this process's message, so no
+/// answer follows (X5).
+pub const Status = enum { queued, claimed, withdrawn, answered, lost };
 
 /// Settled messages between two compactions of `messages`.
 const compact_every = 64;
@@ -70,7 +73,8 @@ pub const Next = union(enum) {
     /// The inbox is full (X7).
     inbox_full,
     /// No process holds the lease, so the host serves the command itself: `unowned` before it
-    /// queued, `withdrawn` after, or `lost` when an owner claimed it and stopped (X5).
+    /// queued, `withdrawn` after, or `lost` when an owner claimed it and stopped (X5). Another
+    /// process may hold the lease after `lost` for a command without a request id.
     unowned: enum { unowned, withdrawn, lost },
 };
 
@@ -117,6 +121,10 @@ pub const Log = struct {
     state: Core.State = .{},
     /// The seq of this process's message once it queued one.
     mine: ?Seq = null,
+    /// The owner that claimed this process's message stopped, so the message goes to the next
+    /// owner under a new seq. That owner may have admitted it, so `unowned` and `withdrawn`, which
+    /// say that nothing ran, read as `lost`.
+    again: bool = false,
     /// The message this owner claimed and has not answered.
     claiming: ?Seq = null,
     /// The message this owner last made a claim row for, until `claimed` reads it. Its append may
@@ -231,13 +239,23 @@ pub const Log = struct {
         // ended by the clock.
         if (!std.mem.eql(u8, owner, self.me) and Core.step(&self.state, .stopped) == .stop)
             self.taken = true;
-        if (self.lease) |l| self.freeLease(l);
+        if (self.lease) |l| {
+            if (!std.mem.eql(u8, l.owner, owner)) self.strand();
+            self.freeLease(l);
+        }
         self.lease = .{
             .owner = owner_copy,
             .until = if (r.until) |u| u.value else 0,
             .host = host_copy,
             .pid = if (r.pid) |p| p.value else 0,
         };
+    }
+
+    /// X5: another process's lease row makes every later append of the last holder conflict, so a
+    /// claimed message without an answer never gets one, however long the new owner holds the lease.
+    fn strand(self: *Log) void {
+        const m = self.find(self.mine orelse return) orelse return;
+        if (m.status == .claimed) m.status = .lost;
     }
 
     /// A message settled for this process: claimed, withdrawn, or answered. Every
@@ -449,26 +467,8 @@ pub const Log = struct {
         const free = self.holder(now) == .free;
         switch (self.state.role) {
             .idle => {
-                if (free) return .{ .unowned = .unowned };
-                var state = self.state;
-                // X7: at most `limit` messages wait unclaimed.
-                return switch (Core.step(&state, .{ .held = .{ .unclaimed = self.unclaimed() } })) {
-                    .enqueue => {
-                        var out: std.Io.Writer.Allocating = .init(self.gpa);
-                        errdefer out.deinit();
-                        out.writer.writeAll("{\"msg\":") catch return error.OutOfMemory;
-                        out.writer.writeAll(command) catch return error.OutOfMemory;
-                        out.writer.writeByte('}') catch return error.OutOfMemory;
-                        assert(out.written().len == command.len + "{\"msg\":}".len);
-                        return .{
-                            .append = .{ .row = try out.toOwnedSlice(), .expected = self.length },
-                        };
-                    },
-                    else => {
-                        self.state = state;
-                        return .inbox_full;
-                    },
-                };
+                if (free) return .{ .unowned = if (self.again) .lost else .unowned };
+                return self.queue(command);
             },
             .waiting => {
                 const m = self.find(self.mine.?).?;
@@ -476,8 +476,18 @@ pub const Log = struct {
                     &self.state,
                     .{ .poll = .{ .answered = m.status == .answered } },
                 ) == .done) return .{ .answered = m.answer.? };
-                // X5: a waiting sender reads its message's end once the lease is free.
-                if (!free) return .wait;
+                if (!free) {
+                    // X5: a waiting sender reads its message's end once the lease is free, and
+                    // queues a lost one again for the new owner, which admits it once (X6).
+                    if (m.status != .lost) return .wait;
+                    _ = Core.step(&self.state, .stranded);
+                    self.mine = null;
+                    self.again = true;
+                    if (named(command)) return self.queue(command);
+                    // Without a request id the new owner would run the message twice.
+                    self.state.role = .done;
+                    return .{ .unowned = .lost };
+                }
                 switch (m.status) {
                     .withdrawn => {
                         _ = Core.step(
@@ -485,7 +495,7 @@ pub const Log = struct {
                             .{ .lease = .{ .acquired = true, .mine = .queued } },
                         );
                         self.state.role = .done;
-                        return .{ .unowned = .withdrawn };
+                        return .{ .unowned = if (self.again) .lost else .withdrawn };
                     },
                     .queued => return .{
                         .append = .{
@@ -509,6 +519,30 @@ pub const Log = struct {
         }
     }
 
+    /// The row that queues `command` for the owner, unless the inbox is full (X7).
+    fn queue(self: *Log, command: []const u8) error{OutOfMemory}!Next {
+        assert(self.mine == null);
+        var state = self.state;
+        // X7: at most `limit` messages wait unclaimed.
+        return switch (Core.step(&state, .{ .held = .{ .unclaimed = self.unclaimed() } })) {
+            .enqueue => {
+                var out: std.Io.Writer.Allocating = .init(self.gpa);
+                errdefer out.deinit();
+                out.writer.writeAll("{\"msg\":") catch return error.OutOfMemory;
+                out.writer.writeAll(command) catch return error.OutOfMemory;
+                out.writer.writeByte('}') catch return error.OutOfMemory;
+                assert(out.written().len == command.len + "{\"msg\":}".len);
+                return .{ .append = .{ .row = try out.toOwnedSlice(), .expected = self.length } };
+            },
+            else => {
+                // The owner claims what waits, so a message queued again gets its place.
+                if (self.again) return .wait;
+                self.state = state;
+                return .inbox_full;
+            },
+        };
+    }
+
     /// After a `send` row was appended at `expected` and ingested: the message row names this
     /// process's message.
     pub fn sent(self: *Log, expected: u32) void {
@@ -518,6 +552,12 @@ pub const Log = struct {
         assert(self.mine.? > expected);
     }
 };
+
+/// Whether a command names its request, so an owner admits it once. A JSON string escapes its
+/// quotes, so the bytes are a key.
+fn named(command: []const u8) bool {
+    return std.mem.indexOf(u8, command, "\"request_id\":\"") != null;
+}
 
 fn writeString(w: *std.Io.Writer, prefix: []const u8, text: []const u8) error{OutOfMemory}!void {
     // Each prefix names a JSON key.
