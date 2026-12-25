@@ -3,6 +3,8 @@
 Server	server	-
 Server	server-restart	-
 Server	server-wide	-
+Server	server-sick	-
+Server	server-sick-six	-
 Server	server-mutation-forget-cut	EveryTurnEnds
 Server	server-mutation-forget-failed	EveryPromptRuns
 Server	server-mutation-forget-held	EveryPromptRuns
@@ -14,6 +16,15 @@ Server	server-mutation-early-release	ReleaseIsDone
 Server	server-mutation-keep-entry	RestCostsNothing
 Server	server-witness-again	WitnessAgain
 Server	server-witness-unheard	WitnessUnheard
+Server	server-mutation-no-limit	EveryTurnEnds
+Server	server-mutation-forget-count	RunsAreBounded
+Server	server-mutation-count-from-input	RunsAreBounded
+Server	server-mutation-late-end	RunsAreBounded
+Server	server-mutation-carry-count	OnlyStopsEnd
+Server	server-mutation-clear-own	OnlyStopsEnd
+Server	server-mutation-count-close	OnlyStopsEnd
+Server	server-witness-spent	WitnessSpent
+Server	server-witness-saved	WitnessSaved
 # A known gap. Without `namespaces`, a server that starts looks after no session of an earlier one.
 Server	server-forgotten	EveryPromptRuns
 Server	server-forgotten-turn	EveryTurnEnds

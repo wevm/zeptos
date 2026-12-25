@@ -486,8 +486,9 @@ pub const Owner = struct {
         const age = started -| self.renewed_at;
         if (age < self.lease_ms / 3 and !self.stale) return;
         self.renew(started) catch |err| switch (err) {
-            // A store that is down leaves the lease as it is, which holds until its margin.
-            error.StoreUnavailable => {},
+            // A store that is down leaves the lease as it is, which holds until its margin. A row
+            // that still counts the crashes of an earlier turn stops the record behind it (B11).
+            error.StoreUnavailable => if (self.stale) return err,
             else => |e| return e,
         };
         // Even a successful renewal can return after its term if the process stalls in the store.

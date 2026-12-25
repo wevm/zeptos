@@ -368,7 +368,9 @@ enum InboxCore {
         } catch let error as LeaseLostError {
           return .failure(error)
         } catch {
-          // A store outage leaves the previous term in force until its margin.
+          // A store outage leaves the previous term in force until its margin. A row that still
+          // counts the crashes of an earlier turn stops the record behind it (B11).
+          if state.stale { return .failure(error) }
         }
         // A successful renewal can also return after its term if the process stalls in the store.
         if state.lost || age(state.renewed) >= lease - (lease / 4).rounded(.down) {
