@@ -331,14 +331,17 @@ pub const Sqlite = struct {
         // appends past the 5 s wait. WAL lets readers run during a commit, as the TypeScript
         // `Store.sqlite` sets it. The pragma answers with one row, the mode, which fits here.
         // Two processes that switch one new file at once deadlock on its lock, so SQLite fails
-        // one at once with SQLITE_BUSY and skips the busy handler. A new attempt starts with no
-        // lock, waits out the other's switch, and finds the file in WAL mode.
+        // one at once with SQLITE_BUSY and skips the busy handler. It does the same while another
+        // process writes. `BEGIN IMMEDIATE` does wait, up to the busy timeout, so each new attempt
+        // first waits there for the other process to end.
         var buffer: [256]u8 = undefined;
         var attempt: u32 = 1;
         while (true) : (attempt += 1) {
             var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
             const mode = db.query(db.ctx, "PRAGMA journal_mode = WAL", &.{}, fixed.allocator()) catch |err| {
                 if (err != error.Unavailable or attempt >= wal_attempts) return err;
+                try db.exec(db.ctx, "BEGIN IMMEDIATE");
+                try db.exec(db.ctx, "COMMIT");
                 continue;
             };
             std.debug.assert(mode.len <= 1);

@@ -203,6 +203,25 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func aStoreOpensOnceAnotherConnectionEndsItsWrite() async throws {
+    try await Self.withFile { file in
+      var other: OpaquePointer?
+      #expect(sqlite3_open(file, &other) == SQLITE_OK)
+      #expect(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+      nonisolated(unsafe) let held = other
+      // `Store.sqlite` blocks this actor, so a thread ends the write.
+      Thread.detachNewThread {
+        usleep(300_000)
+        sqlite3_exec(held, "COMMIT", nil, nil, nil)
+        sqlite3_close(held)
+      }
+      let store = try Self.store(file)
+      try await store.append("log/s", 0, ["one"])
+      #expect(try await store.read("log/s", 0, 10) == ["one"])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func fourProcessesOpenOneNewFileAndAppendAtOnceEachWaitingForTheOthers()
     async throws
   {

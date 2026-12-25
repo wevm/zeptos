@@ -235,13 +235,15 @@ public struct Store: Sendable {
   @ZeptosActor public static func sqlite(_ database: OpaquePointer) throws -> Store {
     let db = SQLiteDatabase(handle: database)
     try db.exec("PRAGMA busy_timeout = 5000")
-    // Another process that commits in a loop holds the lock, so the switch to WAL retries.
+    // SQLite refuses the switch to WAL at once while another process writes or switches, and skips
+    // the busy timeout. `BEGIN IMMEDIATE` does wait, so each new attempt first waits there.
     for attempt in 1... {
       do {
         try db.exec("PRAGMA journal_mode = WAL")
         break
       } catch let error as SQLiteError where error.code == SQLITE_BUSY && attempt < 64 {
-        continue
+        try db.exec("BEGIN IMMEDIATE")
+        try db.exec("COMMIT")
       }
     }
     try db.exec(
