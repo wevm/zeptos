@@ -7806,11 +7806,13 @@ pub const Engine = struct {
         );
     }
 
-    /// Writes the denials of the open batch that no intent holds into the cancelling record, since a
-    /// restart from it asks no one again.
+    /// Writes the denials of the last batch that no intent holds into the cancelling record, since a
+    /// restart from it asks no one again. A round that brought the structured output has no model
+    /// call after it, so its denials are also due while the turn holds or its Stop hooks answer.
     fn writeCancelled(self: *Engine) error{OutOfMemory}!void {
         const n: u32 = @intCast(self.reply.calls.items.len);
-        if (self.phase != .tools or !self.unstoredDenial(n)) return;
+        const due = self.phase == .tools or self.phase == .holding or self.phase == .hooking;
+        if (!due or !self.unstoredDenial(n)) return;
         try self.store_buf.append(self.gpa, 0);
         try self.writeDenials(n);
     }

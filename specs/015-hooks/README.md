@@ -143,7 +143,7 @@ step, and the others are state invariants.
 - **K8. A cancel ends the turn whichever hook it waits for, and a call whose tool answered keeps its result.** Inv `CancelEnds`. Mutation `spec:cancel_waits_for_hook`, `code:cancel_waits_for_hook`, `code:hook_cancel_unsent`, `code:held_result_lost`, `code:cancelled_replay_ends`. Test `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`, `zig:src/sdk/test.zig#a cancel while a PostToolUse hook answers keeps the result the tool gave`, `zig:src/sdk/test.zig#a turn cancelled while it takes its results from its log keeps them for the next prompt`. Status: pending jxom approval.
 - **K9. Every turn ends.** Property `TurnEnds` under weak fairness of the host's answers. Mutation `spec:lost_stop_answer`, `code:lost_stop_answer`. Test `scenario:hook-fails`. Status: pending jxom approval.
 - **K10. The model reads a SessionStart text once, however many processes add it.** Inv `SessionReadOnce`. Mutation `spec:session_context_again`, `code:session_context_again`. Test `scenario:hook-prompt-reopen`. Status: pending jxom approval.
-- **K11. A denial that the log shows keeps its result and the context that its hooks added.** Inv `DenialKept`. Mutation `spec:denial_reason_lost`, `code:denial_not_stored`, `code:denial_context_lost`, `code:denial_lost_at_cancel`. Test `scenario:hook-restart-3`, `scenario:hook-deny-restart`, `zig:src/sdk/test.zig#a denial keeps its reason when the process ends after the cancelling record`. Status: pending jxom approval.
+- **K11. A denial that the log shows keeps its result and the context that its hooks added.** Inv `DenialKept`. Mutation `spec:denial_reason_lost`, `code:denial_not_stored`, `code:denial_context_lost`, `code:denial_lost_at_cancel`, `code:denial_lost_at_hold`. Test `scenario:hook-restart-3`, `scenario:hook-deny-restart`, `zig:src/sdk/test.zig#a denial keeps its reason when the process ends after the cancelling record`, `zig:src/sdk/test.zig#a denial beside the structured output keeps its reason when a cancel ends the held turn`. Status: pending jxom approval.
 - **K12. A cancel keeps the hook texts of each call that has a result, and drops those of a call it cut off.** Property `TextsKept`. Mutation `spec:cancel_loses_texts`, `code:cancel_loses_texts`, `code:cancel_loses_nested_texts`, `code:cut_call_keeps_texts`. Test `zig:src/sdk/test.zig#a cancel keeps the hook texts of the calls that finished for the next prompt`, `zig:src/sdk/test.zig#a cancel while the hook of a nested call answers ends the turn, its cell and its later calls`. Status: pending jxom approval.
 
 K9 assumes that the host answers every hook, permit and call. A hook's deadline in the host turns a
@@ -188,7 +188,7 @@ host does. It walks every edge of the three graphs, 270,988 in all. After each s
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
-Twenty-seven planted faults in the engine each fail the integration test that their check names. The lab
+Twenty-eight planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
 
 [Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:

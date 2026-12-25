@@ -187,7 +187,10 @@ const World = struct {
             .permit => if (w.host.permitAsked(payload)) |why| w.fail("{s}", .{why}),
             .hook => if (w.host.hookAsked(payload)) |why| w.fail("{s}", .{why}),
             // The host writes a record at once and acknowledges it after its sync.
-            .store => try w.written.append(w.gpa, try w.gpa.dupe(u8, payload)),
+            .store => {
+                try w.written.append(w.gpa, try w.gpa.dupe(u8, payload));
+                w.host.records += 1;
+            },
             else => {},
         }
         const hangs = switch (header.kind) {
@@ -332,7 +335,7 @@ const World = struct {
     fn open(w: *World, entries: []const []const u8) error{ OutOfMemory, Refused }!void {
         const e = Engine.open(w.gpa, w.host.limits, w.sink()) catch return error.OutOfMemory;
         w.engine = e;
-        w.host.opened();
+        w.host.opened(entries);
         var buf: [1024]u8 = undefined;
         e.command(w.host.settings(&buf)) catch |err| {
             w.fail("settings refused: {t}", .{err});
@@ -1138,9 +1141,10 @@ fn runSeed(faults: []const exchange.Exchange, seed: u64, trace: bool, quiet: boo
 }
 
 /// Seeds that reach an order of events few others do, as a turn that fails in the last batch it
-/// replays. Each is the first seed that a planted bug of `engine.mutations.json` fails, so
-/// a run from seed 0 adds them. When `mutate` misses a bug after an edit here, find its seed again.
-const rare = [_]u64{ 342, 1290, 94029642, 104039503, 8112 };
+/// replays. Each failed on a bug of the engine or is the first that a planted bug of
+/// `engine.mutations.json` fails, so a run from seed 0 adds them. When `mutate` misses a bug after
+/// an edit here, find its seed again.
+const rare = [_]u64{ 342, 1290, 94029642, 104039503, 8112, 224721 };
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
