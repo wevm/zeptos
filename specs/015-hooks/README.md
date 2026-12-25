@@ -186,7 +186,7 @@ cancel and a crash at every step. The world answers each hook in every way its e
 
 | Config | Bounds | Result |
 | --- | --- | --- |
-| `hooks` | Every set of the three turn hooks, 2 prompts, 1 plain call, 1 block, 1 crash | 33,514 states, no violation |
+| `hooks` | Every set of the three turn hooks, 2 prompts, 1 plain call, 1 block, 1 crash | 33,522 states, no violation |
 | `hooks-calls` | Every set of the two tool hooks, both modes, both batch orders, 2 calls, 1 crash | 66,430 states, no violation |
 | `hooks-stop` | A Stop hook that may block 9 times, 1 crash | 101 states, no violation |
 | `hooks-steer` | Five sets of hooks, 2 prompts sent during 1 turn, 1 call, 1 block, 1 crash | 33,706 states, no violation |
@@ -198,7 +198,7 @@ ended its hold. Fourteen planted
 faults in the model each violate their law.
 
 No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
-host does. It walks every edge of the four graphs, 342,387 in all. After each step it compares the
+host does. It walks every edge of the four graphs, 342,395 in all. After each step it compares the
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
