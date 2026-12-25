@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, and unread_steer_lost and read_steer_again break the steered completions. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
+  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, and the last four break management authority and the places at one depth. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
   "file": "src/tree/tree.zig",
   "code": [
     {
@@ -43,6 +43,30 @@
       "breaks": "restore keeps state",
       "find": ".turns = intField(row, \"turns\") orelse 0,",
       "replace": ".turns = 0,"
+    },
+    {
+      "id": "close_as_host",
+      "breaks": "E4 authority to close",
+      "find": "if (try t.closeSubtree(caller, id, &stopped))",
+      "replace": "if (try t.closeSubtree(tree.host, id, &stopped))"
+    },
+    {
+      "id": "interrupt_as_host",
+      "breaks": "E4 authority to interrupt",
+      "find": ".{ .interrupt = .{ .caller = caller, .node = id } }",
+      "replace": ".{ .interrupt = .{ .caller = if (caller == id) caller else tree.host, .node = id } }"
+    },
+    {
+      "id": "delegate_upward",
+      "breaks": "E4 authority to delegate",
+      "find": "if (kind == .delegate and caller != 0 and !t.state.allows(.delegate, caller, to))",
+      "replace": "if (kind == .delegate and caller != 0 and caller == to)"
+    },
+    {
+      "id": "one_place_more",
+      "breaks": "at most 16 nodes hold a place at one depth",
+      "find": ".{ .max_depth = config.max_depth, .unread = config.unread },",
+      "replace": ".{ .max_depth = config.max_depth, .unread = config.unread, .max_concurrent = 17 },"
     }
   ]
 }

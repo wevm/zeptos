@@ -326,9 +326,12 @@ routes (`recover_always`), confirm a route in the step that delivers it (`confir
 meter (`overspend`).
 
 The [simulation](../../src/sim/tree.zig) runs the real [mail and tool code](../../src/tree/tree.zig)
-on trees of up to 12 nodes, with turns, closes, host prompts and crashes in seeded order. A full run
-takes 2,000 seeds and the gate 300. It also catches [seven planted bugs](dst/tree.mutations.json) in
-that code.
+on trees of up to 24 nodes, with turns, closes, host prompts and crashes in seeded order. A full run
+takes 2,000 seeds and the gate 300.
+
+One seed in five is wide: its agents favor spawns, so all 16 places at a depth fill. The simulation
+finds each caller's authority by walking the parents and compares it with every close, interrupt and
+delegate message. It catches [eleven planted bugs](dst/tree.mutations.json) in that code.
 
 Unit tests compare `relation` with explicit ancestor lists on all 874 trees of up to seven nodes.
 
@@ -336,7 +339,7 @@ The model and the hosts differ in these places:
 
 - **Dropped messages.** E2 promises the sender a notice. The hosts report a refusal, but they drop unread mail at a close without a notice.
 - **Order.** E2 promises the sender's order. An urgent message overtakes the deferred ones, as its purpose requires.
-- **Absent from the model.** It has no interrupt, delegate, budget change, capacity per depth, parking or named recipient. No check reaches 16 resident nodes at one depth.
+- **Absent from the model.** It has no interrupt, delegate, budget change, parking or named recipient.
 - **Conversations.** An agent in a conversation cannot call `close_agent`, since the core counts it as not running.
 
 ```sh
