@@ -204,7 +204,9 @@ const Caller = struct {
             };
             const chance: u32 = if (phase == .run) 2 else 16;
             const cut = !c.calm and random.uintLessThan(u32, chance) == 0;
-            const kill_ms: ?u32 = if (cut) random.uintLessThan(u32, 900) else null;
+            // One kill in eight comes before bash opens the step's output.
+            const most_ms: u32 = if (random.uintLessThan(u32, 8) == 0) 2 else 900;
+            const kill_ms: ?u32 = if (cut) random.uintLessThan(u32, most_ms) else null;
             const id = try arena.print("{d}.{d}", .{ c.name, n });
             const reply = try c.process(arena, next.input, .{ .id = id, .kill_ms = kill_ms });
             step = try call.next(arena, reply orelse "The connection to the hand was lost.", reply == null);
@@ -246,8 +248,9 @@ const Caller = struct {
         };
         const killed = killer.cancel(w.io);
         if (killed and p.kill_ms == null) return error.Stuck;
-        const text = (try w.read(arena, &.{ "log.out.", p.id })).?;
+        // A kill before bash opens its output leaves none to read.
         if (killed or !term.success()) return null;
+        const text = (try w.read(arena, &.{ "log.out.", p.id })).?;
         return try arena.print("{{\"status\":0,\"stdout\":{f}}}", .{std.json.fmt(text, .{})});
     }
 
@@ -385,6 +388,19 @@ fn countRuns(w: World, arena: std.mem.Allocator, name: u32) !usize {
     return count;
 }
 
+/// The seed that runs now, for a panic on any thread.
+var current: std.atomic.Value(u64) = .init(0);
+
+/// Names the seed before the trace, which `main` cannot do for a panic.
+pub const panic = std.debug.FullPanic(panicWithSeed);
+
+fn panicWithSeed(message: []const u8, address: ?usize) noreturn {
+    std.debug.print(replay, .{current.load(.monotonic)});
+    std.debug.defaultPanic(message, address);
+}
+
+const replay = "replay: zig build sim -Dsim=offload -Dseed={d}\n";
+
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const first = if (args.len > 1) try std.fmt.parseInt(u64, args[1], 10) else 0;
@@ -395,7 +411,8 @@ pub fn main(init: std.process.Init) !void {
     try Dir.cwd().createDirPath(init.io, root);
     defer Dir.cwd().deleteTree(init.io, root) catch {};
     for (first..first + seeds) |seed| {
-        errdefer std.debug.print("replay: zig build sim -Dsim=offload -Dseed={d}\n", .{seed});
+        current.store(seed, .monotonic);
+        errdefer std.debug.print(replay, .{seed});
         try runSeed(init, root, seed, trace);
     }
     std.debug.print("offload sim: {d} seeds from {d}\n", .{ seeds, first });
