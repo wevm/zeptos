@@ -197,7 +197,7 @@ The model checks F1 and F9 under weak fairness of every protocol step, with stro
 fairness states that it wins at some point. Submissions and faults carry no assumption.
 
 Both laws also assume that some device opens again, so each closed device restarts in the model.
-With every device closed for good, only the server's timer can finish an open turn, as S4 of the
+With every device closed for good, only the server's timer can finish an open turn, as B4 of the
 [session server](../020-server/README.md) promises.
 
 ## Alternatives

@@ -123,13 +123,13 @@ TypeOK == /\ scope \in 0..Rows /\ next \in 0..Rows /\ batch \in 0..Rows /\ close
           /\ phase \in {"asking", "joining", "checking", "open", "reading", "ready", "waiting",
                         "over"}
 
-\* S6.
+\* B6.
 RowsInOrder == \A i \in 1..Len(got) : got[i] = i
-\* S7.
+\* B7.
 NoRowAfterClose == \A i \in 1..Len(got) : got[i] <= cutoff
-\* S8.
+\* B8.
 RowsArrive == \A r \in 1..Rows : (scope >= r) ~> (Len(got) >= r \/ phase = "over")
-\* S9.
+\* B9.
 StreamsEnd == (stops \/ cutoff <= Rows) ~> (phase = "over")
 
 \* Witness: a stream joined after the app closed its caller, and the check found it.

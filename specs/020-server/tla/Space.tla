@@ -82,9 +82,9 @@ Spec == Init /\ [][Next]_vars
 TypeOK == /\ listed \in 0..opened /\ opened \in 0..Spaces /\ works \subseteq Ids
           /\ faults \in 0..Faults
 
-\* S10. The server lists each space that anything works in, so there is one of them.
+\* B10. The server lists each space that anything works in, so there is one of them.
 WorkIsListed == \A s \in Ids : (holds[s] # {} \/ s \in works) => listed = s
-\* S10. No brain runs once the server is disposed.
+\* B10. No brain runs once the server is disposed.
 DisposeStopsAll == ~up => works = {}
 
 \* Witness: a timer started a brain with no call open.

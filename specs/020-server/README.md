@@ -112,27 +112,27 @@ are possible, and none is chosen:
 
 - **None, as now.** A turn is never given up, and a turn that always fails costs a model call each time.
 - **Back off up to a minute.** The same promise, for a sixtieth of the calls. A turn that would succeed waits longer.
-- **End the turn after $n$ attempts.** The cost is bounded. The journal needs an attempt count, and S4 then ends turns with an error.
+- **End the turn after $n$ attempts.** The cost is bounded. The journal needs an attempt count, and B4 then ends turns with an error.
 
 ## Laws and invariants
 
-`S` names the laws of the **session server**. S1, S2, S6, S7 and S10 hold at every step. The others
+`B` names the laws of the **session server**. B1, B2, B6, B7 and B10 hold at every step. The others
 promise progress, under weak fairness of every step but a fault, an arrival or a revocation.
 
 Status: pending jxom approval.
 
-- **S1. A server runs at most one brain of a session at a time.** Inv `OneBrain`. Mutation `spec:second_task`.
-- **S2. A session that anyone released has no open turn.** Inv `ReleaseIsDone`. Mutation `spec:early_release`.
-- **S3. Every message that lands through the server is claimed, whoever holds the lease and whatever fails.** Property `EveryPromptRuns`. Mutation `spec:forget_failed`.
-- **S4. Every turn ends, also with every device closed for good.** Property `EveryTurnEnds`. Mutation `spec:forget_cut`.
-- **S5. A session at rest costs the server no task and no entry.** Property `RestCostsNothing`. Mutation `spec:keep_entry`.
-- **S6. A stream delivers the rows of its scope in order, each once.** Inv `RowsInOrder`. Mutation `spec:skip_unread`.
-- **S7. No row that lands after `close` reaches a caller whose grant the app removed first.** Inv `NoRowAfterClose`. Mutation `spec:ask_once`.
-- **S8. Every row reaches each open stream of its scope, also a row that another process appended.** Property `RowsArrive`. Mutation `spec:late_forget`.
-- **S9. Every stream ends once its caller is closed or the server stops.** Property `StreamsEnd`. Mutation `spec:deaf_wait`.
-- **S10. A server lists each space that a call, a brain or a timer works in, so `dispose` stops every brain.** Inv `WorkIsListed`, `DisposeStopsAll`. Mutation `spec:timer_first`.
+- **B1. A server runs at most one brain of a session at a time.** Inv `OneBrain`. Mutation `spec:second_task`.
+- **B2. A session that anyone released has no open turn.** Inv `ReleaseIsDone`. Mutation `spec:early_release`.
+- **B3. Every message that lands through the server is claimed, whoever holds the lease and whatever fails.** Property `EveryPromptRuns`. Mutation `spec:forget_failed`.
+- **B4. Every turn ends, also with every device closed for good.** Property `EveryTurnEnds`. Mutation `spec:forget_cut`.
+- **B5. A session at rest costs the server no task and no entry.** Property `RestCostsNothing`. Mutation `spec:keep_entry`.
+- **B6. A stream delivers the rows of its scope in order, each once.** Inv `RowsInOrder`. Mutation `spec:skip_unread`.
+- **B7. No row that lands after `close` reaches a caller whose grant the app removed first.** Inv `NoRowAfterClose`. Mutation `spec:ask_once`.
+- **B8. Every row reaches each open stream of its scope, also a row that another process appended.** Property `RowsArrive`. Mutation `spec:late_forget`.
+- **B9. Every stream ends once its caller is closed or the server stops.** Property `StreamsEnd`. Mutation `spec:deaf_wait`.
+- **B10. A server lists each space that a call, a brain or a timer works in, so `dispose` stops every brain.** Inv `WorkIsListed`, `DisposeStopsAll`. Mutation `spec:timer_first`.
 
-S3 and S4 across a restart need `namespaces`.
+B3 and B4 across a restart need `namespaces`.
 
 ## Alternatives
 
@@ -165,7 +165,7 @@ once nothing holds them.
 
 Seventeen planted faults each violate their law, and four witnesses reach the hard paths. The
 rows `server-forgotten` and `server-forgotten-turn` keep one gap visible: a restart without
-`namespaces` breaks S3 and S4.
+`namespaces` breaks B3 and B4.
 
 Three of the planted faults were in both servers until this chapter. The host tests reproduce them
 in [Zig](../../src/sdk/test.zig) and [TypeScript](../../bindings/ts/src/plugins/server.test.ts):
@@ -199,7 +199,7 @@ cd bindings/ts && pnpm test --run src/plugins/server.test.ts
 
 - Servers in [Zig](../../src/sdk/server.zig) (`Server.hear`, `watch`, `runBrain`, `stream`) and [TypeScript](../../bindings/ts/src/internal/Space.ts) (`watch`, `wake`, `recall`) with its [routes](../../bindings/ts/src/plugins/server.ts)
 - [Routes and scope rules](../../src/remote/rules.zig), and the command [`zeptos serve`](../../src/cli/serve.zig)
-- [Session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md), whose F9 rests on S4
+- [Session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md), whose F9 rests on B4
 - [Model verdicts](tla/check.tsv)
 
 ### Prior art
