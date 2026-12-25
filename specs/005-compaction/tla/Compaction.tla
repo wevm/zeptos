@@ -47,7 +47,8 @@ CONSTANTS Msgs, MaxCalls, Limit, MaxSteps, Turns, Overflow, Steers, Manual, Prov
 Bugs == {"none", "start_mid_batch", "drop_kept", "reorder_kept", "split_pair",
          "replace_before_summary", "compact_twice", "no_rapid_cap", "recover_twice",
          "skip_due", "drop_steer", "stuck_summarizing", "no_fallback",
-         "recovery_asks_provider", "skip_switch", "commit_any"}
+         "recovery_asks_provider", "skip_switch", "commit_any", "discard_rearms",
+         "stop_mid_batch"}
 
 \* The bounds have no upper limit, so TraceCompaction.tla checks a real session's trace, whose
 \* history and turns outgrow any bound a full model check affords.
@@ -80,6 +81,7 @@ VARIABLES
     recov,     \* recovery intents this turn made (history)
     failed,    \* the turn ended at a failed summary (history)
     failedby,  \* how the failed summary asked (history)
+    settled,   \* a compaction committed or was discarded and no reply came since (history)
     grew,      \* a local commit outside a switch left the request no smaller (history)
     turns,     \* prompts sent
     steered,   \* steers sent
@@ -127,7 +129,7 @@ NextRapid(m, rp, rd) == CASE m = "auto" -> IF rd < Rapid THEN rp + 1 ELSE 1
 
 turn == <<ph, hist, open, steps, fresh, rapid, rounds, recovered, ccut, mode, asking, foreign, held,
          pending>>
-ghost == <<run, gap, want, hs, pre, recov, failed, failedby, grew>>
+ghost == <<run, gap, want, hs, pre, recov, failed, failedby, settled, grew>>
 world == <<turns, steered, noticed>>
 vars == <<turn, unstored, ghost, world>>
 
@@ -137,7 +139,7 @@ Init == /\ ph = "idle" /\ hist = <<>> /\ open = 0 /\ steps = 0
         /\ unstored = <<>>
         /\ run = 0 /\ gap = Rapid /\ want = <<>> /\ hs = 0 /\ pre = <<>>
         /\ recov = 0 /\ failed = FALSE /\ failedby = "local" /\ turns = 0 /\ steered = 0
-        /\ noticed = 0 /\ grew = FALSE
+        /\ noticed = 0 /\ grew = FALSE /\ settled = FALSE
 
 AllStored == unstored = <<>>
 Make(r) == unstored' = Append(unstored, r)
@@ -174,8 +176,8 @@ Prompt ==
     /\ hist' = Append(hist, "p") /\ Make(<<"p">>)
     /\ ph' = "tools" /\ open' = 0 /\ steps' = 0 /\ recovered' = FALSE /\ turns' = turns + 1
     /\ recov' = 0 /\ failed' = FALSE /\ failedby' = "local"
-    /\ UNCHANGED <<fresh, rapid, rounds, ccut, mode, asking, foreign, held, pending, run, gap, grew,
-                   want, hs, pre, steered, noticed>>
+    /\ UNCHANGED <<fresh, rapid, rounds, ccut, mode, asking, foreign, held, pending, run, gap,
+                   settled, grew, want, hs, pre, steered, noticed>>
 
 \* At a step boundary the turn reads its pending steers, then compacts when the estimate with
 \* them is at or above the limit, no compaction came since the last reply (C7), the cap allows
@@ -199,13 +201,13 @@ Decide ==
                /\ IF pending > 0 THEN Make(<<"s">>) ELSE UNCHANGED unstored
                /\ UNCHANGED <<open, steps, fresh, rapid, rounds, recovered, ccut, mode, asking,
                               foreign, held, pre, recov>>
-       /\ UNCHANGED <<failed, failedby, run, gap, grew, want, hs, world>>
+       /\ UNCHANGED <<failed, failedby, run, gap, settled, grew, want, hs, world>>
 
 \* A reply without tool calls and no steer pending: the turn completes.
 Hold ==
     /\ ph = "tools" /\ open = 0 /\ Last(hist) = "a0" /\ pending = 0
     /\ EndTurn
-    /\ UNCHANGED <<failed, failedby, run, gap, grew, want, hs, world>>
+    /\ UNCHANGED <<failed, failedby, run, gap, settled, grew, want, hs, world>>
 
 \* The model replies with n tool calls, once its request went out. A reply re-arms automatic
 \* compaction (advance_boundary). The world stops calling tools by the MaxSteps-th reply.
@@ -214,7 +216,7 @@ Reply(n) ==
     /\ n = 0 \/ steps + 1 < MaxSteps
     /\ hist' = Append(hist, AMsg(n)) /\ Make(<<"a", n>>)
     /\ ph' = "tools" /\ open' = n /\ steps' = steps + 1 /\ fresh' = FALSE
-    /\ rounds' = Sat(rounds + 1) /\ want' = <<>> /\ hs' = 0
+    /\ rounds' = Sat(rounds + 1) /\ want' = <<>> /\ hs' = 0 /\ settled' = FALSE
     /\ UNCHANGED <<rapid, recovered, ccut, mode, asking, foreign, held, pending, recov, failed,
                    failedby, run, gap, grew, pre, world>>
 
@@ -225,7 +227,7 @@ Result ==
     /\ hist' = IF open = 1 THEN Append(hist, "r") ELSE hist
     /\ Make(<<"r">>) /\ open' = open - 1
     /\ UNCHANGED <<ph, steps, fresh, rapid, rounds, recovered, ccut, mode, asking, foreign, held,
-                   pending, recov, failed, failedby, run, gap, grew, want, hs, pre, world>>
+                   pending, recov, failed, failedby, run, gap, settled, grew, want, hs, pre, world>>
 
 \* The provider refuses the request as too large, always when history leaves no room for a
 \* reply. The turn compacts once and sends it again, and a second overflow in the
@@ -235,7 +237,7 @@ Refused ==
     /\ IF (~recovered \/ Bug = "recover_twice") /\ Summarizable(Cut(hist), hist)
        THEN StartCompaction("recovery", Cut(hist), 0)
        ELSE EndTurn
-    /\ UNCHANGED <<failed, failedby, run, gap, grew, want, hs, world>>
+    /\ UNCHANGED <<failed, failedby, run, gap, settled, grew, want, hs, world>>
 
 \* The summary arrives once its intent and every record before it are stored, and commits in
 \* one record: the provider's block when it asked the provider, else the local summary. Planted
@@ -256,6 +258,7 @@ SummaryOk ==
        /\ fresh' = TRUE /\ rapid' = NextRapid(mode, rapid, rounds) /\ rounds' = 0
        /\ foreign' = FALSE
        /\ held' = 0 /\ pre' = <<>> /\ want' = <<head>> \o kept0 /\ hs' = held
+       /\ settled' = TRUE
        /\ grew' = (grew \/ (asking = "local" /\ mode # "switch"
                             /\ Len(hist') >= Len(hist) + held))
        /\ UNCHANGED <<open, steps, recovered, ccut, mode, asking, pending, recov, failed, failedby,
@@ -263,8 +266,8 @@ SummaryOk ==
 
 \* C19: the summary of a local compaction outside a switch is no smaller than the messages it
 \* replaces. Its size depends on the text, not on how many messages it replaces, so this step
-\* is enabled at any cut, while a commit needs `Shrinks`. Planted commit_any never discards.
-\* An automatic compaction goes on without it: history keeps every message and the
+\* is enabled at any cut, while a commit needs `Shrinks`. Planted commit_any never discards, and
+\* discard_rearms lets the next boundary compact again. An automatic compaction goes on without it: history keeps every message and the
 \* steers held join it, and no automatic compaction starts before the next reply. A recovery
 \* or a manual compaction fails, and history keeps every message (C4). The step's result is
 \* stored as a commit is.
@@ -273,10 +276,10 @@ SummaryNoShrink ==
     /\ Bug # "commit_any"
     /\ IF mode = "auto"
        THEN /\ ph' = "tools" /\ hist' = hist \o Steered(held) /\ held' = 0 /\ pre' = <<>>
-            /\ fresh' = TRUE /\ Make(<<"d">>)
+            /\ fresh' = (fresh \/ Bug # "discard_rearms") /\ settled' = TRUE /\ Make(<<"d">>)
             /\ UNCHANGED <<open, steps, rapid, rounds, recovered, ccut, mode, asking, foreign,
                            pending, recov, failed, failedby>>
-       ELSE /\ EndTurn /\ failed' = TRUE /\ failedby' = asking
+       ELSE /\ EndTurn /\ failed' = TRUE /\ failedby' = asking /\ UNCHANGED settled
     /\ UNCHANGED <<run, gap, want, hs, grew, world>>
 
 \* The summary call fails after its retries, or the provider writes no block. A failed block
@@ -290,25 +293,27 @@ SummaryFail ==
             /\ UNCHANGED <<ph, hist, open, steps, fresh, rapid, rounds, recovered, ccut, mode, held,
                            foreign, pending, unstored, pre, recov, failed, failedby>>
        ELSE /\ EndTurn /\ failed' = TRUE /\ failedby' = asking
-    /\ UNCHANGED <<run, gap, grew, want, hs, world>>
+    /\ UNCHANGED <<run, gap, settled, grew, want, hs, world>>
 SummaryCancel ==
     /\ ph = "compacting"
     /\ EndTurn
-    /\ UNCHANGED <<failed, failedby, run, gap, grew, want, hs, world>>
+    /\ UNCHANGED <<failed, failedby, run, gap, settled, grew, want, hs, world>>
 
 \* The host cancels the turn, or its model call or a tool fails, during a model call or a tool
-\* batch. The core's `end` event serves it as it serves a hold.
+\* batch. The engine gives every open call its result first, which the Result steps are (T5 of
+\* specs/002-tools), so the next turn's request holds each call's result. Planted stop_mid_batch
+\* ends the turn with calls open. The core's `end` event serves it as it serves a hold.
 Stop ==
-    /\ ph \in {"call", "tools"}
+    /\ ph \in {"call", "tools"} /\ (open = 0 \/ Bug = "stop_mid_batch")
     /\ EndTurn
-    /\ UNCHANGED <<failed, failedby, run, gap, grew, want, hs, world>>
+    /\ UNCHANGED <<failed, failedby, run, gap, settled, grew, want, hs, world>>
 
 \* Between turns the host compacts by hand, which keeps nothing after the summary. Like a turn,
 \* it starts once the records before it are stored.
 ManualCompact ==
     /\ Manual /\ ph = "idle" /\ AllStored /\ Summarizable(Len(hist), hist)
     /\ StartCompaction("manual", Len(hist), 0)
-    /\ UNCHANGED <<failed, failedby, run, gap, grew, want, hs, world>>
+    /\ UNCHANGED <<failed, failedby, run, gap, settled, grew, want, hs, world>>
 
 \* At a step boundary the engine adds a notice: the round's notices and hook texts after a
 \* batch, or at a hold the host's notices, the steers read there, a blocked stop's feedback, or
@@ -348,7 +353,7 @@ Land ==
                 [] r[1] = "c" -> 0
                 [] OTHER -> gap
     /\ run' = IF r[1] = "c" THEN NextRapid(r[4], run, gap) ELSE run
-    /\ UNCHANGED <<turn, want, hs, pre, recov, failed, failedby, grew, world>>
+    /\ UNCHANGED <<turn, want, hs, pre, recov, failed, failedby, settled, grew, world>>
 
 \* Nothing left to do. Without this TLC reports the end of every behavior as a deadlock.
 Done == ph = "idle" /\ turns = Turns /\ AllStored /\ UNCHANGED vars
@@ -373,7 +378,7 @@ TypeOK == /\ ph \in Phases /\ hist \in Seq(Msg)
           /\ held \in 0..1 /\ failedby \in Askings /\ foreign \in BOOLEAN
           /\ pending \in 0..1 /\ recov \in Nat /\ failed \in BOOLEAN /\ run \in Nat
           /\ gap \in 0..Rapid /\ hs \in 0..1 /\ turns \in 0..Turns /\ steered \in 0..Steers
-          /\ noticed \in 0..Notices /\ grew \in BOOLEAN
+          /\ noticed \in 0..Notices /\ grew \in BOOLEAN /\ settled \in BOOLEAN
 
 \* C1. A compaction starts only at a step boundary of a non-empty history.
 StartsAtBoundary == ph = "compacting" => open = 0 /\ Summarizable(ccut, pre)
@@ -392,7 +397,7 @@ CutKeepsPairs ==
 FailureKeepsHistory == ph = "compacting" => hist = pre
 
 \* C7. No automatic compaction starts before the reply after the last compaction.
-OncePerTrigger == ph = "compacting" /\ mode = "auto" => ~fresh
+OncePerTrigger == ph = "compacting" /\ mode = "auto" => ~settled
 
 \* C8. Automatic compactions fewer than Rapid rounds apart come at most two in a row. A row is
 \* counted over the stored commits: a recovery ends it and counts one, and a manual compaction
@@ -425,6 +430,15 @@ ReadableHead == ph = "call" => ~foreign
 \* C19. A local summary outside a switch replaces history only when the request shrinks.
 CommitShrinks == ~grew
 
+\* C20. The results of a reply come right after it, and no other message holds results. Only the
+\* last reply may wait for its own, while the turn runs its batch.
+ResultsFollowCalls ==
+    /\ \A i \in DOMAIN hist :
+          /\ hist[i] = "r" => i > 1 /\ hist[i - 1] \in {"a1", "a2", "a3"}
+          /\ hist[i] \in {"a1", "a2", "a3"} =>
+                 IF i < Len(hist) THEN hist[i + 1] = "r" ELSE open > 0
+    /\ ph \in {"idle", "call", "compacting"} => open = 0
+
 \* C15. Every compaction that starts ends committed, failed, or cancelled.
 CompactionEnds == (ph = "compacting") ~> (ph # "compacting")
 
@@ -446,6 +460,8 @@ WitnessFallback == ~(ph = "compacting" /\ Provider /\ mode # "recovery" /\ askin
 WitnessSwitch == ~(ph = "compacting" /\ mode = "switch")
 \* A compaction keeps a notice the engine added in the round it cut at.
 WitnessNoticeKept == ~(\E i \in DOMAIN want : want[i] = "n")
+\* A summary no smaller than what it replaces is discarded, and the call goes out at the limit.
+WitnessDiscard == ~(ph = "call" /\ fresh /\ hist[1] = "p" /\ Len(hist) >= Limit)
 \* A steer sent during a compaction rides the request after the summary.
 WitnessSteerAfterSummary ==
     ~(ph = "call" /\ fresh /\ Len(hist) >= 2 /\ hist[1] = "S" /\ Last(hist) = "s" /\ hs = 0)

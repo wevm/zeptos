@@ -289,6 +289,7 @@ jobs:
           - { name: 'Proofs · turn', args: 'proofs -Dpackets=turn', lean: true }
           - { name: 'Proofs · tools', args: 'proofs -Dpackets=tools', lean: true }
           - { name: 'Proofs · retry', args: 'proofs -Dpackets=retry', lean: true }
+          - { name: 'Proofs · compaction', args: 'proofs -Dpackets=compaction', lean: true }
           - { name: 'Proofs · tree 1', args: 'proofs -Dpackets=tree -Dmutate-shard=0/3', lean: true }
           - { name: 'Proofs · tree 2', args: 'proofs -Dpackets=tree -Dmutate-shard=1/3', lean: true }
           - { name: 'Proofs · tree 3', args: 'proofs -Dpackets=tree -Dmutate-shard=2/3', lean: true }

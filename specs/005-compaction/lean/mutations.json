@@ -1,0 +1,144 @@
+{
+  "about": "Planted bugs in the Lean model of context compaction. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/005-compaction/lean/Compaction.lean",
+  "code": [
+    {
+      "id": "start_mid_batch",
+      "breaks": "C1",
+      "find": "  if s.phase ≠ .tools ∨ s.opened ≠ 0 then some (s, .none)",
+      "replace": "  if s.phase ≠ .tools then some (s, .none)"
+    },
+    {
+      "id": "summarize_a_summary",
+      "breaks": "C1",
+      "find": "    else if s.len ≤ floor s then some (s, .none)",
+      "replace": "    else if s.len < floor s then some (s, .none)"
+    },
+    {
+      "id": "drop_kept",
+      "breaks": "C2",
+      "find": "  summary :: history.drop cut",
+      "replace": "  summary :: history.drop (cut + 1)"
+    },
+    {
+      "id": "split_pair",
+      "breaks": "C3",
+      "find": "      some (start s .auto s.anchor steers)",
+      "replace": "      some (start s .auto (s.anchor + 1) steers)"
+    },
+    {
+      "id": "count_each_result",
+      "breaks": "C3",
+      "find": "        len := if s.opened = 1 then s.len + 1 else s.len",
+      "replace": "        len := s.len + 1"
+    },
+    {
+      "id": "anchor_after_reply",
+      "breaks": "C3",
+      "find": "        anchor := s.len\n        len := s.len + message.toNat",
+      "replace": "        anchor := s.len + message.toNat\n        len := s.len + message.toNat"
+    },
+    {
+      "id": "fail_drops_history",
+      "breaks": "C4",
+      "find": "  | _, .discard steers => w.history ++ List.replicate steers .steer",
+      "replace": "  | _, .discard steers => w.history ++ List.replicate steers .steer\n  | _, .fail => w.history.drop w.core.cut"
+    },
+    {
+      "id": "compact_twice",
+      "breaks": "C7",
+      "find": "def allowed (s : State) : Bool := !s.fresh && !",
+      "replace": "def allowed (s : State) : Bool := !"
+    },
+    {
+      "id": "discard_not_fresh",
+      "breaks": "C7",
+      "find": "      made := s.made + 1\n      held := 0\n      fresh := true\n",
+      "replace": "      made := s.made + 1\n      held := 0\n"
+    },
+    {
+      "id": "no_rapid_cap",
+      "breaks": "C8",
+      "find": " !s.fresh && !(decide (2 ≤ s.rapid) && decide (s.rounds < 3))",
+      "replace": " !s.fresh"
+    },
+    {
+      "id": "cap_one_reply_early",
+      "breaks": "C8",
+      "find": "&& decide (s.rounds < 3))",
+      "replace": "&& decide (s.rounds < 2))"
+    },
+    {
+      "id": "recovery_counts_none",
+      "breaks": "C8",
+      "find": "  | .recovery => 1\n  | .manual | .switch_model => 0",
+      "replace": "  | .recovery => 0\n  | .manual | .switch_model => 1"
+    },
+    {
+      "id": "recover_twice",
+      "breaks": "C9",
+      "find": "      if s.recovered ∨ s.anchor ≤ floor s then",
+      "replace": "      if s.anchor ≤ floor s then"
+    },
+    {
+      "id": "skip_due",
+      "breaks": "C10",
+      "find": "  | some t => decide (t ≤ sat (s.estimate + tokens))",
+      "replace": "  | some t => decide (t < sat (s.estimate + tokens))"
+    },
+    {
+      "id": "limit_past_window",
+      "breaks": "C10",
+      "find": "  | _, some l => min l window",
+      "replace": "  | _, some l => l"
+    },
+    {
+      "id": "percent_rounds_twice",
+      "breaks": "C10",
+      "find": "window / 10 * 9 + window % 10 * 9 / 10)",
+      "replace": "window / 10 * 9)"
+    },
+    {
+      "id": "drop_steer",
+      "breaks": "C11",
+      "find": "    .commit s.cut s.held (s.asking == .provider))",
+      "replace": "    .commit s.cut 0 (s.asking == .provider))"
+    },
+    {
+      "id": "cancel_keeps_compacting",
+      "breaks": "C15",
+      "find": "  | .cancelled => if s.phase ≠ .compacting then some (s, .none) else some (abandon s)",
+      "replace": "  | .cancelled => some (s, .none)"
+    },
+    {
+      "id": "no_fallback",
+      "breaks": "C16",
+      "find": "    else if s.asking = .provider then some ({ s with asking := .local }, .local)\n",
+      "replace": ""
+    },
+    {
+      "id": "block_asked_again",
+      "breaks": "C16",
+      "find": "    else if s.asking = .provider then some ({ s with asking := .local }, .local)",
+      "replace": "    else if s.asking = .provider then some (s, .local)"
+    },
+    {
+      "id": "recovery_asks_provider",
+      "breaks": "C17",
+      "find": "  let asking := if s.provider && mode != .recovery then",
+      "replace": "  let asking := if s.provider then"
+    },
+    {
+      "id": "skip_switch",
+      "breaks": "C18",
+      "find": "    if s.foreign then some (start s .switch_model s.anchor steers)\n    else if",
+      "replace": "    if"
+    },
+    {
+      "id": "always_shrinks",
+      "breaks": "C19",
+      "find": " || decide (z.summary < z.replaced)",
+      "replace": " || true"
+    }
+  ]
+}
