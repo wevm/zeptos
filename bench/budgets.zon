@@ -425,7 +425,9 @@
     // (2026-12-25, allocation sweep).
     // Hooks for steered prompts, and three fixes: 720,365 bytes, plus 256
     // (2026-12-25, steer hooks).
-    .wasm_bytes = 720_621,
+    // The output that a restart took, checked again after a second crash: 720,679 bytes, plus 256
+    // (2026-12-25, second crash).
+    .wasm_bytes = 720_935,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -999,7 +1001,9 @@
     // (2026-12-25, allocation sweep).
     // Hooks for steered prompts, and three fixes, as wasm_bytes above: 445,071 bytes, plus 256
     // (2026-12-25, steer hooks).
-    .wasm_anthropic_bytes = 445_327,
+    // The output that a restart took, as wasm_bytes above: 445,389 bytes, plus 256
+    // (2026-12-25, second crash).
+    .wasm_anthropic_bytes = 445_645,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls

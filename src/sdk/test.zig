@@ -2986,6 +2986,45 @@ test "a session stores no checkpoint before its log holds the end a crash lost" 
     try testing.expectEqual(1, ends);
 }
 
+test "a request whose output a restart took reports it after a second crash loses its end" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    // The first process dies as it stores the answer to the valid `StructuredOutput` call.
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 6 };
+    defer disk.memory.deinit();
+    var endless: Endless = .{ .inner = disk.store() };
+    var mock: Mock = try .start("anthropic/structured-output.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{},
+        .store = endless.store(),
+    });
+    defer client.deinit();
+    const config: zeptos.Session.Options = .{
+        .id = "s1",
+        .model = "claude-opus-5-5",
+        .orchestration = .direct,
+        .output_schema =
+        \\{"type":"object","properties":{"city":{"type":"string"},"population":{"type":"integer"}},"required":["city","population"],"additionalProperties":false}
+        ,
+    };
+    for (0..2) |run| {
+        const session = try client.session(config);
+        defer session.deinit();
+        if (run == 0) _ = try session.send(.{ .prompt = "Capital?", .request_id = "r1" });
+        try testing.expectError(error.Closed, untilClosed(session));
+        try testing.expectEqual(run == 1, endless.refused);
+    }
+    const session = try client.session(config);
+    defer session.deinit();
+    const request = try session.wait("r1");
+    try testing.expectEqual(.completed, request.status);
+    try testing.expectEqualStrings(
+        \\{"city":"Paris","population":2100000}
+    , request.result.?.ok.output.?);
+}
+
 test "a session opened again on its store resumes, and a tool call a crash cut off ends interrupted" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
