@@ -47,6 +47,43 @@ export type Database = {
   url: string
 }
 
+/** Counts the sessions of the test's own database that wait for a lock. */
+export const waiting =
+  'SELECT COUNT(*) AS n FROM pg_locks WHERE NOT granted AND database = ' +
+  '(SELECT oid FROM pg_database WHERE datname = current_database())'
+
+/** What each session of the Postgres server does, for the report of a test that failed. */
+export async function activity(): Promise<string> {
+  const admin = new Pg.Client({ connectionString: process.env.ZEPTOS_POSTGRES_URL! })
+  await admin.connect()
+  try {
+    const { rows } = await admin.query(
+      'SELECT datname, state, wait_event_type, wait_event, (now() - query_start)::text AS age, ' +
+        "left(query, 80) AS query FROM pg_stat_activity WHERE backend_type = 'client backend'",
+    )
+    return rows.map((row) => JSON.stringify(row)).join('\n')
+  } finally {
+    await admin.end()
+  }
+}
+
+/** `fetch`, with a list of the requests that wait for an answer. */
+export function calls(): { fetch: typeof fetch; pending(): readonly string[] } {
+  const open = new Set<{ at: number; url: string }>()
+  return {
+    async fetch(input, init) {
+      const call = { at: Date.now(), url: String(input) }
+      open.add(call)
+      try {
+        return await fetch(input, init)
+      } finally {
+        open.delete(call)
+      }
+    },
+    pending: () => [...open].map(({ at, url }) => `${url}, for ${Date.now() - at} ms`),
+  }
+}
+
 /** A running `examples/server.zig`. */
 export type Server = {
   /** Kills the server, and resolves once it exited. */
@@ -75,12 +112,15 @@ export async function serve(options: serve.Options): Promise<Server> {
   })
   let stderr = ''
   child.stderr.on('data', (chunk: Buffer) => (stderr += chunk))
-  const exit = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-  const first = await Promise.race([
-    Readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]().next(),
-    exit.then(() => Promise.reject(new Error(`The server exited before it listened: ${stderr}`))),
-  ])
-  const { port } = JSON.parse(first.value as string) as { port: number }
+  const exit = new Promise<void>((resolve) => child.once('close', () => resolve()))
+  const lines = Readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const first = await lines.next()
+  if (first.done) {
+    // Its stdout ends before it exits.
+    await exit
+    throw new Error(`The server exited before it listened: ${stderr}`)
+  }
+  const { port } = JSON.parse(first.value) as { port: number }
   return {
     async kill() {
       child.kill('SIGKILL')
@@ -106,8 +146,12 @@ export type Proxy = {
   close(): Promise<void>
   /** Ends the next connection that commits, after the server's answer and before the client's. */
   loseAnswer(): void
+  /** Keeps the answer of the next connection that commits, and leaves the connection open. */
+  keepAnswer(): void
   /** How often the client spoke after the server did, over every connection. */
   roundTrips(): number
+  /** Each open connection: who spoke last, and how long ago. */
+  state(): readonly string[]
   /** The database's connection string through the proxy. */
   url: string
 }
@@ -117,13 +161,18 @@ export async function proxy(options: proxy.Options): Promise<Proxy> {
   const { database, tls } = options
   const target = new URL(database)
   const sockets = new Set<Net.Socket>()
+  const open = new Map<Net.Socket, { at: number; last: 'client' | 'nobody' | 'server' }>()
+  let keeping = false
   let losing = false
   let trips = 0
 
   function join(near: Net.Socket, first?: Buffer) {
     const far = Net.connect(Number(target.port || 5432), target.hostname)
     let commits = false
+    let kept = false
     let clientSpoke = false
+    const spoke = (last: 'client' | 'nobody' | 'server') => open.set(near, { at: Date.now(), last })
+    spoke('nobody')
     for (const socket of [near, far]) {
       sockets.add(socket)
       socket.setNoDelay(true)
@@ -132,19 +181,29 @@ export async function proxy(options: proxy.Options): Promise<Proxy> {
     const forward = (chunk: Buffer) => {
       if (!clientSpoke) trips++
       clientSpoke = true
-      commits = losing && chunk.includes('COMMIT\0')
+      spoke('client')
+      commits = (losing || keeping) && chunk.includes('COMMIT\0')
       far.write(chunk)
     }
     if (first) forward(first)
     near.on('data', forward)
     far.on('data', (chunk: Buffer) => {
       clientSpoke = false
+      spoke('server')
+      kept ||= commits && keeping
+      if (kept) {
+        keeping = false
+        return
+      }
       if (!commits) return near.write(chunk)
       losing = false
       near.destroy()
       far.destroy()
     })
-    near.on('close', () => far.destroy())
+    near.on('close', () => {
+      open.delete(near)
+      far.destroy()
+    })
     far.on('close', () => near.destroy())
   }
 
@@ -168,10 +227,15 @@ export async function proxy(options: proxy.Options): Promise<Proxy> {
       for (const socket of sockets) socket.destroy()
       await new Promise((resolve) => server.close(resolve))
     },
+    keepAnswer() {
+      keeping = true
+    },
     loseAnswer() {
       losing = true
     },
     roundTrips: () => trips,
+    state: () =>
+      [...open.values()].map(({ at, last }) => `${last} spoke last, ${Date.now() - at} ms ago`),
     url: url.href,
   }
 }

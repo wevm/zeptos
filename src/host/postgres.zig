@@ -10,7 +10,7 @@
 //! signature is checked. Passwords are used as they are, without SASLprep.
 //!
 //! Bounds: `Options.max_connections` connections, `max_message_bytes` for one message of the
-//! server, and `connect_ms` to connect and sign in.
+//! server, `connect_ms` to connect and sign in, and `answer_ms` for a call's answer.
 const std = @import("std");
 const dialer = @import("dialer.zig");
 const within = @import("login.zig").within;
@@ -26,6 +26,10 @@ const tls = std.crypto.tls;
 /// Postgres refuses to build a value longer than 1 GB.
 const max_message_bytes = 1 << 30;
 const connect_ms = 15_000;
+
+/// A host that vanished or a dropped route ends no connection, so only a deadline ends the wait. A
+/// client of the store server gives up on a request after 30 s, and hears of the failure before.
+const answer_ms = 20_000;
 
 pub const Options = struct {
     max_connections: u32 = 10,
@@ -171,7 +175,10 @@ pub const Pool = struct {
     /// No call may be running.
     pub fn deinit(p: *Pool) void {
         assert(p.idle.items.len == p.open);
-        for (p.idle.items) |c| c.close(p);
+        for (p.idle.items) |c| {
+            c.leave();
+            c.close(p);
+        }
         p.idle.deinit(p.gpa);
         p.bundle.deinit(p.gpa);
         p.arena.deinit();
@@ -181,7 +188,8 @@ pub const Pool = struct {
     /// They are one transaction. From any thread: a call waits for a free connection.
     ///
     /// A server that restarted leaves the pool's idle connections dead, so a call that loses one
-    /// runs again on another and sets `repeated`: its first attempt may have been committed.
+    /// runs again on another and sets `repeated`: its first attempt may have been committed. A call
+    /// without an answer in `answer_ms` fails, since the next connection may be as silent.
     pub fn run(
         p: *Pool,
         arena: Allocator,
@@ -192,7 +200,12 @@ pub const Pool = struct {
         while (true) {
             const taken = try p.take();
             const c = taken.connection;
-            const rows = c.run(p, arena, statements) catch |err| {
+            const answer = within(p.io, answer_ms, Connection.run, .{ c, p, arena, statements }) orelse {
+                p.report("the server did not answer in time");
+                p.drop(c);
+                return error.Lost;
+            };
+            const rows = answer catch |err| {
                 const again = err == error.Lost and taken.reused and !c.canceled;
                 switch (err) {
                     error.Exists, error.Refused => p.give(c),
@@ -289,10 +302,13 @@ const Connection = struct {
         return c;
     }
 
-    fn close(c: *Connection, p: *Pool) void {
-        // The server learns that the session ended, and a server that is gone hears nothing.
+    /// Tells the server that the session ended. A server that is gone hears nothing.
+    fn leave(c: *Connection) void {
         c.out().writeAll("X\x00\x00\x00\x04") catch {};
         c.flush() catch {};
+    }
+
+    fn close(c: *Connection, p: *Pool) void {
         c.stream.close(p.io);
         p.gpa.destroy(c);
     }
