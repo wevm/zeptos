@@ -6,6 +6,8 @@
 //! The engine sends one hook operation for each event it reaches (`OpKind.hook`). The session
 //! runs every callback whose matcher matches, in order, and answers with their outputs as one
 //! JSON array, which the engine merges (`src/core/hooks.zig`). A callback that fails adds nothing.
+//! When the process ends before the session stores an answer, a resumed turn runs the callback
+//! again, so its own effects must be safe to repeat (specs/015-hooks/README.md, Restart).
 //!
 //! A Zig callback runs on the thread that calls `next` and returns at once, with no abort
 //! signal, since the session performs one operation at a time. A TypeScript callback may return a
@@ -27,7 +29,8 @@ pub const Hooks = struct {
     /// or adds context. Calls nested in a Code Mode cell come here too.
     pre_tool_use: []const Matcher = &.{},
     /// After a tool call ran without an error. Blocks, which the model reads beside the result,
-    /// replaces its output, or adds context.
+    /// replaces its output, or adds context. It can run twice about one call after a crash, and
+    /// `tool_use_id` names the call it already handled.
     post_tool_use: []const Matcher = &.{},
     /// When the model ends its turn. A block sends the reason to the model and keeps the turn
     /// going, up to eight times a turn.

@@ -1250,7 +1250,7 @@ const client = Client.create({
 })
 ```
 
-A `Stop` block keeps the turn going up to eight times, and calls in a Code Mode cell meet the tool hooks too. Examples: [`hooks.ts`](./bindings/ts/examples/hooks.ts), [`hooks.zig`](./examples/hooks.zig), and the [Swift example](./bindings/swift/Examples/ToolHooks/main.swift).
+A `Stop` block keeps the turn going up to eight times, and calls in a Code Mode cell meet the tool hooks too. After a crash, a hook whose answer was not stored runs again, so its effects must be safe to repeat. Examples: [`hooks.ts`](./bindings/ts/examples/hooks.ts), [`hooks.zig`](./examples/hooks.zig), and the [Swift example](./bindings/swift/Examples/ToolHooks/main.swift).
 
 ### MCP servers
 

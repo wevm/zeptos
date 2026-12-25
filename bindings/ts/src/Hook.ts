@@ -5,6 +5,9 @@
  * Code's hook output. The claude harness serves them. `src/sdk/hooks.zig` mirrors this module, and
  * its callbacks return at once with no `signal`, since the Zig session performs one operation at a
  * time.
+ *
+ * When the process ends before the session stores an answer, a resumed turn runs the callback again,
+ * so its own effects must be safe to repeat.
  * @module
  */
 
@@ -12,7 +15,8 @@
 export type Hooks = {
   /**
    * After a tool call ran without an error. Blocks, which the model reads beside the result,
-   * replaces its output, or adds context.
+   * replaces its output, or adds context. It can run twice about one call after a crash, and
+   * `toolUseId` names the call it already handled.
    */
   PostToolUse?: readonly Matcher<'PostToolUse'>[] | undefined
   /**

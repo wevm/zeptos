@@ -2,6 +2,10 @@
 /// each event takes matchers, each matcher callbacks, and each callback reads the event's input
 /// and returns an output in Claude Code's shape, or nil for none. A callback that throws adds a
 /// null output, which the engine reads as a failed hook.
+///
+/// When the process ends before the session stores an answer, a resumed turn runs the callback again,
+/// so its own effects must be safe to repeat. A `postToolUse` input's `toolUseId` names the call that
+/// the callback already handled.
 public enum Hook {
   /// The events a hook runs at.
   public enum Event: String, Sendable, CaseIterable {
