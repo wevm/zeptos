@@ -95,6 +95,8 @@ no rows. A reader of a topic that falls behind keeps the last 1,024 messages, an
 | What | Zig | TypeScript |
 | --- | --- | --- |
 | Open connections | 1,024, or `max_connections` | the host's |
+| Time for the head of a request | 60 s, or `head_ms` | the host's |
+| Time for a body, and for an answer or one event | five times that | the host's |
 | Messages that wait in one inbox | 64 | 64 |
 | Rows of one answer or event | 256, and 1 MiB past the first row | 256, and 1 MiB past the first row |
 | Entries | one for each session with a holder or a failed brain | the same |
@@ -183,8 +185,7 @@ What the checks leave out:
 
 - **The code.** The server has no pure core, so no lab walks it. The models and the host tests are two readings of one design.
 - **Many sessions.** A model holds one. The server's maps hold each session alone, and only their bounds are shared.
-- **A connection that sends no request.** It holds one of `max_connections` until its end. The Zig server has no time limit for a request.
-- **A reader that stops reading.** The write blocks, and only the end of its connection frees the stream.
+- **A reader that stops reading.** The write blocks until the server ends the connection. No committed test waits that long. A run by hand ended such a stream after 16.5 s with `head_ms` at 50.
 
 ```sh
 # Model-check the chapter and check its laws.

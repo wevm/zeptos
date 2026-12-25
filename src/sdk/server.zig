@@ -9,6 +9,7 @@
 //! the lease held starts again at its deadline.
 //!
 //! Bounds: `Options.max_connections` open connections, each on a thread with one arena,
+//! `Options.head_ms` for a head and five times that for a body or an answer,
 //! `rules.max_append_bytes` for one body, and `max_messages` channel messages for each reader, of
 //! which a slow one loses the oldest.
 //!
@@ -20,7 +21,8 @@
 //! declares itself `concurrent`. One mutex orders the calls of any other.
 //!
 //! Differences from TypeScript: the server listens itself, since Zig has no `fetch` handler that
-//! a host calls, and it serves no `/socket` route, so each stream takes a connection. A conflict
+//! a host calls, and it serves no `/socket` route, so each stream takes a connection. There the
+//! host's own server bounds the time of a request. A conflict
 //! names no `actual` length, and a reader that fell behind keeps at most `max_waiting_bytes`.
 const std = @import("std");
 const inbox_log = @import("inbox");
@@ -56,6 +58,9 @@ const retry_ms = 2000;
 const linger_ms = 1000;
 /// The most a request's head holds, as Node bounds it. Each connection keeps a buffer this long.
 const max_head_bytes = 16 << 10;
+/// A request's body and its answer may each take this many times `Options.head_ms`, as Node allows
+/// 60 s for a head and 300 s for a request.
+const body_share = 5;
 /// The namespaces whose index length is kept between new sessions.
 const max_indexes = 256;
 
@@ -133,6 +138,10 @@ pub const Options = struct {
     /// The most connections open at once, from 1. One more is closed as it opens, and its device
     /// tries again. Each open stream holds one, on a thread and a file descriptor of its own.
     max_connections: u32 = 1024,
+    /// How long a connection may take to send the head of a request, from its start or its last
+    /// answer. Its body and its answer may take five times as long, and so may each event of a
+    /// stream. The server closes a connection that takes longer.
+    head_ms: u32 = 60_000,
     /// The namespaces whose sessions a server that crashed or restarted left in the middle, which
     /// it runs on as it starts. Without them, a session waits for a device or its next input.
     namespaces: []const []const u8 = &.{},
@@ -159,6 +168,13 @@ const Listener = struct {
     /// A topic's messages that this reader has not taken, oldest first.
     messages: std.ArrayList([]u8) = .empty,
     bytes: u64 = 0,
+};
+
+/// An open connection, which `watch` ends at its deadline.
+const Connection = struct {
+    stream: std.Io.net.Stream,
+    node: std.DoublyLinkedList.Node = .{},
+    until: u64 = std.math.maxInt(u64),
 };
 
 /// The last lease of a session. A count is a row's position and one.
@@ -195,6 +211,7 @@ pub const Server = struct {
     /// Guards every field below.
     mutex: std.Io.Mutex = .init,
     connections: u32 = 0,
+    open: std.DoublyLinkedList = .{},
     /// The open streams, without the brains.
     streams: u32 = 0,
     /// How often `close` ran, so a stream that opens meanwhile asks `authorize` again.
@@ -213,11 +230,13 @@ pub const Server = struct {
         const store = client.options.store orelse return error.InvalidStore;
         if (store.append_fenced == null) return error.InvalidStore;
         assert(options.max_connections > 0);
+        assert(options.head_ms > 0);
         return .{ .gpa = client.gpa, .io = client.io, .client = client, .options = options };
     }
 
     pub fn deinit(s: *Server) void {
         assert(s.connections == 0);
+        assert(s.open.first == null);
         assert(s.running.count() == 0);
         for (s.listeners) |first| assert(first == null);
         while (s.indexes.count() > 0) s.dropIndex();
@@ -285,6 +304,40 @@ pub const Server = struct {
         defer s.mutex.unlock(s.io);
         assert(s.connections > 0);
         s.connections -= 1;
+    }
+
+    fn track(s: *Server, c: *Connection) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        s.open.append(&c.node);
+    }
+
+    fn untrack(s: *Server, c: *Connection) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        s.open.remove(&c.node);
+    }
+
+    /// Gives a connection `ms` for what it does next.
+    fn limit(s: *Server, c: *Connection, ms: u64) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        c.until = boot(s.io) +| ms;
+    }
+
+    /// Ends the connections past their deadline. Their tasks then close them.
+    fn cutLate(s: *Server) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const now = boot(s.io);
+        var it = s.open.first;
+        while (it) |node| : (it = node.next) {
+            const c: *Connection = @fieldParentPtr("node", node);
+            if (c.until > now) continue;
+            c.until = std.math.maxInt(u64);
+            // A peer that is gone already has nothing left to end.
+            c.stream.shutdown(s.io, .both) catch {};
+        }
     }
 
     fn bucket(s: *Server, place: []const u8) *?*Listener {
@@ -389,7 +442,7 @@ pub const Server = struct {
     }
 
     /// Starts a brain for each lease that reached its deadline without a release, first those an
-    /// earlier server left.
+    /// earlier server left. Ends the connections that reached theirs.
     fn watch(s: *Server, tasks: *std.Io.Group) std.Io.Cancelable!void {
         var left: std.ArrayList([]const u8) = .empty;
         defer left.deinit(s.gpa);
@@ -401,6 +454,7 @@ pub const Server = struct {
                 recall_at = boot(s.io) + retry_ms;
             }
             try s.io.sleep(.fromMilliseconds(expired_ms), .awake);
+            s.cutLate();
             while (s.expired()) |key| {
                 defer s.gpa.free(key);
                 const at = std.mem.indexOfScalar(u8, key, 0).?;
@@ -774,11 +828,21 @@ pub const Server = struct {
         var reader = stream.reader(s.io, head);
         var writer = stream.writer(s.io, &out);
         var server: http.Server = .init(&reader.interface, &writer.interface);
+        var open: Connection = .{ .stream = stream };
+        s.track(&open);
+        defer s.untrack(&open);
         while (true) {
+            s.limit(&open, s.options.head_ms);
             var arena: std.heap.ArenaAllocator = .init(s.gpa);
             defer arena.deinit();
             var request = server.receiveHead() catch return;
-            var call: Call = .{ .s = s, .tasks = tasks, .arena = arena.allocator() };
+            s.limit(&open, @as(u64, s.options.head_ms) * body_share);
+            var call: Call = .{
+                .s = s,
+                .tasks = tasks,
+                .open = &open,
+                .arena = arena.allocator(),
+            };
             const keep = call.answer(&request) catch |err| {
                 s.report(err);
                 return;
@@ -977,6 +1041,7 @@ const View = struct {
 const Call = struct {
     s: *Server,
     tasks: *std.Io.Group,
+    open: *Connection,
     arena: Allocator,
 
     const Body = struct {
@@ -1236,6 +1301,8 @@ const Call = struct {
         while (true) {
             var arena: std.heap.ArenaAllocator = .init(s.gpa);
             defer arena.deinit();
+            // The stream looks again within `poll_ms`, so only a reader that stopped takes longer.
+            s.limit(c.open, poll_ms + ping_ms + @as(u64, s.options.head_ms) * body_share);
             const event = if (topic)
                 try c.message(&entry, arena.allocator())
             else

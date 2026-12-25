@@ -19,6 +19,8 @@ const Allocator = std.mem.Allocator;
 /// How long one request may take, and how often one that fails on the way is sent.
 const request_ms = 30_000;
 const attempts = 5;
+/// An idle connection is used again within this time. Node's HTTP server closes one after 5 s.
+const idle_ms = 4000;
 /// A server sends a ping every 15 s, so a stream silent for three of them is cut.
 const stall_ms = 45_000;
 /// The most bytes one answer or one event of a stream holds: a row of the largest append, whose
@@ -30,6 +32,8 @@ pub const Remote = struct {
     io: std.Io,
     options: Options,
     http: std.http.Client,
+    /// When the last request went out, on the `boot` clock.
+    sent_at: std.atomic.Value(u64) = .init(0),
     /// The word of the last refusal, under `mutex`.
     mutex: std.Io.Mutex = .init,
     word: [32]u8 = undefined,
@@ -497,8 +501,25 @@ pub const Remote = struct {
         const answer = host.login.within(self.io, request_ms, exchange, .{
             self, arena, method, path, body,
         }) orelse return error.Unavailable;
-        return answer catch |err|
-            if (err == error.OutOfMemory) error.OutOfMemory else error.Unavailable;
+        return answer catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            self.dropIdle();
+            return error.Unavailable;
+        };
+    }
+
+    /// Closes the idle connections. The server closed them too, when it closed one like them, and
+    /// each would cost the next request an attempt.
+    fn dropIdle(self: *Remote) void {
+        const pool = &self.http.connection_pool;
+        pool.mutex.lockUncancelable(self.http.io);
+        defer pool.mutex.unlock(self.http.io);
+        while (pool.free.popFirst()) |node| {
+            const idle: *std.http.Client.Connection = @alignCast(@fieldParentPtr("pool_node", node));
+            pool.free_len -= 1;
+            idle.destroy(self.http.io);
+        }
+        assert(pool.free_len == 0);
     }
 
     fn exchange(
@@ -550,8 +571,11 @@ pub const Remote = struct {
             if (open.ready) open.request.deinit();
             return error.Unavailable;
         };
-        sent catch |err|
-            return if (err == error.OutOfMemory) error.OutOfMemory else error.Unavailable;
+        sent catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            self.dropIdle();
+            return error.Unavailable;
+        };
     }
 
     /// Sends a request and reads the head of its answer into `open`, which must not move.
@@ -569,6 +593,8 @@ pub const Remote = struct {
             try a.call(a.ctx, arena)
         else
             self.options.headers;
+        const now: u64 = @intCast(@max(0, std.Io.Clock.boot.now(self.io).toMilliseconds()));
+        if (now -| self.sent_at.swap(now, .monotonic) > idle_ms) self.dropIdle();
         open.request = try self.http.request(method, try std.Uri.parse(url), .{
             .headers = .{
                 .content_type = if (body.len > 0) .{ .override = "application/json" } else .omit,
