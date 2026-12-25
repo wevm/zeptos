@@ -922,7 +922,7 @@ describe('sendChild', () => {
     await client.dispose()
   })
 
-  test('fails closed when a child log refuses the result', async () => {
+  test('fails closed when a child log refuses the result, and logs it after a restart', async () => {
     const memory = Store.memory()
     let refuse = ''
     const store = Store.from({
@@ -939,14 +939,26 @@ describe('sendChild', () => {
     await session.child.send(target)
     await expect(session.child.wait(target)).rejects.toThrow(Session.ClosedError)
     await session.dispose()
+    refuse = ''
     const resumed = await client.session.create({
       id: session.id,
       maxDepth: 2,
       model: 'custom-claude',
       orchestration: 'direct',
     })
-    expect((await resumed.child.send(target)).status).toBe('failed')
+    expect((await resumed.child.wait(target)).result).toStrictEqual({
+      ok: {
+        message: 'Said bye.',
+        model: 'custom-claude',
+        usage: { inputTokens: 30, outputTokens: 3 },
+      },
+      status: 'completed',
+    })
     await resumed.settle()
+    const { events } = await resumed.child.history({ id: 1 })
+    expect(events.map((event) => event.seq)).toStrictEqual(events.map((_, seq) => seq))
+    const ends = events.filter((event) => event.type === 'run.completed')
+    expect(ends.map((event) => event.requestId)).toStrictEqual(['agent-task', 'lost'])
     await client.dispose()
   })
 

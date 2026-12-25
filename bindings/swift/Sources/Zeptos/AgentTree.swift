@@ -204,6 +204,10 @@ import Foundation
       // A post during zt_restore already scheduled its recipient. Keep that wake intact.
       if cold.contains(node) { continue }
       restored[node] = saved.journals[node] ?? []
+      // Its engine goes on with the turn that the log left open, or logs the end.
+      if let log = logs[node], let run = log.unended {
+        log.start(ChildLog.caller(run.request) ?? run.request, .running)
+      }
       admit(node)
     }
   }
@@ -225,8 +229,10 @@ import Foundation
       logs[node]?.retained = true
     }
     let previous = session.saving
+    let logged = node == 0 ? nil : session.writing
     session.saving = Future.run {
       await previous.value
+      await logged?.value
       guard self.session.storeFailure == nil else { return }
       if first {
         do {
@@ -418,6 +424,10 @@ import Foundation
     }
     // A crash before the first journal entry leaves the task for the restored engine.
     if let entries {
+      // Until the engine resumes the turn or reports its end, its outcome is lost.
+      if let run = log.unended {
+        log.finish(ChildLog.caller(run.request) ?? run.request, .failed, Session.lostError)
+      }
       if entries.isEmpty {
         if zt_retask(handle, node) != 0 { throw BaseError("The agent tree could not retask.") }
       } else {
@@ -427,6 +437,15 @@ import Foundation
         ]))
         if status != "ok" {
           throw BaseError("the host cannot resume the agent's session: \(status)")
+        }
+        // The log ends a finished turn before the child does anything else (J17). A run that goes
+        // on, or that the journal never held, has no end, and the engine refuses.
+        if let run = log.unended {
+          log.unended = nil
+          _ = child.command(.object([
+            ("type", "report"), ("request_id", .string(run.request)),
+            ("model", .string(run.model)),
+          ]))
         }
         if !busy.contains(node) { zt_resumed(handle, node) }
       }

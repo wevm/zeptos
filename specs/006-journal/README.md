@@ -211,7 +211,7 @@ therefore never runs a request that already ended.
 The event log gets a turn's end after the finished record, so a crash between the two leaves a turn
 that ended in the journal and never ended in the log. Every reader of the log would wait for it. On
 an open, the host looks up each end that the journal holds, and asks the engine to `report` the ones
-the log lacks. The engine reads the end back from the turn's stored replies and results: the
+the log lacks. The log of a [child agent](../010-tree/README.md) gets the same. The engine reads the end back from the turn's stored replies and results: the
 outcome, the tokens and the structured output. A failure that no record explains reads `the turn
 ended before this model call replied`.
 

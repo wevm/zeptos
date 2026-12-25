@@ -240,6 +240,8 @@ type ChildState = {
   partial: boolean
   requests: Map<string, Request>
   sessionId: string
+  /** The run that the log starts and does not end, once restored. */
+  unended?: { model: string; requestId: string }
   virgin: boolean
   waiters: Set<() => void>
   written: number
@@ -863,6 +865,7 @@ export async function create<
     const rows = snapshot?.rows ?? (await readAll(store, scope))
     const journals = new Map<number, readonly string[]>([[0, journal]])
     const seq = new Map<number, number>()
+    const unended = new Map<number, { model: string; requestId: string }>()
     const latest = new Map<number, TreeRow>()
     const recipients = new Set<number>()
     for (const row of rows) {
@@ -916,6 +919,7 @@ export async function create<
       )
       journals.set(node, entries)
       seq.set(node, child.written)
+      if (child.unended) unended.set(node, child.unended)
     }
     let saved = snapshot?.count ?? rows.length
     state.tree = trees.open({
@@ -976,11 +980,14 @@ export async function create<
               const outcome = trackChild(record, event)
               if (outcome) outcomes.push(outcome)
               pending.push(json)
+              // The row that creates the child lands before its first event. A later tree row waits
+              // for the log, so the log ends a turn before the tree does.
+              const { saving } = state
               if (pending.length === 1)
                 state.writing = state.writing.then(async () => {
                   const batch = pending.splice(0)
                   const finished = outcomes.splice(0)
-                  await state.saving
+                  await saving
                   if (logFailed) return
                   try {
                     await store.append(`log/${child.session}`, record.written, batch)
@@ -1059,7 +1066,7 @@ export async function create<
       },
       harness: harness === 'codex' ? 'codex' : 'claude',
       relativeAddressing: options.relativeAddressing,
-      restore: rows.length > 0 ? { journals, rows, seq } : undefined,
+      restore: rows.length > 0 ? { journals, rows, seq, unended } : undefined,
       root: () => state.engine,
       save(row) {
         const node = JSON.parse(row) as TreeRow
@@ -1070,7 +1077,9 @@ export async function create<
           child.idle = !!node.create_id && node.idle === true
           child.virgin = node.virgin === true
         }
+        const logged = node.node === 0 ? undefined : state.writing
         state.saving = state.saving.then(async () => {
+          await logged
           if (logFailed) return
           try {
             if (first) await store.append(`owner/${node.session}`, 0, [JSON.stringify(id)])
@@ -3092,6 +3101,8 @@ function trackChild(child: ChildState, event: Event.Event): Request | undefined 
   if (type !== 'run.completed' && type !== 'run.failed' && type !== 'result') return
   const request = ended(event, child.messages.get(requestId))
   child.messages.delete(requestId)
+  // The outcome counts once the log holds it. After a restart the request still reads as lost.
+  child.requests.set(requestId, { requestId, result: undefined, status: 'running' })
   return request
 }
 
@@ -3139,9 +3150,20 @@ async function restoreChild(child: ChildState, options: { root: string; store: S
       child.requests.delete(requestId)
     } else throw new CommandError({ code: 'corrupt' })
   }
+  let started: string | undefined
   for (const row of log) {
-    const outcome = trackChild(child, Pages.childEvent(row))
+    const event = Pages.childEvent(row)
+    const outcome = trackChild(child, event)
     if (outcome) child.requests.set(outcome.requestId, outcome)
+    if (event.type === 'run.started') started = row
+    if (event.type === 'run.completed' || event.type === 'run.failed') started = undefined
+  }
+  if (started) {
+    const { payload, request_id } = JSON.parse(started) as {
+      payload: { model: string }
+      request_id: string
+    }
+    child.unended = { model: payload.model, requestId: request_id }
   }
   // A started event alone does not prove that a turn survived. Resume publishes `running`.
   finishUnconfirmed(child)

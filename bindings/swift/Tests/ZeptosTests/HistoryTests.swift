@@ -305,6 +305,50 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func aRestartLogsTheEndOfAChildsTurnThatTheLogLost() async throws {
+    let mock = try Scenario.Mock(
+      fixture: "zeptos/agents-host-message.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let memory = Store.memory()
+    @ZeptosActor final class Log { var refuse = "" }
+    let log = Log()
+    let store = Store.from(append: { scope, expected, rows in
+      if scope == log.refuse, rows.contains(where: { $0.contains(#""type":"run.completed""#) }) {
+        throw BaseError("The log is away.")
+      }
+      try await memory.append(scope, expected, rows)
+    }, read: memory.read)
+    let client = try Client.create(.init(
+      plugins: [try workspace(.init(root: "."))],
+      providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))], store: store))
+    let options = Session.CreateOptions(id: "root", maxDepth: 1, model: "custom-claude",
+      orchestration: "direct")
+    let session = try await client.session.create(options)
+    _ = try await session.send(.init(prompt: "ping", requestId: "go"))
+    try await session.settle()
+    let child = try #require(session.child.list().first)
+    // The store refuses the row, and the session closes with the end in the journal alone.
+    log.refuse = "log/\(child.sessionId)"
+    _ = try await session.child.send(id: 1, prompt: "Now say bye.", requestId: "lost")
+    do {
+      _ = try await session.child.wait(id: 1, requestId: "lost")
+      Issue.record("The session went on without its log.")
+    } catch is Session.ClosedError {}
+    await session.dispose()
+    log.refuse = ""
+
+    let resumed = try await client.session.create(options)
+    let request = try await resumed.child.wait(id: 1, requestId: "lost")
+    #expect(request.result?.ok?.message == "Said bye.")
+    try await resumed.settle()
+    let events = try await resumed.child.history(id: 1).events
+    #expect(events.map(\.seq) == Array(0..<events.count))
+    #expect(events.filter { $0.type == "run.completed" }.map(\.requestId) == ["agent-task", "lost"])
+    await client.dispose()
+    #expect(mock.refused.isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func childRequestsSurviveRestartWithoutALiveListener() async throws {
     let mock = try Scenario.Mock(
       fixture: "zeptos/agents-host-message.json", mode: "script", record: nil)

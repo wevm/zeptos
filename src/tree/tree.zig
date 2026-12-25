@@ -1162,6 +1162,8 @@ pub const Table = struct {
             t.save(id);
             return;
         }
+        // A host that lost the end of a turn reads it from the journal after the row that ended it.
+        if (terminal(t.nodes[id].status)) return;
         if (cancelled and !a.interrupt) return;
         if (!cancelled) {
             a.usage.turns += 1;

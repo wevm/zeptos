@@ -5327,6 +5327,76 @@ test "child history and private requests survive restart without child_events" {
     try testing.expectEqual(null, try session.next());
 }
 
+test "a restart logs the end of an agent's turn that the log lost" {
+    for ([_][]const u8{ "agent-task", "bye" }) |lost| try agentEnds(lost);
+}
+
+fn agentEnds(lost: []const u8) !void {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-message.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const config: zeptos.Session.Options = .{
+        .id = "parent",
+        .orchestration = .direct,
+        .model = "custom-claude",
+        .max_depth = 1,
+    };
+    shared.refuse = lost;
+    {
+        // The store refuses the row, and the session closes with the end in the journal alone.
+        const session = try client.session(config);
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping" });
+        const closed = closed: {
+            while (session.next() catch |err| break :closed err == error.Closed) |_| {}
+            _ = try session.child().send(.{
+                .id = 1,
+                .prompt = "Now say bye.",
+                .request_id = "bye",
+            });
+            while (session.next() catch |err| break :closed err == error.Closed) |_| {}
+            break :closed false;
+        };
+        try testing.expect(closed);
+        try testing.expectEqual(0, shared.refuse.len);
+    }
+    const session = try client.session(config);
+    defer session.deinit();
+    while (try session.next()) |_| {}
+    const request = try session.child().wait(.{ .id = 1, .request_id = lost });
+    const text = if (std.mem.eql(u8, lost, "bye")) "Said bye." else "Submitted.";
+    try testing.expectEqualStrings(text, request.result.?.ok.message);
+    const page = try session.child().history(arena, .{ .id = 1 });
+    var ends: u32 = 0;
+    for (page.events, 0..) |event, seq| {
+        try testing.expectEqual(seq, event.seq);
+        if (event.payload == .run_completed and std.mem.eql(u8, event.request_id, lost)) ends += 1;
+    }
+    try testing.expectEqual(1, ends);
+    // The parent reads the task's result once, whichever process ended the turn.
+    const root = try session.history(arena, .{});
+    var done: u32 = 0;
+    for (root.events) |event| if (event.payload == .assistant_message) {
+        done += @intFromBool(std.mem.eql(u8, event.payload.assistant_message.text, "Done."));
+    };
+    try testing.expectEqual(1, done);
+    const node = (try session.child().list(arena, .{}))[0];
+    try testing.expectEqual(.completed, node.status);
+}
+
 fn checkChildHistory(session: *zeptos.Session, arena: std.mem.Allocator) !void {
     var tree = try session.tree(testing.allocator);
     defer tree.deinit();
@@ -5358,6 +5428,8 @@ const Shared = struct {
     mutex: std.Io.Mutex = .init,
     child_reads: u32 = 0,
     last_limit: u32 = 0,
+    /// Refuses once an append to an agent's log whose row ends a request that this names.
+    refuse: []const u8 = "",
 
     fn store(self: *Shared) zeptos.Store {
         return .{ .ctx = self, .append = append, .read = read };
@@ -5372,6 +5444,13 @@ const Shared = struct {
         const self: *Shared = @ptrCast(@alignCast(ctx.?));
         self.mutex.lockUncancelable(io);
         defer self.mutex.unlock(io);
+        const agent = std.mem.startsWith(u8, scope, "log/") and scope.len == "log/".len + 32;
+        if (self.refuse.len > 0 and agent and std.mem.indexOf(u8, rows[0], self.refuse) != null and
+            std.mem.indexOf(u8, rows[0], "\"type\":\"run.completed\"") != null)
+        {
+            self.refuse = "";
+            return error.Unavailable;
+        }
         const inner = self.memory.store();
         return inner.append(inner.ctx, scope, expected, rows);
     }
