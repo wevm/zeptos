@@ -95,8 +95,11 @@ its check breaks therefore needs a permit too.
 ### Cancel
 
 A cancel waits for no hook. The host learns that the open operation ended, and the engine drops a late
-answer. A call whose tool already answered keeps that result. The texts that hooks added in the
-round are lost, since only the turn's next request would carry them.
+answer. A call whose tool already answered keeps that result.
+
+The texts that hooks added about a call with a result stay, and the next prompt's request carries
+them after the prompt. The texts about a call that the cancel cut off go with it, since its result
+never came. Claude Code 2.1.337 does both, as a run that was interrupted during its second call shows.
 
 ### Restart
 
@@ -125,8 +128,8 @@ stored, the source is still `startup`.
 
 ## Laws and invariants
 
-`K` names the laws of **hooks**. K9 promises progress, and the others are state
-invariants.
+`K` names the laws of **hooks**. K9 promises progress, K12 is about one
+step, and the others are state invariants.
 
 - **K1. SessionStart hooks answer at most once in a process, before its first new prompt goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`. Status: pending jxom approval.
 - **K2. UserPromptSubmit hooks answer before a turn's first model call, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`. Status: pending jxom approval.
@@ -139,6 +142,7 @@ invariants.
 - **K9. Every turn ends.** Property `TurnEnds` under weak fairness of the host's answers. Mutation `spec:lost_stop_answer`, `code:lost_stop_answer`. Test `scenario:hook-fails`. Status: pending jxom approval.
 - **K10. The model reads a SessionStart text once, however many processes add it.** Inv `SessionReadOnce`. Mutation `spec:session_context_again`, `code:session_context_again`. Test `scenario:hook-prompt-reopen`. Status: pending jxom approval.
 - **K11. A denial that the log shows keeps its result and the context that its hooks added.** Inv `DenialKept`. Mutation `spec:denial_reason_lost`, `code:denial_not_stored`, `code:denial_context_lost`, `code:denial_lost_at_cancel`. Test `scenario:hook-restart-3`, `scenario:hook-deny-restart`, `zig:src/sdk/test.zig#a denial keeps its reason when the process ends after the cancelling record`. Status: pending jxom approval.
+- **K12. A cancel keeps the hook texts of each call that has a result, and drops those of a call it cut off.** Property `TextsKept`. Mutation `spec:cancel_loses_texts`, `code:cancel_loses_texts`, `code:cut_call_keeps_texts`. Test `zig:src/sdk/test.zig#a cancel keeps the hook texts of the calls that finished for the next prompt`. Status: pending jxom approval.
 
 K9 assumes that the host answers every hook, permit and call. A hook's deadline in the host turns a
 callback that hangs into a failed one.
@@ -158,8 +162,8 @@ platform. The host already owns all three.
 **Let a cancel wait for the hooks.** Their texts would survive. A user who cancels a slow turn would
 wait for the slowest callback.
 
-**Keep a round's hook texts after a cancel.** The next prompt could carry them, as Claude Code's
-transcript does. The engine drops them today.
+**Drop a round's hook texts on a cancel.** The model would then read a result without what a hook said
+about it. A block's reason would be lost although its result stayed.
 
 ## Verification
 
@@ -174,7 +178,7 @@ cancel and a crash at every step. The world answers each hook in every way its e
 
 Five witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
 hooks are asked again, a call held back behind another's verdict, the eighth block, and a
-SessionStart text that a second process adds. Eleven planted
+SessionStart text that a second process adds. Twelve planted
 faults in the model each violate their law.
 
 No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
@@ -182,7 +186,7 @@ host does. It walks every edge of the three graphs, 270,076 in all. After each s
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
-Twenty-four planted faults in the engine each fail the integration test that their check names. The lab
+Twenty-six planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
 
 [Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:
@@ -214,7 +218,8 @@ The model leaves out:
 
 Known gaps:
 
-- Every text that hooks added in a round is lost on a cancel.
+- A PostToolUse hook can run twice about one result. The process may end after the hook ran and before the store holds its answer, and no record can close that window. A hook must therefore be safe to repeat, and `tool_use_id` names the call it already handled.
+- The text of a PostToolUse hook is lost when the process ends between the record of a cancel and the last record of its turn. Nobody asks the hook again after a cancel.
 
 ```sh
 # Model-check the chapter, walk its lab, check its laws and plant its bugs.

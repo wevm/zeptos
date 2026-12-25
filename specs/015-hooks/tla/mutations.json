@@ -238,6 +238,26 @@
         "sdk",
         "-Dsdk-filter=a denial keeps its reason"
       ]
+    },
+    {
+      "id": "cancel_loses_texts",
+      "breaks": "K12",
+      "find": "        const goes_on = plan.send or plan.hold;",
+      "replace": "        const goes_on = plan.send or plan.hold;\n        if (!goes_on) return;",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a cancel keeps the hook texts"
+      ]
+    },
+    {
+      "id": "cut_call_keeps_texts",
+      "breaks": "K12",
+      "find": "                self.call_hooks[i].parts.clearRetainingCapacity();\n",
+      "replace": "",
+      "check": [
+        "sdk",
+        "-Dsdk-filter=a cancel keeps the hook texts"
+      ]
     }
   ]
 }

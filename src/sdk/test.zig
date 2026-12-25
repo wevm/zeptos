@@ -3419,6 +3419,76 @@ test "a denial keeps its reason when the process ends after the cancelling recor
     try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
 }
 
+test "a cancel keeps the hook texts of the calls that finished for the next prompt" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var before: Answering = .{ .output = .{ .hook_specific_output = .{
+        .hook_event_name = "PreToolUse",
+        .additional_context = "About the call.",
+    } } };
+    var after: Answering = .{ .output = .{ .hook_specific_output = .{
+        .hook_event_name = "PostToolUse",
+        .additional_context = "About the result.",
+    } } };
+    var callbacks: [2][1]zeptos.hooks.Callback = undefined;
+    {
+        var mock: Mock = try .start("zeptos/hook-restart.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
+            .hooks = .{
+                .pre_tool_use = &before.matchers(&callbacks[0]),
+                .post_tool_use = &after.matchers(&callbacks[1]),
+            },
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        const opened: zeptos.Session.Options = .{
+            .id = "s1",
+            .model = "custom-claude",
+            .orchestration = .direct,
+        };
+        {
+            // The first call finished, and the second one, whose hook answered, starts to run.
+            const session = try client.session(opened);
+            defer session.deinit();
+            _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+            var calls: u32 = 0;
+            while (try session.next()) |event| if (event.payload == .tool_call) {
+                calls += 1;
+                if (calls == 2) break;
+            };
+            _ = try session.cancel(.{});
+            try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        }
+        try testing.expectEqual(2, before.asked);
+        try testing.expectEqual(1, after.asked);
+        const session = try client.session(opened);
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go on", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    // Claude Code 2.1.337 sends one system message after the prompt, with the texts of the call
+    // that finished and not those of the call the cancel cut off.
+    const sent = (try recorded(arena, record, 1)).object.get("messages").?.array.items;
+    try testing.expectEqualStrings("system", sent[sent.len - 1].object.get("role").?.string);
+    try testing.expectEqualStrings("user", sent[sent.len - 2].object.get("role").?.string);
+    const texts = sent[sent.len - 1].object.get("content").?.array.items;
+    try testing.expectEqual(1, texts.len);
+    try testing.expectEqualStrings(
+        "PreToolUse:Bash hook additional context: About the call.\n\n" ++
+            "PostToolUse:Bash hook additional context: About the result.",
+        texts[0].object.get("text").?.string,
+    );
+}
+
 test "a turn whose hook shortened a result past the limit resumes from its log" {
     // A turn's results hold 8 MiB (`Limits.result_bytes`). The hook makes one byte of this one.
     const long = try testing.allocator.alloc(u8, (8 << 20) + 1);
