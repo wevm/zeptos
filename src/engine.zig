@@ -998,8 +998,6 @@ pub const Engine = struct {
     hook_set: hooks.Set = .{},
     /// The engine began a turn, so the session's SessionStart hooks ran.
     session_started: bool = false,
-    /// A `resume` restored the session, so SessionStart names its source `resume`.
-    resumed_session: bool = false,
     /// The event of the hook operation the `hooking` phase waits for.
     hooking: hooks.Event = .stop,
     /// SessionStart's and UserPromptSubmit's texts for the next prompt, escaped.
@@ -4224,9 +4222,11 @@ pub const Engine = struct {
         self.segment.clearRetainingCapacity();
         try self.segment.print(self.gpa, "{{\"hook_event_name\":\"{s}\",", .{event.name()});
         switch (event) {
+            // A session whose process ended before its first prompt joined history never started: its
+            // `startup` hooks' texts are not in the log.
             .session_start => try self.segment.appendSlice(
                 self.gpa,
-                if (self.resumed_session) "\"source\":\"resume\"}" else "\"source\":\"startup\"}",
+                if (self.prompts > 0) "\"source\":\"resume\"}" else "\"source\":\"startup\"}",
             ),
             .user_prompt_submit => {
                 try self.segment.appendSlice(self.gpa, "\"prompt\":");
@@ -8486,8 +8486,6 @@ pub const Engine = struct {
             request.files = try self.gpa.dupe(u8, item.files);
             request.meta = try self.gpa.dupe(u8, item.meta);
         };
-        // The next SessionStart hook reads that the session came back from its store.
-        self.resumed_session = all.len > 0;
         self.jbytes = tail;
     }
 

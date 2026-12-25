@@ -165,6 +165,17 @@
         "scenarios",
         "-Dscenario=generic-overflow"
       ]
+    },
+    {
+      "id": "replayed_fallback_commits",
+      "breaks": "C19",
+      "file": "src/engine.zig",
+      "find": "self.cstate.asking = if (stored.server) .provider else .local;",
+      "replace": "if (stored.server) self.cstate.asking = .provider;",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-fallback"
+      ]
     }
   ]
 }
