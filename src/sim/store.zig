@@ -15,6 +15,8 @@
 //! - **Flipped bit.** A bit changes in the file's name or version, or in a frame's length, either
 //!   CRC, an entry's length, or an entry's bytes.
 //! - **Version 0.** A run may start from a file in the format before the header.
+//! - **New directories.** A run first makes the path that `zeptos` keeps its sessions in, as
+//!   several starts would, each of which may die on the way.
 //!
 //! After each fault the journal is opened again, as a restarted host does, and checked:
 //! - **Durable.** Every acknowledged record comes back, in order, byte for byte. After a
@@ -26,10 +28,12 @@
 //!   Salvage then loses no acknowledged record.
 //! - **Corrupt is refused.** A flipped bit in any append but the last fails `open` with
 //!   `Corrupt`, returns no records, and leaves the file as it was. `salvage` then returns the
-//!   records before it and leaves the damaged file under `<name>.corrupt`. A flipped bit in the
+//!   records before it and leaves the damaged file under `<name>.corrupt`, or `<name>.corrupt.N`
+//!   beside earlier copies, which stay whatever comes later. A flipped bit in the
 //!   last append reads as a cut append, which the store's format cannot tell apart, except in a
 //!   checkpoint that starts the file: no crash cuts one. One in the version refuses with
 //!   `Unsupported`.
+//! - **The path stays.** Once `makePath` returns, no power loss takes a directory back.
 //!
 //! A drive that acknowledges a sync and then loses it is left out: nothing in software recovers
 //! it. The files live under `/tmp/zeptos-sim-store-*`.
@@ -46,6 +50,8 @@ const assert = std.debug.assert;
 /// Actions in one run.
 const max_actions = 120;
 const name = "s.journal";
+/// The names of the first copies of a damaged file. A run damages its file no more often.
+const copy_names = [_][]const u8{ name ++ ".corrupt", name ++ ".corrupt.1", name ++ ".corrupt.2" };
 
 /// A fault that stops an append or an open, and what follows it.
 const Fault = enum { killed, power, sync, full };
@@ -56,6 +62,8 @@ const World = struct {
     rng: std.Random.DefaultPrng,
     /// Records the store acknowledged, and those a power loss left whole on disk, in order.
     durable: std.ArrayList([]u8) = .empty,
+    /// The damaged files that salvages kept, in order.
+    copies: std.ArrayList([]u8) = .empty,
     journal: ?Journal = null,
     failure: ?[]const u8 = null,
     failure_buf: [512]u8 = undefined,
@@ -79,6 +87,7 @@ const World = struct {
     fn powerLoss(w: *World) !void {
         const r = w.rng.random();
         try w.disk.powerLoss(r);
+        try w.checkCopies();
         // The temporary file keeps any bytes, which the next checkpoint must not trip over.
         if (r.boolean()) w.disk.dir.deleteFile(w.disk.real, name ++ ".tmp") catch {};
     }
@@ -154,6 +163,8 @@ const World = struct {
     /// Salvages a file whose bad tail holds a frame, which loses no acknowledged record.
     fn salvageTail(w: *World, pending: []const []const u8) !void {
         totals.refused_tails += 1;
+        const bytes = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
+        defer w.gpa.free(bytes);
         var entries: std.ArrayList([]u8) = .empty;
         defer {
             for (entries.items) |e| w.gpa.free(e);
@@ -161,6 +172,7 @@ const World = struct {
         }
         w.journal = Journal.open(w.gpa, w.disk.io(), w.disk.dir, name, .salvage, &entries) catch |err|
             return w.fail("salvage of a torn tail failed with {t}", .{err});
+        try w.kept(bytes);
         return w.check(@ptrCast(entries.items), pending);
     }
 
@@ -188,7 +200,7 @@ const World = struct {
     fn inject(w: *World, fault: Fault) void {
         const r = w.rng.random();
         switch (fault) {
-            .killed, .power => w.disk.die_in = 1 + r.uintLessThan(u32, 7),
+            .killed, .power => w.disk.die_in = 1 + r.uintLessThan(u32, 10),
             .sync => w.disk.fail_sync_in = 1 + r.uintLessThan(u32, 3),
             .full => w.disk.room = r.uintLessThan(u64, 600),
         }
@@ -285,7 +297,7 @@ const World = struct {
         w.disk.restart();
         const bytes = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
         defer w.gpa.free(bytes);
-        if (bytes.len <= 8) return w.reopen(&.{});
+        if (bytes.len <= 8 or w.copies.items.len == copy_names.len) return w.reopen(&.{});
         // The frames, read by hand before the flip.
         var starts: std.ArrayList(u64) = .empty;
         defer starts.deinit(w.gpa);
@@ -409,14 +421,47 @@ const World = struct {
             "salvage returned {d} records, {d} came before the damage",
             .{ entries.items.len, before },
         );
-        const copy = try w.disk.dir.readFileAlloc(
-            w.disk.real,
-            name ++ ".corrupt",
-            w.gpa,
-            .limited(64 << 20),
-        );
-        defer w.gpa.free(copy);
-        if (!std.mem.eql(u8, copy, bytes)) w.fail("salvage kept other bytes than the damaged", .{});
+        try w.kept(bytes);
+    }
+
+    /// Counts `bytes`, a damaged file that a salvage cut, as kept.
+    fn kept(w: *World, bytes: []const u8) !void {
+        if (w.copies.items.len == copy_names.len) return;
+        try w.copies.append(w.gpa, try w.gpa.dupe(u8, bytes));
+        return w.checkCopies();
+    }
+
+    /// Requires each copy that a salvage kept.
+    fn checkCopies(w: *World) !void {
+        for (w.copies.items, copy_names[0..w.copies.items.len]) |bytes, copy_name| {
+            const copy = w.disk.dir.readFileAlloc(
+                w.disk.real,
+                copy_name,
+                w.gpa,
+                .limited(64 << 20),
+            ) catch |err| return w.fail("the copy {s} is gone: {t}", .{ copy_name, err });
+            defer w.gpa.free(copy);
+            if (!std.mem.eql(u8, copy, bytes))
+                return w.fail("{s} holds other bytes than the damaged file", .{copy_name});
+        }
+    }
+
+    /// Makes a path through starts that may die, then requires it after a power loss.
+    fn makePath(w: *World, root: []const u8) !void {
+        const r = w.rng.random();
+        const path = try std.fs.path.join(w.gpa, &.{ root, "home", ".zeptos", "sessions" });
+        defer w.gpa.free(path);
+        for (0..r.uintLessThan(u32, 4)) |_| {
+            w.disk.die_in = 1 + r.uintLessThan(u32, 8);
+            journal_mod.makePath(w.disk.io(), path) catch |err|
+                w.note("a start stops making its path: {t}", .{err});
+            if (r.boolean()) try w.disk.powerLoss(r) else w.disk.restart();
+        }
+        journal_mod.makePath(w.disk.io(), path) catch |err|
+            return w.fail("the path cannot be made: {t}", .{err});
+        try w.disk.powerLoss(r);
+        Io.Dir.cwd().access(w.disk.real, path, .{}) catch |err|
+            w.fail("a power loss took the path back: {t}", .{err});
     }
 };
 
@@ -503,7 +548,7 @@ fn runSeed(gpa: std.mem.Allocator, real: Io, root: Io.Dir, seed: u64, trace: boo
         dir.close(real);
         root.deleteTree(real, sub) catch {};
     }
-    var disk: Disk = .init(gpa, .{ .real = real, .names = &.{name}, .page = 32 });
+    var disk: Disk = .init(gpa, .{ .real = real, .names = &(.{name} ++ copy_names), .page = 32 });
     defer disk.deinit();
     disk.dir = dir;
     var w: World = .{ .gpa = gpa, .disk = &disk, .rng = .init(seed), .trace = trace };
@@ -512,7 +557,12 @@ fn runSeed(gpa: std.mem.Allocator, real: Io, root: Io.Dir, seed: u64, trace: boo
         w.close();
         for (w.durable.items) |d| gpa.free(d);
         w.durable.deinit(gpa);
+        for (w.copies.items) |bytes| gpa.free(bytes);
+        w.copies.deinit(gpa);
     }
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try w.makePath(path_buf[0..try dir.realPath(real, &path_buf)]);
+    if (w.failure) |f| return try std.heap.page_allocator.dupe(u8, f);
     if (seed % 4 == 0) try legacy(&w);
     try w.reopen(&.{});
     var n: u32 = 0;
