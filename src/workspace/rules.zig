@@ -79,7 +79,8 @@ const max_files = 256;
 const max_imports = 4;
 /// Codex's bound on the levels below a skill root, which also bounds Claude Code's rules.
 const max_levels = 6;
-/// The names one load reads in directories, which also bounds a directory that links to itself.
+/// The names one load reads in directories and in `@path` imports. It also bounds a directory that
+/// links to itself.
 const max_names = 64 << 10;
 /// The directories one scan opens.
 const max_directories = 1024;
@@ -635,8 +636,13 @@ fn importsOf(
             if (c == '`') span = spanEnd(line, @intCast(i));
             if (c != '@') continue;
             if (i > 0 and std.mem.indexOfScalar(u8, " \t*_", line[i - 1]) == null) continue;
-            const name = try importName(r.arena, line[i + 1 ..]);
+            // An `@` inside a name starts no other, so the names of a line together fit in it.
+            const token = importToken(line[i + 1 ..]);
+            span = @intCast(i + 1 + token.len);
+            const name = try importName(r.arena, token);
             if (name.len == 0 or found.items.len >= max_files) continue;
+            if (r.names_left == 0) break;
+            r.names_left -= 1;
             const target = if (std.mem.startsWith(u8, name, "~/"))
                 if (r.options.home.len == 0) continue else try r.join(
                     &.{ r.options.home, name[2..] },
@@ -672,17 +678,23 @@ fn spanEnd(line: []const u8, start: u32) u32 {
     return @intCast(open);
 }
 
-/// The path after an `@`: up to a space that no backslash escapes, without emphasis marks.
-fn importName(arena: Allocator, rest: []const u8) Allocator.Error![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
+/// The start of `rest`, up to a backtick or a space that no backslash escapes.
+fn importToken(rest: []const u8) []const u8 {
     for (rest, 0..) |c, i| {
         const escaped = i > 0 and rest[i - 1] == '\\';
-        if (std.ascii.isWhitespace(c) and !escaped) break;
-        if (c == '`') break;
-        if (c == '\\' and i + 1 < rest.len and rest[i + 1] == ' ') continue;
+        if (c == '`' or (std.ascii.isWhitespace(c) and !escaped)) return rest[0..i];
+    }
+    return rest;
+}
+
+/// The path an `@` names: its token without the escapes of spaces and without emphasis marks.
+fn importName(arena: Allocator, token: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (token, 0..) |c, i| {
+        if (c == '\\' and i + 1 < token.len and token[i + 1] == ' ') continue;
         try out.append(arena, c);
     }
-    assert(out.items.len <= rest.len);
+    assert(out.items.len <= token.len);
     return std.mem.trimEnd(u8, out.items, "*_");
 }
 
@@ -1004,4 +1016,116 @@ fn attribute(arena: Allocator, out: *std.ArrayList(u8), text: []const u8) Alloca
         0...0x1f, 0x7f => try out.print(arena, "&#x{x:0>2};", .{c}),
         else => try out.append(arena, c),
     };
+}
+
+const testing = std.testing;
+
+/// A workspace whose rules, skills, and imports all hold the fuzzed bytes.
+const OneFile = struct {
+    bytes: []const u8,
+
+    fn fake(self: *OneFile) Fs {
+        return .{ .ctx = self, .vtable = &.{
+            .realPath = realPath,
+            .stat = stat,
+            .readLink = undefined,
+            .read = read,
+            .list = list,
+            .makePath = undefined,
+            .writeAtomic = undefined,
+            .remove = undefined,
+        } };
+    }
+
+    fn realPath(_: *anyopaque, _: Allocator, path: []const u8) Fs.Error!fs.Outcome([]const u8) {
+        return .{ .ok = path };
+    }
+
+    fn stat(ctx: *anyopaque, _: Allocator, path: []const u8, _: bool) Fs.Error!fs.Outcome(fs.Stat) {
+        const self: *OneFile = @ptrCast(@alignCast(ctx));
+        const name = generic.basename(path);
+        if (std.mem.eql(u8, name, "AGENTS.override.md")) return .not_found;
+        const directory = std.mem.eql(u8, name, ".git") or std.mem.eql(u8, name, "lint");
+        return .{ .ok = .{
+            .kind = if (directory) .directory else .file,
+            .size = self.bytes.len,
+            .mtime_ns = 0,
+        } };
+    }
+
+    fn read(
+        ctx: *anyopaque,
+        _: Allocator,
+        _: []const u8,
+        offset: u64,
+        buffer: []u8,
+    ) Fs.Error!fs.Outcome(u32) {
+        const self: *OneFile = @ptrCast(@alignCast(ctx));
+        const rest = self.bytes[@min(offset, self.bytes.len)..];
+        const n = @min(rest.len, buffer.len);
+        @memcpy(buffer[0..n], rest[0..n]);
+        return .{ .ok = @intCast(n) };
+    }
+
+    fn list(
+        _: *anyopaque,
+        _: Allocator,
+        dir: []const u8,
+    ) Fs.Error!fs.Outcome([]const []const u8) {
+        const name = generic.basename(dir);
+        if (std.mem.eql(u8, name, "skills")) return .{ .ok = &.{"lint"} };
+        if (std.mem.eql(u8, name, "lint")) return .{ .ok = &.{"SKILL.md"} };
+        if (std.mem.eql(u8, name, "rules")) return .{ .ok = &.{"all.md"} };
+        return .not_found;
+    }
+};
+
+fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
+    var buffer: [4096]u8 = undefined;
+    const bytes = buffer[0..smith.slice(&buffer)];
+    var file: OneFile = .{ .bytes = bytes };
+    for (std.enums.values(Harness)) |harness| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const found = try load(arena.allocator(), file.fake(), .{ .root = "/w", .harness = harness });
+        try testing.expect(std.unicode.utf8ValidateSlice(found.instructions));
+        try testing.expect(std.unicode.utf8ValidateSlice(found.skills));
+        try testing.expect(found.skills.len <= max_listing + 1024);
+        // Memory grows with the input, not with its square.
+        try testing.expect(arena.queryCapacity() <= max_fuzz_memory);
+        // Text without front matter, comments, or NUL reaches the model as it is.
+        const text = trimmed(bytes);
+        const plain = std.unicode.utf8ValidateSlice(bytes) and
+            !std.mem.startsWith(u8, bytes, "---") and
+            std.mem.indexOf(u8, bytes, "<!--") == null and
+            std.mem.indexOfScalar(u8, bytes, 0) == null;
+        if (plain) try testing.expect(std.mem.indexOf(u8, found.instructions, text) != null);
+    }
+}
+
+/// The bytes a load of one 4 KiB file may take.
+const max_fuzz_memory = 4 << 20;
+
+test "fuzz: a load keeps plain text, sends UTF-8, and takes bounded memory" {
+    // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once.
+    try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
+        corpusEntry("Read @docs/style.md first.\n\n````\n```\n@none.md\n````\n\n    @none.md\n"),
+        corpusEntry("---\npaths:\n  - \"**\"\n---\nWrite short commits.\n<!-- For people. -->\n"),
+        corpusEntry("---\nname: 'it''s'\ndescription: >\n  Fix\n  it # now\n---\n# Lint\n"),
+        corpusEntry("---\npaths: [\"{a,b}/**\", 'c'\n"),
+        corpusEntry("``a` @b\\ c*_ \xff\xe2\x80"),
+        corpusEntry(&many_imports),
+    } });
+}
+
+/// 1,365 names in one word, which an earlier version read as 1,365 overlapping paths.
+const many_imports: [4095]u8 = @bitCast(@as([1365][3]u8, @splat("@x_".*)));
+
+/// A corpus entry as `fuzzOne` reads it through `Smith`: the input's length as a little-endian
+/// u32, then the input.
+fn corpusEntry(comptime input: []const u8) *const [input.len + 4]u8 {
+    const bytes = comptime std.mem.toBytes(
+        std.mem.nativeToLittle(u32, input.len),
+    ) ++ input[0..input.len].*;
+    return &bytes;
 }

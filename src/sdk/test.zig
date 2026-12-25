@@ -2358,7 +2358,7 @@ test "a harness switch reads the rules again in the new harness's form" {
     const claude = try tmp.dir.realPathFileAlloc(io, "claude", arena);
     const codex = try tmp.dir.realPathFileAlloc(io, "codex", arena);
     {
-        var first: Mock = try .start("anthropic/hello.json", claude);
+        var first: Mock = try .startIn("script", "anthropic/hello.json", claude);
         defer first.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
         var second: Mock = try .start("zeptos/codex-ping.json", codex);
         defer second.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
@@ -2378,7 +2378,19 @@ test "a harness switch reads the rules again in the new harness's form" {
         _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
         try session.settings(.{ .harness = .codex, .model = "custom-gpt", .provider = "openai" });
         _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try session.settings(.{
+            .harness = .plain,
+            .model = "custom-claude",
+            .provider = "anthropic",
+        });
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
     }
+
+    // The plain harness sends no rules, and the transcript it starts on names none either.
+    const last = try std.json.Stringify.valueAlloc(arena, try recorded(arena, claude, 1), .{});
+    try testing.expect(std.mem.indexOf(u8, last, "ping") != null);
+    try testing.expect(std.mem.indexOf(u8, last, "Use tabs.") == null);
+    try testing.expect(std.mem.indexOf(u8, last, "Use spaces.") == null);
 
     const before = (try recorded(arena, claude, 0)).object.get("system").?.array.items;
     const rules = before[before.len - 1].object.get("text").?.string;

@@ -245,6 +245,7 @@ jobs:
           - { name: openai_chat 2, parsers: openai_chat, runs: 2500K }
           - { name: anthropic_messages openai_responses, parsers: 'anthropic_messages,openai_responses', runs: 5M }
           - { name: remote digest, parsers: 'remote,digest', runs: 2500K }
+          - { name: rules, parsers: rules, runs: 300K }
           - { name: schema retry websocket, parsers: 'schema,retry,websocket', runs: 2500K }
     timeout-minutes: 20
 
