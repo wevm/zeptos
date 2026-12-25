@@ -300,7 +300,7 @@ describe('create', () => {
     // without one, each at offset 0 of its own batch.
     const rows = JSON.parse(
       await Fs.readFile(
-        new URL('../../../tests/fixtures/zeptos/journal-0.0.13.json', import.meta.url),
+        new URL('../../../tests/fixtures/journal/0.0.13.json', import.meta.url),
         'utf8',
       ),
     ) as readonly string[]
