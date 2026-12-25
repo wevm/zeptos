@@ -336,7 +336,7 @@ fn codepoints(s: []const u8) u32 {
 }
 
 /// Checks that `bytes` is a schema this module can apply: valid JSON, every subschema an object
-/// or a boolean, every keyword known and well formed, and every `$ref` resolvable.
+/// or a boolean, every keyword known and well formed, and every `$ref` naming such a subschema.
 pub fn check(arena: std.mem.Allocator, bytes: []const u8) Error!void {
     const root = parse(arena, bytes) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
@@ -345,12 +345,20 @@ pub fn check(arena: std.mem.Allocator, bytes: []const u8) Error!void {
     if (root != .object) return error.InvalidSchema;
     var stack: std.ArrayList(*const Value) = .empty;
     try stack.append(arena, &root);
+    // What a `$ref` names may lie outside every subschema, such as a `title`. Each is checked once,
+    // so a schema that refers to itself ends.
+    var targets: std.ArrayList(*const Value) = .empty;
     var walked: u32 = 0;
     while (stack.pop()) |schema| : (walked += 1) {
         if (walked >= max_frames) return error.TooComplex;
         if (schema.* == .bool) continue;
         if (schema.* != .object) return error.InvalidSchema;
         for (schema.object) |*m| try checkKeyword(arena, &root, m, &stack);
+        const ref = get(schema.*, "$ref") orelse continue;
+        const target = resolve(&root, ref.string).?;
+        if (std.mem.indexOfScalar(*const Value, targets.items, target) != null) continue;
+        try targets.append(arena, target);
+        try stack.append(arena, target);
     }
 }
 

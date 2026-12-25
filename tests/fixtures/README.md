@@ -15,6 +15,7 @@ Hand-written on 2026-12-05 for `zeptos exec --output-schema`. They sit apart fro
 
 - `structured-output.json`: an object of a string `city` and an integer `population`, both required, with no other property.
 - `structured-output-pattern.json`: a schema with `pattern`, which zeptos does not apply.
+- `structured-output-ref.json`: a schema whose `$ref` names its map of properties, which is no schema.
 
 ## Journals in `journal/`
 
