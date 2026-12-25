@@ -1008,6 +1008,7 @@ fn run(
         .results = &results,
         .seen = &seen,
         .probe = probe,
+        .memory = memory.store(),
         .mock_url = mock.url,
     };
     defer if (run_state.open) run_state.session.deinit();
@@ -1265,6 +1266,8 @@ const Run = struct {
     seen: *std.StringHashMapUnmanaged(u32),
     /// The sweep's probe and the mock it restarts, or null outside a sweep.
     probe: ?*sweep.Probe,
+    /// The store under the one that fails, where a dead holder's row lands without a count.
+    memory: zeptos.store.Store,
     mock_url: []const u8,
     /// The `send` steps so far, which a client sends again after a restart.
     sent: std.ArrayList(Step) = .empty,
@@ -1444,7 +1447,7 @@ const Run = struct {
 
     /// Appends the lease row that a holder leaves when its process dies.
     fn leaveCrashed(self: *Run, crashes: u32) !void {
-        const store = self.client.options.store.?;
+        const store = self.memory;
         const scope = try self.arena.print("inbox/{s}", .{self.options.id.?});
         const rows = try store.read(store.ctx, scope, 0, 1000, self.arena);
         const row = try self.arena.print(

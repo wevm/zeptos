@@ -140,7 +140,7 @@ store keep separate entries, and the inbox decides between their brains.
 ## Evidence
 
 [Server.tla](../tla/Server.tla) states Propositions 1 and 2 as laws B3, B4 and B5. TLC checks them with up to
-three messages, three other holders, two failed calls and two restarts, over 59,065 states.
+three messages, three other holders, two failed calls and two restarts, over 354,496 states.
 [Stream.tla](../tla/Stream.tla) states Proposition 3 as B7, over 5,273 states. These are bounded checks and
 not proofs.
 

@@ -127,7 +127,7 @@ The lease row holds the count, so several servers on one store share it:
   a normal exit.
 - The first record of a new turn ends the count. The holder writes its lease row again before it
   stores that record, so a crash between a turn's end and the next turn does not count against
-  the next one.
+  the next one. If the store refuses the row, the record does not land either.
 
 An open turn of a sub-agent ends with the same count, since the root's lease covers its agents. A
 message that stops the process before its turn's first record, such as in a hook, has no
@@ -139,7 +139,7 @@ has no bound.
 
 ## Laws and invariants
 
-`B` names the laws of the **session server**. B1, B2, B6, B7 and B10 hold at every step. The others
+`B` names the laws of the **session server**. B1, B2, B6, B7, B10 and B11 hold at every step. The others
 promise progress, under weak fairness of every step but a fault, an arrival or a revocation.
 
 - **B1. A server runs at most one brain of a session at a time.** Inv `OneBrain`. Mutation `spec:second_task`.
@@ -152,6 +152,7 @@ promise progress, under weak fairness of every step but a fault, an arrival or a
 - **B8. Every row reaches each open stream of its scope, also a row that another process appended.** Property `RowsArrive`. Mutation `spec:late_forget`.
 - **B9. Every stream ends once its caller is closed or the server stops.** Property `StreamsEnd`. Mutation `spec:deaf_wait`.
 - **B10. A server lists each space that a call, a brain or a timer works in, so `dispose` stops every brain.** Inv `WorkIsListed`, `DisposeStopsAll`. Mutation `spec:timer_first`.
+- **B11. A turn whose last six holders stopped in the middle of it ends with an error before another run, and no other turn ends for that reason.** Inv `RunsAreBounded`, `OnlyStopsEnd`. Mutation `spec:late_end`. Test `scenario:crashes-end`, `scenario:crashes-below`, `scenario:crashes-count-refused`.
 
 B3 and B4 across a restart need `namespaces`.
 
@@ -178,13 +179,15 @@ once nothing holds them.
 
 | Config | Bounds | Distinct states |
 | --- | --- | --- |
-| `server` | 2 messages, 2 holders, 2 failed calls | 2,892 |
-| `server-restart` | 2 messages, 1 holder, 2 failed calls, 1 restart | 5,434 |
-| `server-wide` | 3 messages, 3 holders, 2 failed calls, 2 restarts | 59,065 |
+| `server` | 2 messages, 2 holders, 2 failed calls | 12,891 |
+| `server-restart` | 2 messages, 1 holder, 2 failed calls, 1 restart | 23,046 |
+| `server-wide` | 3 messages, 3 holders, 2 failed calls, 2 restarts | 354,496 |
+| `server-sick` | 2 messages, 1 turn that kills its process, a limit of 3 stops | 27,728 |
+| `server-sick-six` | 3 messages, 2 such turns, the limit of 6 stops | 32,139 |
 | `stream` | 3 rows, 2 closes | 5,273 |
 | `space` | 3 spaces, 3 failed brains | 98 |
 
-Seventeen planted faults each violate their law, and four witnesses reach the hard paths. The
+Twenty-four planted faults each violate their law, and six witnesses reach the hard paths. The
 rows `server-forgotten` and `server-forgotten-turn` keep one gap visible: a restart without
 `namespaces` breaks B3 and B4.
 
@@ -199,6 +202,13 @@ in [Zig](../../src/sdk/test.zig) and [TypeScript](../../bindings/ts/src/plugins/
 their tests, except for `check_first`, whose window no test can hold open. `timer_first` was in the
 TypeScript server, where a brain that started again ran on after `dispose`. The Zig server keeps its
 spaces and cannot drop one.
+
+A **sick turn** in the model kills each process that runs it, and another process always starts. B4
+then depends on the count alone. Seven of the planted faults break the count. `clear_own` is the
+least obvious: a holder ends the turn and stops before it clears the count, and the next holder
+finds no open turn and leaves the count. The next message then ends for the stops of the turn before.
+`carry_count` stood in all three SDKs until this model: when the store refused the row without a
+count, the next turn's first record landed all the same.
 
 What the checks leave out:
 
@@ -222,8 +232,8 @@ cd bindings/ts && pnpm test --run src/plugins/server.test.ts
 - [Session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md), whose F9 rests on B4
 - [Model verdicts](tla/check.tsv)
 
-jxom approved B1 to B10 on 2026-12-25. A change to a law reopens its model, its code and its planted
-bugs.
+jxom approved B1 to B10 on 2026-12-25, and B11 is pending his approval. A change to a law reopens its
+model, its code and its planted bugs.
 
 ### Prior art
 

@@ -639,8 +639,9 @@ export async function acquire(options: {
     if (held < Math.floor(leaseMs / 3) && !stale) return undefined
     return renew(started)
       .catch((error: unknown) => {
-        // A store outage leaves the previous term in force until its margin.
-        if (error instanceof LeaseLostError) throw error
+        // A store outage leaves the previous term in force until its margin. A row that still counts
+        // the crashes of an earlier turn stops the record behind it (B11).
+        if (error instanceof LeaseLostError || stale) throw error
       })
       .then(() => {
         // A successful renewal can also return after its term if the process stalls in the store.
