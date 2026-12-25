@@ -19,6 +19,7 @@ import * as Url from 'node:url'
 import { Client, Session, Store } from 'zeptos'
 import { workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
+import { http } from 'zeptos/transports'
 import * as Certificate from '../test/Certificate.js'
 import * as Postgres from '../test/Postgres.js'
 import * as Replay from '../test/Replay.js'
@@ -784,10 +785,7 @@ describe('postgres', () => {
         () => 'appended',
         (error: unknown) => String(error),
       )
-      const waiting = async () =>
-        Number(
-          (await holder.query('SELECT COUNT(*) AS n FROM pg_locks WHERE NOT granted')).rows[0].n,
-        )
+      const waiting = async () => Number((await holder.query(Postgres.waiting)).rows[0].n)
       await expect.poll(waiting, { interval: 10, timeout: 5000 }).toBe(1)
       await other.query("INSERT INTO zeptos_rows (scope, position, row) VALUES ('log/s', 1, 'won')")
       await other.query('COMMIT')
@@ -817,7 +815,18 @@ describe('postgres, on the Zig SDK', () => {
       try {
         const ts = Store.postgres(database.pool())
         const headers = { authorization: `Bearer ${Postgres.token}` }
-        await fn({ database, proxy, server, ts, zig: Store.remote({ headers, url: server.url }) })
+        const calls = Postgres.calls()
+        // A test that hangs says where: in a call, in the server's connection, or in the database.
+        onTestFailed(async () => {
+          const report = { calls: calls.pending(), proxy: proxy.state(), stderr: server.stderr() }
+          process.stderr.write(`${JSON.stringify(report, null, 2)}\n${await Postgres.activity()}\n`)
+        })
+        const zig = Store.remote({
+          headers,
+          transport: http({ fetch: calls.fetch }),
+          url: server.url,
+        })
+        await fn({ database, proxy, server, ts, zig })
       } finally {
         await server.kill()
         await proxy.close()
@@ -892,6 +901,22 @@ describe('postgres, on the Zig SDK', () => {
     })
   })
 
+  test('an append whose answer never comes fails within 20 s, and its retry lands it once', async () => {
+    await withServer(async ({ proxy, server, zig }) => {
+      await zig.append('app/a', 0, ['1'])
+      proxy.keepAnswer()
+      const start = Date.now()
+      await zig.append('app/a', 1, ['2'])
+      const elapsed = Date.now() - start
+
+      // The device alone would give up after 30 s.
+      expect(elapsed).toBeGreaterThanOrEqual(19_000)
+      expect(elapsed).toBeLessThan(29_000)
+      expect(server.stderr()).toContain('postgres: the server did not answer in time')
+      expect(await zig.read('app/a', 0, 10)).toStrictEqual(['1', '2'])
+    })
+  })
+
   test('an append that waited for another lease is fenced under REPEATABLE READ', async () => {
     await Postgres.withDatabase(async ({ pool, url }) => {
       const holder = pool()
@@ -915,10 +940,7 @@ describe('postgres, on the Zig SDK', () => {
           () => 'appended',
           (error: unknown) => (error as Error).name,
         )
-        const waiting = async () =>
-          Number(
-            (await holder.query('SELECT COUNT(*) AS n FROM pg_locks WHERE NOT granted')).rows[0].n,
-          )
+        const waiting = async () => Number((await holder.query(Postgres.waiting)).rows[0].n)
         await expect.poll(waiting, { interval: 10, timeout: 5000 }).toBe(1)
         await other.query("INSERT INTO zeptos_rows VALUES ('inbox/ana/s', 1, $1)", [
           lease('b', later),
