@@ -41,7 +41,7 @@ export default defineConfig({
     // they are pinned on every machine, as `tests/scenarios/scenarios.zig` pins them.
     env: { SHELL: '/bin/bash', TMPDIR: '/tmp', TZ: 'Etc/UTC' },
     globals: true,
-    include: ['examples/_test/**/*.test.ts', 'src/**/*.test.ts'],
+    include: ['examples/_test/**/*.test.ts', 'src/**/*.test.ts', 'test/**/*.test.ts'],
     setupFiles: ['test/setup.ts'],
     testTimeout: 60_000,
   },
