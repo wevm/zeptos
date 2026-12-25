@@ -114,6 +114,9 @@ operation, and it drops an answer that arrives later.
 A call that still waited has done nothing, and it receives the same text. The error is on the safe
 side: the model may check a call that never ran, and never assumes that a running one stopped.
 
+A call whose tool already answered keeps that result, although its PostToolUse hooks still run. The
+engine then takes the result without what the hooks would add.
+
 A crash is different. No core survives it, and the [journal](../006-journal/README.md) decides which
 calls read as interrupted.
 

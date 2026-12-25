@@ -3081,6 +3081,15 @@ test "a turn cancelled while it takes its results from its log keeps them for th
     for (results) |result| try testing.expectEqualStrings("hooked", result);
 }
 
+test "a cancel while a PostToolUse hook answers keeps the result the tool gave" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    // The store took the first result and refused the second call, so the hook is asked again.
+    const results = try resultsAfterCancel(arena_state.allocator(), 4);
+    try testing.expectEqualStrings("one", results[0]);
+    try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
+}
+
 test "a session past its deadline yields before its next call, and one opened again sends it once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

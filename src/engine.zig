@@ -5624,22 +5624,8 @@ pub const Engine = struct {
     }
 
     fn takeResult(self: *Engine, index: u16, ok: bool, bytes: []const u8, how: Finish) void {
-        const stored: Stored = stored: {
-            if (how.raw) {
-                self.reply.setRaw(index, bytes) catch |err| return self.resultFailed(err);
-                break :stored .{ .ok = ok, .shown = bytes };
-            }
-            // A hook's replacement output is the result text, never an MCP envelope.
-            if (how.replaced) {
-                self.setText(index, bytes) catch |err| return self.resultFailed(err);
-                break :stored .{ .ok = ok, .shown = bytes };
-            }
-            break :stored self.storeAnswer(
-                index,
-                ok,
-                bytes,
-            ) catch |err| return self.resultFailed(err);
-        };
+        const stored = self.writeResult(index, ok, bytes, how) catch |err|
+            return self.resultFailed(err);
         if (how.emit) self.emitTool(
             self.reply.calls.items[index],
             .result,
@@ -5649,6 +5635,46 @@ pub const Engine = struct {
         self.carryOut(
             tools.step(&self.tool_reply, .{ .ran = .{ .index = index, .ok = stored.ok } }),
         );
+    }
+
+    fn writeResult(
+        self: *Engine,
+        index: u16,
+        ok: bool,
+        bytes: []const u8,
+        how: Finish,
+    ) reply_mod.Error!Stored {
+        if (how.raw) {
+            try self.reply.setRaw(index, bytes);
+            return .{ .ok = ok, .shown = bytes };
+        }
+        // A hook's replacement output is the result text, never an MCP envelope.
+        if (how.replaced) {
+            try self.setText(index, bytes);
+            return .{ .ok = ok, .shown = bytes };
+        }
+        return self.storeAnswer(index, ok, bytes);
+    }
+
+    /// Takes the result of call `index` as the tool gave it, when the run ends before its
+    /// PostToolUse hooks answer. Returns whether the call was ok.
+    fn takeHeld(self: *Engine, index: u16) bool {
+        const hook = &self.call_hooks[index];
+        std.debug.assert(hook.asking == .post);
+        hook.asking = .none;
+        const held = hook.result.?;
+        hook.result = null;
+        defer self.gpa.free(held);
+        // A result past its limit reads as an empty error.
+        const stored = self.writeResult(index, hook.ok, held, .{ .raw = hook.raw }) catch
+            return false;
+        if (hook.emit) self.emitTool(
+            self.reply.calls.items[index],
+            .result,
+            if (stored.ok) "completed" else "failed",
+            stored.shown,
+        );
+        return stored.ok;
     }
 
     /// The PostToolUse outcome: a replacement output becomes the result, as text.
@@ -5706,8 +5732,14 @@ pub const Engine = struct {
             if (call.outcome == .interrupted) {
                 // A reply holds at most `self.calls.len` calls, which `open` caps at 2^16 - 1.
                 const index: u16 = @intCast(i);
-                // A running call's own answer may have arrived, but cancel made it unknown.
                 self.reply.calls.items[i].result = .{ .start = 0, .end = 0 };
+                // This call ran, and only its PostToolUse hooks had yet to answer.
+                if (self.call_hooks[i].asking == .post) {
+                    self.cancelTool(index);
+                    self.reply.calls.items[i].is_error = !self.takeHeld(index);
+                    continue;
+                }
+                // A running call's own answer may have arrived, but cancel made it unknown.
                 self.reply.setResult(index, interrupted_text) catch {};
                 self.emitTool(self.reply.calls.items[i], .result, "cancelled", interrupted_text);
                 if (self.reply.calls.items[i].op != 0) self.cancelTool(index);
