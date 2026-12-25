@@ -1298,10 +1298,11 @@ pub const Handle = struct {
             .answer => |done| done,
             .interrupt => |id| answer: {
                 t.yieldDrive(h.id);
-                while (t.table.interrupting(
-                    h.id,
-                    id,
-                ) and !t.slots[id].stopped) t.changed.waitUncancelable(t.io, &t.mutex);
+                // A log that refused a row drops the end of the child's turn, so the node runs
+                // on in the table. The root's session closes on the failure.
+                while (t.table.interrupting(h.id, id) and
+                    !t.slots[id].stopped and
+                    !t.historyFailed()) t.changed.waitUncancelable(t.io, &t.mutex);
                 t.rejoin(h.id);
                 break :answer .{ .text = try t.table.report(arena, h.id, id) };
             },

@@ -2920,7 +2920,8 @@ const Endless = struct {
     ) zeptos.Store.Error!void {
         const e: *Endless = @ptrCast(@alignCast(ctx.?));
         if (std.mem.startsWith(u8, scope, "log/") and
-            std.mem.indexOf(u8, rows[0], "\"type\":\"run.completed\"") != null)
+            (std.mem.indexOf(u8, rows[0], "\"type\":\"run.completed\"") != null or
+                std.mem.indexOf(u8, rows[0], "\"type\":\"run.failed\"") != null))
         {
             e.ended = e.refused;
             e.refused = true;
@@ -5650,6 +5651,53 @@ fn agentEnds(lost: []const u8) !void {
     try testing.expectEqual(.completed, node.status);
 }
 
+test "an interrupt ends when the log refuses the end of the agent's turn, and a restart runs on" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var shared: Shared = .{ .memory = .init(testing.allocator), .refuse = "agent-task" };
+    defer shared.memory.deinit();
+    var mock: Mock = try .startIn("script", "zeptos/agents-interrupt.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const config: zeptos.Session.Options = .{
+        .id = "parent",
+        .orchestration = .direct,
+        .model = "custom-claude",
+        .max_depth = 1,
+    };
+    {
+        // The parent waits in `interrupt_agent` when the store refuses the agent's end.
+        const session = try client.session(config);
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        try testing.expectError(error.Closed, session.wait("r1"));
+        try testing.expectEqual(0, shared.refuse.len);
+    }
+    const session = try client.session(config);
+    defer session.deinit();
+    const request = try session.wait("r1");
+    try testing.expect(request.result.? == .ok);
+    // No result says that the agent still ran, since the wait for it never ended.
+    const root = try session.history(arena, .{});
+    var results: u32 = 0;
+    for (root.events) |event| if (event.payload == .tool_result) {
+        const result = event.payload.tool_result;
+        if (!std.mem.eql(u8, result.tool, "interrupt_agent")) continue;
+        results += 1;
+        try testing.expectStringStartsWith(result.result, "The host crashed while");
+    };
+    try testing.expectEqual(1, results);
+}
+
 fn checkChildHistory(session: *zeptos.Session, arena: std.mem.Allocator) !void {
     var tree = try session.tree(testing.allocator);
     defer tree.deinit();
@@ -5699,7 +5747,8 @@ const Shared = struct {
         defer self.mutex.unlock(io);
         const agent = std.mem.startsWith(u8, scope, "log/") and scope.len == "log/".len + 32;
         if (self.refuse.len > 0 and agent and std.mem.indexOf(u8, rows[0], self.refuse) != null and
-            std.mem.indexOf(u8, rows[0], "\"type\":\"run.completed\"") != null)
+            (std.mem.indexOf(u8, rows[0], "\"type\":\"run.completed\"") != null or
+                std.mem.indexOf(u8, rows[0], "\"type\":\"run.failed\"") != null))
         {
             self.refuse = "";
             return error.Unavailable;

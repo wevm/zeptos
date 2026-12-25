@@ -3033,6 +3033,8 @@ pub const Session = struct {
                     self.remote.lease.store(@intCast(owner.dispatchUntil()), .release);
                 if (self.agents) |t| if (host.drive.agentTool(op.payload)) {
                     const reply = try t.root().call(self.engine, arena.allocator(), op.payload);
+                    // An agent whose log refused a row did not answer, so the call stays open.
+                    try self.checkLost();
                     _ = try self.flushStores();
                     return self.engine.complete(op.header.id, @intFromBool(reply.err), reply.text);
                 };
