@@ -1,6 +1,6 @@
-//! Kills `run_on_hand` calls at any moment. The steps are the real ones: `core.offload` plans them
-//! and `offload.sh` runs in bash over real git clones, one process group per step, which the sim
-//! ends with SIGKILL after a random time.
+//! Kill `run_on_hand` calls at any moment (`specs/017-offload`, O1 to O6). The steps are the real
+//! ones: `core.offload` plans them and `offload.sh` runs in bash over real git clones, one process
+//! group per step, which the sim ends with SIGKILL after a random time.
 //!
 //! Each seed takes 2 to 5 calls, each from a clone of its own, that run one command at once on one
 //! more clone. On half of the seeds that clone starts with the lock of a dead call, and there and
@@ -9,12 +9,13 @@
 //! of `PATH`, since the lock's races are a few microseconds wide without it. The timing is the
 //! machine's, so a seed repeats the choices and not the interleaving.
 //!
-//! Checks:
-//! - One command at a time: a command that finds another alive in the workspace reports it.
-//! - No dead call blocks the next: a call without faults ends every seed and succeeds.
-//! - A command runs at most once, on the files its call found: it logs its run and what it read.
-//! - A workspace with changes of its own refuses the call and keeps them.
-//! - A path that changed here meanwhile keeps its version, and the others land.
+//! The laws, each with its check:
+//! - O1 one command at a time: a command that finds another alive in the workspace reports it,
+//!   and so does one whose lock changes hands while it runs.
+//! - O2 and O3 no dead call blocks the next: a call without faults ends every seed and succeeds.
+//! - O4 a command runs at most once, on the files its call found: it logs its run and what it read.
+//! - O5 a workspace with changes of its own refuses the call and keeps them.
+//! - O6 a path that changed here meanwhile keeps its version, and the others land.
 //!
 //! On every clone the user's HEAD, branches, stash, index and ignored files must read the same at
 //! the end.
@@ -106,7 +107,8 @@ const userState =
     \\git for-each-ref refs/heads refs/stash; cat ignored/keep
 ;
 
-/// `ln`, `mv`, `cat` and `rm` that wait first.
+/// `ln`, `mv`, `cat` and `rm` that wait first. On a seed with `log.slow`, the first call to link an
+/// heir waits until another call's command runs, so it wakes as the heir of a lock that is gone.
 const shims =
     \\mkdir -p shims
     \\for name in ln mv cat rm; do
@@ -116,6 +118,9 @@ const shims =
     \\[ $name != ln ] || [ \$((RANDOM % 4)) != 0 ] || ms=150
     \\printf -v wait 0.%03d \$ms
     \\sleep \$wait
+    \\if [ $name = ln ] && [[ \$2 == *.heir ]] && rmdir "$PWD/log.slow" 2>/dev/null; then
+    \\  for _ in {1..200}; do [ ! -s "$PWD/log.holder" ] || break; sleep 0.05; done
+    \\fi
     \\exec $(command -v $name) "\$@"
     \\SHIM
     \\  chmod +x shims/$name
@@ -130,12 +135,19 @@ const command =
     \\  ! kill -0 "$other" 2>/dev/null || echo "$k beside $other" >>"$L.overlap"
     \\fi
     \\echo $$ >"$L.holder"
+    \\lock=$(cat .git/zeptos/lock)
     \\echo "$k" >>"$L.runs"
     \\cp a.txt "$L.saw.$k"
-    \\echo "$k" >shared.txt; rm gone.txt
+    \\echo "$k" >shared.txt; rm -f gone.txt
     \\sleep 0.0$((RANDOM % 9))
+    \\if rmdir "$L.long" 2>/dev/null; then
+    \\  for _ in {1..20}; do [ "$(cat .git/zeptos/lock)" = "$lock" ] || break; sleep 0.05; done
+    \\fi
+    \\[ "$(cat .git/zeptos/lock)" = "$lock" ] || echo "call $k lost its lock" >>"$L.overlap"
     \\echo "$k" >"out-$k.txt"; echo theirs >user.txt
     \\: >"$L.holder"
+    \\[ "$k" != 8 ] || printf 'é%.0s' $(seq 20000)
+    \\[ "$k" = 8 ] || printf 'a\377'
     \\echo "printed by $k"
 ;
 
@@ -162,6 +174,8 @@ const Caller = struct {
     seed: u64,
     /// Kills no step and edits nothing.
     calm: bool = false,
+    /// Never kills the step that runs the command.
+    steady: bool = false,
     edited: bool = false,
     text: []const u8 = "",
     is_error: bool = false,
@@ -203,7 +217,8 @@ const Caller = struct {
                 try gate.wait(w.io);
             };
             const chance: u32 = if (phase == .run) 2 else 16;
-            const cut = !c.calm and random.uintLessThan(u32, chance) == 0;
+            const cut = !c.calm and random.uintLessThan(u32, chance) == 0 and
+                !(c.steady and phase == .run);
             // One kill in eight comes before bash opens the step's output.
             const most_ms: u32 = if (random.uintLessThan(u32, 8) == 0) 2 else 900;
             const kill_ms: ?u32 = if (cut) random.uintLessThan(u32, most_ms) else null;
@@ -293,6 +308,10 @@ fn runSeed(init: std.process.Init, root: []const u8, seed: u64, trace: bool) !vo
         try Dir.cwd().createDirPath(w.io, try w.path(arena, &.{"there/.git/zeptos"}));
         try w.write(arena, &.{"there/.git/zeptos/lock"}, "99999999 gone 1\n");
     }
+    // One call finds the dead lock and stalls, another takes it over and runs its command meanwhile.
+    const slow = orphaned and random.uintLessThan(u32, 4) == 0;
+    if (slow) for ([_][]const u8{ "log.slow", "log.long" }) |name|
+        try Dir.cwd().createDirPath(w.io, try w.path(arena, &.{name}));
     try leaveRefLocks(w, arena, orphaned);
     var before: [max_calls + 1][]const u8 = undefined;
     for (&before, clones) |*state, name| state.* = try w.bash(arena, userState, &.{name});
@@ -304,6 +323,7 @@ fn runSeed(init: std.process.Init, root: []const u8, seed: u64, trace: bool) !vo
     const together = random.boolean() or orphaned;
     for (callers[0..count], arenas[0..count], tasks[0..count], 0..) |*c, *a, *task, i| {
         c.* = .{ .world = w, .index = @intCast(i), .name = @intCast(i), .seed = random.int(u64) };
+        c.steady = slow;
         if (together) c.gate = &gate;
         a.* = .init(init.gpa);
         task.* = try w.io.concurrent(runCaller, .{ c, a });
@@ -354,7 +374,7 @@ fn handRef(arena: std.mem.Allocator) ![]const u8 {
 
 const clones = [max_calls + 1][]const u8{ "there", "here0", "here1", "here2", "here3", "here4" };
 
-/// What must hold for one call, whatever killed it: it ran at most once, on the files it found.
+/// O4 and O6 for one call, whatever killed it.
 fn check(c: *const Caller, arena: std.mem.Allocator) !void {
     const w = c.world;
     const here = try arena.print("here{d}/", .{c.index});
@@ -375,6 +395,9 @@ fn check(c: *const Caller, arena: std.mem.Allocator) !void {
     if (c.edited and !std.mem.eql(u8, user, "mine\n")) return error.UserEditLost;
     if (c.is_error) return;
     if (runs != 1) return error.SuccessWithoutRun;
+    // The command printed a byte that is not UTF-8 before its line.
+    const printed = try arena.print("a?printed by {d}", .{c.name});
+    if (std.mem.indexOf(u8, c.text, printed) == null) return error.WrongOutput;
     if (!std.mem.eql(u8, landed orelse "", line)) return error.NotLanded;
     const shared = try w.read(arena, &.{ here, "shared.txt" }) orelse "";
     if (!std.mem.eql(u8, shared, line)) return error.NotLanded;
@@ -384,8 +407,8 @@ fn check(c: *const Caller, arena: std.mem.Allocator) !void {
     if (named != c.edited) return error.WrongReport;
 }
 
-/// A call without faults succeeds whatever the killed ones left, and a workspace with a change of its
-/// own then refuses the next one.
+/// O2, O3 and O5: a call without faults succeeds whatever the killed ones left, and a workspace with a
+/// change of its own then refuses the next one.
 fn checkAfter(w: World, arena: std.mem.Allocator, seed: u64) !void {
     var last: Caller = .{ .world = w, .index = 0, .name = 8, .seed = seed, .calm = true };
     try last.run(arena);
@@ -394,6 +417,12 @@ fn checkAfter(w: World, arena: std.mem.Allocator, seed: u64) !void {
         return error.Blocked;
     }
     if (try countRuns(w, arena, 8) != 1) return error.Blocked;
+    // It printed 40,013 bytes, 40,000 of them characters of two bytes. The last 30,000 start inside
+    // a character, whose second byte goes too, uncounted.
+    if (std.mem.indexOf(u8, last.text, "[10013 earlier bytes not shown]\né") == null)
+        return error.WrongOutput;
+    if (std.mem.indexOf(u8, last.text, "éprinted by 8") == null) return error.WrongOutput;
+    if (!std.unicode.utf8ValidateSlice(last.text)) return error.WrongOutput;
     try w.write(arena, &.{"there/own.txt"}, "own\n");
     var refused: Caller = .{ .world = w, .index = 1, .name = 9, .seed = seed +% 1, .calm = true };
     try refused.run(arena);

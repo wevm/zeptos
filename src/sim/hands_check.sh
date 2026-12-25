@@ -1,6 +1,6 @@
 #!/bin/sh
-# The check a planted bug in src/hand/server.zig or src/host/hand.zig must fail: the hands sim
-# over a fixed seed range. tools/mutate.zig sets ZEPTOS_MUTANT to the patched copy, named after the
+# The check a planted bug in src/hand/server.zig, src/hand/memory.zig or src/host/hand.zig must
+# fail: the hands sim over a fixed seed range. tools/mutate.zig sets ZEPTOS_MUTANT to the patched copy, named after the
 # file it patches. Without it the real files are checked.
 # Thin wrapper (AGENTS.md): no logic of its own. Args: <zig> <first seed> <count>.
 set -eu
@@ -12,6 +12,7 @@ cp -r src/hand "$out/hand"
 cp -r src/host "$out/host"
 case "${ZEPTOS_MUTANT:-}" in
 *-hand.zig) cp "$ZEPTOS_MUTANT" "$out/host/hand.zig" ;;
+*-memory.zig) cp "$ZEPTOS_MUTANT" "$out/hand/memory.zig" ;;
 ?*) cp "$ZEPTOS_MUTANT" "$out/hand/server.zig" ;;
 esac
 printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = true;\n' > "$out/families.zig"

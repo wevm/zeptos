@@ -102,8 +102,8 @@ request rate, and a brain that returns later would still need the third answer.
 
 ## Limits
 
-**The model.** The TLA+ model describes a hand that keeps every reply until its ack. No model
-covers the three stages, so Proposition 1 rests on its proof and on the tests below.
+**The model.** The TLA+ model describes a hand that keeps every reply until its ack. The Lean proof
+below covers the three stages, and no model covers them together with a restart.
 
 **Small simulations.** The simulation sends at most 16 edits in a run and never reaches a limit.
 
@@ -111,6 +111,15 @@ covers the three stages, so Proposition 1 rests on its proof and on the tests be
 agent still has to find out what happened.
 
 ## Evidence
+
+### A machine-checked proof
+
+[Memory.lean](../lean/Memory.lean) models the three stages with the rules of the hand's code. The
+theorem `resume_is_honest` is Proposition 1, for any limits above zero and any order of requests,
+results, acks and broken connections.
+
+The theorem `runs_once` adds that a request sent twice runs at most once until its ack. A
+[lab](../../../tests/labs/memory_model_lab.zig) compares the model with the code on random runs.
 
 ### Colliding IDs
 
@@ -136,6 +145,9 @@ hand at random bytes. It fails if a command ran twice, or if a command ran altho
 # Run the simulation, then plant its bugs. Each must fail.
 zig build sim -Dsim=hands -Dfull
 zig build mutate -Dpackets=sim-hands -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the proof, then change its rules. Each change must fail.
+zig build proofs -Dpackets=hands
 
 # Replay the recorded probes, which include the limit on kept replies.
 zig build replay

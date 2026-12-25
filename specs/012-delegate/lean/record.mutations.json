@@ -1,0 +1,48 @@
+{
+  "about": "Planted bugs in the Lean model of what a delegated command changed. Each must break a proof (tests/labs/proofs_check.sh).",
+  "file": "specs/012-delegate/lean/Record.lean",
+  "code": [
+    {
+      "id": "forget_deletions",
+      "breaks": "G6",
+      "find": "  deleted p := b.deleted p || dropped",
+      "replace": "  deleted p := dropped"
+    },
+    {
+      "id": "show_mount_again",
+      "breaks": "G6",
+      "find": "  | some a, now => now ≠ some a",
+      "replace": "  | some _, none => false\n  | some a, now => now ≠ some a"
+    },
+    {
+      "id": "mount_as_made",
+      "breaks": "G6",
+      "find": "  directories p := t p = some .directory && (!b.mounted p || (b.kind p).isSome)",
+      "replace": "  directories p := t p = some .directory"
+    },
+    {
+      "id": "forget_moves",
+      "breaks": "G6",
+      "find": "  moved p := if t p = some .directory then b.moved p else none",
+      "replace": "  moved _ := none"
+    },
+    {
+      "id": "forget_modes",
+      "breaks": "G6",
+      "find": "then none else b.modes p",
+      "replace": "then none else none"
+    },
+    {
+      "id": "forget_file_modes",
+      "breaks": "G6",
+      "find": "some (data, ((b.files p).map (·.2)).getD newFile)",
+      "replace": "some (data, newFile)"
+    },
+    {
+      "id": "delete_the_kept",
+      "breaks": "G6",
+      "find": "  | some a, now => now ≠ some a",
+      "replace": "  | some _, _ => true"
+    }
+  ]
+}

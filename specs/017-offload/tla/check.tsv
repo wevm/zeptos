@@ -1,0 +1,21 @@
+# spec	config	expect
+# expect: "-" must pass. An invariant or property name must be the one violated. "temporal" accepts any liveness violation.
+Lock	lock	-
+Lock	lock-wide	-	deep
+Lock	lock-mutation-take-away	OneHolder
+Lock	lock-mutation-skip-recheck	OneHolder
+Lock	lock-mutation-clean-first	OneHolder
+Lock	lock-mutation-stop-at-heir	Served
+Lock	lock-witness-heir-of-heir	WitnessHeirOfHeir
+Lock	lock-witness-late-heir	WitnessLateHeir
+Offload	offload	-
+Offload	offload-wide	-	deep
+Offload	offload-mutation-skip-check	OwnKept
+Offload	offload-mutation-skip-mark	NotBlocked
+Offload	offload-mutation-unmark-early	NotBlocked
+Offload	offload-mutation-skip-write	RightFiles
+Offload	offload-mutation-land-over	Landed
+Offload	offload-mutation-land-part	Landed
+Offload	offload-witness-half-written	WitnessHalfWritten
+Offload	offload-witness-refused	WitnessRefused
+Offload	offload-witness-kept	WitnessKept

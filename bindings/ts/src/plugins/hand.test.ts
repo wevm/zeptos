@@ -203,13 +203,18 @@ async function run(
 }
 
 /**
- * A TCP proxy to the hand at `port` that ends its first connection at one WebSocket frame: frame
- * `cut.frame` from `cut.from`, counted from 0 after the upgrade, of which it forwards none, or the
- * first half with `half`, as a network that drops there would. Later connections pass every frame.
+ * Where a link ends: at frame `frame` from `from`, counted from 0 after the upgrade, of which
+ * `bytes` still pass. A negative count leaves that many bytes out. None pass by default.
  */
-async function cutAt(port: number, cut: { frame: number; from: 'brain' | 'hand'; half?: boolean }) {
+type Cut = { bytes?: number; frame: number; from: 'brain' | 'hand' }
+
+/**
+ * A TCP proxy to the hand at `port` that ends connection `n` at `cuts[n]`, as a network that drops
+ * there would. Later connections pass every frame.
+ */
+async function cutAt(port: number, cuts: readonly Cut[]) {
   const open = new Set<Net.Socket>()
-  let first = true
+  let connections = 0
   const server = Net.createServer((client) => {
     const up = Net.connect({ host: '127.0.0.1', port })
     for (const socket of [client, up]) {
@@ -221,8 +226,7 @@ async function cutAt(port: number, cut: { frame: number; from: 'brain' | 'hand';
         up.destroy()
       })
     }
-    const cutting = first
-    first = false
+    const cut = cuts[connections++]
     for (const [from, to, side] of [
       [client, up, 'brain'],
       [up, client, 'hand'],
@@ -257,10 +261,12 @@ async function cutAt(port: number, cut: { frame: number; from: 'brain' | 'hand';
           if (input.length < size) return
           const frame = input.subarray(0, size)
           input = input.subarray(size)
-          if (cutting && side === cut.from && index === cut.frame) {
-            if (cut.half) to.write(frame.subarray(0, size >> 1))
-            client.destroy()
-            up.destroy()
+          if (side === cut?.from && index === cut.frame) {
+            // The bytes that pass leave before the end, which `destroy` would overtake.
+            to.write(frame.subarray(0, cut.bytes ?? 0), () => {
+              client.destroy()
+              up.destroy()
+            })
             return
           }
           index++
@@ -1318,13 +1324,13 @@ describe('hand', () => {
   // sends the catalog, then the reply. The outcome of each cut follows from what reached the hand.
   for (const [cut, outcome] of [
     [{ frame: 1, from: 'brain' }, 'not-dispatched'],
-    [{ frame: 1, from: 'brain', half: true }, 'not-dispatched'],
+    [{ bytes: 100, frame: 1, from: 'brain' }, 'not-dispatched'],
     [{ frame: 1, from: 'hand' }, 'value'],
-    [{ frame: 1, from: 'hand', half: true }, 'value'],
+    [{ bytes: 100, frame: 1, from: 'hand' }, 'value'],
     [{ frame: 2, from: 'brain' }, 'value'],
   ] as const)
     test(
-      `a link cut at ${cut.from} frame ${cut.frame}${'half' in cut ? ' halfway' : ''} ends ` +
+      `a link cut at ${cut.from} frame ${cut.frame}${'bytes' in cut ? ` after ${cut.bytes} bytes` : ''} ends ` +
         `the call ${outcome}, as zeptos exec does`,
       async () => {
         /** One brain through the cut, with the call's run count. */
@@ -1335,7 +1341,7 @@ describe('hand', () => {
           const requests = await run(
             async (options) => {
               const listener = await listen(options.handDir)
-              const relay = await cutAt(Number(listener.url.split(':').pop()), cut)
+              const relay = await cutAt(Number(listener.url.split(':').pop()), [cut])
               try {
                 await brain(relay.url, options)
                 runs = await Fs.readFile(Path.join(options.handDir, 'runs'), 'utf8').catch(() => '')
@@ -1367,6 +1373,60 @@ describe('hand', () => {
       },
     )
 
+  test('a link cut inside any part of a frame, twice in a row, runs a call at most once', async () => {
+    // A frame starts with two bytes, two of its length and, from the brain, four of its mask.
+    const inside = [1, 2, 3, 4, 7, 8, 9, -1]
+    const request = { frame: 1, from: 'brain' } as const
+    const reply = { frame: 1, from: 'hand' } as const
+    const sent = { ...request, bytes: Infinity }
+    const cases: readonly (readonly [cuts: readonly Cut[], ran: boolean])[] = [
+      ...inside.map((bytes) => [[{ ...request, bytes }], false] as const),
+      ...inside.map((bytes) => [[{ ...reply, bytes }], true] as const),
+      [[sent], true],
+      [[{ ...reply, bytes: Infinity }], true],
+      // The second connection ends in its catalog, in the `resume`, or in the reply to it.
+      [[sent, { bytes: 1000, frame: 0, from: 'hand' }], true],
+      ...[0, 1, -1, Infinity].map((bytes) => [[sent, { ...request, bytes }], true] as const),
+      ...[0, 1, -1].map((bytes) => [[sent, { ...reply, bytes }], true] as const),
+      // Neither connection brought the hand the whole request, which goes out only once.
+      [[{ ...request, bytes: -1 }, request], false],
+    ]
+
+    const ends = await Promise.all(
+      cases.map(async ([cuts, ran]) => {
+        let runs = ''
+        const requests = await run(
+          async (options) => {
+            const listener = await listen(options.handDir)
+            const relay = await cutAt(Number(listener.url.split(':').pop()), cuts)
+            try {
+              const plugins = [hand({ root: options.work, token: 't', url: relay.url })]
+              await typescript({ plugins }, options.baseUrl)
+              runs = await Fs.readFile(Path.join(options.handDir, 'runs'), 'utf8').catch(() => '')
+            } finally {
+              relay.close()
+              listener.stop()
+            }
+          },
+          { fixture: 'zeptos/codex-exec-drop.json' },
+        )
+        const read = ['done\\n', 'so it did not run', 'its outcome is unknown'].filter((text) =>
+          requests[1]!.includes(text),
+        )
+        return { cuts, ran, read, runs }
+      }),
+    )
+
+    expect(ends).toStrictEqual(
+      cases.map(([cuts, ran]) => ({
+        cuts,
+        ran,
+        read: [ran ? 'done\\n' : 'so it did not run'],
+        runs: ran ? 'run\n' : '',
+      })),
+    )
+  }, 60_000)
+
   test(
     "a brain that dials the hand after another lost an ack reads its own call's reply, as zeptos " +
       'exec does',
@@ -1381,10 +1441,9 @@ describe('hand', () => {
         const handDir = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
         const listener = await listen(handDir)
         // The brain's frames are the opening `ack`, the request, and the reply's `ack`.
-        const relay = await cutAt(Number(listener.url.split(':').pop()), {
-          frame: 2,
-          from: 'brain',
-        })
+        const relay = await cutAt(Number(listener.url.split(':').pop()), [
+          { frame: 2, from: 'brain' },
+        ])
         try {
           const first = await run((options) => brain(relay.url, options), {
             fixture: 'zeptos/codex-exec-drop.json',

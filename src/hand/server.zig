@@ -8,10 +8,9 @@
 //! reply is sent again for a repeated request or a `resume`, past 256 kept replies or 16 MiB the
 //! oldest is dropped and its id answers that its outcome is unknown without running again, an id
 //! the hand never saw answers `NOT_RECEIVED`, and no id the hand may have run does (H3). The
-//! model keeps every reply, so the bound is this file's own (`specs/011-hands/README.md`). The
-//! session operations answer
-//! `{"Ok":null}`, `Capabilities` answers `{"capabilities":[]}`, and `HostInfo` answers with its
-//! text. With `cells`, `Execute` and `Wait` run a brain's Code Mode calls in `cells.zig`, and on a
+//! bounds are `memory.zig`'s, which `specs/011-hands/lean/Memory.lean` proves. The session
+//! operations answer `{"Ok":null}`, `Capabilities` answers `{"capabilities":[]}`, and `HostInfo`
+//! answers with its text. With `cells`, `Execute` and `Wait` run a brain's Code Mode calls in `cells.zig`, and on a
 //! tools-only hand they answer with their refusal texts. `Cancel`, `CancelTurn`,
 //! and `CancelCall` stop the calls they name with `CALL_CANCELLED` before their own reply. A
 //! call's `selected_tools` set its session's tools, a tool left out answers as a failed call, and
@@ -32,6 +31,7 @@ const json = core.json;
 const assert = std.debug.assert;
 pub const pricing = @import("pricing.zig");
 pub const cells = @import("cells.zig");
+const memory = @import("memory.zig");
 
 /// The twelve hand tool definitions (`README.md`).
 pub const definitions = @embedFile("tools.json");
@@ -47,32 +47,7 @@ const max_reply_bytes = max_frame_bytes - core.websocket.max_header;
 /// Sessions whose selection the hand keeps. A new one past the bound replaces the oldest idle.
 const max_sessions = 256;
 
-/// Replies the hand keeps for a `resume` at most. The oldest goes first past this or past
-/// `Options.max_kept_bytes`. A brain holds an unacked reply for each call it runs, at most the
-/// 16 that run at once, and one more for each ack a drop lost.
-const max_kept = 256;
-/// Requests that ran and whose reply the hand does not keep, which it remembers so a repeat of one
-/// never runs and a `resume` of one never reads `NOT_RECEIVED`. Past this the oldest is
-/// forgotten, and `Server.forgotten` covers its id.
-const max_dropped = 4096;
-
-/// A request as the hand keeps its reply: the hash of the session its operation names, empty
-/// for an operation that names none, and the request id. Two brains draw their ids at random, so
-/// the session keeps one session's request from reading another's reply under the same id.
-const Key = struct { session: u64, id: u64 };
-
-/// Adjacent ids from one attachment collapse to one interval. A fresh attachment can start
-/// below any earlier id, so a single high-water mark cannot decide a literal repeat.
-const Range = struct {
-    first: u128,
-    last: u128,
-
-    fn number(key: Key) u128 {
-        return (@as(u128, key.session) << 64) | key.id;
-    }
-};
-
-fn keyOf(session: []const u8, id: u64) Key {
+fn keyOf(session: []const u8, id: u64) memory.Key {
     return .{ .session = std.hash.Wyhash.hash(0, session), .id = id };
 }
 
@@ -155,25 +130,20 @@ pub const Ran = union(enum) {
 /// `exec_command` sent in compact form.
 pub const Replies = struct { sent: []const u8, kept: []const u8 };
 
-const Running = struct { id: u64, session: []u8, turn: []u8, call_id: []u8, done: bool = false };
+const Running = struct {
+    id: u64,
+    session: []u8,
+    turn: []u8,
+    call_id: []u8,
+    resumable: bool,
+    done: bool = false,
+};
 
 pub const Server = struct {
     gpa: std.mem.Allocator,
     options: Options,
-    /// Replies kept until the brain acks them, by session and request id, oldest first. They
-    /// outlive a connection, so a brain that reconnects can `resume` them.
-    retained: std.AutoArrayHashMapUnmanaged(Key, []u8) = .empty,
-    /// The bytes of `retained`'s replies.
-    retained_bytes: u64 = 0,
-    /// The requests that ran and whose reply the hand does not keep, oldest first, each with the
-    /// text it answers: `not_kept` when the bound dropped it, `not_resumable` when it was sent
-    /// without `resumable`.
-    dropped: std.AutoArrayHashMapUnmanaged(Key, []const u8) = .empty,
-    /// The highest id of a request that `dropped` forgot past `max_dropped`. A `resume` of an id
-    /// at or below it answers `not_kept`, never `NOT_RECEIVED`, since the hand may have run it.
-    forgotten: u64 = 0,
-    /// Only resumable requests reserve ids past eviction. Keep the ranges in ascending order.
-    expired: std.ArrayList(Range) = .empty,
+    /// The replies kept for a `resume` and the ids of the requests that ran without one.
+    memory: memory.Memory,
     /// The tools each session's calls may use: the names joined by newlines, or null for every
     /// tool, as a call without `selected_tools` asks.
     selections: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
@@ -192,7 +162,13 @@ pub const Server = struct {
     /// A server for `options`, whose strings outlive it. `cwd` is the workspace without a
     /// trailing slash, against which the pricing rules match paths.
     pub fn init(gpa: std.mem.Allocator, options: Options) error{OutOfMemory}!Server {
-        var s: Server = .{ .gpa = gpa, .options = options, .cell_loops = .{ .gpa = gpa } };
+        var s: Server = .{
+            .gpa = gpa,
+            .options = options,
+            .memory = try .init(gpa, .{ .max_kept_bytes = options.max_kept_bytes }),
+            .cell_loops = .{ .gpa = gpa },
+        };
+        errdefer s.deinit();
         if (options.pricing) |p| {
             s.meter = .{
                 .gpa = gpa,
@@ -209,10 +185,7 @@ pub const Server = struct {
     }
 
     pub fn deinit(s: *Server) void {
-        for (s.retained.values()) |v| s.gpa.free(v);
-        s.retained.deinit(s.gpa);
-        s.dropped.deinit(s.gpa);
-        s.expired.deinit(s.gpa);
+        s.memory.deinit();
         for (s.selections.keys(), s.selections.values()) |k, v| {
             s.gpa.free(k);
             if (v) |names| s.gpa.free(names);
@@ -288,7 +261,13 @@ pub const Server = struct {
     /// and the host carries out the returned operations, which stop what the cells ran. Their
     /// open requests keep `CALL_CANCELLED` for a `resume`.
     pub fn disconnected(s: *Server, arena: std.mem.Allocator) error{OutOfMemory}![]const cells.Op {
-        for (s.calls.items) |c| s.freeRunning(c);
+        for (s.calls.items) |c| {
+            // H3: a call that never reached `finish`, as when its reply found no memory, may have
+            // run, so a `resume` of it reads an unknown outcome and never `NOT_RECEIVED`. Nothing
+            // here allocates, or a call left behind would read as one that still runs.
+            if (!c.done) s.memory.drop(keyOf(c.session, c.id), c.resumable);
+            s.freeRunning(c);
+        }
         s.calls.clearRetainingCapacity();
         const ops = (try s.cellStep(
             arena,
@@ -319,7 +298,7 @@ pub const Server = struct {
                 .ok => |text| .{ .ok = text },
                 .cancelled => .{ .err = call_cancelled },
             });
-            try s.retain(keyOf(r.session, r.id), frame.*, r.flags);
+            try s.memory.keep(keyOf(r.session, r.id), frame.*, r.flags.resumable);
         }
         assert(send.len == step.replies.len);
         // A reply settles the brain's call, so the callbacks a step makes go out before it.
@@ -333,8 +312,6 @@ pub const Server = struct {
         arena: std.mem.Allocator,
         text: []const u8,
     ) error{OutOfMemory}!Action {
-        assert(s.retained.count() <= max_kept);
-        assert(s.dropped.count() <= max_dropped);
         // A request that reuses the id of a call that ended finds no call for it.
         s.reap();
         // A request the rules refuse is answered here, before it runs, and is not kept.
@@ -351,14 +328,7 @@ pub const Server = struct {
                 return s.answer(arena, r.id, r.operation, r.flags);
             },
             .ack => |ids| {
-                // An ack names ids only, so it frees the reply under each id in every session.
-                for (ids) |id| {
-                    var i: u32 = 0;
-                    while (i < s.retained.count()) {
-                        const key = s.retained.keys()[i];
-                        if (key.id == id) s.unretain(key) else i += 1;
-                    }
-                }
+                s.memory.acked(ids);
                 return .{};
             },
             // A brain's host tool answers the cell's call that asked for it.
@@ -406,7 +376,7 @@ pub const Server = struct {
         ran: Ran,
     ) error{OutOfMemory}![]const u8 {
         const replies = try s.reply(arena, call, ran);
-        try s.retain(keyOf(call.session, call.id), replies.kept, call.flags);
+        try s.memory.keep(keyOf(call.session, call.id), replies.kept, call.flags.resumable);
         for (s.calls.items) |*c| if (c.id == call.id and eql(c.session, call.session)) {
             c.done = true;
         };
@@ -414,24 +384,18 @@ pub const Server = struct {
     }
 
     /// The answer to `resume` for `id`, or null while a call with that id still runs, which
-    /// answers when it ends. A `resume` names ids only, so a kept reply answers it only when
-    /// one session holds that id. H3: an id the hand may have run never answers `NOT_RECEIVED`.
+    /// answers when it ends. H3: an id the hand may have run never answers `NOT_RECEIVED`.
     fn resumed(s: *Server, arena: std.mem.Allocator, id: u64) error{OutOfMemory}!?[]const u8 {
-        var kept: ?[]const u8 = null;
-        var holders: u32 = 0;
-        for (s.retained.keys(), s.retained.values()) |key, value| if (key.id == id) {
-            kept = value;
-            holders += 1;
+        const running = for (s.calls.items) |c| {
+            if (c.id == id) break true;
+        } else false;
+        return switch (s.memory.resumed(id, running)) {
+            .reply => |kept| try arena.dupe(u8, kept),
+            .runs => null,
+            .not_kept => try s.fit(arena, id, .{ .err = not_kept }),
+            .not_resumable => try s.fit(arena, id, .{ .err = not_resumable }),
+            .fresh => try s.fit(arena, id, .{ .err = not_received }),
         };
-        std.debug.assert(holders <= s.retained.count());
-        if (holders == 1) return try arena.dupe(u8, kept.?);
-        if (holders > 1) return try s.fit(arena, id, .{ .err = not_kept });
-        for (s.dropped.keys(), s.dropped.values()) |key, text| {
-            if (key.id == id) return try s.fit(arena, id, .{ .err = text });
-        }
-        for (s.calls.items) |c| if (c.id == id) return null;
-        if (id <= s.forgotten) return try s.fit(arena, id, .{ .err = not_kept });
-        return try s.fit(arena, id, .{ .err = not_received });
     }
 
     fn reply(
@@ -555,7 +519,7 @@ pub const Server = struct {
                 try s.cell_loops.cancel(arena, &s.selections, t.session_id.value, turn, call_id),
             );
             const text = try s.fit(arena, id, .{ .ok = "null" });
-            try s.retain(key, text, flags);
+            try s.memory.keep(key, text, flags.resumable);
             return .{ .send = ended.send, .stop = stopped, .after = text, .cell = ended.cell };
         }
         if (s.options.cells and (eql(name, "Execute") or eql(name, "Wait"))) {
@@ -611,42 +575,38 @@ pub const Server = struct {
     /// The answer to a request whose session and id the hand already holds: a repeated id is the
     /// same request sent again, so its kept or dropped reply answers it, and a call still running
     /// answers it when it ends, so no call runs twice. Null for a new request.
-    fn repeated(s: *Server, arena: std.mem.Allocator, key: Key) error{OutOfMemory}!?Action {
-        if (s.retained.get(key)) |kept| return .{
-            .send = try one(arena, try arena.dupe(u8, kept)),
-        };
-        // A request sent without `resumable` reserves no id, so a repeat of one runs again.
-        if (s.dropped.get(key)) |text| if (eql(text, not_kept)) return .{
-            .send = try one(arena, try s.fit(arena, key.id, .{ .err = text })),
-        };
-        for (s.calls.items) |c| if (std.meta.eql(keyOf(c.session, c.id), key)) return .{};
-        const id = Range.number(key);
-        for (s.expired.items) |range| {
-            if (id < range.first) break;
-            if (id <= range.last) return .{
+    fn repeated(s: *Server, arena: std.mem.Allocator, key: memory.Key) error{OutOfMemory}!?Action {
+        const running = for (s.calls.items) |c| {
+            if (std.meta.eql(keyOf(c.session, c.id), key)) break true;
+        } else false;
+        return switch (s.memory.repeated(key, running)) {
+            .reply => |kept| .{ .send = try one(arena, try arena.dupe(u8, kept)) },
+            .runs => .{},
+            .not_kept => .{
                 .send = try one(arena, try s.fit(arena, key.id, .{ .err = not_kept })),
-            };
-        }
-        return null;
+            },
+            // A request sent without `resumable` reserves no id, so a repeat of one runs again.
+            .not_resumable, .fresh => null,
+        };
     }
 
     /// `result` as the reply to request `key`, kept when the request was resumable and sent now.
     fn answered(
         s: *Server,
         arena: std.mem.Allocator,
-        key: Key,
+        key: memory.Key,
         result: remote.Result,
         flags: core.hands.Flags,
     ) error{OutOfMemory}!Action {
         const text = try s.fit(arena, key.id, result);
-        try s.retain(key, text, flags);
+        try s.memory.keep(key, text, flags.resumable);
         return .{ .send = try one(arena, text) };
     }
 
     fn start(
         s: *Server,
         arena: std.mem.Allocator,
-        key: Key,
+        key: memory.Key,
         operation: []const u8,
         flags: core.hands.Flags,
     ) error{OutOfMemory}!Action {
@@ -742,7 +702,13 @@ pub const Server = struct {
         errdefer s.gpa.free(turn);
         const call_id = try s.gpa.dupe(u8, call.call_id);
         s.calls.appendAssumeCapacity(
-            .{ .id = call.id, .session = session, .turn = turn, .call_id = call_id },
+            .{
+                .id = call.id,
+                .session = session,
+                .turn = turn,
+                .call_id = call_id,
+                .resumable = call.flags.resumable,
+            },
         );
         return .{ .start = call };
     }
@@ -834,92 +800,6 @@ pub const Server = struct {
         s.gpa.free(c.session);
         s.gpa.free(c.turn);
         s.gpa.free(c.call_id);
-    }
-
-    /// Keeps a copy of `text` as the reply to request `key` until the brain acks it, when the
-    /// request was `resumable`. The hand keeps no other reply, and remembers a request it does not
-    /// keep in `dropped`. Past `max_kept` replies or `max_kept_bytes`, the oldest kept replies are
-    /// dropped, never the one just kept, and their requests answer `not_kept` from then on.
-    fn retain(
-        s: *Server,
-        key: Key,
-        text: []const u8,
-        flags: core.hands.Flags,
-    ) error{OutOfMemory}!void {
-        try s.dropped.ensureUnusedCapacity(s.gpa, max_kept);
-        if (s.dropped.count() + max_kept > max_dropped)
-            try s.expired.ensureTotalCapacity(
-                s.gpa,
-                @min(max_dropped + 1, s.expired.items.len + max_kept),
-            );
-        if (!flags.resumable) return s.drop(key, not_resumable);
-        try s.retained.ensureUnusedCapacity(s.gpa, 1);
-        const copy = try s.gpa.dupe(u8, text);
-        errdefer comptime unreachable;
-        s.unretain(key);
-        s.retained.putAssumeCapacity(key, copy);
-        s.retained_bytes += copy.len;
-        while (s.retained.count() > 1 and (s.retained.count() > max_kept or
-            s.retained_bytes > s.options.max_kept_bytes))
-        {
-            const oldest = s.retained.keys()[0];
-            s.unretain(oldest);
-            s.drop(oldest, not_kept);
-        }
-        std.debug.assert(s.retained.count() <= max_kept);
-        std.debug.assert(s.dropped.count() <= max_dropped);
-    }
-
-    /// Remembers request `key`, which ran and whose reply the hand does not keep, with the text
-    /// it answers. The capacity is reserved. The oldest is forgotten first, and `forgotten` covers
-    /// its id, so a `resume` of it still answers `not_kept`.
-    fn drop(s: *Server, key: Key, text: []const u8) void {
-        std.debug.assert(s.dropped.capacity() > s.dropped.count());
-        if (s.dropped.count() == max_dropped) {
-            s.forgotten = @max(s.forgotten, s.dropped.keys()[0].id);
-            if (eql(s.dropped.values()[0], not_kept)) s.expire(s.dropped.keys()[0]);
-            s.dropped.orderedRemoveAt(0);
-        }
-        s.dropped.putAssumeCapacity(key, text);
-        std.debug.assert(s.dropped.count() <= max_dropped);
-    }
-
-    /// Keep exact ranges until even the ranges fill. Then close the smallest gap, preferring
-    /// a possible refusal to a second execution. No unacknowledged id ever leaves the set.
-    fn expire(s: *Server, key: Key) void {
-        const id = Range.number(key);
-        const ranges = &s.expired;
-        assert(ranges.items.len <= max_dropped);
-        var at: u32 = 0;
-        while (at < ranges.items.len and ranges.items[at].last < id) at += 1;
-        if (at < ranges.items.len and ranges.items[at].first <= id) return;
-        const left = at > 0 and ranges.items[at - 1].last + 1 == id;
-        const right = at < ranges.items.len and ranges.items[at].first - 1 == id;
-        if (left) {
-            ranges.items[at - 1].last = if (right) ranges.orderedRemove(at).last else id;
-        } else if (right) {
-            ranges.items[at].first = id;
-        } else {
-            ranges.insertAssumeCapacity(at, .{ .first = id, .last = id });
-        }
-        if (ranges.items.len <= max_dropped) return;
-        assert(ranges.items.len == max_dropped + 1);
-        var best: u32 = 1;
-        for (ranges.items[1..], 1..) |range, i| {
-            if (range.first - ranges.items[i - 1].last <
-                ranges.items[best].first - ranges.items[best - 1].last) best = @intCast(i);
-        }
-        ranges.items[best - 1].last = ranges.orderedRemove(best).last;
-    }
-
-    /// Frees the kept reply to request `key`, if any, keeping the others in the order they were
-    /// kept.
-    fn unretain(s: *Server, key: Key) void {
-        const kv = s.retained.fetchOrderedRemove(key) orelse return;
-        std.debug.assert(s.retained_bytes >= kv.value.len);
-        s.retained_bytes -= kv.value.len;
-        s.gpa.free(kv.value);
-        if (s.retained.count() == 0) assert(s.retained_bytes == 0);
     }
 
     /// The reply to `id`, or when it is longer than the brain's `max_frame_bytes`, the error

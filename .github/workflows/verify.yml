@@ -250,7 +250,8 @@ jobs:
           - { name: 'Models · compaction cells', args: 'spec lab -Dpackets=compaction,cells' }
           - { name: 'Models · tree hands', args: 'spec lab -Dpackets=tree,hands' }
           - { name: 'Models · follow', args: 'spec lab -Dpackets=follow' }
-          - { name: 'Models · inbox login delegate providers', args: 'spec lab -Dpackets=inbox,login,delegate,providers' }
+          - { name: 'Models · inbox login delegate', args: 'spec lab -Dpackets=inbox,login,delegate' }
+          - { name: 'Models · providers offload', args: 'spec lab -Dpackets=providers,offload' }
           - { name: 'Models · queue tools turn', args: 'spec lab -Dpackets=queue,tools,turn' }
           - { name: 'Mutations · journal 1', args: 'mutate -Dpackets=journal -Dmutate-shard=0/6' }
           - { name: 'Mutations · journal 2', args: 'mutate -Dpackets=journal -Dmutate-shard=1/6' }
@@ -281,10 +282,20 @@ jobs:
           - { name: 'Mutations · sim voice 3', args: 'mutate -Dpackets=sim-voice -Dmutate-shard=2/3' }
           - { name: 'Mutations · sim inbox store', args: 'mutate -Dpackets=sim-inbox,sim-store' }
           - { name: 'Mutations · sim tree hands retry', args: 'mutate -Dpackets=sim-tree,sim-hands,sim-retry' }
+          - { name: 'Mutations · sim offload', args: 'mutate -Dpackets=sim-offload' }
           - { name: 'Mutations · follow', args: 'mutate -Dpackets=follow,sim-follow' }
           - { name: 'Mutations · sim inbox_log login 1', args: 'mutate -Dpackets=sim-inbox_log,sim-login -Dmutate-shard=0/2' }
           - { name: 'Mutations · sim inbox_log login 2', args: 'mutate -Dpackets=sim-inbox_log,sim-login -Dmutate-shard=1/2' }
           - { name: 'Proofs · turn', args: 'proofs -Dpackets=turn', lean: true }
+          - { name: 'Proofs · tree 1', args: 'proofs -Dpackets=tree -Dmutate-shard=0/3', lean: true }
+          - { name: 'Proofs · tree 2', args: 'proofs -Dpackets=tree -Dmutate-shard=1/3', lean: true }
+          - { name: 'Proofs · tree 3', args: 'proofs -Dpackets=tree -Dmutate-shard=2/3', lean: true }
+          - { name: 'Proofs · hands 1', args: 'proofs -Dpackets=hands -Dmutate-shard=0/4', lean: true }
+          - { name: 'Proofs · hands 2', args: 'proofs -Dpackets=hands -Dmutate-shard=1/4', lean: true }
+          - { name: 'Proofs · hands 3', args: 'proofs -Dpackets=hands -Dmutate-shard=2/4', lean: true }
+          - { name: 'Proofs · hands 4', args: 'proofs -Dpackets=hands -Dmutate-shard=3/4', lean: true }
+          - { name: 'Proofs · delegate 1', args: 'proofs -Dpackets=delegate -Dmutate-shard=0/2', lean: true }
+          - { name: 'Proofs · delegate 2', args: 'proofs -Dpackets=delegate -Dmutate-shard=1/2', lean: true }
           # The scenarios through a traced engine, each core's records checked against its spec.
           - { name: Traces, args: traces }
     timeout-minutes: 20

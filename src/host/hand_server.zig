@@ -968,7 +968,7 @@ const TestHand = struct {
         };
         if (t.server == null) {
             t.server = try .init(gpa, options.server());
-            if (t.max_kept_bytes) |m| t.server.?.options.max_kept_bytes = m;
+            if (t.max_kept_bytes) |m| t.server.?.memory.options.max_kept_bytes = m;
         }
         var c: Connection = .{
             .gpa = gpa,

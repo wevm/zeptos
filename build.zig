@@ -109,6 +109,7 @@ const packets = [_]Packet{
         .{ .config = "tree-crashy", .args = &.{ "2", "1", "2", "0" } },
         .{ .config = "tree-messages", .args = &.{ "2", "2", "2", "0" } },
         .{ .config = "tree-budget", .args = &.{ "2", "1", "3", "0" } },
+        .{ .config = "tree-again", .args = &.{ "2", "1", "2", "0" } },
         .{ .config = "tree-kin", .args = &.{ "2", "1", "3", "2" }, .deep = true },
     }, .integration = true },
     // The argument is each config's `Limit`.
@@ -141,16 +142,61 @@ const packets = [_]Packet{
 
 /// A Lean proof of what TLC checks only within bounds. `<dir>/lean/<Name>.lean` holds the proof and
 /// an executable model, and `tests/labs/<name>_model_lab.zig` compares the model with `core`.
-const Proof = struct { name: []const u8, dir: []const u8, core: []const u8 };
-
-const lean_proofs = [_]Proof{
-    .{ .name = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
+/// `bugs` are planted in the model, and `core_bugs` in the core.
+const Proof = struct {
+    name: []const u8,
+    /// The name that `-Dpackets=` selects.
+    packet: []const u8,
+    dir: []const u8,
+    core: []const u8,
+    bugs: []const u8 = "lean/mutations.json",
+    core_bugs: []const u8 = "tla/mutations.json",
 };
 
-/// Packets whose model comes before their core. `spec` runs their verdict tables and `trace`
-/// checks their laws against the model. The lab, the code mutations, and the tests land with
-/// the core, which then moves the packet to `packets`.
-const models = [_]struct { name: []const u8, dir: []const u8 }{};
+const lean_proofs = [_]Proof{
+    .{ .name = "turn", .packet = "turn", .dir = "specs/001-turn", .core = "src/core/turn.zig" },
+    .{ .name = "tree", .packet = "tree", .dir = "specs/010-tree", .core = "src/core/tree.zig" },
+    .{
+        .name = "hands",
+        .packet = "hands",
+        .dir = "specs/011-hands",
+        .core = "src/core/hands.zig",
+        // The table in `tla` also plants a bug in the frames, which the proof does not model.
+        .core_bugs = "lean/hands.core.json",
+    },
+    .{
+        .name = "memory",
+        .packet = "hands",
+        .dir = "specs/011-hands",
+        .core = "src/hand/memory.zig",
+        .bugs = "lean/memory.mutations.json",
+        .core_bugs = "lean/memory.core.json",
+    },
+    .{
+        .name = "delegate",
+        .packet = "delegate",
+        .dir = "specs/012-delegate",
+        .core = "src/core/delegate.zig",
+        // The table in `tla` also plants bugs in the engine and the sandbox.
+        .core_bugs = "lean/delegate.core.json",
+    },
+    .{
+        .name = "record",
+        .packet = "delegate",
+        .dir = "specs/012-delegate",
+        .core = "src/workspace/record.zig",
+        .bugs = "lean/record.mutations.json",
+        .core_bugs = "lean/record.core.json",
+    },
+};
+
+/// Packets without a lab, since their model came before their core or a script carries it out. `spec`
+/// runs their verdict tables and `trace` checks their laws against the model. A core that lands with
+/// its lab, its code mutations and its tests moves the packet to `packets`.
+const models = [_]struct { name: []const u8, dir: []const u8 }{
+    // Its steps are a shell script that no lab can walk. The offload sim runs it.
+    .{ .name = "offload", .dir = "specs/017-offload" },
+};
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -538,16 +584,16 @@ pub fn build(b: *std.Build) void {
     if (b.option([]const u8, "lean", "Lean 4 for the proofs step")) |lean_exe| {
         const lean_mod = b.createModule(.{ .root_source_file = b.path("tools/lean.zig"), .target = b.graph.host, .optimize = .Debug });
         for (lean_proofs) |proof| {
-            if (!selected(only_packets, proof.name)) continue;
+            if (!selected(only_packets, proof.packet)) continue;
             const file = b.fmt("{s}/lean/{s}.lean", .{ proof.dir, capitalized(b, proof.name) });
-            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/lean/mutations.json", .{proof.dir}), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.pathJoin(&.{ proof.dir, proof.bugs }), .name = b.fmt("proof-{s}", .{proof.name}), .check = &.{ "tests/labs/proofs_check.sh", lean_exe, file }, .after = &.{}, .shard = mutate_shard });
 
             const model_lab = devTool(b, b.fmt("{s}_model_lab", .{proof.name}), b.fmt("tests/labs/{s}_model_lab.zig", .{proof.name}), &.{
                 .{ .name = proof.name, .module = b.createModule(.{ .root_source_file = b.path(proof.core), .target = b.graph.host, .optimize = .Debug }) },
                 .{ .name = "lean", .module = lean_mod },
             });
             check.dependOn(&model_lab.step);
-            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.fmt("{s}/tla/mutations.json", .{proof.dir}), .name = b.fmt("model-{s}", .{proof.name}), .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, proof.core, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
+            plantAll(b, .{ .step = proofs, .exe = mutate_exe, .table = b.pathJoin(&.{ proof.dir, proof.core_bugs }), .name = b.fmt("model-{s}", .{proof.name}), .check = &.{ "tests/labs/model_check.sh", b.graph.zig_exe, lean_exe, proof.name, proof.core, file }, .after = &.{}, .shard = mutate_shard, .strict = true });
         }
     } else proofs.dependOn(&b.addFail("the proofs step needs -Dlean=PATH to Lean 4").step);
 
@@ -596,7 +642,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "inbox", .seeds = 2000, .gate_seeds = 2000, .mutate_seeds = 600, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "host", .module = sim_host } }, .tables = &.{"specs/008-inbox/dst/inbox"} },
         // Each seed runs real HTTP and file calls on the sim's `std.Io`, about 10 ms.
         .{ .name = "login", .seeds = 4000, .gate_seeds = 700, .mutate_seeds = 4000, .imports = &.{.{ .name = "login", .module = b.createModule(.{ .root_source_file = b.path("src/host/login.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "engine", .module = sim_engine } } }) }}, .tables = &.{"specs/013-login/dst/login"} },
-        .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "host", .module = sim_host } }, .tables = &.{ "specs/011-hands/dst/hands", "specs/011-hands/dst/hands_brain" } },
+        .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "host", .module = sim_host } }, .tables = &.{ "specs/011-hands/dst/hands", "specs/011-hands/dst/hands_brain", "specs/011-hands/dst/hands_memory" } },
         .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }}, .tables = &.{ "specs/008-inbox/dst/inbox_log", "specs/008-inbox/dst/inbox_log_owner" } },
         // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
         .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
@@ -614,7 +660,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },
         }, .tables = &.{} },
         // Each seed runs real git and bash processes over real clones, about 0.8 s.
-        .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "core", .module = sim_core }}, .tables = &.{} },
+        .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "core", .module = sim_core }}, .tables = &.{"specs/017-offload/dst/offload"} },
         .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/006-journal/dst/store"} },
     };
     var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;

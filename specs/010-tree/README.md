@@ -165,7 +165,8 @@ stop 1      .      closed        .          .          .
 ```
 
 No agent outlives its parent, since a node with an open child is never the next to stop. Each pass
-closes one node, so the table's size bounds the passes. A stopped node drops its unread mail.
+closes one node, so the table's size bounds the passes. A stopped node drops its unread mail, and no
+host tells the senders.
 
 ### Budgets
 
@@ -264,11 +265,11 @@ Code cites these choices by ID.
 transition that manages or messages a node. E3 joins an invariant, at most one delivery, with progress.
 
 - **E1. Structure, across restores: a node's parent and depth never change, and depth is the parent's plus one and at most `max_depth`. No cycle exists, and no id repeats.** Inv `Structure`. Mutation `spec:ignore_depth`, `code:ignore_depth`. Test `sim:tree`.
-- **E2. Delivery: a target admits a message at most once, in its sender's order, and reads it, refuses it, or drops it on close. A refusal or drop notifies the sender, and a node holds at most `limits.unread` unread messages, refusing a send past it.** Inv `Delivery`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:tree`.
+- **E2. Delivery: a target admits a message at most once and reads its deferred messages in the order they were sent. An urgent message to a running node joins the turn ahead of them. A refusal reaches the sender, and a message that a close drops is dropped without a notice. A node holds at most `limits.unread` unread messages, refusing a send past it.** Inv `Delivery`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:tree`.
 - **E3. Completion: each finished revision of a node reaches its parent exactly once, across restores of either.** Inv `CompletionOnce`, and Property `CompletionArrives` under weak fairness of delivering, confirming, recovering, and stopping. Mutation `spec:admit_again`, `code:admit_again`. Test `sim:tree`.
 - **E4. Authority: only the host, or a node the policy allows per action at relation `(up, down)` to the target with `down >= 1`, interrupts, closes, delegates, or sets a budget. Every message goes to a started node that is not closing, and the default policy allows only `up = 0`, a strict ancestor.** Inv `Authority`. Mutation `spec:any_caller`, `code:any_caller`. Test `scenario:agents-list`.
 - **E5. Close: closing a node closes its descendants first. A closed node holds no unread message and receives no child.** Inv `CloseOrder`. Mutation `spec:parent_first`, `code:parent_first`. Test `sim:tree`.
-- **E6. Budget: a node's own spending plus the grants it holds for its open children never exceeds its own grant. A closed child's unspent grant returns to its parent.** Inv `Budgeted`. Mutation `spec:overspend`, `code:overspend`. Test `lab:tree`.
+- **E6. Budget: a node's own spending plus the grants it holds for its open children never exceeds its own grant. A closed child's unspent grant returns to its parent. The law binds the core alone: every host grants a child 0 and meters no spending.** Inv `Budgeted`. Mutation `spec:overspend`, `code:overspend`. Test `lab:tree`.
 
 `CompletionArrives` assumes that the host keeps delivering, confirming, recovering and stopping. It
 excuses a parent that closes. E3 counts admissions into the parent's journal. A revision that a later
@@ -300,46 +301,66 @@ uses.
 [Tree.tla](tla/Tree.tla) models up to 4 nodes and a crash that loses every route in flight. All
 features at once exceed what a lab can walk, so each config turns on a part.
 
-| Config | Nodes | Unread cap | Budget | Grants | Spends | Messages | Crashes | Distinct states |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `tree` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 29,175 |
-| `tree-crashy` | 3 | 1 | 2 | 1 | 1 | 1 | 1 | 34,156 |
-| `tree-messages` | 3 | 2 | 2 | 1 | 0 | 2 | 0 | 19,709 |
-| `tree-budget` | 3 | 1 | 3 | 1 or 2 | 2 | 0 | 0 | 5,848 |
-| `tree-kin` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 54,023 |
+| Config | Nodes | Unread cap | Budget | Grants | Spends | Messages | Crashes | Finishes | Distinct states |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `tree` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 1 | 29,175 |
+| `tree-crashy` | 3 | 1 | 2 | 1 | 1 | 1 | 1 | 1 | 34,156 |
+| `tree-messages` | 3 | 2 | 2 | 1 | 0 | 2 | 0 | 1 | 19,709 |
+| `tree-budget` | 3 | 1 | 3 | 1 or 2 | 2 | 0 | 0 | 1 | 5,848 |
+| `tree-again` | 3 | 1 | 2 | 1 | 0 | 1 | 1 | 2 | 14,355 |
+| `tree-kin` | 4 | 1 | 3 | 1 | 1 | 0 | 0 | 1 | 54,023 |
 
-Every config has depth 2. The first four use the default policy. `tree-kin` lets a node close others
+Every config has depth 2. The first five use the default policy. `tree-kin` lets a node close others
 up to two steps up, so siblings, uncles and cousins close each other. It runs only under `-Dfull`.
 
-Twelve planted faults in the model each violate their law. Three witnesses reach a dropped message,
-a route repeated after a crash and a close outside the caller's descendants.
+Thirteen planted faults in the model each violate their law. Four witnesses reach a dropped message,
+a route repeated after a crash, a finish that overtakes a delivery and a close outside the caller's
+descendants.
 
-The [lab](../../tests/labs/tree_lab.zig) walks the core along every edge of the five graphs. After
+The [lab](../../tests/labs/tree_lab.zig) walks the core along every edge of the six graphs. After
 each walk it also tries each close, message, spawn and spend. The core must accept exactly what the
 model enables.
 
-Ten planted bugs in the core fail the lab, and seven of them also fail a check through a host. No
-host reaches the other three. Hosts pass one message per read (`newest_first`), rebuild no confirmed
-routes (`recover_always`) and never meter (`overspend`).
+[Tree.lean](lean/Tree.lean) proves the laws for every shape, depth, cap, budget and policy, and for
+any run. `tree_keeps_laws` holds E1, E2's cap, E5 and E6 after each event. `completions_arrive_once`
+is E3, however often a node finishes and the parent restarts.
+
+`close_spares_line` shows that no policy lets an agent close itself or an ancestor.
+`subtree_within_grant` derives from E6 that a whole subtree spends within the grant of its top. A
+closing subtree always has a next leaf to stop (`closing_moves`), and each stop leaves one node
+fewer (`stop_ends_one`), so a close ends.
+
+The proof speaks about a Lean copy of `step`. The
+[differential lab](../../tests/labs/tree_model_lab.zig) gives 2,000 random runs to the copy and to
+the core, and requires equal plans and states. Fifteen planted faults in the copy each break a proof.
+
+Eleven planted bugs in the core fail both labs, and seven of them also fail a check through a host. No
+host reaches the other four. Hosts pass one message per read (`newest_first`), rebuild no confirmed
+routes (`recover_always`), confirm a route in the step that delivers it (`confirm_latest`) and never
+meter (`overspend`).
 
 The [simulation](../../src/sim/tree.zig) runs the real [mail and tool code](../../src/tree/tree.zig)
-on trees of up to 12 nodes, with turns, closes, host prompts and crashes in seeded order. A full run
-takes 2,000 seeds and the gate 300. It also catches [seven planted bugs](dst/tree.mutations.json) in
-that code.
+on trees of up to 24 nodes, with turns, closes, host prompts and crashes in seeded order. A full run
+takes 2,000 seeds and the gate 300.
+
+One seed in five is wide: its agents favor spawns, so all 16 places at a depth fill. The simulation
+finds each caller's authority by walking the parents and compares it with every close, interrupt and
+delegate message. It catches [eleven planted bugs](dst/tree.mutations.json) in that code.
 
 Unit tests compare `relation` with explicit ancestor lists on all 874 trees of up to seven nodes.
 
 The model and the hosts differ in these places:
 
-- **Dropped messages.** E2 promises the sender a notice. The hosts report a refusal, but they drop unread mail at a close without a notice.
-- **Order.** E2 promises the sender's order. An urgent message overtakes the deferred ones, as its purpose requires.
-- **Revisions.** The model gives each child one finish. The simulation covers repeated finishes.
-- **Absent from the model.** It has no interrupt, delegate, budget change, capacity per depth, parking or named recipient. No check reaches 16 resident nodes at one depth.
+- **Urgent messages.** The model reads every message in the order it was sent. A host reads an urgent one at once.
+- **Absent from the model.** It has no interrupt, delegate, budget change, capacity per depth, parking or named recipient. The Lean proof has all of them but the named recipient.
 - **Conversations.** An agent in a conversation cannot call `close_agent`, since the core counts it as not running.
 
 ```sh
 # Model-check the chapter, walk its lab and plant its bugs. -Dfull adds tree-kin.
 zig build spec lab trace mutate -Dpackets=tree -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proof, compare its model with the core and plant bugs in both.
+zig build proofs -Dpackets=tree -Dlean="$LEAN"
 
 # Run each planted bug against the scenario or simulation its law names.
 zig build mutants -Dpackets=tree
@@ -355,10 +376,11 @@ zig build mutate -Dpackets=sim-tree
 - [Mail, tools and restore](../../src/tree/tree.zig): `Table`, `Hooks`, `serve`, `closeSubtree`
 - [Native host](../../src/host/tree.zig) and [SDK snapshot](../../src/sdk/tree.zig)
 - [Journal](../006-journal/README.md), [prompt queue](../004-queue/README.md), [session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md)
-- [Model verdicts](tla/check.tsv), [planted bugs](tla/mutations.json) and [simulation bugs](dst/tree.mutations.json)
+- [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json), [in the proof](lean/mutations.json) and [in the mail code](dst/tree.mutations.json)
 
 jxom approved the laws, the policy and the amended E4 on 2026-11-19, D-2, D-8 and D-9 on 2026-11-22,
-and D-10 on 2026-11-23. A change to a law reopens its model, its code and its planted bugs.
+D-10 on 2026-11-23, and the narrower E2 and E6 on 2026-12-25. A change to a law reopens its model,
+its code and its planted bugs.
 
 ### Prior art
 

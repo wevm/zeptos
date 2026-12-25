@@ -87,6 +87,28 @@
         "sim",
         "-Dsim=delegate"
       ]
+    },
+    {
+      "id": "forget_deletions",
+      "breaks": "G6",
+      "file": "src/workspace/record.zig",
+      "find": "    try deleted.appendSlice(arena, base.deleted);\n",
+      "replace": "",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-cell-seeded"
+      ]
+    },
+    {
+      "id": "show_mount_again",
+      "breaks": "G6",
+      "file": "src/workspace/record.zig",
+      "find": "return kind != .directory;",
+      "replace": "return false;",
+      "check": [
+        "scenarios",
+        "-Dscenario=codex-cell-seeded"
+      ]
     }
   ]
 }

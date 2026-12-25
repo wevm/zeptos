@@ -1,0 +1,60 @@
+{
+  "about": "Planted bugs in src/workspace/record.zig. Each must fail the comparison with the Lean model (tests/labs/model_check.sh).",
+  "file": "src/workspace/record.zig",
+  "code": [
+    {
+      "id": "forget_deletions",
+      "breaks": "G6",
+      "find": "    try deleted.appendSlice(arena, base.deleted);\n",
+      "replace": ""
+    },
+    {
+      "id": "show_mount_again",
+      "breaks": "G6",
+      "find": "return kind != .directory;",
+      "replace": "return false;"
+    },
+    {
+      "id": "delete_directory",
+      "breaks": "G6",
+      "find": "return kind != .directory;",
+      "replace": "return true;"
+    },
+    {
+      "id": "skip_mounted",
+      "breaks": "G6",
+      "find": "    for (mounted.keys()) |path| if (!made.contains(path) and dropped(.directory, now.get(path)))\n        try deleted.append(arena, path);\n",
+      "replace": ""
+    },
+    {
+      "id": "mount_as_made",
+      "breaks": "G6",
+      "find": "        if (!mounted.contains(path) or made.contains(path)) try directories.append(arena, path);",
+      "replace": "        try directories.append(arena, path);"
+    },
+    {
+      "id": "keep_dead_move",
+      "breaks": "G6",
+      "find": "if (now.get(move.to) == .directory) try moved.append(arena, move);",
+      "replace": "try moved.append(arena, move);"
+    },
+    {
+      "id": "keep_dead_mode",
+      "breaks": "G6",
+      "find": "        if (!removed) try modes.append(arena, mode);",
+      "replace": "        _ = removed;\n        try modes.append(arena, mode);"
+    },
+    {
+      "id": "forget_file_modes",
+      "breaks": "G6",
+      "find": "            file.mode = was.mode;\n",
+      "replace": ""
+    },
+    {
+      "id": "nearest_only",
+      "breaks": "G6",
+      "find": "        if (at == 0) return;\n        try kinds.put(arena, path[0..at], .directory);\n",
+      "replace": "        if (at == 0) return;\n        if (end == path.len) try kinds.put(arena, path[0..at], .directory);\n"
+    }
+  ]
+}
