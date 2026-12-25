@@ -7823,11 +7823,16 @@ pub const Engine = struct {
 
     /// J12: a cancel during a replay. The cancelling record is made, so the turn takes the outcomes
     /// its log holds without waiting for a hook, and ends cancelled at its first step without one.
+    /// A call the log holds no verdict for gets none, so the host stops asking at once.
     fn cancelReplay(self: *Engine) void {
         std.debug.assert(self.jstate.cancelling);
+        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {
+            if (call.phase != .permitting or self.reply.calls.items[i].op == 0) continue;
+            self.call_hooks[i].asking = .none;
+            self.cancelTool(@intCast(i));
+        }
         for (0..self.reply.calls.items.len) |i| {
             if (self.phase != .tools) return;
-            // Only a PostToolUse hook answers during a replay: the log holds every verdict.
             if (self.call_hooks[i].asking != .post) continue;
             const index: u16 = @intCast(i);
             self.call_hooks[i].asking = .none;

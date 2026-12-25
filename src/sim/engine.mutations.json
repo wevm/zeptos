@@ -187,6 +187,12 @@
       "breaks": "a summary request that drops old messages starts with no system message, which the Messages API refuses",
       "find": "        while (from < s.cut and std.mem.startsWith(u8, self.history.items[from], system)) from += 1;",
       "replace": "        std.debug.assert(system.len > 0);"
+    },
+    {
+      "id": "replay_cancel_leaves_permit",
+      "breaks": "a cancel during a replay withdraws the permits the host still asks for",
+      "find": "        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {\n            if (call.phase != .permitting or self.reply.calls.items[i].op == 0) continue;",
+      "replace": "        for (self.calls[0..self.reply.calls.items.len], 0..) |call, i| {\n            if (call.phase != .waiting or self.reply.calls.items[i].op == 0) continue;"
     }
   ]
 }
