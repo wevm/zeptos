@@ -1,0 +1,99 @@
+name: Providers
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+# One update at a time, since each writes the same branch.
+concurrency:
+  cancel-in-progress: false
+  group: providers
+
+jobs:
+  # The newest provider list as one JSON file. The list's own scripts run here, so the job holds no
+  # token that writes, and the next job reads the file as data.
+  list:
+    name: Read list
+    outputs:
+      revision: ${{ steps.list.outputs.revision }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Bun
+        uses: wevm/actions/vendor/oven-sh/setup-bun/v2.2.0@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
+        with:
+          bun-version: '1.4.4'
+
+      - name: Write list
+        id: list
+        run: |
+          list="$RUNNER_TEMP/list"
+          git clone --depth 1 "$(awk '$1 == "models" { print $2 }' oracle.lock)" "$list"
+          (cd "$list" && bun install --ignore-scripts)
+          bun tools/providers/list.ts "$list" "$RUNNER_TEMP/list.json"
+          echo "revision=$(git -C "$list" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload list
+        uses: actions/upload-artifact@v4
+        with:
+          name: list
+          path: ${{ runner.temp }}/list.json
+
+  # The definitions and each binding's index from that list, and a pull request when they changed. A
+  # person reads each address that moved, since users' keys go there.
+  update:
+    name: Update index
+    needs: list
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: providers
+
+      - name: Download list
+        uses: actions/download-artifact@v4
+        with:
+          name: list
+          path: ${{ runner.temp }}
+
+      - name: Import list
+        run: |
+          "$ZIG" build providers -Dmodels="$RUNNER_TEMP/list.json"
+          "$ZIG" build providers
+
+      - name: Check addresses
+        run: |
+          "$ZIG" build addresses -- "$RUNNER_TEMP/addresses.md"
+          cat "$RUNNER_TEMP/addresses.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.list.outputs.revision }}
+        run: |
+          if git diff --quiet; then exit 0; fi
+          "$ZIG" build providers-pull -- "$REVISION" "$RUNNER_TEMP/addresses.md" "$RUNNER_TEMP/body.md"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c provider-list
+          git commit -qam 'feat: update the provider index'
+          git push -f origin provider-list
+          gh pr create --head provider-list --title 'feat: update the provider index' --body-file "$RUNNER_TEMP/body.md" ||
+            gh pr edit provider-list --body-file "$RUNNER_TEMP/body.md"

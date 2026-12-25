@@ -609,7 +609,7 @@ jobs:
           - { part: sim, steps: sim }
           - part: wasm
             steps: tidy trace wasm workspace-wasm tree-wasm hand-wasm hand-server-wasm mcp-wasm inbox-wasm remote-wasm voice-wasm swift
-          - { part: replay, steps: replay recordings }
+          - { part: replay, steps: replay recordings providers-check }
           - { part: scenarios, steps: scenarios eval }
     timeout-minutes: 20
 

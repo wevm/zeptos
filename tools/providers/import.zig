@@ -92,11 +92,43 @@ fn missing(id: []const u8) error{UnknownProvider} {
     return error.UnknownProvider;
 }
 
+/// Refuses text of the list that could end the string, comment, or table cell it is written into.
+fn plain(id: []const u8, text: []const u8) error{InvalidText}!void {
+    const bad = for (text) |c| {
+        if (c < ' ' or std.mem.findScalar(u8, "\\'`|<>\"", c) != null) break true;
+    } else std.mem.find(u8, text, "*/") != null;
+    if (!bad) return;
+    std.debug.print("{s} holds text no index takes: {s}\n", .{ id, text });
+    return error.InvalidText;
+}
+
+/// Refuses a base URL that would send a key in the clear to another machine, or that names one
+/// host as the user of another, as `https://api.good.example@api.bad.example` does.
+fn secure(id: []const u8, url: []const u8) error{InsecureUrl}!void {
+    const user = std.mem.findScalar(u8, url, '@') != null;
+    for ([_][]const u8{ "https://", "http://localhost:", "http://127.0.0.1:", "${" }) |start|
+        if (!user and std.mem.startsWith(u8, url, start)) return;
+    std.debug.print("{s} has an address zeptos sends no key to: {s}\n", .{ id, url });
+    return error.InsecureUrl;
+}
+
+/// Refuses a key variable with more than letters, digits, and `_`, since each index writes it into
+/// a string. The list has one that starts with a digit.
+fn variable(id: []const u8, name: []const u8) error{InvalidVariable}!void {
+    const ok = for (name) |c| {
+        if (c != '_' and !std.ascii.isAlphanumeric(c)) break false;
+    } else name.len > 0;
+    if (ok) return;
+    std.debug.print("{s} has a key variable that is no name: {s}\n", .{ id, name });
+    return error.InvalidVariable;
+}
+
 /// The definition of `listed`, or null after printing why it has none.
 fn define(
     arena: std.mem.Allocator,
     listed: Listed,
 ) !?catalog.Definition {
+    for ([_][]const u8{ listed.id, listed.name, listed.doc }) |text| try plain(listed.id, text);
     const own: ?Own = for (vendors.own) |o| {
         if (std.mem.eql(u8, o.id, listed.id)) break o;
     } else null;
@@ -141,6 +173,13 @@ fn define(
     });
     var models: std.ArrayList(catalog.Model) = .empty;
     for (listed.models.map.values()) |m| {
+        try plain(listed.id, m.id);
+        // A model's line ends its id at a space, and `$` could start code in the text that holds the
+        // lines in TypeScript.
+        if (std.mem.findAny(u8, m.id, " $") != null) {
+            std.debug.print("{s} has a model with a space or a $: {s}\n", .{ listed.id, m.id });
+            return error.InvalidText;
+        }
         if (!std.mem.eql(u8, m.type, "chat")) continue;
         if (std.mem.eql(u8, m.status, "deprecated")) continue;
         const named = if (m.provider.npm) |npm|
@@ -178,6 +217,13 @@ fn define(
             return std.mem.lessThan(u8, a.id, b.id);
         }
     }.before);
+    try plain(listed.id, definition.base_url);
+    try secure(listed.id, definition.base_url);
+    for (definition.key_env) |name| try variable(listed.id, name);
+    for (endpoints.items) |endpoint| {
+        try plain(listed.id, endpoint.base_url);
+        try secure(listed.id, endpoint.base_url);
+    }
     definition.endpoints = endpoints.items;
     definition.models = models.items;
     return definition;
