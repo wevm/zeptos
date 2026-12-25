@@ -695,6 +695,8 @@ Release example:
 ## Learned facts
 
 - **kcov reads only LLVM's line tables.** The self-hosted backend's DWARF gives kcov no lines, so `zig build coverage` builds an LLVM twin of each program. A process under kcov cannot run another under kcov, and kcov does not follow `exec`, so a test that spawns `zeptos` runs twice: once under kcov, once with `zeptos` behind a stand-in that runs it under kcov.
+- **A SIGKILL to kcov leaves the program it traces running.** The coverage stand-in becomes kcov, so a test that crashed `zeptos serve` left it alive with its store locked. `watch` in `tools/coverage.zig` kills the program once kcov is gone.
+- **`Dir.readFileAlloc` returns nothing for a file under `/proc`.** Such a file has size 0. Read it through `readerStreaming`.
 - **`std.Io.Threaded` panics on a connect with a timeout.** Zig 0.17.1's `netConnectIpPosix` stops with `TODO implement netConnectIpPosix with timeout`, so `cancelLogin` in `src/host/login.zig` connects without one and bounds the call with `within`.
 - **Two Bash calls with equal sleeps finish in either order.** A scenario that records the order of parallel results gives each call a different sleep.
 
