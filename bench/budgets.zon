@@ -252,7 +252,10 @@
     // (2026-12-25, media reads).
     // Prices of 8,615 models and their sum: 16,629,712 bytes on an orb, plus 1024
     // (2026-12-25, costs).
-    .zeptos_bytes = 16_630_736,
+    // Limits on a server's connection, the ends that agents' logs lost and the login's sweep of
+    // temporary files, with #110 and #119: 16,640,976 bytes on an orb, plus 1 KiB (2026-12-25,
+    // shared-session gaps).
+    .zeptos_bytes = 16_642_000,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -427,7 +430,8 @@
     // (2026-12-25, media reads).
     // 310,316 bytes with a page count from the page tree alone and a notebook's wide images named,
     // plus 256 (2026-12-25, media review).
-    .workspace_wasm_bytes = 310_572,
+    // As `main` at d192a1c has it, after #119: 310,891 bytes, plus 256 (2026-12-25).
+    .workspace_wasm_bytes = 311_147,
     // 119,578 bytes measured for zeptos-tree.wasm, the agent tree's semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it restores a saved tree (2026-11-19, durable
     // TypeScript trees): 90.6 KB of code, 4.1 KB of it `zt_restore`. +1.2%.
@@ -439,7 +443,8 @@
     // The agent tools share route parsing with host commands.
     // The tree's harness flag and backend name add 98 bytes, as zeptos_bytes above.
     // A budget checked without overflow, and the revision a completion confirms: +48 bytes.
-    .tree_wasm_bytes = 143_020,
+    // The ends that agents' logs lost: 143,028 bytes, plus 100 (2026-12-25, shared-session gaps).
+    .tree_wasm_bytes = 143_128,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
@@ -670,7 +675,8 @@
     // (2026-12-25, costs).
     // Reads that review corrected: 15,868,368 bytes, plus 1024
     // (2026-12-25, media review).
-    .zeptos_anthropic_bytes = 15_869_392,
+    // Shared-session gaps, as zeptos_bytes above: 15,895,248 bytes, plus 1 KiB.
+    .zeptos_anthropic_bytes = 15_896_272,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -837,7 +843,8 @@
     // Media reads, as zeptos_bytes above.
     // Prices of 8,615 models and their sum: 16,101,840 bytes, plus 1024
     // (2026-12-25, costs).
-    .zeptos_openai_bytes = 16_102_864,
+    // Shared-session gaps, as zeptos_bytes above: 16,127,184 bytes, plus 1 KiB.
+    .zeptos_openai_bytes = 16_128_208,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -1046,7 +1053,8 @@
     // Media reads, as wasm_bytes above.
     // Prices of 8,615 models and their sum: 515,284 bytes, plus 256
     // (2026-12-25, costs).
-    .wasm_openai_bytes = 515_540,
+    // As `main` at d192a1c has it, after #110: 515,657 bytes, plus 256 (2026-12-25).
+    .wasm_openai_bytes = 515_913,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1164,7 +1172,8 @@
     // A turn's end read back from its records adds 2,688 bytes (2026-12-25).
     // Prices of 8,615 models and their sum: 2,471,760 bytes, plus 1024
     // (2026-12-25, costs).
-    .zeptos_chat_bytes = 2_472_784,
+    // Shared-session gaps, as zeptos_bytes above: 2,472,784 bytes, plus 1 KiB.
+    .zeptos_chat_bytes = 2_473_808,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.

@@ -87,8 +87,8 @@ An app that revokes a caller removes the grant and then calls `close`. Each stre
 before the `close`, which ends it, or finds in step 3 that `close` ran.
 
 The 1 s bound finds rows of a process that appends to the store without this server. A topic holds
-no rows. A reader of a topic that falls behind loses the oldest messages, 256 in Zig and 1,024 in
-TypeScript.
+no rows. A reader of a topic that falls behind keeps the last 1,024 messages, and in Zig at most
+1 MiB of them past the last one.
 
 ### Bounds
 

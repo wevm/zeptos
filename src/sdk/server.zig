@@ -21,7 +21,7 @@
 //!
 //! Differences from TypeScript: the server listens itself, since Zig has no `fetch` handler that
 //! a host calls, and it serves no `/socket` route, so each stream takes a connection. A conflict
-//! names no `actual` length.
+//! names no `actual` length, and a reader that fell behind keeps at most `max_waiting_bytes`.
 const std = @import("std");
 const inbox_log = @import("inbox");
 const remote = @import("remote");
@@ -38,7 +38,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 
 /// The channel messages, and their bytes past the first, kept for a reader that has not caught up.
-const max_messages = 256;
+const max_messages = 1024;
 const max_waiting_bytes = 1 << 20;
 /// The most messages that wait unclaimed in one inbox, `limits.inbox`.
 const inbox_limit = 64;
@@ -357,9 +357,16 @@ pub const Server = struct {
 
     pub const CloseOptions = struct {
         caller: []const u8,
-        /// Only the streams of this session, scope, or topic. All of the caller's without one.
+        /// Ends the streams of this session. Without it and `name`, all of the caller's.
         session: ?[]const u8 = null,
+        /// Ends the streams of this scope or topic, besides those of `session`.
         name: ?[]const u8 = null,
+
+        fn names(options: CloseOptions, session: []const u8, name: []const u8) bool {
+            if (options.session == null and options.name == null) return true;
+            if (options.session) |id| if (std.mem.eql(u8, session, id)) return true;
+            return if (options.name) |of| std.mem.eql(u8, name, of) else false;
+        }
     };
 
     /// Ends the open streams of a caller, for an app that revokes access. The app removes the
@@ -374,8 +381,7 @@ pub const Server = struct {
             while (it) |l| : (it = l.next) {
                 const stream = l.stream orelse continue;
                 if (!std.mem.eql(u8, stream.caller, options.caller)) continue;
-                if (options.session) |id| if (!std.mem.eql(u8, stream.session, id)) continue;
-                if (options.name) |name| if (!std.mem.eql(u8, stream.name, name)) continue;
+                if (!options.names(stream.session, stream.name)) continue;
                 l.ended = true;
                 l.changed.signal(s.io);
             }
