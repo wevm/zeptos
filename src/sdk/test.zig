@@ -3227,6 +3227,56 @@ test "a cancel while a PostToolUse hook answers keeps the result the tool gave" 
     try testing.expect(std.mem.indexOf(u8, results[1], "outcome is unknown") != null);
 }
 
+/// A permit that allows every call and counts them.
+fn permitCounted(ctx: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
+    const asked: *u32 = @ptrCast(@alignCast(ctx.?));
+    asked.* += 1;
+    return null;
+}
+
+test "a resumed turn asks about a call that has the id and the input of an earlier one" {
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 5 };
+    defer disk.memory.deinit();
+    var mock: Mock = try .start("zeptos/generic-tool-same-id.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const base_url = try testing.allocator.print("{s}/v1", .{mock.url()});
+    defer testing.allocator.free(base_url);
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21C" } };
+    var asked: u32 = 0;
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.openaiCompatible(.{
+            .api_key = "k",
+            .base_url = base_url,
+        })},
+        .plugins = &.{weather.plugin()},
+        .defaults = &.{},
+        .permission_mode = .ask,
+        .permit = .{ .ctx = &asked, .call = permitCounted },
+        .store = disk.store(),
+    });
+    defer client.deinit();
+    const opened: zeptos.Session.Options = .{
+        .id = "s1",
+        .model = "custom-chat",
+        .harness = .generic,
+    };
+    {
+        // The store refused the intent of the second reply's call, whose permit was given.
+        const session = try client.session(opened);
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        while (session.next() catch null) |_| {}
+    }
+    try testing.expectEqual(2, asked);
+    try testing.expectEqual(1, weather.calls);
+    const session = try client.session(opened);
+    defer session.deinit();
+    try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    // No record says that the call was allowed, so the resumed turn asks again.
+    try testing.expectEqual(3, asked);
+    try testing.expectEqual(2, weather.calls);
+}
+
 test "a session past its deadline yields before its next call, and one opened again sends it once" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
