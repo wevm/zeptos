@@ -6547,6 +6547,17 @@ const Brain = struct {
         return error.TestTimeout;
     }
 
+    fn untilConnections(b: *Brain, count: u32) !void {
+        for (0..1000) |_| {
+            b.server.mutex.lockUncancelable(io);
+            const open = b.server.connections;
+            b.server.mutex.unlock(io);
+            if (open == count) return;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+
     fn remote(b: *const Brain, access: []const std.http.Header) zeptos.Remote {
         return .init(testing.allocator, io, .{ .url = b.url, .headers = access });
     }
@@ -6879,6 +6890,46 @@ test "an append wakes only the streams of its scope" {
     try testing.expect(watched.reads.load(.acquire) - before < 200);
 }
 
+/// A device's connection, without the client's retries.
+const Raw = struct {
+    const get = "GET /v1/read?scope=app/a HTTP/1.1\r\nhost: x\r\n" ++
+        "authorization: ana/viem\r\n\r\n";
+
+    fn open(b: *const Brain) !std.Io.net.Stream {
+        return b.listener.socket.address.connect(dialer.over(io), .{ .mode = .stream });
+    }
+
+    /// Sends a request that declares `length` bytes of body.
+    fn send(stream: std.Io.net.Stream, line: []const u8, body: []const u8, length: u32) !void {
+        var buffer: [256]u8 = undefined;
+        var writer = stream.writer(io, &buffer);
+        try writer.interface.print("{s} HTTP/1.1\r\nhost: x\r\nauthorization: ana/viem\r\n" ++
+            "content-length: {d}\r\n\r\n{s}", .{ line, length, body });
+        try writer.interface.flush();
+    }
+
+    /// Whether the server answers on `stream`.
+    fn answers(stream: std.Io.net.Stream) bool {
+        var writer = stream.writer(io, &.{});
+        writer.interface.writeAll(get) catch return false;
+        var buffer: [512]u8 = undefined;
+        var reader = stream.reader(io, &buffer);
+        const line = reader.interface.takeDelimiterExclusive('\r') catch return false;
+        return std.mem.eql(u8, line, "HTTP/1.1 200 OK");
+    }
+
+    /// Waits until the server answers a new connection.
+    fn served(b: *const Brain) !void {
+        for (0..500) |_| {
+            const next = try open(b);
+            defer next.close(io);
+            if (answers(next)) return;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+};
+
 test "a store server closes a connection past its bound, and serves one again once another ends" {
     keepCancels();
     var memory: zeptos.store.Memory = .init(testing.allocator);
@@ -6887,24 +6938,6 @@ test "a store server closes a connection past its bound, and serves one again on
     try brain.start(memory.store(), &.{}, .{ .brain = false, .max_connections = 2 });
     defer brain.stop();
     var streams: [2]std.Io.net.Stream = undefined;
-    const Raw = struct {
-        const get = "GET /v1/read?scope=app/a HTTP/1.1\r\nhost: x\r\n" ++
-            "authorization: ana/viem\r\n\r\n";
-
-        fn open(b: *const Brain) !std.Io.net.Stream {
-            return b.listener.socket.address.connect(dialer.over(io), .{ .mode = .stream });
-        }
-
-        /// Whether the server answers on `stream`.
-        fn answers(stream: std.Io.net.Stream) bool {
-            var writer = stream.writer(io, &.{});
-            writer.interface.writeAll(get) catch return false;
-            var buffer: [512]u8 = undefined;
-            var reader = stream.reader(io, &buffer);
-            const line = reader.interface.takeDelimiterExclusive('\r') catch return false;
-            return std.mem.eql(u8, line, "HTTP/1.1 200 OK");
-        }
-    };
     for (&streams) |*stream| {
         stream.* = try Raw.open(&brain);
         try testing.expect(Raw.answers(stream.*));
@@ -6914,12 +6947,44 @@ test "a store server closes a connection past its bound, and serves one again on
     try testing.expect(!Raw.answers(third));
     third.close(io);
     streams[0].close(io);
-    for (0..500) |_| {
-        const next = try Raw.open(&brain);
-        defer next.close(io);
-        if (Raw.answers(next)) break;
-        try io.sleep(.fromMilliseconds(10), .awake);
-    } else return error.TestTimeout;
+    try Raw.served(&brain);
+}
+
+test "a store server outlives a device that goes before the body it declared" {
+    keepCancels();
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &.{}, .{ .brain = false });
+    defer brain.stop();
+    const topic = try Raw.open(&brain);
+    defer topic.close(io);
+    // A stream opens without the body it was promised.
+    try Raw.send(topic, "GET /v1/channel/app/typing", "", 64);
+    try brain.untilStreams(1);
+    for ([_][]const u8{
+        "GET /v1/read?scope=app/a",
+        "GET /v1/nowhere",
+        "POST /v1/append",
+        "POST /v1/channel/app/typing",
+    }) |line| {
+        const stream = try Raw.open(&brain);
+        try Raw.send(stream, line, "half", 64);
+        stream.close(io);
+        try brain.untilConnections(1);
+    }
+    // Half a message is none, so the first one that the topic carries is whole.
+    const stream = try Raw.open(&brain);
+    defer stream.close(io);
+    try Raw.send(stream, "POST /v1/channel/app/typing", "whole", 5);
+    var buffer: [1024]u8 = undefined;
+    var reader = topic.reader(io, &buffer);
+    while (true) {
+        const line = try reader.interface.takeDelimiterInclusive('\n');
+        if (!std.mem.startsWith(u8, line, "data: ")) continue;
+        try testing.expectEqualStrings("data: \"whole\"\n", line);
+        break;
+    }
 }
 
 test "a prompt that lands right after the fallback brain released its lease still runs" {

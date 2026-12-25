@@ -1050,6 +1050,8 @@ const Call = struct {
             error.StreamTooLong => return .{ .refused = "too-large" },
             else => |e| return e,
         };
+        // A device that went in the middle of its body sent no message.
+        if (request.server.reader.state != .ready) return error.ReadFailed;
         if (route.action == .publish)
             return .{ .body = .{ .touched = touched, .text = text } };
         if (route.action == .send) {
@@ -1214,7 +1216,9 @@ const Call = struct {
         if (!c.admits(a)) return refuse(request, "forbidden");
         var next: u32 = a.route.from;
         var buffer: [4096]u8 = undefined;
+        // A stream ends its connection, and `respond` says why the body it left unread matters.
         var out = try request.respondStreaming(&buffer, .{ .respond_options = .{
+            .keep_alive = false,
             .extra_headers = &.{
                 .{ .name = "content-type", .value = "text/event-stream" },
                 .{ .name = "cache-control", .value = "no-store" },
@@ -1310,15 +1314,24 @@ fn cut(rows: []const []const u8) []const []const u8 {
     return rows;
 }
 
+/// Answers a request. False when the connection ends, since a body that nobody read would read as
+/// the next request. `std.http` would wait for the body, and stop the process if it never came.
 fn respond(request: *http.Server.Request, status: http.Status, body: []const u8) !bool {
+    const read = switch (request.server.reader.state) {
+        .ready => true,
+        .received_head => request.head.transfer_encoding == .none and
+            (request.head.content_length orelse 0) == 0,
+        else => false,
+    };
     try request.respond(body, .{
         .status = status,
+        .keep_alive = read,
         .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
     });
-    return true;
+    return read and request.head.keep_alive;
 }
 
-/// Answers a refusal with its word. The connection ends, since the body may be unread.
+/// Answers a refusal with its word.
 fn refuse(request: *http.Server.Request, word: []const u8) !bool {
     const Word = enum {
         @"not-found",
@@ -1342,15 +1355,7 @@ fn refuse(request: *http.Server.Request, word: []const u8) !bool {
     };
     var buffer: [64]u8 = undefined;
     const body = std.fmt.bufPrint(&buffer, "{{\"code\":\"{s}\"}}", .{word}) catch unreachable;
-    // A body that nobody read would read as the next request.
-    const unread = status == .payload_too_large or request.head.method == .POST and
-        (status == .not_found or status == .bad_request);
-    try request.respond(body, .{
-        .status = status,
-        .keep_alive = !unread,
-        .extra_headers = &.{.{ .name = "content-type", .value = "application/json" }},
-    });
-    return !unread;
+    return respond(request, status, body);
 }
 
 fn quoted(arena: Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
