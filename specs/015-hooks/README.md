@@ -1,0 +1,235 @@
+# 015. Hooks
+
+**A hook is a callback of the host that the engine asks at a fixed point of a turn. Its answer can
+add text for the model, change a call or its result, and stop or continue the turn.**
+
+## Motivation
+
+A host wants to act inside a turn without a change to the engine. It may add a project's conventions
+to the first prompt, refuse a command, format a file after an edit, or keep a turn going until the
+tests pass.
+
+Each of these answers changes what the model reads or what runs. A hook is also slow, may fail, and
+may have effects of its own. The engine must therefore fix three things: when it asks, how it combines
+several answers, and what a cancel or a restart does to an answer.
+
+## Design
+
+### The five events
+
+A session on the Claude harness has five events. The engine asks each as one operation, and the host
+runs every matching callback and returns their answers in one array.
+
+| Event | Asked | Accepts |
+| --- | --- | --- |
+| `SessionStart` | Once in a process, before the first new prompt | `additionalContext` |
+| `UserPromptSubmit` | Before the first model call of each turn | block, `additionalContext` |
+| `PreToolUse` | Before each call that the host runs | allow, ask, deny, `updatedInput`, `additionalContext` |
+| `PostToolUse` | After each call that succeeded | block, `updatedToolOutput`, `additionalContext` |
+| `Stop` | Where the turn would complete | block |
+
+```mermaid
+stateDiagram-v2
+    [*] --> SessionStart: first prompt
+    SessionStart --> UserPromptSubmit
+    [*] --> UserPromptSubmit: later prompts
+    UserPromptSubmit --> [*]: blocked, the turn fails
+    UserPromptSubmit --> model
+    model --> PreToolUse: each call
+    PreToolUse --> tool: allowed
+    PreToolUse --> model: denied
+    tool --> PostToolUse: ok
+    tool --> model: failed
+    PostToolUse --> model
+    model --> Stop: no calls
+    Stop --> model: blocked, at most 8 times
+    Stop --> [*]
+```
+
+An event without callbacks costs nothing, since the engine asks only for the events that the host
+names in its settings.
+
+### How answers merge
+
+Let $a_1, \dots, a_n$ be the answers in the host's order, and let the decisions be ordered
+$\text{proceed} < \text{allow} < \text{ask} < \text{deny}$. A block counts as deny. The
+[merge](../../src/core/hooks.zig) takes
+
+- the strictest decision, with the reason of the first answer that made it
+- the first `updatedInput`, unless the decision is deny
+- the first `updatedToolOutput`
+- every `additionalContext`, in order
+
+A field that the event does not accept is dropped. An answer that is no JSON object, or that names
+another event, counts as a failed hook.
+
+### A call and its permit
+
+The decision of PreToolUse stands in the permit's place.
+
+| Decision | `ask` mode | `bypass` mode |
+| --- | --- | --- |
+| deny | The call ends with the hook's reason | The same |
+| ask | The permit decides | Denied, since nobody can answer a permit |
+| allow | The call runs | The call runs |
+| proceed | The permit decides if the tool needs one | The call runs |
+
+A PostToolUse block does not undo the call. Its reason joins the round's texts beside the result.
+
+### What the model reads
+
+The contexts of `SessionStart` and `UserPromptSubmit` go into the turn's first request behind the
+prompt. A `Stop` block adds one user message with its reason. The texts of `PreToolUse` and
+`PostToolUse` wait for the round to end, and one message after the results holds them in call order.
+
+### Failure
+
+A hook fails when its process dies, its deadline passes, or it answers with something other than JSON.
+A failed hook adds nothing and denies nothing, as in Claude Code. A host that must refuse a call when
+its check breaks therefore needs a permit too.
+
+### Cancel
+
+A cancel waits for no hook. The host learns that the open operation ended, and the engine drops a late
+answer. A call whose tool already answered keeps that result. The texts that hooks added in the
+round are lost, since only the turn's next request would carry them.
+
+### Restart
+
+The [journal](../006-journal/README.md) stores no record of a hook's answer. It stores what the answer
+caused, and the engine reads the verdict from there:
+
+| The log holds | Verdict of the call |
+| --- | --- |
+| Its intent | It was allowed. The intent also holds the input that a hook rewrote and the context that it added |
+| No intent, but one of a later call or a later model call | It was denied |
+| Neither | Unknown, so the hooks and the permit are asked again |
+
+The second row relies on order: an allowed call's intent never lands after a later call's. A result
+whose PostToolUse hooks had answered is asked about again only while no model call holds that answer.
+
+A stored prompt holds the contexts of both turn hooks, so a resumed turn asks neither. The next new
+prompt asks `SessionStart` with the source `resume`. If the process ended before the first prompt was
+stored, the source is still `startup`.
+
+## Laws and invariants
+
+`K` names the laws of **hooks**. K1 to K8 are state invariants, and K9 promises progress.
+
+- **K1. SessionStart hooks answer at most once in a process, before its first new prompt goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`. Status: pending jxom approval.
+- **K2. UserPromptSubmit hooks answer before a turn's first model call, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`. Status: pending jxom approval.
+- **K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that the mode does not ask for.** Inv `HookDecides`. Mutation `spec:allow_skips_permit`, `code:ask_runs_in_bypass`, `code:nested_ask_runs`, `code:nested_permit_ignored`. Test `scenario:hook-pre-ask-bypass`, `scenario:hook-cell-ask-bypass`, `scenario:hook-cell-ask`. Status: pending jxom approval.
+- **K4. No hook and no permit is asked again about a call whose verdict the log holds.** Inv `AskedOnce`. Mutation `spec:verdict_asked_again`, `code:verdict_asked_again`, `code:resume_forgets_denial`, `code:post_asked_again`, `code:verdict_of_earlier_reply`, `code:context_not_stored`. Test `scenario:hook-restart-4`, `scenario:hook-post-restart`, `scenario:hook-context-restart`, `zig:src/sdk/test.zig#a resumed turn asks about a call that has the id and the input of an earlier one`. Status: pending jxom approval.
+- **K5. PostToolUse hooks run only on a call that succeeded.** Inv `PostAfterOk`. Mutation `spec:post_after_error`, `code:post_after_error`. Test `scenario:hook-post-failed-tool`. Status: pending jxom approval.
+- **K6. Stop hooks keep a turn going at most 8 times, and as often as they block until then.** Inv `StopsCapped`. Mutation `spec:stop_uncapped`, `code:stop_blocks_once`. Test `scenario:hook-stop-cap`. Status: pending jxom approval.
+- **K7. A failed hook denies nothing and adds nothing.** Inv `FailedIsSilent`. Mutation `spec:failed_hook_denies`, `code:failed_hook_denies`. Test `scenario:hook-fails`. Status: pending jxom approval.
+- **K8. A cancel ends the turn whichever hook it waits for, and a call whose tool answered keeps its result.** Inv `CancelEnds`. Mutation `spec:cancel_waits_for_hook`, `code:cancel_waits_for_hook`, `code:held_result_lost`, `code:cancelled_replay_ends`. Test `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`, `zig:src/sdk/test.zig#a cancel while a PostToolUse hook answers keeps the result the tool gave`, `zig:src/sdk/test.zig#a turn cancelled while it takes its results from its log keeps them for the next prompt`. Status: pending jxom approval.
+- **K9. Every turn ends.** Property `TurnEnds` under weak fairness of the host's answers. Mutation `spec:lost_stop_answer`, `code:lost_stop_answer`. Test `scenario:hook-fails`. Status: pending jxom approval.
+
+K9 assumes that the host answers every hook, permit and call. A hook's deadline in the host turns a
+callback that hangs into a failed one.
+
+## Alternatives
+
+**Store a record for each verdict.** A resume would read every denial with its reason. Each gated call
+would then cost one more append before it could run, and older journals would still lack the record.
+The intents already settle who was asked, and only the reason of a denial is lost.
+
+**Fail closed.** A broken hook would deny the call. One bug in a logging callback would then stop
+every tool of every session. Claude Code ignores a failed hook, and hosts port their hooks from it.
+
+**Run the hooks in the engine.** The engine would need processes, clocks and matchers for each
+platform. The host already owns all three.
+
+**Let a cancel wait for the hooks.** Their texts would survive. A user who cancels a slow turn would
+wait for the slowest callback.
+
+**Keep a round's hook texts after a cancel.** The next prompt could carry them, as Claude Code's
+transcript does. The engine drops them today.
+
+## Verification
+
+[Hooks.tla](tla/Hooks.tla) models one session: its prompts, replies, calls, hooks and permits, with a
+cancel and a crash at every step. The world answers each hook in every way its event accepts.
+
+| Config | Bounds | Result |
+| --- | --- | --- |
+| `hooks` | Every set of the three turn hooks, 2 prompts, 1 plain call, 1 block, 1 crash | 36,447 states, no violation |
+| `hooks-calls` | Every set of the two tool hooks, both modes, both batch orders, 2 calls, 1 crash | 65,422 states, no violation |
+| `hooks-stop` | A Stop hook that may block 9 times, 1 crash | 101 states, no violation |
+
+Four witnesses show that the graphs reach a denial that a restart reads from the log, a result whose
+hooks are asked again, a call held back behind another's verdict, and the eighth block. Nine planted
+faults in the model each violate their law.
+
+No core owns this chapter, so the [lab](../../tests/labs/hooks_lab.zig) drives the whole engine as a
+host does. It walks every edge of the three graphs, 275,046 in all. After each step it compares the
+operations that the engine waits for with the model's phases. Each request must hold the model's texts
+in the model's order.
+
+Nineteen planted faults in the engine each fail the integration test that their check names. The lab
+also fails for those that the model can show.
+
+[Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:
+
+- The decision is at least as strict as every answer's, and some answer made it. The order of the hooks can change its reason and never the decision itself.
+- The reason is that of the first answer with the decision. The first input and the first output count, and a denied call has no input.
+- Every context counts, in order, and none is empty.
+- A failed hook, or an answer for another event, changes nothing wherever it stands. That extends K7 to every answer beside it.
+- SessionStart blocks nothing, only PreToolUse allows or asks, and each event drops the fields it does not accept.
+
+The [differential lab](../../tests/labs/hooks_model_lab.zig) gives 92,970 cases to the Lean copy and to
+the core, each as the JSON a host sends. They hold every single answer at every event and 20,000
+seeded lists of up to six. Twelve planted faults in the copy each break a proof, and twelve in the
+core each fail the comparison.
+
+The [engine simulation](../../src/sim/engine.zig) draws the events, the permission mode and the answers
+for each seed. It crashes at every record, gives some answers twice or never, and checks K1 to K4
+against its own account of each call.
+
+The scenarios compare every request, hook input and journal row between the Zig and TypeScript hosts.
+`hook-restart-2` to `hook-restart-7` refuse each append of one batch in turn.
+
+The model leaves out:
+
+- How answers merge, which the proof and its differential lab cover.
+- Matchers and deadlines, which the hosts own.
+- Hooks around the nested calls of a [cell](../007-cells/README.md), whose verdicts the journal stores with the cell. `hook-cell` and `nested-events-resume-hook` cover them.
+- More than one crash or two calls. The simulation crashes a session many times.
+
+Known gaps:
+
+- A denial's reason is lost when a restart comes before the next model call. The model then reads `The user denied this tool call.`
+- Every text that hooks added in a round is lost on a cancel.
+
+```sh
+# Model-check the chapter, walk its lab, check its laws and plant its bugs.
+zig build spec lab trace mutate -Dpackets=hooks -Dtla2tools="$TLA2TOOLS_JAR"
+
+# Check the Lean proof of the merge, compare it with the core and plant bugs in both.
+zig build proofs -Dpackets=hooks -Dlean="$LEAN"
+
+# Run each planted bug against the scenario its law names.
+zig build mutants -Dpackets=hooks
+
+# Draw sessions with every mix of hooks.
+zig build sim -Dsim=engine
+```
+
+## References
+
+- [Merge](../../src/core/hooks.zig): `Event`, `Outcome`, `merge`
+- [Engine](../../src/engine.zig): `turnHook`, `askVerdict`, `verdictOf`, `finishCall`, `takeHeld`
+- [Turns](../001-turn/README.md) own the Stop cap, and [tool calls](../002-tools/README.md) own the order of a batch
+- [Model verdicts](tla/check.tsv) and planted bugs [in the engine](tla/mutations.json), [in the proof](lean/mutations.json) and [in the merge](lean/core.mutations.json)
+
+### Prior art
+
+- [Claude Code's hooks](https://code.claude.com/docs/en/hooks) define the events, the answer's fields, the order of decisions and the rule that a failed hook does not block.
+- [Write-ahead logging in ARIES](https://doi.org/10.1145/128765.128770) repeats history from the log before new work, which is why a resumed call takes its stored verdict.
+
+### Research
+
+[Hook and permit verdicts across restarts](research/README.md)
+
+[Specs](../README.md)
