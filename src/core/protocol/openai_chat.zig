@@ -333,7 +333,11 @@ pub const Reducer = struct {
         for ([_]DetailField{ .text, .summary, .data, .signature }, [_]?json.String{
             wire.text, wire.summary, wire.data, wire.signature,
         }) |field, sent| {
-            if (filled(sent) == null or detail.streaming == field) continue;
+            if (filled(sent) == null) continue;
+            // A fragment's text goes first and closes an open summary.
+            const open = detail.streaming == field and
+                (field != .summary or filled(wire.text) == null);
+            if (open) continue;
             if (detail.has.contains(field)) return false;
         }
         return true;
@@ -1873,4 +1877,86 @@ fn corpusEntry(
         le(u64, @backingInt(tool_choice)),
     ) ++ std.mem.toBytes(le(u32, body.len)) ++ body[0..body.len].*;
     return &bytes;
+}
+
+/// The values a fuzzed detail fragment takes, picked by one digit of a byte each. A null leaves
+/// the member out, and `\x01` escapes to six bytes.
+const detail_picks = struct {
+    const index = [_]?u8{ null, 0, 1 };
+    const id = [_]?[]const u8{ null, "a", "\x01b" };
+    const format = [_]?[]const u8{ null, "f" };
+    const text = [_]?[]const u8{ null, "x", "\x01y" };
+    const data = [_]?[]const u8{ null, "d" };
+    const signature = [_]?[]const u8{ null, "s" };
+};
+
+/// Sends fragments of `reasoning_details` and reads the array the reply goes back with through
+/// `std.json`: no object names a member twice, and the texts, summaries, data, and signatures join
+/// to the ones sent.
+fn fuzzDetails(_: void, smith: *testing.Smith) anyerror!void {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var picks: [96]u8 = undefined;
+    const sent = picks[0..smith.slice(&picks)];
+    var scratch: [4096]u8 = undefined;
+    var calls: [1]Call = undefined;
+    var log: [16 << 10]u8 = undefined;
+    var reducer: Reducer = .init(.{ .scratch = &scratch, .calls = &calls, .log = &log }, .auto);
+    const names = [_][]const u8{ "text", "summary", "data", "signature" };
+    var expected: [names.len]std.ArrayList(u8) = @splat(.empty);
+    var opened = false;
+    for (0..sent.len / 2) |i| {
+        var digits: u32 = sent[2 * i] + @as(u32, 256) * sent[2 * i + 1];
+        const pick = struct {
+            fn of(left: *u32, values: anytype) @TypeOf(values[0]) {
+                defer left.* /= values.len;
+                return values[left.* % values.len];
+            }
+        }.of;
+        const wire = .{
+            .type = "t",
+            .index = pick(&digits, detail_picks.index),
+            .id = pick(&digits, detail_picks.id),
+            .format = pick(&digits, detail_picks.format),
+            .text = pick(&digits, detail_picks.text),
+            .summary = pick(&digits, detail_picks.text),
+            .data = pick(&digits, detail_picks.data),
+            .signature = pick(&digits, detail_picks.signature),
+        };
+        inline for (names, &expected) |name, *joined|
+            if (@field(wire, name)) |bytes| try joined.appendSlice(arena, bytes);
+        _ = try reducer.accept(try std.json.Stringify.valueAlloc(
+            arena,
+            .{ .choices = .{.{ .delta = .{ .reasoning_details = .{wire} } }} },
+            .{ .emit_null_optional_fields = false },
+        ));
+        opened = true;
+    }
+    if (!opened) return;
+    _ = try reducer.accept(
+        "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}",
+    );
+    _ = try reducer.accept("[DONE]");
+    var buffer: [64 << 10]u8 = undefined;
+    var out: json.Out = .init(&buffer);
+    try reducer.writeEcho(&out, tagOf("p", "m"));
+    const message = try arena.print("{{\"role\":0{s}}}", .{Echo.read(out.written()).?.message});
+    const read = try std.json.parseFromSliceLeaky(
+        std.json.Value,
+        arena,
+        message,
+        .{ .duplicate_field_behavior = .@"error" },
+    );
+    var joined: [names.len]std.ArrayList(u8) = @splat(.empty);
+    for (read.object.get("reasoning_details").?.array.items) |detail| {
+        for (names, &joined) |name, *list| if (detail.object.get(name)) |bytes|
+            try list.appendSlice(arena, bytes.string);
+    }
+    for (expected, joined) |want, got| try testing.expectEqualStrings(want.items, got.items);
+}
+
+test "details fuzz: any fragments of reasoning details go back whole, each member once" {
+    // A summary, then a text and a summary in one fragment, which once opened the summary twice.
+    try testing.fuzz({}, fuzzDetails, .{ .corpus = &.{&.{ 4, 0, 0, 0, 55, 0, 73, 0 }} });
 }
