@@ -18,22 +18,6 @@ step "pinned Zig, tla2tools.jar, and wasm-opt"
 if ! "$tools/env.sh" >/dev/null 2>&1 || ! grep -q "$(sha256sum "$repo/tools/ci/install.sh" | cut -d' ' -f1)" "$tools/env.sh"; then
   rm -rf "$tools"
   mkdir -p "$tools"
-  # Upstream republishes tla2tools.jar v1.8.0 in place, so the pinned jar comes from this private
-  # repository's release, which needs a token. An orb's setup has no GH_TOKEN and no signed-in gh,
-  # but Git's credential helper holds the token the orb cloned with. That helper answers only for
-  # the clone's own path, which can still name the repository before its rename, so ask for it.
-  if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] && ! gh auth token >/dev/null 2>&1; then
-    origin=$(git -C "$repo" remote get-url origin)
-    origin=${origin#https://github.com/}
-    # The helper can answer empty while the orb still signs in, so ask again for up to 20 s.
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      GH_TOKEN=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$origin" |
-        GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | sed -n 's/^password=//p' || true)
-      [ -n "$GH_TOKEN" ] && break
-      sleep 2
-    done
-    export GH_TOKEN
-  fi
   if lines=$("$repo/tools/ci/install.sh" "$tools"); then
     {
       echo "#!/bin/sh"
@@ -43,7 +27,7 @@ if ! "$tools/env.sh" >/dev/null 2>&1 || ! grep -q "$(sha256sum "$repo/tools/ci/i
   else
     # Without the pinned jar, keep Zig and wasm-opt. The env file carries no install.sh digest,
     # so the next setup installs again, and `spec`, `lab`, and `mutate` fail until it does.
-    echo "warning: no pinned tla2tools.jar, so TLC checks fail until setup runs with a GitHub token" >&2
+    echo "warning: no pinned tla2tools.jar, so TLC checks fail until setup runs again" >&2
     {
       echo "#!/bin/sh"
       echo "export ZIG=$tools/$(cd "$tools" && ls -d zig-*/ | head -1 | tr -d /)/zig"

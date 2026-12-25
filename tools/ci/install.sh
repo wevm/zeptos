@@ -15,10 +15,8 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "no pinned Zig for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 # v1.8.0 is a pre-release that upstream republishes in place. This is the jar of 2026-11-26, which
-# the release tla2tools-1.8.0-67f9575c of this private repository keeps as asset 797440516. With
-# GH_TOKEN or GITHUB_TOKEN, or a signed-in gh, it comes from there, and otherwise from upstream.
+# the release tla2tools-1.8.0-67f9575c of this repository keeps.
 tla_sha=67f9575c3b9ef7a0787b1bded34812862ffe79d711298e5a75b1a77720b19928
-tla_token=${GH_TOKEN:-${GITHUB_TOKEN:-$(gh auth token 2>/dev/null || true)}}
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 # ziglang.org asks CI to use its community mirrors (ziglang.org/download/community-mirrors.txt), and
 # has served 50 kB/s. A mirror that is slow, down, or fails the sha256 leaves the next one to try.
@@ -37,11 +35,7 @@ tar -xJf "$dest/zig.tar.xz" -C "$dest"
 curl -fsSL -o "$dest/binaryen.tar.gz" "https://github.com/WebAssembly/binaryen/releases/download/version_133/$binaryen_name.tar.gz"
 [ "$(sum "$dest/binaryen.tar.gz")" = "$binaryen_sha" ] || { echo "binaryen sha256 mismatch" >&2; exit 1; }
 tar -xzf "$dest/binaryen.tar.gz" -C "$dest"
-if [ -n "$tla_token" ]; then
-  curl -fsSL -H "Authorization: Bearer $tla_token" -H "Accept: application/octet-stream" -o "$dest/tla2tools.jar" https://api.github.com/repos/wevm/zeptos/releases/assets/797440516
-else
-  curl -fsSL -o "$dest/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-fi
+curl -fsSL -o "$dest/tla2tools.jar" https://github.com/wevm/zeptos/releases/download/tla2tools-1.8.0-67f9575c/tla2tools.jar
 [ "$(sum "$dest/tla2tools.jar")" = "$tla_sha" ] || { echo "tla2tools sha256 mismatch" >&2; exit 1; }
 echo "ZIG=$dest/$zig_name/zig"
 echo "TLA2TOOLS_JAR=$dest/tla2tools.jar"
