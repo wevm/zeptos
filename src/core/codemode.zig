@@ -1364,8 +1364,8 @@ const fuzz_pieces = [_][]const u8{
 
 test "fuzz: arguments read as std.json reads them, and every output is content its API accepts" {
     // Fuzzed with `zig build fuzz --fuzz`. Without it, the corpus runs once: a pragma, a wait, a
-    // process call's text, one whose wall time passes every clock, and a cell that prints white
-    // space and an image of each kind.
+    // process call's text, one whose wall time passes every clock, a cell that prints white space and
+    // an image of each kind, and a pragma after a space and after an empty line.
     try testing.fuzz({}, fuzzOne, .{ .corpus = &.{
         fuzzEntry(&.{ 0, 2, 7, 15, 4, 8, 13, 3, 1, 5 }, &.{ 0, 2 }),
         fuzzEntry(&.{ 2, 9, 14, 4, 10, 12, 4, 7, 15, 3 }, &.{ 1, 3 }),
@@ -1377,6 +1377,8 @@ test "fuzz: arguments read as std.json reads them, and every output is content i
         fuzzEntry(&.{34}, &.{ 1, 2 }),
         fuzzEntry(&.{35}, &.{ 1, 3 }),
         fuzzEntry(&.{36}, &.{ 1, 3 }),
+        fuzzEntry(&.{ 39, 0, 2, 8, 14, 3, 1, 5 }, &.{}),
+        fuzzEntry(&.{ 1, 0, 2, 3, 1, 5 }, &.{}),
     } });
 }
 
@@ -1440,7 +1442,9 @@ fn expectArguments(arena: std.mem.Allocator, text: []const u8) !void {
     message = "";
     if (parseSource(arena, text, &message)) |source| {
         try testing.expect(source.code.len > 0 and std.mem.endsWith(u8, text, source.code));
-        const pragma = std.mem.startsWith(u8, text, "// @exec:");
+        const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+        const head = std.mem.trimStart(u8, first, &std.ascii.whitespace);
+        const pragma = std.mem.startsWith(u8, head, "// @exec:");
         try testing.expectEqual(pragma, source.code.len < text.len);
     } else |_| try testing.expect(message.len > 0);
 }
