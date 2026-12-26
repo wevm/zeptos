@@ -117,7 +117,7 @@ import Testing
     Row(
       name: "InboxSend", fixture: "anthropic/hello.json", stdout: "unowned\nHello from zeptos.\n"),
     Row(
-      name: "ModelSwitch", fixture: "zeptos/queue-follow.json",
+      name: "ModelSwitch", fixture: "zeptos/claude-cell-queue-follow.json",
       stdout: "first: claude-opus-5-5: First done.\nsecond: claude-sonnet-5-5: Second done.\n"),
     Row(
       name: "LocalModel", env: ("ZEPTOS_SIM_URL", ""), fixture: "anthropic/hello.json",
@@ -161,10 +161,10 @@ import Testing
       name: "Vendors", args: ["acme", "acme-large", "ping"], env: ("ACME_BASE_URL", "/v1"),
       fixture: "zeptos/generic-ping.json", stdout: "pong\n"),
     Row(
-      name: "Queue", args: ["follow"], fixture: "zeptos/queue-follow.json",
+      name: "Queue", args: ["follow"], fixture: "zeptos/claude-cell-queue-follow.json",
       stdout: "second: queued\nfirst: First done.\nsecond: Second done.\n"),
     Row(
-      name: "Queue", args: ["steer"], fixture: "zeptos/queue-steer.json",
+      name: "Queue", args: ["steer"], fixture: "zeptos/claude-cell-queue-steer.json",
       stdout: "second: queued\nfirst: Done.\nsecond: cancelled, steered\n"),
     Row(
       name: "Relatives", fixture: "zeptos/cell-agents-relative.json", mode: "script",
