@@ -41,7 +41,7 @@ const App = struct {
         e: zeptos.Event,
     ) void {
         const app: *App = @ptrCast(@alignCast(ctx.?));
-        if (e.payload == .run_completed) _ = app.turns.fetchAdd(1, .acq_rel);
+        if (e.payload == .run_started) _ = app.turns.fetchAdd(1, .acq_rel);
     }
 
     /// Accepts connections until the task is canceled.

@@ -469,7 +469,7 @@ const client = Client.create({
       authorize: () => ({ author: 'ana', caller: 'phone' }),
       host: {
         event({ event }) {
-          if (event.type === 'run.completed') turns++
+          if (event.type === 'run.started') turns++
         },
         open: () => ({ client: project, model: 'claude-opus-5-5' }),
       },
