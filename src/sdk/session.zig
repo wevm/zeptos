@@ -1090,10 +1090,7 @@ pub const Session = struct {
             error.OutOfMemory => error.OutOfMemory,
             else => error.StoreUnavailable,
         };
-        if (!std.mem.eql(u8, row.over, over)) return self.writeModel(over) catch |err| switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            else => error.StoreUnavailable,
-        };
+        if (!std.mem.eql(u8, row.over, over)) return self.writeModel(over);
         self.switchModel(row.model) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             // A provider that no longer serves the model leaves the session on the caller's.
@@ -1108,11 +1105,21 @@ pub const Session = struct {
     fn keepModel(self: *Session, model: []const u8) Error!void {
         // A host may set its model again and again.
         if (self.owner == null or std.mem.eql(u8, model, self.kept_model)) return;
-        try self.writeModel(model);
+        self.writeModel(model) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.StoreUnavailable => {
+                self.close();
+                return error.Closed;
+            },
+        };
         self.kept_model = try self.data.allocator().dupe(u8, model);
     }
 
-    fn writeModel(self: *Session, model: []const u8) Error!void {
+    /// Closes nothing, since a session that is still opening frees what it holds itself.
+    fn writeModel(
+        self: *Session,
+        model: []const u8,
+    ) error{ OutOfMemory, StoreUnavailable }!void {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -1120,10 +1127,8 @@ pub const Session = struct {
         const row = try std.json.Stringify.valueAlloc(a, kept, .{});
         const store = self.store.?;
         const scope = try a.print("model/{s}", .{self.id});
-        store.append(store.ctx, scope, self.model_rows, &.{row}) catch {
-            self.close();
-            return error.Closed;
-        };
+        store.append(store.ctx, scope, self.model_rows, &.{row}) catch
+            return error.StoreUnavailable;
         self.model_rows += 1;
     }
 

@@ -7697,9 +7697,11 @@ const Watched = struct {
     together: u32 = 1,
     held: std.atomic.Value(bool) = .init(false),
     go: std.atomic.Value(bool) = .init(false),
-    /// How many lease rows the store refuses first, or reads of the scopes with this prefix.
+    /// How many lease rows the store refuses first, or reads or leased appends of the scopes with
+    /// this prefix.
     refuse: std.atomic.Value(u32) = .init(0),
     refuse_reads: []const u8 = "",
+    refuse_writes: []const u8 = "",
     reads: std.atomic.Value(u32) = .init(0),
     inside: std.atomic.Value(u32) = .init(0),
     most: std.atomic.Value(u32) = .init(0),
@@ -7729,7 +7731,7 @@ const Watched = struct {
         defer _ = w.inside.fetchSub(1, .acq_rel);
         const inner = w.memory.store();
         const leases = std.mem.startsWith(u8, rows[0], "{\"lease\":");
-        if (leases and w.refuse_reads.len == 0) try w.refused();
+        if (leases and w.refuse_reads.len + w.refuse_writes.len == 0) try w.refused();
         if (w.hold_before) try w.holds(rows);
         try inner.append(inner.ctx, scope, expected, rows);
         if (std.mem.startsWith(u8, scope, "app/"))
@@ -7762,6 +7764,8 @@ const Watched = struct {
         fence: zeptos.Store.Fence,
     ) zeptos.Store.Error!void {
         const w: *Watched = @ptrCast(@alignCast(ctx.?));
+        if (w.refuse_writes.len > 0 and std.mem.startsWith(u8, scope, w.refuse_writes))
+            try w.refused();
         const inner = w.memory.store();
         return inner.append_fenced.?(inner.ctx, scope, expected, rows, fence);
     }
@@ -9801,6 +9805,42 @@ test "a shared session keeps the model that a device switched to, until its host
         "{\"model\":\"claude-opus-5-5\",\"over\":\"claude-opus-5-5\"}",
         rows[2],
     );
+}
+
+test "a leased session opens again after the store refused the row of its host's new model" {
+    keepCancels();
+    var watched: Watched = .init();
+    defer watched.memory.deinit();
+    watched.refuse_writes = "model/";
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = "http://127.0.0.1:1" }),
+    };
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &providers,
+        .store = watched.store(),
+    });
+    defer client.deinit();
+    {
+        const session = try client.session(.{
+            .id = "s1",
+            .inbox = true,
+            .model = "claude-opus-5-5",
+        });
+        defer session.deinit();
+        try session.settings(.{ .model = "claude-sonnet-5-5" });
+    }
+    const renamed: zeptos.Session.Options = .{
+        .id = "s1",
+        .inbox = true,
+        .model = "claude-haiku-5-5",
+    };
+    watched.refuse.store(1, .release);
+    try testing.expectError(error.StoreUnavailable, client.session(renamed));
+    const session = try client.session(renamed);
+    defer session.deinit();
+    // A refused row closes a session that is open.
+    watched.refuse.store(1, .release);
+    try testing.expectError(error.Closed, session.settings(.{ .model = "claude-opus-5-5" }));
 }
 
 test "a shared session's two processes on one device run each prompt once" {
