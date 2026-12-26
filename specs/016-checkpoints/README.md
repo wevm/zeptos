@@ -145,7 +145,7 @@ steps. P3 also promises that an open ends, under weak fairness of the host.
 - **P1. An open returns every record the host may act on: each acknowledged append, and each record that an earlier open returned, whatever crashes, power losses and failed syncs came between.** Inv `Durable`. Mutation `spec:no_sync`, `code:no_sync`, and `spec:no_dir_sync`, `code:no_dir_sync`, and `spec:no_open_sync`, `code:no_open_sync`, and `spec:no_open_dir_sync`, `code:no_open_dir_sync`, and `spec:no_tail_rewrite`, `code:no_tail_rewrite`, and `code:path_unsynced`, and `code:found_path_unsynced`. Test `sim:store`.
 - **P2. An append without an acknowledgement comes back whole or not at all, and nothing else follows the acknowledged ones.** Inv `WholeAppends`. Mutation `spec:torn_returned`, `code:entries_apart`. Test `sim:store`.
 - **P3. A file that only crashes, power losses and failed syncs touched opens, and every open ends.** The torn append that holds a whole frame is the one exception. Inv `TornOpens`. Property `OpensAgain`. Mutation `spec:torn_as_corrupt`, `code:torn_as_corrupt`, and `spec:stuck_open`, and `code:keep_torn_tail`, and `spec:no_tmp_sync`, `code:no_tmp_sync`, and `spec:seal_early`, `code:seal_early`, and `code:seal_anywhere`. Test `sim:store`.
-- **P4. An open refuses a file with damage in any append that a frame or a seal follows, and in a checkpoint that starts the file, and leaves its bytes as they are.** Status: pending jxom approval of the seal. Inv `DamageRefused`. Mutation `spec:damage_as_torn`, `code:no_head_crc`, and `spec:seal_ignored`, `code:seal_ignored`, and `code:open_unsealed`, and `spec:checkpoint_as_torn`, `code:checkpoint_as_torn`. Test `sim:store`.
+- **P4. An open refuses a file with damage in any append that a frame or a seal follows, and in a checkpoint that starts the file, and leaves its bytes as they are.** Inv `DamageRefused`. Mutation `spec:damage_as_torn`, `code:no_head_crc`, and `spec:seal_ignored`, `code:seal_ignored`, and `code:open_unsealed`, and `spec:checkpoint_as_torn`, `code:checkpoint_as_torn`. Test `sim:store`.
 - **P5. A salvage cuts a file only once a copy of it is on the drive, and leaves the copies that earlier salvages kept.** Inv `CopyKept`. Mutation `spec:no_copy`, `code:torn_tail_kept_by_salvage`, and `spec:copy_unsynced`, `code:copy_unsynced`, and `code:one_copy`. Test `sim:store`.
 
 P1 assumes a drive that keeps what a sync confirmed. No software recovers from one that does not.
@@ -232,8 +232,8 @@ zig build mutate -Dpackets=sim-store -Dtla2tools="$TLA2TOOLS_JAR"
 - [Journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the file](dst/store.mutations.json) and [in the proof](lean/mutations.json)
 
-jxom approved P1 to P5 on 2026-12-25, before P4 covered the seal. A change to a law reopens its model, its code and its planted
-bugs.
+jxom approved P1 to P5 on 2026-12-25, and the seal in P4 on 2026-12-26. A change to a law reopens its
+model, its code and its planted bugs.
 
 ### Prior art
 
