@@ -629,6 +629,7 @@ fn toolRun(
     const workspace = if (codex) c.codex else c.workspace;
     if (!codex) try c.serial.lock(c.io);
     defer if (!codex) c.serial.unlock(c.io);
+    if (!codex) workspace.tools.resumed = !call.flags.fresh;
     if (!codex) workspace.tools.read_room = if (call.budget == std.math.maxInt(
         u64,
     )) null else call.budget;
@@ -821,6 +822,7 @@ fn callRun(c: *Connection, s: *Slot) error{OutOfMemory}!decide.Ran {
     if (!codex) c.serial.lock(c.io) catch return .cancelled;
     defer if (!codex) c.serial.unlock(c.io);
     // The hand gives Read the call's budget as its room.
+    if (!codex) workspace.tools.resumed = !s.call.flags.fresh;
     if (!codex) workspace.tools.read_room = if (s.call.budget == std.math.maxInt(
         u64,
     )) null else s.call.budget;

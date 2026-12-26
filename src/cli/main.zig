@@ -1230,6 +1230,7 @@ fn exec(
             .output_token_budget = core.remote.outputTokenBudget(!codex, options.model.?),
             .host_context = &host_context,
             .harness = if (codex) "codex" else "claude",
+            .fresh = options.@"resume" == null,
         };
     }
 
@@ -1694,8 +1695,6 @@ fn serveHand(init: std.process.Init, out: *std.Io.Writer, args: []const []const 
     defer workspace.deinit();
     workspace.environ = init.environ_map;
     workspace.session = name;
-    // A brain does not say what its sessions read before this hand started.
-    workspace.tools.resumed = true;
     // A background Bash task's notice reaches the brain with its next call or a `Notices`.
     workspace.background = true;
     var id_bytes: [16]u8 = undefined;

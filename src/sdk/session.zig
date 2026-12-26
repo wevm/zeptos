@@ -852,6 +852,7 @@ pub const Session = struct {
                 ).remote.outputTokenBudget(options.harness == .claude, model),
                 .host_context = &self.host_context,
                 .harness = if (options.harness == .claude) "claude" else "codex",
+                .fresh = true,
             };
             if (target.id == null) self.hand = try self.attach(target);
         } else if (client.workspace != null) {
@@ -1132,6 +1133,7 @@ pub const Session = struct {
         w.print("],\"crashes\":{d},\"seq\":{d}}}", .{ crashes, self.log_rows }) catch
             return error.OutOfMemory;
         if (self.workspace) |*workspace| workspace.tools.resumed = true;
+        self.hand_context.fresh = false;
         try self.engine.command(bytes.written());
         try self.reportEnds();
         const inbox_state = &self.engine.inbox;

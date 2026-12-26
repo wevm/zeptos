@@ -122,6 +122,7 @@ const Wire = struct {
     answers: bool = false,
     asks: bool = false,
     shared_images: bool = false,
+    fresh: bool = false,
     result: json.Raw = .{},
     update: json.Raw = .{},
     input: json.Raw = .{},
@@ -173,6 +174,7 @@ pub fn decode(arena: std.mem.Allocator, text: []const u8, max_frame_bytes: u64) 
             .answers = w.answers,
             .asks = w.asks,
             .shared_images = w.shared_images,
+            .fresh = w.fresh,
         },
     } };
     if (eql(t, "reply")) return .{

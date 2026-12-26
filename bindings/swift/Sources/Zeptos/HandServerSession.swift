@@ -276,8 +276,8 @@ import Foundation
     let workspaceCall = Plugin.Workspace.Call(
       callId: call["call_id"]?.string ?? "", cell: false, harness: codex ? "codex" : "claude",
       input: call["input"]?.string ?? "", model: call["model"]?.string ?? "", name: name,
-      // A brain does not say what its sessions read before this hand started.
-      resumed: true, sessionId: context.name, signal: signal, tools: nil)
+      // Without the flag the session may have read files that this hand knows nothing of.
+      resumed: call["fresh"]?.bool != true, sessionId: context.name, signal: signal, tools: nil)
     return try await context.workspace.run(workspaceCall, budget: budget)
   }
 

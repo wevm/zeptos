@@ -42,6 +42,8 @@ export type Call = {
   compact: boolean
   /** A decimal u64. */
   id: string
+  /** The session has no past before this hand's process, so its `Write` needs no Read. */
+  fresh: boolean
   /** The raw JSON of the tool's input. */
   input: string
   /** The model the call came from, empty when the request names none. */

@@ -147,6 +147,18 @@ that left the dropped list.
 An ack also names IDs only, and frees them in every session. An acked ID leaves no trace, so a brain
 must never name an ID after its ack.
 
+### Files the model read
+
+A Claude Write over a file fails until the model has read it, unless the session is new. The hand
+knows only the reads that its own process served. The brain therefore sets the flag `fresh` on a
+`Write` when both hold:
+
+- **No past.** The session, or the agent that calls, started in this process of the brain.
+- **One hand process.** The catalog still has the `runtime_id` of the first connection.
+
+Without the flag, the hand asks for a Read of any file that it never served. An older brain sends no
+flag, and an older hand ignores it.
+
 ### Request IDs
 
 Replies outlive a connection, so two brains that count from 1 would read each other's replies. Each

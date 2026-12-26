@@ -57,8 +57,8 @@ import CZeptos
   }
 
   static func request(
-    _ call: Plugin.Workspace.Call?, id: UInt64, resumable: Bool, session: String, turn: UInt32,
-    host: String
+    _ call: Plugin.Workspace.Call?, id: UInt64, resumable: Bool, fresh: Bool, session: String,
+    turn: UInt32, host: String
   ) throws -> String {
     let flag: UInt32 = resumable ? 1 : 0
     guard let call else {
@@ -88,7 +88,7 @@ import CZeptos
           p[4], n[4], p[5], n[5], p[6], n[6], p[7], n[7])).text
       }
       return try Frame(zh_call(
-        id, flag, p[0], n[0], p[1], n[1], p[2], n[2], p[3], n[3], turn,
+        id, flag | (fresh ? 2 : 0), p[0], n[0], p[1], n[1], p[2], n[2], p[3], n[3], turn,
         p[4], n[4], p[5], n[5], p[6], n[6])).text
     }
   }

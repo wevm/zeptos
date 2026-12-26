@@ -879,6 +879,8 @@ pub const Tree = struct {
             live.host.queue.hand_context.turn = @atomicLoad(u32, &h.context.turn, .monotonic);
             live.host.queue.hand_context.session_id = &live.host.session;
         }
+        // A new agent has no past, even in a session that has one.
+        live.host.queue.hand_context.fresh = true;
         if (t.config.cells) |limits| {
             live.cells = .{
                 .gpa = gpa,
@@ -952,6 +954,7 @@ pub const Tree = struct {
         if (!restored) return live;
         const e = live.engine.?;
         live.ws.tools.resumed = live.entries.items.len > 0;
+        live.host.queue.hand_context.fresh = live.entries.items.len == 0;
         if (live.entries.items.len > 0) {
             if (!resumeFrom(e, live.entries.items, .{
                 .crashes = t.config.crashes,
@@ -1227,6 +1230,7 @@ pub const Handle = struct {
             ),
             .session_id = q.hand_context.session_id,
             .turn = @atomicLoad(u32, &named.context.turn, .monotonic),
+            .fresh = q.hand_context.fresh,
         };
         try e.complete(op, 0, hand.workspace orelse t.config.workdir);
     }
