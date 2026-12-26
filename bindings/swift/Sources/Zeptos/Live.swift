@@ -100,6 +100,45 @@ enum Live {
     }
   }
 
+  /// The topic of a session's deltas.
+  static func topic(_ sessionId: String) -> String { "sessions/\(sessionId)/live" }
+
+  /// Publishes the deltas of a session and of its agents, each on the topic of its own session.
+  @ZeptosActor static func pipe(_ session: Session, to channel: Channel, from: String) {
+    let id = session.id
+    let publishers = Publishers(channel: channel, from: from)
+    session.on(.live) { publishers.of(id).publish($0) }
+    session.on(.request) { publishers.of(id).finish($0.requestId) }
+    session.on(.child) { child in
+      let publisher = publishers.of(child.sessionId)
+      publisher.publish(child.events)
+      for event in child.events {
+        switch event.payload {
+        case .runCompleted, .runFailed: publisher.finish(event.requestId)
+        default: break
+        }
+      }
+    }
+  }
+
+  @ZeptosActor private final class Publishers {
+    private let channel: Channel
+    private let from: String
+    private var known: [String: Publisher] = [:]
+
+    init(channel: Channel, from: String) {
+      self.channel = channel
+      self.from = from
+    }
+
+    func of(_ sessionId: String) -> Publisher {
+      if let publisher = known[sessionId] { return publisher }
+      let publisher = Publisher(channel: channel, from: from, topic: Live.topic(sessionId))
+      known[sessionId] = publisher
+      return publisher
+    }
+  }
+
   @ZeptosActor private final class Lengths { var known: [Key: Int] = [:] }
 
   /// Calls `heard` with the deltas that continue their texts, until the returned closure runs.

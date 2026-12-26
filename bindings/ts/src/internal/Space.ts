@@ -380,10 +380,7 @@ export function create(client: Client.Client, options: create.Options): Space {
     try {
       const session = await Session.create(runner, { ...settings, id: sessionId, inbox: true })
       if (ended) return await session.dispose()
-      const topic = `sessions/${sessionId}/live`
-      const publisher = Live.publisher({ channel, from: crypto.randomUUID(), topic })
-      session.on('live', publisher.publish)
-      session.on('request', (request) => publisher.finish(request.requestId))
+      Live.pipe(session, { channel, from: crypto.randomUUID() })
       if (host?.rest) {
         const rest = () => guard(() => host.rest?.({ ...run, session }))
         session.on('events', rest)
@@ -421,7 +418,7 @@ export function create(client: Client.Client, options: create.Options): Space {
     const pass = (events: readonly Event.Event[], agent: number) => {
       for (const event of events) {
         // The space's clients stream each session, so no log holds a delta.
-        const live = event.type === 'assistant.delta' || event.type === 'tool.input.delta'
+        const live = Live.isDelta(event)
         guard(() => host.event?.({ ...run, agent, event, live, session }))
       }
     }

@@ -36,6 +36,7 @@ Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by th
 | [server.zig](./server.zig) | The server of a user's devices, with their sessions in Postgres | [shared-server.ts](../bindings/ts/examples/shared-server.ts) |
 | [mount.zig](./mount.zig) | A program that serves sessions beside its own routes, and names the client of each | [mount.ts](../bindings/ts/examples/mount.ts) |
 | [shared_files.zig](./shared_files.zig) | A file sent from one device and read on another | [shared-files.ts](../bindings/ts/examples/shared-files.ts) |
+| [shared_agents.zig](./shared_agents.zig) | A model switched and an agent prompted from a device, which follows the agent | [shared-agents.ts](../bindings/ts/examples/shared-agents.ts) |
 | [take_back.zig](./take_back.zig) | A prompt taken back offline, before the device sent it | [take-back.ts](../bindings/ts/examples/take-back.ts) |
 | [code_mode.zig](./code_mode.zig) | Code Mode: the model calls its tools, the host's `weather` among them, from a JavaScript cell, which runs in a Zembed sandbox | [code-mode.ts](../bindings/ts/examples/code-mode.ts) |
 | [sandbox.zig](./sandbox.zig) | The brain's sandbox: a cell's files, shell, and Python, with `perl build.pl` delegated to the workspace over a scratch copy | [sandbox.ts](../bindings/ts/examples/sandbox.ts) |

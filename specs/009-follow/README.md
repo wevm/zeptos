@@ -100,6 +100,26 @@ takes requests of 32 MiB. A brain on a device answers `too-large` once a prompt 
 about 9 MiB, since the server takes 16 MiB for one row of its journal, and that row holds both.
 Nothing deletes a file's rows.
 
+### Agents and the model
+
+A device follows an agent as a session of its own: it opens the agent's session id with
+`inbox: false`. The agent's log syncs as any log does. The brain publishes the agent's deltas on
+`sessions/<agent's session id>/live`.
+
+A prompt to an agent and a switch of the model go to the brain at once, as a cancel does. The device
+keeps neither, so both fail without a network. The brain runs the agents of its session, so the
+device sends an agent's prompt under the lead's session.
+
+A session that holds a lease stores each switch as a row of `model/<id>`:
+
+```text
+{"model":"claude-sonnet-5-5","over":"claude-opus-5-5"}
+```
+
+`over` is the model that the host's options named. A later process opens the session on `model` while
+its options still name `over`. When they name another model, the host's choice wins, and a row
+records it. The old switch then stays gone when the host names its first model again.
+
 ### Two facts before an input leaves the list
 
 The brain publishes `input.accepted` to the event log before the journal record lands. A crash

@@ -119,6 +119,10 @@ A message's `seq` is its position plus one. Rows `{"claim":N}` and `{"withdraw":
 the order of the log. `open` lists the messages that wait, so a reader starts at the last lease row
 and never reads the whole log.
 
+Another process may also send `{"type":"switch","model":M}`. The owner changes the model for the
+requests that start later, stores the [switch](../009-follow/README.md#agents-and-the-model), and
+answers `switched`.
+
 A session takes the lease before it resumes its journal whenever its client has a store. It fails
 with `LeaseHeld` when another process holds it. `inbox: false` opts out.
 

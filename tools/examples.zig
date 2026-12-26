@@ -308,6 +308,12 @@ const cases = [_]Case{
         .stdout = "ana: ping\nHello from zeptos.\n{\"turns\":1}\n",
     },
     .{
+        .example = "shared_agents",
+        .fixture = "zeptos/agents-host-message.json",
+        .mode = "script",
+        .stdout = "claude-sonnet-5-5: Waiting.\nagent 1: Said bye.\n",
+    },
+    .{
         .example = "take_back",
         // Nothing listens on port 9, so the device stays offline.
         .args = &.{"http://127.0.0.1:9"},

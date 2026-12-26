@@ -1,6 +1,7 @@
 //! Live deltas over a channel: the brain publishes a reply's text while the model writes it, and
 //! following devices show it before the message reaches the log. After the TypeScript package's
-//! `internal/Live.ts`, on the same topic, `sessions/<id>/live`, with the same messages:
+//! `internal/Live.ts`, on the same topic, `sessions/<id>/live`, with the same messages. An agent is
+//! a session of its own, so its text goes out on the topic of its own session id:
 //! `{"from":ID,"deltas":[{"at":N,"event":EVENT}]}`. `event` is a delta in the engine's wire format,
 //! and `at` counts the text before it in UTF-16 code units, as JavaScript counts a string.
 //!
@@ -63,32 +64,40 @@ const Piece = struct {
     }
 };
 
-/// The brain's side.
+/// The brain's side, for the session and its agents.
 pub const Publisher = struct {
-    lengths: Lengths,
+    gpa: std.mem.Allocator,
+    /// The texts of each agent that has an open request, by its id. The session is 0.
+    lengths: std.AutoHashMapUnmanaged(u32, Lengths) = .empty,
     /// Names the process, so it ignores its own messages.
     from: [36]u8,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io) error{OutOfMemory}!Publisher {
-        return .{ .lengths = .{ .gpa = gpa }, .from = host.uuid(io) };
+        return .{ .gpa = gpa, .from = host.uuid(io) };
     }
 
     pub fn deinit(p: *Publisher) void {
-        p.lengths.deinit();
+        var all = p.lengths.valueIterator();
+        while (all.next()) |lengths| lengths.deinit();
+        p.lengths.deinit(p.gpa);
     }
 
     /// The channel message of a live delta, which the caller frees, or null for another event.
     pub fn message(p: *Publisher, event: Event) error{OutOfMemory}!?[]u8 {
         const piece = Piece.of(event) orelse {
-            if (event.payload == .run_completed or event.payload == .run_failed) p.lengths.clear();
+            if (event.payload == .run_completed or event.payload == .run_failed) {
+                var ended = p.lengths.fetchRemove(event.agent) orelse return null;
+                ended.value.deinit();
+            }
             return null;
         };
         if (!event.live) return null;
-        const length = try p.lengths.of(event);
+        const lengths = try p.lengths.getOrPutValue(p.gpa, event.agent, .{ .gpa = p.gpa });
+        const length = try lengths.value_ptr.of(event);
         const at = length.*;
         length.* += units(piece.text);
         assert(length.* >= at);
-        var out: std.Io.Writer.Allocating = .init(p.lengths.gpa);
+        var out: std.Io.Writer.Allocating = .init(p.gpa);
         defer out.deinit();
         const head = .{ &p.from, at };
         out.writer.print("{{\"from\":\"{s}\",\"deltas\":[{{\"at\":{d},\"event\":", head) catch
@@ -98,6 +107,12 @@ pub const Publisher = struct {
         return try out.toOwnedSlice();
     }
 };
+
+/// The topic that carries the deltas of session `id`, in `arena`.
+pub fn topicOf(arena: std.mem.Allocator, id: []const u8) error{OutOfMemory}![]const u8 {
+    assert(id.len > 0);
+    return arena.print("sessions/{s}/live", .{id});
+}
 
 /// A delta in the engine's wire format, which the caller frees.
 pub fn wire(gpa: std.mem.Allocator, event: Event) error{OutOfMemory}![]u8 {

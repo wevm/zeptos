@@ -69,7 +69,11 @@ const max_indexes = 256;
 
 /// A command a device sends, for `authorize`.
 pub const Command = struct {
-    type: enum { agent, cancel, move, replace, send, steer },
+    type: enum { agent, cancel, move, replace, send, steer, @"switch" },
+    /// The agent that an `agent` command prompts, by its id in the session's tree.
+    agent: ?u32 = null,
+    /// The model that a `switch` asks for.
+    model: ?[]const u8 = null,
     /// The request it names.
     request_id: ?[]const u8 = null,
     /// A prompt's text.
@@ -848,9 +852,8 @@ pub const Server = struct {
         var settings = opened.options;
         settings.id = id;
         settings.inbox = true;
-        if (host) |h| if (h.event != null) {
-            settings.child_events = true;
-        };
+        // An agent's text goes to the devices that follow its session.
+        settings.child_events = true;
         const session = client.session(settings) catch |err| switch (err) {
             // Another process runs the session, until its lease ends. This server heard no row of
             // a holder that appends elsewhere, or that took the lease before this server started.
@@ -873,10 +876,6 @@ pub const Server = struct {
         };
         var publisher: live.Publisher = try .init(s.gpa, s.io);
         defer publisher.deinit();
-        const topic = try space.key(
-            arena.allocator(),
-            try arena.allocator().print("sessions/{s}/live", .{id}),
-        );
         // Only the session's inbox brings it work.
         var listener: Listener = .{
             .kind = .scope,
@@ -887,6 +886,8 @@ pub const Server = struct {
         };
         s.listen(&listener);
         defer s.unlisten(&listener);
+        var scratch: std.heap.ArenaAllocator = .init(s.gpa);
+        defer scratch.deinit();
         var idle_at = boot(s.io);
         while (s.fresh(&listener)) {
             // Before the next input, so a model that the host sets here runs it.
@@ -895,11 +896,13 @@ pub const Server = struct {
             while (session.next() catch |err| return if (err == error.Closed) {} else err) |event| {
                 heard = true;
                 idle_at = boot(s.io);
-                // An agent's text has no topic yet.
-                if (event.agent == 0) if (try publisher.message(event)) |message| {
+                if (try publisher.message(event)) |message| {
                     defer s.gpa.free(message);
-                    try s.publish(topic, message);
-                };
+                    _ = scratch.reset(.retain_capacity);
+                    const a = scratch.allocator();
+                    const from = try session.child().sessionId(event.agent);
+                    try s.publish(try space.key(a, try live.topicOf(a, from)), message);
+                }
                 if (host) |h| if (h.event) |told| told(h.ctx, asked, session, event);
             }
             if (heard) if (session.pulse) |*pulse| pulse.beat(s.io);

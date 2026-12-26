@@ -7,7 +7,8 @@
 import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
-import { Client, Store } from 'zeptos'
+import { Client, Session, Store } from 'zeptos'
+import { relay } from 'zeptos/channels'
 import { server, workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 import { loopback } from 'zeptos/transports'
@@ -679,6 +680,147 @@ describe('server', () => {
     expect(heard.has(1)).toBe(true)
     await brain.dispose()
   }, 30_000)
+
+  test('lets a device prompt an agent, and follow its turn as a session of its own', async () => {
+    const script = 'zeptos/agents-host-message.json'
+    const mock = await Replay.start({ fixture: script, mode: 'script' })
+    const work = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-host-'))
+    const asked: server.Command[] = []
+    let agents: readonly string[] = []
+    const brain = serve({
+      authorize(request, touched) {
+        if (touched.action === 'send') asked.push(touched.command)
+        return authorize(request, touched)
+      },
+      host: {
+        open: () => ({
+          client: Client.create({
+            plugins: [workspace({ root: work })],
+            providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+          }),
+          maxDepth: 2,
+          model: 'custom-claude',
+          orchestration: 'direct',
+        }),
+        rest: ({ session }) => void (agents = session.child.list().map((agent) => agent.sessionId)),
+      },
+    })
+    const access = {
+      headers: { authorization: 'ana/viem' },
+      transport: loopback(brain),
+      url: 'http://brain.local',
+    }
+    const channel = relay(access)
+    const device = Client.create({
+      channel,
+      providers: [],
+      remote: Store.remote(access),
+      store: Store.memory(),
+    })
+    const session = await device.session.create({ id: 's1' })
+    await session.wait(await session.send({ prompt: 'ping', requestId: 'r1' }))
+    await expect.poll(() => agents.length).toBe(1)
+    const sessionId = agents[0]!
+    const agent = await device.session.create({ id: sessionId, inbox: false })
+    let text = ''
+    let joined = false
+    channel.subscribe(`sessions/${sessionId}/live`, (data) => {
+      const { deltas } = JSON.parse(data) as {
+        deltas: { at: number; event: { payload: { text: string }; request_id: string } }[]
+      }
+      joined ||= deltas.length === 0
+      for (const { at, event } of deltas)
+        if (event.request_id === 'bye' && at === text.length) text += event.payload.text
+    })
+    // A channel loses what no one subscribed to yet, so messages without a delta find out when.
+    await expect
+      .poll(async () => {
+        await channel.publish(`sessions/${sessionId}/live`, '{"deltas":[],"from":"probe"}')
+        return joined
+      })
+      .toBe(true)
+
+    const prompt = { id: 1, prompt: 'Now say bye.', requestId: 'bye' }
+    expect(await session.child.send(prompt)).toStrictEqual({
+      requestId: 'bye',
+      result: undefined,
+      status: 'queued',
+    })
+    expect(asked.at(-1)).toMatchObject({ agent: 1, requestId: 'bye', type: 'agent' })
+    await expect
+      .poll(async () => (await agent.get(prompt))?.result?.ok?.message, { timeout: 10_000 })
+      .toBe('Said bye.')
+    await expect.poll(() => text).toBe('Said bye.')
+    const { events } = await agent.history()
+    expect(events.at(-1)).toMatchObject({ requestId: 'bye', type: 'run.completed' })
+    // The same prompt again runs nothing, and another one under its id is refused.
+    expect((await session.child.send(prompt)).requestId).toBe('bye')
+    await expect(session.child.send({ ...prompt, prompt: 'Stay.' })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    await expect(session.child.send({ id: 9, prompt: 'Hello?' })).rejects.toThrow(
+      Session.UnknownChildError,
+    )
+    await expect(session.child.send({ ...prompt, completion: 'parent' })).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    await expect(agent.send({ prompt: 'x', requestId: 'host-message-id-x' })).rejects.toThrow(
+      Session.CommandError,
+    )
+    await device.dispose()
+    await brain.dispose()
+  }, 30_000)
+
+  test('keeps the model that a device switched to, until its host names another', async () => {
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-switch-'))
+    const mock = await Replay.start({ fixture: 'anthropic/two-turns.json', record })
+    const store = Store.memory()
+    let model = 'claude-opus-5-5'
+    let running = 0
+    /** Resolves once no session runs, so the next one opens on `model`. */
+    const rest = () => expect.poll(() => running).toBe(0)
+    const brain = serve({
+      host: { close: () => void running--, open: () => (running++, { model }) },
+      idleMs: 1,
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+      store,
+    })
+    const remote = Store.remote({
+      headers: { authorization: 'ana/viem' },
+      transport: loopback(brain),
+      url: 'http://brain.local',
+    })
+    const device = Client.create({ providers: [], remote, store: Store.memory() })
+    const session = await device.session.create({ id: 's1' })
+    const modelOf = async (index: number) =>
+      ((await Replay.request(record, index)).body as { model: string }).model
+    await session.settings({ model: 'claude-sonnet-5-5' })
+    // The session went to rest, so its next prompt opens it again.
+    await rest()
+    // A lead may use the prefix that marks an agent's prompts.
+    const requestId = 'host-message-id-x'
+    await session.wait(await session.send({ prompt: 'ping', requestId }))
+    expect((await session.history()).events[0]?.requestId).toBe(requestId)
+    expect(await modelOf(0)).toBe('claude-sonnet-5-5')
+
+    model = 'claude-haiku-5-5'
+    await rest()
+    await session.wait(await session.send({ prompt: 'ping' }))
+    expect(await modelOf(1)).toBe('claude-haiku-5-5')
+    await expect(session.settings({ model: '' })).rejects.toThrow(Session.CommandError)
+
+    // The host's first model again does not bring the old switch back.
+    model = 'claude-opus-5-5'
+    await rest()
+    await session.settings({ model })
+    expect(await store.read('model/viem/s1', 0, 9)).toStrictEqual([
+      '{"model":"claude-sonnet-5-5","over":"claude-opus-5-5"}',
+      '{"model":"claude-haiku-5-5","over":"claude-haiku-5-5"}',
+      '{"model":"claude-opus-5-5","over":"claude-opus-5-5"}',
+    ])
+    await device.dispose()
+    await brain.dispose()
+  })
 
   test('lets its host read the session during a model call that says nothing', async () => {
     const mock = await Replay.start({ fixture: 'anthropic/stall.json' })

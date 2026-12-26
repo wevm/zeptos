@@ -1241,6 +1241,31 @@ describe('compact', () => {
 })
 
 describe('settings', () => {
+  test('ends a repeated switch only with the row of the first', async () => {
+    const memory = Store.memory()
+    const down = Promise.withResolvers<void>()
+    const appended = Promise.withResolvers<void>()
+    const store = Store.from({
+      ...memory,
+      async appendFenced(scope, expected, rows, fence) {
+        if (!scope.startsWith('model/')) return memory.appendFenced!(scope, expected, rows, fence)
+        appended.resolve()
+        await down.promise
+      },
+    })
+    const client = Client.create({ providers: [anthropic({ apiKey: 'fixture' })], store })
+    const session = await client.session.create()
+    const switches = [1, 2].map(() => session.settings({ model: 'claude-sonnet-5-5' }))
+    await appended.promise
+    down.reject(new Error('The store is down.'))
+    const ends = await Promise.allSettled(switches)
+    expect(ends.map((end) => end.status === 'rejected' && end.reason)).toStrictEqual([
+      expect.any(Session.ClosedError),
+      expect.any(Session.ClosedError),
+    ])
+    await client.dispose()
+  })
+
   test('starts the next request on a model set while one runs a tool, which keeps its own', async () => {
     const root = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-switch-'))
     const record = Path.join(root, 'record')

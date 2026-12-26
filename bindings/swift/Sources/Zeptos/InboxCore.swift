@@ -22,8 +22,8 @@ enum InboxCore {
   static let answers: Set<String> = [
     "busy", "cancelled", "closing", "conflict", "existing", "inbox-full", "invalid-command", "lost",
     "moved", "not-queued", "not-running", "out-of-memory", "queue-full", "queued", "refused",
-    "replaced", "sent", "steered", "too-large", "unknown-agent", "unowned", "unread-full",
-    "withdrawn",
+    "replaced", "sent", "steered", "switched", "too-large", "unknown-agent", "unowned",
+    "unread-full", "withdrawn",
   ]
 
   /// One process's view of a scope's rows.

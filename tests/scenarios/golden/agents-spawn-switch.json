@@ -3873,6 +3873,12 @@
     }
    }
   ],
+  "model/s": [
+   {
+    "model": "other-claude",
+    "over": "custom-claude"
+   }
+  ],
   "owner/<hex>": [
    "s"
   ],

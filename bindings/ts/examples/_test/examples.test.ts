@@ -247,6 +247,12 @@ const examples: readonly {
     stdout: 'ana: ping\nHello from zeptos.\n{"turns":1}\n',
   },
   {
+    file: 'examples/shared-agents.ts',
+    fixture: 'zeptos/agents-host-message.json',
+    mode: 'script',
+    stdout: 'claude-sonnet-5-5: Waiting.\nagent 1: Said bye.\n',
+  },
+  {
     // Nothing listens on port 9, so the device stays offline.
     args: ['http://127.0.0.1:9'],
     file: 'examples/take-back.ts',

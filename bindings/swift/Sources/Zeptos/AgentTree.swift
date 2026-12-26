@@ -623,16 +623,20 @@ import Foundation
     _ = try session.active()
   }
 
+  /// Refuses a prompt that no agent takes, and returns the length of the others.
+  static func check(_ prompt: String, _ request: String) throws -> UInt32 {
+    guard (1...96).contains(request.utf8.count),
+      !request.utf8.contains(where: { $0 < 32 || $0 == 127 }),
+      !request.utf8.starts(with: "agent-".utf8), !request.utf8.starts(with: "host-message-".utf8),
+      !prompt.isEmpty, let length = UInt32(exactly: prompt.utf8.count)
+    else { throw Session.CommandError(code: "invalid-command") }
+    return length
+  }
+
   func submit(
     _ node: UInt32, _ prompt: String, _ request: String, _ steer: Bool, completion: JSON
   ) async throws -> Session.Request {
-    guard (1...96).contains(request.utf8.count),
-      !request.utf8.contains(where: { $0 < 32 || $0 == 127 }),
-      !request.utf8.starts(with: "agent-".utf8), !request.utf8.starts(with: "host-message-".utf8)
-    else { throw Session.CommandError(code: "invalid-command") }
-    guard !prompt.isEmpty, let length = UInt32(exactly: prompt.utf8.count) else {
-      throw Session.CommandError(code: "invalid-command")
-    }
+    let length = try Self.check(prompt, request)
     let gate = try await acquire()
     defer { gate.resolve(()) }
     let log = try await load(node)

@@ -28,7 +28,7 @@ extension Session {
   }
 
   func page(_ id: String, _ after: Int, _ limit: Int, child: ChildLog?) async throws -> History {
-    try await store.page(id, after, limit, child: child != nil,
+    try await store.page(id, after, limit, child: child != nil || ofAgent,
       partial: child?.partial ?? false)
   }
 

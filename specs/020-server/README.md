@@ -54,7 +54,13 @@ the inbox. The next message, a device's `wake`, or the program's `run` asks agai
 since only the program knows when the answer changes.
 
 An agent's status can change without an event, as when it closes. A program that shows agents
-therefore reads the session's tree in `rest`.
+therefore reads the session's tree in `rest`. That tree also names each agent's session id, which a
+device opens to [follow the agent](../009-follow/README.md#agents-and-the-model).
+
+An agent's rows and live text sit on the routes of the agent's own session id. For those requests
+`authorize` receives that id, so an app that admits a caller session by session looks up the lead. A
+prompt to an agent comes as a `send` on the lead's session, whose command names the agent's id. A
+switch of the model is a `send` too, and its command names the model.
 
 `authorize` may also name the **author** of a prompt. The server writes it to `meta.by` over what
 the device sent, and keeps the rest of `meta`. A caller that may `append` writes its rows itself, so

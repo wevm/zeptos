@@ -258,16 +258,20 @@ export declare namespace server {
 
   /** A command a device sends. */
   type Command = {
+    /** The agent that an `agent` command prompts, by its id in the session's tree. */
+    agent?: number | undefined
     /** The hand a prompt asks for. */
     hand?: string | undefined
     /** The app's data on a prompt. */
     meta?: Readonly<Record<string, unknown>> | undefined
+    /** The model that a `switch` asks for. */
+    model?: string | undefined
     /** The request it names. */
     requestId?: string | undefined
     /** A prompt's text. */
     text?: string | undefined
     /** What it asks for. */
-    type: 'agent' | 'cancel' | 'move' | 'replace' | 'send' | 'steer'
+    type: 'agent' | 'cancel' | 'move' | 'replace' | 'send' | 'steer' | 'switch'
   }
 }
 
@@ -544,6 +548,7 @@ const commands: ReadonlySet<unknown> = new Set<server.Command['type']>([
   'replace',
   'send',
   'steer',
+  'switch',
 ])
 
 /** What `authorize` learns of a command, or `undefined` when the body holds none. */
@@ -551,8 +556,10 @@ function commandOf(body: Record<string, unknown> | null | undefined): server.Com
   if (!body || !commands.has(body.type)) return undefined
   const textOf = (value: unknown) => (typeof value === 'string' ? value : undefined)
   return {
+    agent: typeof body.agent === 'number' ? body.agent : undefined,
     hand: textOf(body.hand),
     meta: body.meta as server.Command['meta'],
+    model: textOf(body.model),
     requestId: textOf(body.request_id),
     text: textOf(body.text),
     type: body.type as server.Command['type'],

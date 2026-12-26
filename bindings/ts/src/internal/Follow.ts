@@ -110,11 +110,11 @@ export type Follow = {
   withdraw(requestId: string): Promise<boolean>
 }
 
-/** A command on a request, which a device sends without keeping it. */
-export type Named = { request_id: string; type: 'cancel' | 'move' | 'replace' | 'steer' } & Record<
-  string,
-  string
->
+/** A command that a device sends without keeping it. */
+export type Named =
+  | ({ request_id: string; type: 'cancel' | 'move' | 'replace' | 'steer' } & Record<string, string>)
+  | { agent: number; request_id: string; steer: boolean; text: string; type: 'agent' }
+  | { model: string; type: 'switch' }
 
 /** Reads what the device holds, reports it, and starts to sync. */
 export async function create(options: Options): Promise<Follow> {

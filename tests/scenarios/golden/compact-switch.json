@@ -471,6 +471,12 @@
      }
     }
    }
+  ],
+  "model/s": [
+   {
+    "model": "claude-sonnet-5-5",
+    "over": "claude-opus-5-5"
+   }
   ]
  }
 }
