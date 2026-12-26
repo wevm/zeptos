@@ -310,9 +310,9 @@ function sync(
   }
 
   /** Appends a row that marks or ends an input to the device's list. */
-  async function settle(plan: Remote.Plan) {
-    if (plan.kind !== 'drop' && plan.kind !== 'refuse' && plan.kind !== 'mark') return
-    for (;;) {
+  async function settle(first: Remote.Plan) {
+    let plan = first
+    while (plan.kind === 'drop' || plan.kind === 'refuse' || plan.kind === 'mark') {
       const at = device.pending.length()
       try {
         await owner.store.append(`pending/${id}`, at, [plan.text])
@@ -320,6 +320,7 @@ function sync(
         if (!(error instanceof Store.ConflictError)) throw error
         // Another process of the device kept or took back an input meanwhile.
         await readPending()
+        plan = device.again(plan.text)
         continue
       }
       options.pending([plan.text], at)

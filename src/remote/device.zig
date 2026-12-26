@@ -53,6 +53,7 @@ const PendingRow = struct {
     @"try": ?json.Uint(Id) = null,
     drop: ?json.Uint(Id) = null,
     refuse: ?json.Uint(Id) = null,
+    code: ?json.String = null,
     empty: bool = false,
 };
 const Named = struct { request_id: ?json.String = null };
@@ -446,6 +447,23 @@ pub const Device = struct {
     fn plain(word: []const u8) bool {
         for (word) |c| if (c != '-' and (c < 'a' or c > 'z')) return false;
         return word.len > 0;
+    }
+
+    /// The row of `drop`, `refuse`, or `mark` for the list as it stands, after another process's rows
+    /// took its place. No step once the input left the list. An input kept meanwhile still waits, so
+    /// the new row does not mark the list as empty.
+    pub fn again(d: *const Device, row: []const u8) error{OutOfMemory}!Plan {
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        const r = json.parse(PendingRow, arena.allocator(), row) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => unreachable,
+        };
+        const id = if (r.@"try") |id| id.value else (r.drop orelse r.refuse.?).value;
+        if (d.indexOf(id) == null) return .{};
+        if (r.@"try" != null) return .{ .kind = .mark, .id = id, .text = try d.gpa.dupe(u8, row) };
+        const code = if (r.code) |word| word.value else "";
+        return d.settle(if (r.drop != null) .{ .drop = id } else .{ .refuse = id }, code);
     }
 
     /// Writes the row that ends an input.

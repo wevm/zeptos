@@ -49,6 +49,12 @@
       "breaks": "F10, a file counts as whole without its last row",
       "find": "        if (f.upload.?.at < plan.value) return false;",
       "replace": "        if (f.upload.?.at + 1 < plan.value) return false;"
+    },
+    {
+      "id": "stale_end",
+      "breaks": "F5, a row written after another process kept an input still marks the list as empty",
+      "find": "            const next = try f.device.again(plan.text);",
+      "replace": "            const next: remote.Plan = .{ .kind = plan.kind, .text = try f.gpa.dupe(u8, plan.text) };"
     }
   ]
 }

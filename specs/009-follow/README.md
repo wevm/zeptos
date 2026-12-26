@@ -136,7 +136,8 @@ again. An old message may carry a refusal although a later one with the same id 
 | `{"refuse":ID,"code":WORD}` | The input was refused with this code. `withdrawn` marks one the user took back |
 
 `"empty":true` on a `drop` or a `refuse` marks that nothing waits after it, so a reader may start
-there.
+there. When another process of the device writes first, the writer reads its rows and decides again.
+The input may have left the list, and a new one may wait.
 
 ### The copy
 

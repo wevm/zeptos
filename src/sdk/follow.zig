@@ -534,15 +534,18 @@ pub const Follower = struct {
     }
 
     /// Appends the row that marks or ends an input, and frees it.
-    fn settle(f: *Follower, plan: remote.Plan) Error!void {
+    fn settle(f: *Follower, first: remote.Plan) Error!void {
+        var plan = first;
         defer f.gpa.free(plan.text);
-        if (plan.kind != .drop and plan.kind != .refuse and plan.kind != .mark) return;
-        while (true) {
+        while (plan.kind == .drop or plan.kind == .refuse or plan.kind == .mark) {
             const at = f.device.length;
             if (try f.write(f.pending_scope, at, &.{plan.text})) return f.ingestPending(plan.text);
             // Another process of the device kept or took back an input, or took the lease.
             try f.readPending();
             if (f.device.length == at) return f.lose(error.LeaseLost);
+            const next = try f.device.again(plan.text);
+            f.gpa.free(plan.text);
+            plan = next;
         }
     }
 

@@ -33,6 +33,8 @@
 //! - `zr_direct(device, id) -> plan`: the brain on this device admitted its own input.
 //! - `zr_deny(device, id, code) -> plan`: the server or the brain on this device refused the
 //!   input.
+//! - `zr_again(device, row) -> plan`: the row that marks or ends an input, after rows of another
+//!   process of the device took its place.
 //! - `zr_next(device, now, current) -> plan`: the next step, with the inbox read to its end.
 //! - `zr_route(method, path, query) -> result`: kind is `rules.Action`, the text the session, a
 //!   zero byte, and the scope or topic, `value` is `Route.from`, and `id` the most rows.
@@ -190,6 +192,11 @@ export fn zr_direct(device: ?*Device, id: u64) ?*Result {
 export fn zr_deny(device: ?*Device, id: u64, ptr: ?[*]const u8, len: u32) ?*Result {
     const code = bytesOf(ptr, len) orelse return null;
     return planned((device orelse return null).deny(id, code));
+}
+
+export fn zr_again(device: ?*const Device, ptr: ?[*]const u8, len: u32) ?*Result {
+    const row = bytesOf(ptr, len) orelse return null;
+    return planned((device orelse return null).again(row));
 }
 
 export fn zr_next(device: ?*Device, now: u64, current: u32) ?*Result {

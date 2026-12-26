@@ -560,6 +560,31 @@ describe('cancel', () => {
 })
 
 describe('send', () => {
+  test('keeps an input that another process adds while the last one ends', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    const memory = Store.memory()
+    const add = '{"add":{"type":"send","request_id":"r2","steer":false,"text":"next"}}'
+    let added = false
+    const store = Store.from({
+      ...memory,
+      async appendFenced(scope, expected, rows, fence) {
+        if (!added && rows[0]!.startsWith('{"drop":')) {
+          added = true
+          at.http.fault = () => 'before'
+          await memory.append(scope, expected, [add])
+        }
+        await memory.appendFenced!(scope, expected, rows, fence)
+      },
+    })
+    const phone = device(at, { name: 'phone', store })
+    const session = await phone.session.create({ id: 's1' })
+    await session.send({ prompt: 'ping', requestId: 'r1' })
+    await expect.poll(() => memory.read('pending/s1', 0, 9)).toContain('{"drop":1}')
+    await phone.dispose()
+    const again = await device(at, { name: 'phone', store }).session.create({ id: 's1' })
+    expect(again.pending().map((input) => input.prompt)).toStrictEqual(['next'])
+  })
+
   test('refuses an input that no server takes, and runs the next one', async () => {
     const at = await cloud({ fixture: 'anthropic/hello.json' })
     const session = await device(at, { name: 'phone' }).session.create({ id: 's1' })

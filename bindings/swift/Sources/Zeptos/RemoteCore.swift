@@ -69,6 +69,10 @@ import CZeptos
     throw Session.CommandError(code: row.kind == 1 ? "pending-full" : "too-large")
   }
 
+  /// The row that marks or ends an input, after rows of another process of the device took its place.
+  func again(_ row: String) throws -> Plan {
+    try take(Self.with(row) { zr_again(device, $0, $1) }).plan
+  }
   func copied(_ length: Int) { zr_copied(device, UInt32(length)) }
   func direct(_ id: UInt64) throws -> Plan { try take(zr_direct(device, id)).plan }
   /// The server, or the brain on this device, refused input `id` for good.
