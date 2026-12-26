@@ -10,7 +10,14 @@ const std = @import("std");
 
 /// SHA-256 of the parts joined (FIPS 180-4).
 pub fn sha256(parts: []const []const u8) [32]u8 {
-    var state: [8]u32 = .{
+    var hash: Sha256 = .{};
+    for (parts) |part| hash.update(part);
+    return hash.finalResult();
+}
+
+/// SHA-256 of bytes that arrive in pieces, with the calls of the standard library's.
+pub const Sha256 = struct {
+    state: [8]u32 = .{
         0x6a09e667,
         0xbb67ae85,
         0x3c6ef372,
@@ -19,39 +26,45 @@ pub fn sha256(parts: []const []const u8) [32]u8 {
         0x9b05688c,
         0x1f83d9ab,
         0x5be0cd19,
-    };
-    var block: [64]u8 = undefined;
-    // The bytes in `block`, always below 64 between bytes.
-    var fill: u32 = 0;
-    var total: u64 = 0;
-    for (parts) |part| for (part) |byte| {
-        std.debug.assert(fill < 64);
-        block[fill] = byte;
-        fill += 1;
-        total += 1;
-        if (fill == 64) {
-            compress(&state, &block);
-            fill = 0;
+    },
+    block: [64]u8 = undefined,
+    /// The bytes in `block`, always below 64 between bytes.
+    fill: u32 = 0,
+    total: u64 = 0,
+
+    pub fn update(hash: *Sha256, bytes: []const u8) void {
+        for (bytes) |byte| {
+            std.debug.assert(hash.fill < 64);
+            hash.block[hash.fill] = byte;
+            hash.fill += 1;
+            hash.total += 1;
+            if (hash.fill == 64) {
+                compress(&hash.state, &hash.block);
+                hash.fill = 0;
+            }
         }
-    };
-    // A one bit, zeros to 56 bytes modulo 64, then the length in bits, big-endian.
-    std.debug.assert(fill < 64);
-    std.debug.assert(fill == total % 64);
-    block[fill] = 0x80;
-    fill += 1;
-    if (fill > 56) {
-        @memset(block[fill..], 0);
-        compress(&state, &block);
-        fill = 0;
     }
-    std.debug.assert(fill <= 56);
-    @memset(block[fill..56], 0);
-    std.mem.writeInt(u64, block[56..64], total * 8, .big);
-    compress(&state, &block);
-    var out: [32]u8 = undefined;
-    for (state, 0..) |word, i| std.mem.writeInt(u32, out[i * 4 ..][0..4], word, .big);
-    return out;
-}
+
+    pub fn finalResult(hash: *Sha256) [32]u8 {
+        // A one bit, zeros to 56 bytes modulo 64, then the length in bits, big-endian.
+        std.debug.assert(hash.fill < 64);
+        std.debug.assert(hash.fill == hash.total % 64);
+        hash.block[hash.fill] = 0x80;
+        hash.fill += 1;
+        if (hash.fill > 56) {
+            @memset(hash.block[hash.fill..], 0);
+            compress(&hash.state, &hash.block);
+            hash.fill = 0;
+        }
+        std.debug.assert(hash.fill <= 56);
+        @memset(hash.block[hash.fill..56], 0);
+        std.mem.writeInt(u64, hash.block[56..64], hash.total * 8, .big);
+        compress(&hash.state, &hash.block);
+        var out: [32]u8 = undefined;
+        for (hash.state, 0..) |word, i| std.mem.writeInt(u32, out[i * 4 ..][0..4], word, .big);
+        return out;
+    }
+};
 
 const k: [64]u32 = .{
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

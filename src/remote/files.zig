@@ -44,8 +44,8 @@ pub const File = struct {
 /// Reads the digest and the size of `data`. Null when it is not base64.
 pub fn read(data: []const u8) ?File {
     if (data.len > std.math.maxInt(u32) or !attachments.validBase64(data)) return null;
-    const bytes = std.base64.standard.Decoder.calcSizeForSlice(data) catch return null;
     const digest = attachments.digest(data);
+    const bytes = attachments.decodedLen(data);
     return .{ .sha256 = std.fmt.bytesToHex(digest, .lower), .bytes = @intCast(bytes) };
 }
 

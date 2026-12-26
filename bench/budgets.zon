@@ -261,7 +261,9 @@
     // 1 KiB (2026-12-25, next owner's file).
     // A session that closes early or fails to open keeps its open turn (#191): 16,664,144 bytes on
     // CI, plus 16 KiB as above.
-    .zeptos_bytes = 16_680_528,
+    // The files of a shared session's prompts: 16,683,216 bytes on CI, plus 16 KiB as above
+    // (2026-12-26, files ahead of a prompt).
+    .zeptos_bytes = 16_699_600,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -531,7 +533,9 @@
     .inbox_wasm_bytes = 33_969,
     // 41,822 bytes measured for zeptos-remote.wasm, a shared session's device and server rules for
     // the TypeScript package, after `wasm-opt -Oz` (2026-12-23, shared sessions). +3.1%.
-    .remote_wasm_bytes = 43_100,
+    // 48,171 bytes, from 43,000, with a file's digest and the files that a command names, plus
+    // 1 KiB (2026-12-26, files ahead of a prompt).
+    .remote_wasm_bytes = 49_195,
     // 64,068 bytes measured for zeptos-mcp.wasm, the MCP client for the TypeScript package's
     // `mcp()` plugin, after `wasm-opt -Oz` (2026-12-06, MCP in TypeScript). +3.0%.
     // Servers that break small MCP rules add at most 750 bytes, as zeptos_bytes above (2026-12-25,
@@ -713,7 +717,9 @@
     // 15,897,040 bytes on an orb with #135, plus 16 KiB, as zeptos_bytes above.
     // The login's list of temporary files, as zeptos_bytes above: 15,897,936 bytes, plus 1 KiB.
     // #191, as zeptos_bytes above: 15,916,624 bytes on CI, plus 16 KiB.
-    .zeptos_anthropic_bytes = 15_933_008,
+    // The files of a shared session's prompts: 15,936,336 bytes on CI, plus 16 KiB, as zeptos_bytes
+    // above (2026-12-26, files ahead of a prompt).
+    .zeptos_anthropic_bytes = 15_952_720,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
