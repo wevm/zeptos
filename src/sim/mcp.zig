@@ -801,6 +801,8 @@ fn run(w: *World) void {
     const took = w.now() - begin;
     if (took > stop_ms * w.servers.len + slack_ms) w.fail("M5: the close took {d} ms", .{took});
     checkEnded(w);
+    // A notice may overtake its call on another connection, so the call may still be on its way.
+    w.sleep(slack_ms);
     // A stdio server checks its own once its stdin ends.
     for (w.servers) |*s| if (s.http) {
         checkWithdrawn(w, s);
