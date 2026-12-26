@@ -237,7 +237,7 @@ accepted and not read.
 ### Children the host creates
 
 The host can create children itself, through `child.create`, and talk to them directly. This extends
-D-9 outside the model. **It is pending jxom approval.**
+D-9 outside the model.
 
 - **Receipt.** `create_id` names a creation, and the tree saves it before the child's first drive. A repeat with the same ID and prompt returns the same child, and a repeat with another prompt or other options conflicts.
 - **Ownership.** The root owns the child through `owner/<child>`, and `log/<child>` keeps its committed events, also after a close. A restart logs the end of a turn that the log lost ([J17](../006-journal/README.md)). The log ends a turn before the row in `tree/<root>` does.
@@ -379,8 +379,8 @@ zig build mutate -Dpackets=sim-tree
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json), [in the proof](lean/mutations.json) and [in the mail code](dst/tree.mutations.json)
 
 jxom approved the laws, the policy and the amended E4 on 2026-11-19, D-2, D-8 and D-9 on 2026-11-22,
-D-10 on 2026-11-23, and the narrower E2 and E6 on 2026-12-25. A change to a law reopens its model,
-its code and its planted bugs.
+D-10 on 2026-11-23, the narrower E2 and E6 on 2026-12-25, and the children that a host creates on
+2026-12-26. A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art
 
