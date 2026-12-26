@@ -96,8 +96,9 @@ prompt cannot name another session's. Uploads need the server's leave to `append
 `file/<session>/`.
 
 The files of one prompt hold at most 22 MiB, which is 29 MiB in base64. Anthropic's Messages API
-takes requests of 32 MiB. A brain on a device answers `too-large` past about 9 MiB, since the server
-takes 16 MiB for one row of its journal, and that row holds the files too. Nothing deletes a file's rows.
+takes requests of 32 MiB. A brain on a device answers `too-large` once a prompt and its files pass
+about 9 MiB, since the server takes 16 MiB for one row of its journal, and that row holds both.
+Nothing deletes a file's rows.
 
 ### Two facts before an input leaves the list
 
