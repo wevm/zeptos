@@ -31,6 +31,12 @@
       "breaks": "F1, a claim whose lease passed on never counts as lost",
       "find": "                ended = true;\n",
       "replace": "                ended = m.status == .withdrawn;\n"
+    },
+    {
+      "id": "one_file_for_all",
+      "breaks": "F10, the first file that arrived counts for each file of the input",
+      "find": "        input.held += 1;",
+      "replace": "        input.held = @intCast(input.files.len);"
     }
   ]
 }

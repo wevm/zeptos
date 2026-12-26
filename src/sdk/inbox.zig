@@ -52,6 +52,8 @@ pub const Answer = enum {
     unread_full,
     invalid_command,
     out_of_memory,
+    /// The prompt's files are longer than the session's request or its store takes.
+    too_large,
     refused,
     inbox_full,
     /// No process held the lease, and nothing was queued.

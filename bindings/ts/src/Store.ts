@@ -57,6 +57,11 @@ export type Store = {
    * connection does. A reader polls a store without it.
    */
   follow?(scope: string, from: number, signal: AbortSignal): AsyncIterable<readonly string[]>
+  /**
+   * The longest row the store takes. A session refuses a prompt whose files make a longer one,
+   * where the append would close the session. @default any length
+   */
+  maxRowBytes?: number | undefined
   /** Returns at most `limit` rows of `scope` from position `from`. */
   read(scope: string, from: number, limit: number): readonly string[] | Promise<readonly string[]>
   /**
@@ -615,6 +620,7 @@ function over(call: Caller, session: string | undefined): remote.ReturnType {
     append,
     appendFenced: append,
     follow,
+    maxRowBytes,
     read,
     async send(sessionId, command, after) {
       let unsure = false
@@ -674,6 +680,8 @@ export declare namespace remote {
     Required<Pick<Store, 'appendFenced' | 'follow' | 'send' | 'session' | 'wait' | 'wake'>>
 }
 
+/** The longest row that an append's body holds beside its other fields. */
+const maxRowBytes = (16 << 20) - (64 << 10)
 /** How long one request may take. */
 const requestMs = 30_000
 /** How often a request that fails on the way is sent. */

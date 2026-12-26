@@ -242,6 +242,110 @@ import Zeptos
     #expect(mock.refused.isEmpty)
   }
 
+  /// The base64 of `length` bytes that no two offsets share.
+  private static func file(_ length: Int) -> String {
+    Data((0..<length).map { UInt8(truncatingIfNeeded: ($0 &* 2_654_435_761) >> 24) })
+      .base64EncodedString()
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func sendsAFileAheadOfItsPromptAndReadsItOnAnotherDevice() async throws {
+    let record = FileManager.default.temporaryDirectory
+      .appendingPathComponent("zeptos-file-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: record, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: record) }
+    let mock = try Scenario.Mock(
+      fixture: "anthropic/hello.json", mode: "replay", record: record.path)
+    defer { mock.close() }
+    let server = try Server(provider: mock.url)
+    defer { server.close() }
+    let network = Network()
+    var calls: [String] = []
+    // The network goes after the first row.
+    network.lose = { request in
+      if request.method == "POST" { calls.append(String(request.url.split(separator: "/").last!)) }
+      return calls.filter { $0 == "append" }.count > 1
+    }
+    let store = Store.memory()
+    let before = try Self.device(server, network: network, store: store)
+    let first = try await before.session.create(.init(id: "s1"))
+    // Four rows: three of 512 KiB, and a rest.
+    let data = Self.file(1_200_000)
+    _ = try await first.send(
+      .init(
+        attachments: [.init(data: data, mediaType: "image/png")], prompt: "ping",
+        requestId: "r1"))
+    for _ in 0..<1000 where calls.count < 2 { try await Task.sleep(nanoseconds: 10_000_000) }
+    #expect(first.pending().map(\.prompt) == ["ping"])
+    await before.dispose()
+    #expect(!calls.contains { $0.hasPrefix("send") })
+
+    calls = []
+    network.lose = { request in
+      if request.method == "POST" { calls.append(String(request.url.split(separator: "/").last!)) }
+      return false
+    }
+    let after = try Self.device(server, network: network, store: store)
+    let session = try await after.session.create(.init(id: "s1"))
+    #expect(try await session.wait(requestId: "r1").status == .completed)
+    // The row that the server held stays, and the prompt follows the last one.
+    let moves = calls.map { $0.split(separator: "?")[0] }.filter { $0 != "wake" }
+    #expect(moves == ["append", "append", "append", "send"])
+    let sent = try JSON.parse(
+      Array(Data(contentsOf: record.appendingPathComponent("req-0.json"))))
+    #expect(sent["body"]?.string?.contains(data) == true)
+
+    let copy = Store.memory()
+    let lost = Network()
+    let mac = try Self.device(server, network: lost, store: copy)
+    let other = try await mac.session.create(.init(id: "s1"))
+    var named: String?
+    for _ in 0..<1000 where named == nil {
+      for event in try await other.history().events {
+        if case .inputAccepted(let input) = event.payload { named = input.attachments[0].sha256 }
+      }
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    let sha256 = try #require(named)
+    #expect(try await copy.read("file/s1/\(sha256)", 0, 9).isEmpty)
+    #expect(try await other.file(sha256: sha256) == data)
+    lost.lose = { _ in true }
+    #expect(try await other.file(sha256: sha256) == data)
+    #expect(try await other.file(sha256: "../s2") == nil)
+    await after.dispose()
+    await mac.dispose()
+    #expect(mock.refused.isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func refusesFilesThatDifferFromTheirDigestAreNoBase64OrAreTooLarge() async throws {
+    let mock = try Scenario.Mock(fixture: "anthropic/hello.json", mode: "replay", record: nil)
+    defer { mock.close() }
+    let server = try Server(provider: nil)
+    defer { server.close() }
+    let providers = [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))]
+    let mac = try Self.device(server, providers: providers)
+    let session = try await mac.session.create(.init(id: "s1"))
+    for (data, code) in [
+      ("iVBORw", "invalid-command"), (String(repeating: "A", count: 31 << 20), "too-large"),
+    ] {
+      do {
+        _ = try await session.send(
+          .init(attachments: [.init(data: data, mediaType: "image/png")], prompt: "ping"))
+        Issue.record("A prompt with \(code) was kept.")
+      } catch let error as Session.CommandError { #expect(error.code == code) }
+    }
+    // The brain on this device writes its journal to the server, which takes no row this long.
+    let large = try await session.send(
+      .init(attachments: [.init(data: Self.file(10_000_000), mediaType: "image/png")], prompt: "ping"))
+    #expect(try await session.wait(requestId: large.requestId).result?.error == "too-large")
+    let small = try await session.send(
+      .init(attachments: [.init(data: Self.file(30), mediaType: "image/png")], prompt: "ping"))
+    #expect(try await session.wait(requestId: small.requestId).status == .completed)
+    await mac.dispose()
+    #expect(mock.refused.isEmpty)
+  }
+
   @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func runsTheSessionOnADeviceWithAProviderAndCancelsItFromAnother() async throws {
     let mock = try Scenario.Mock(fixture: "anthropic/tool.json", mode: "replay", record: nil)

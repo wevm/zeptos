@@ -1,6 +1,7 @@
 //! `src/remote` as a wasm32-freestanding module for JavaScript hosts, built by `zig build
-//! remote-wasm` into `zeptos-remote.wasm`: a device's pending list and inbox (`device.zig`), and
-//! the store server's rules (`rules.zig`). The host owns both stores and the HTTP.
+//! remote-wasm` into `zeptos-remote.wasm`: a device's pending list and inbox (`device.zig`), its
+//! prompts' files (`files.zig`), and the store server's rules (`rules.zig`). The host owns both
+//! stores and the HTTP.
 //!
 //! All sizes and pointers are u32 offsets into this module's memory. Strings are UTF-8 byte
 //! ranges given as a pointer and a length. A handle or result is a nonzero u32, and 0 means out
@@ -19,6 +20,9 @@
 //!   `zr_pending_begin(device, position)`.
 //! - `zr_pending(device, row) -> u32` and `zr_pending_length(device) -> u32`: reads the next
 //!   pending row, and counts those read. 1, or 0 when out of memory.
+//! - `zr_uploaded(device, id)`: the remote store holds the file that the last `upload` named.
+//! - `zr_file(data) -> result`: the digest of a file from its base64, with its size in bytes as
+//!   `value`. Kind 1 when it is not base64.
 //! - `zr_start(device)`: the stored list was read to its end.
 //! - `zr_inbox_begin`, `zr_inbox`, and `zr_inbox_length`: the same for the session's inbox, whose
 //!   base rows `zi_base` of `zeptos-inbox.wasm` finds.
@@ -40,6 +44,7 @@
 //!   `zr_result_len`, and `zr_result_free`. A plan's kind is `Plan.Kind` in `device.zig`.
 const std = @import("std");
 const device_mod = @import("device.zig");
+const files = @import("files.zig");
 const rules = @import("rules.zig");
 
 const Device = device_mod.Device;
@@ -189,6 +194,17 @@ export fn zr_deny(device: ?*Device, id: u64, ptr: ?[*]const u8, len: u32) ?*Resu
 
 export fn zr_next(device: ?*Device, now: u64, current: u32) ?*Result {
     return planned((device orelse return null).next(now, current == 1));
+}
+
+export fn zr_uploaded(device: ?*Device, id: u64) void {
+    (device orelse return).uploaded(id);
+}
+
+export fn zr_file(ptr: ?[*]const u8, len: u32) ?*Result {
+    const file = files.read(bytesOf(ptr, len) orelse return null) orelse
+        return result(.{ .kind = 1 });
+    const text = gpa.dupe(u8, &file.sha256) catch return null;
+    return result(.{ .kind = 0, .value = file.bytes, .text = text });
 }
 
 export fn zr_route(

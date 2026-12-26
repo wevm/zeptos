@@ -298,6 +298,11 @@ const cases = [_]Case{
             "laptop: Hello from zeptos.\nphone: 0 unconfirmed\n",
     },
     .{
+        .example = "shared_files",
+        .fixture = "anthropic/hello.json",
+        .stdout = "70 bytes\nHello from zeptos.\n",
+    },
+    .{
         .example = "mount",
         .fixture = "anthropic/hello.json",
         .stdout = "ana: ping\nHello from zeptos.\n{\"turns\":1}\n",

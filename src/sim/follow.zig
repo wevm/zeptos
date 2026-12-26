@@ -34,7 +34,8 @@
 //! - Refusals by the brain and by the server, and wakes that the server loses.
 //! - Streams of rows that end at any point, and outages of the log alone.
 //!
-//! In every fourth seed the user takes inputs back at random moments, from any process of the device.
+//! In every fourth seed the user takes inputs back at random moments, from any process of the
+//! device. In every other fourth seed the inputs carry files of up to five rows.
 //!
 //! The faults then stop, clocks are corrected, and every device opens. Everything must drain
 //! within 240 s of virtual time.
@@ -48,6 +49,8 @@
 //! - **F6.** Every copy is a prefix of the log.
 //! - **F7.** No request a device reported as refused is in the journal.
 //! - **F8.** No prefix of a pending list holds more inputs than its limit.
+//! - **F10.** When a message lands or a device admits its own input, the server holds every row of
+//!   each file that it names.
 //! - **Fence.** Every journal and log row lands while its writer's lease row is the last, and so
 //!   does every row that a device's store takes, but for an input that joins or is taken back.
 //!
@@ -55,6 +58,7 @@
 //!
 //! Usage: follow_sim [first_seed] [count] [--trace | --survey], as `src/sim/tree.zig`.
 const std = @import("std");
+const files = @import("remote").files;
 const inbox = @import("inbox");
 const sdk = @import("zeptos");
 const sim_io = @import("io.zig");
@@ -168,6 +172,7 @@ const Process = struct {
             .append_fenced = fenced,
             .read = read,
             .send = if (p.w.commands) post else null,
+            .upload = if (p.w.files) put else null,
             .wake = nudge,
         };
     }
@@ -231,6 +236,27 @@ const Process = struct {
         // No task runs between the length and the append, as in the server's transaction.
         try p.write(.{ .scope = inbox_scope, .expected = at, .rows = &.{row}, .after = after });
         return .{ .queued = at };
+    }
+
+    /// The server takes a row of a file, unless it refuses the caller.
+    fn put(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        row: []const u8,
+        _: std.mem.Allocator,
+    ) Store.Error!Store.Sent {
+        const p: *Process = @ptrCast(@alignCast(ctx.?));
+        const w = p.w;
+        w.wait(w.latency_ms);
+        if (p.cut()) return error.Unavailable;
+        if (!w.calm and w.chance(w.denials / 8)) {
+            w.note("the server refuses {s} {d}", .{ scope, expected });
+            return .{ .refused = "forbidden" };
+        }
+        try p.write(.{ .scope = scope, .expected = expected, .rows = &.{row} });
+        totals.pieces += 1;
+        return .{ .queued = expected };
     }
 
     fn nudge(ctx: ?*anyopaque, id: []const u8) void {
@@ -363,6 +389,8 @@ const World = struct {
     denials: u32,
     /// Out of 256, how often a user takes back an input in one pass of a process.
     regrets: u32,
+    /// Whether inputs carry files.
+    files: bool = false,
     lease_ms: u32,
     /// How long a device's own lease lasts, which its processes take in turn.
     device_lease_ms: u32,
@@ -442,7 +470,33 @@ const World = struct {
         if (std.mem.eql(u8, a.scope, inbox_scope)) try w.push(.inbox, at);
         // The server handles the append, so it sees a message that no brain serves.
         const message = std.mem.startsWith(u8, a.rows[0], "{\"msg\":");
+        if (message) w.checkFiles(a.rows[0]["{\"msg\":".len .. a.rows[0].len - 1]);
         if (message and !w.leased()) w.wake();
+    }
+
+    /// F10: the server holds every row of each file that a command names, before a brain reads it.
+    fn checkFiles(w: *World, command: []const u8) void {
+        if (!w.files) return;
+        var scratch: std.heap.ArenaAllocator = .init(w.gpa);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        const named = files.named(arena, command) catch return w.fail("out of memory", .{});
+        for (named) |file| {
+            const scope = arena.print("file/{s}/{s}", .{ session, file.sha256 }) catch
+                return w.fail("out of memory", .{});
+            const held = w.rows(scope);
+            if (held.len != file.rows()) return w.fail(
+                "F10: {s} goes out with {d} of {d} rows of its file",
+                .{ command, held.len, file.rows() },
+            );
+            for (held, 0..) |row, i| {
+                const want = arena.print("{s} {d}", .{ file.sha256, i }) catch
+                    return w.fail("out of memory", .{});
+                if (!std.mem.eql(u8, row, want))
+                    return w.fail("F10: row {d} of {s} is {s}", .{ i, scope, row });
+            }
+            totals.files += 1;
+        }
     }
 
     fn postpone(w: *World, a: Append) error{OutOfMemory}!void {
@@ -807,6 +861,7 @@ const Led = struct {
             w.fail("the device admits a command that does not read: {s}", .{command});
             return .invalid_command;
         };
+        w.checkFiles(command);
         if (b.holds(named.request_id)) return .existing;
         if (!w.calm and w.chance(w.refusals)) return .queue_full;
         try b.admit(named.request_id);
@@ -948,12 +1003,43 @@ const Host = struct {
             .type = "send",
             .request_id = try h.gpa.print("d{d}-{d}", .{ h.d.number, number }),
             .text = "hello",
+            .attachments = try h.attach(number),
         };
         const bytes = try std.json.Stringify.valueAlloc(h.gpa, command, .{});
         if (try h.follower.keep(bytes)) return;
         totals.full += 1;
         // The user types it again, unless the other process went on.
         if (h.d.typed == number) h.d.typed = number - 1;
+    }
+
+    const Attached = struct { sha256: [64]u8, bytes: u32 };
+
+    /// Keeps up to two files on the disk for the user's next input. A row names its place, so a
+    /// row that lands out of its place shows.
+    fn attach(h: *Host, number: u32) ![]const Attached {
+        if (!h.w.files) return &.{};
+        const list = try h.gpa.alloc(Attached, h.w.below(3));
+        for (list, 0..) |*file, i| {
+            var name: [32]u8 = @splat(0);
+            name[0..3].* = .{ @intCast(h.d.number), @intCast(number), @intCast(i) };
+            const count = 1 + (number + @as(u32, @intCast(i))) % 5;
+            const whole = files.piece_chars / 4 * 3;
+            file.* = .{
+                .sha256 = std.fmt.bytesToHex(name, .lower),
+                .bytes = whole * (count - 1) + 1,
+            };
+            const scope = try h.gpa.print("file/{s}/{s}", .{ session, file.sha256 });
+            for (h.d.rows(scope).len..count) |at| {
+                const row = try h.gpa.print("{s} {d}", .{ file.sha256, at });
+                const disk = h.d.disk.store();
+                disk.append(disk.ctx, scope, @intCast(at), &.{row}) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    // The other process of the device keeps the same file.
+                    else => {},
+                };
+            }
+        }
+        return list;
     }
 
     /// The user takes back one of the last inputs, from whichever process shows it.
@@ -1382,6 +1468,8 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
     script(&w, &disks);
     // The other seeds draw nothing more, so those that catch a rare planted bug still do.
     if (seed % 4 == 1) w.regrets = 1 + w.below(24);
+    if (seed % 4 == 2) w.files = true;
+    if (seed % 8 == 2) w.regrets = 1 + w.below(24);
     defer {
         for (w.processes.items) |p| {
             p.heap.deinit();
@@ -1487,6 +1575,9 @@ var totals: struct {
     crashes: u64 = 0,
     stalls: u64 = 0,
     steps: u64 = 0,
+    /// Rows of files that the server took, and files it held when an input that names them left.
+    pieces: u64 = 0,
+    files: u64 = 0,
     /// Times a process took its device's lease while the other one still believed it held it.
     overlaps: u64 = 0,
 } = .{};

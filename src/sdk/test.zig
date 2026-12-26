@@ -9132,6 +9132,99 @@ test "a shared session keeps a prompt over a restart without a network, and it r
     try expectSameLog(memory.store(), "log/viem/s1", local.store(), "log/s1");
 }
 
+test "a shared session sends a prompt's file ahead of it, and another device reads it" {
+    keepCancels();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const dir = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var mock: Mock = try .start("anthropic/hello.json", dir);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var stores: [2]zeptos.store.Memory = @splat(.init(testing.allocator));
+    defer for (&stores) |*store| store.deinit();
+    var devices: [2]Device = undefined;
+    for (&devices, &stores) |*d, *store| try d.start(brain.url, store.store(), .{});
+    defer for (&devices) |*d| d.stop();
+    const phone = try devices[0].client.share(.{ .id = "s1" });
+    defer phone.deinit();
+    const web = try devices[1].client.share(.{ .id = "s1" });
+    defer web.deinit();
+
+    // Three rows: two of 512 KiB, and a rest.
+    const bytes = try arena.alloc(u8, 1_000_000);
+    var random: std.Random.DefaultPrng = .init(7);
+    random.random().bytes(bytes);
+    const encoder = std.base64.standard.Encoder;
+    const data = encoder.encode(try arena.alloc(u8, encoder.calcSize(bytes.len)), bytes);
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    const sha256 = std.fmt.bytesToHex(digest, .lower);
+    const scope = try arena.print("file/viem/s1/{s}", .{sha256});
+    // An upload that was cut left its first row, so the device goes on from there.
+    const server = memory.store();
+    try server.append(server.ctx, scope, 0, &.{data[0 .. 512 << 10]});
+    // The server holds other bytes under the digest of the second file.
+    std.crypto.hash.sha2.Sha256.hash("other", &digest, .{});
+    const other = try arena.print("file/viem/s1/{s}", .{std.fmt.bytesToHex(digest, .lower)});
+    try server.append(server.ctx, other, 0, &.{"AAAAAAAA"});
+
+    _ = try phone.send(.{
+        .prompt = "ping",
+        .request_id = "r1",
+        .attachments = &.{.{ .media_type = "image/png", .data = data }},
+    });
+    _ = try phone.send(.{
+        .prompt = "ping",
+        .request_id = "r2",
+        .attachments = &.{.{ .media_type = "image/png", .data = "b3RoZXI=" }},
+    });
+    try testing.expectEqual(.completed, (try phone.wait("r1")).status);
+    const refused = try phone.wait("r2");
+    try testing.expectEqualStrings("invalid-command", refused.result.?.err);
+
+    // The model read the file, and no device reads it with the inbox.
+    const request = try tmp.dir.readFileAlloc(io, "req-0.json", arena, .limited(16 << 20));
+    try testing.expect(std.mem.indexOf(u8, request, data) != null);
+    const rows = try server.read(server.ctx, scope, 0, 9, arena);
+    try testing.expectEqual(3, rows.len);
+    const inbox = try server.read(server.ctx, "inbox/viem/s1", 0, 256, arena);
+    for (inbox) |row| try testing.expect(row.len < 512);
+
+    const named = while (true) {
+        const event = try web.listen();
+        if (event.payload != .input_accepted) continue;
+        break try arena.dupe(u8, event.payload.input_accepted.attachments[0].sha256);
+    };
+    try testing.expectEqualStrings(&sha256, named);
+    // The device copies the file once it shows it, and keeps it.
+    const local = stores[1].store();
+    const copy = try arena.print("file/s1/{s}", .{sha256});
+    try testing.expectEqual(0, (try local.read(local.ctx, copy, 0, 9, arena)).len);
+    try testing.expectEqualStrings(data, (try web.file(arena, named)).?);
+    try testing.expectEqual(3, (try local.read(local.ctx, copy, 0, 9, arena)).len);
+    try testing.expectEqual(null, try web.file(arena, "../s2"));
+
+    const most = try arena.alloc(u8, 31 << 20);
+    @memset(most, 'A');
+    for ([_]struct { []const u8, anyerror }{
+        .{ most, error.TooLarge },
+        .{ "iVBORw", error.InvalidCommand },
+    }) |case| try testing.expectError(case[1], phone.send(.{
+        .prompt = "ping",
+        .attachments = &.{.{ .media_type = "image/png", .data = case[0] }},
+    }));
+}
+
 test "a shared session takes back a prompt without a network, and runs only the others" {
     keepCancels();
     // `hello.json` holds one exchange, so a second run would fail.

@@ -1,8 +1,8 @@
 /**
  * The bridge to `zeptos-remote.wasm`, which decides for a session that several devices share: a
  * device's pending list, inbox, and copy of the log (`src/remote/device.zig` over
- * `src/core/follow.zig`), and the rules of the store server (`src/remote/rules.zig`). The ABI is
- * documented at the top of `src/remote/wasm.zig`.
+ * `src/core/follow.zig`), the files its prompts name (`src/remote/files.zig`), and the rules of
+ * the store server (`src/remote/rules.zig`). The top of `src/remote/wasm.zig` documents the ABI.
  * @module
  */
 import type * as FsPromises from 'node:fs/promises'
@@ -27,6 +27,7 @@ type Exports = {
   zr_close(device: number): void
   zr_copied(device: number, length: number): void
   zr_direct(device: number, id: bigint): number
+  zr_file(ptr: number, len: number): number
   zr_free(ptr: number, len: number): void
   zr_hold(device: number, holding: number): void
   zr_holder(device: number, now: bigint): number
@@ -68,6 +69,7 @@ type Exports = {
   zr_start(device: number): void
   zr_show(device: number, ptr: number, len: number): number
   zr_unclaimed(device: number): number
+  zr_uploaded(device: number, id: bigint): void
   zr_withdraw(device: number, ptr: number, len: number): number
 }
 
@@ -148,6 +150,7 @@ const planKinds = [
   'copy',
   'read',
   'mark',
+  'upload',
 ] as const
 
 /** What a device does next, `Plan` in `src/remote/device.zig`. */
@@ -156,9 +159,15 @@ export type Plan = {
   id: number
   /** The step. */
   kind: (typeof planKinds)[number]
-  /** The row of `send`, `drop`, `refuse`, and `mark`, or the command of `admit`. */
+  /**
+   * The row of `send`, `drop`, `refuse`, and `mark`, the command of `admit`, or the digest of
+   * `upload`.
+   */
   text: string
-  /** The rows to skip for `copy`, and the position to read from for `read`. */
+  /**
+   * The rows to skip for `copy`, the position to read from for `read`, or the rows of the file for
+   * `upload`.
+   */
   value: number
 }
 
@@ -232,6 +241,8 @@ export function device(module: Module, options: { pending: number }) {
         fn: (ptr, len) => plan(exports.zr_show(handle, ptr!, len!)),
         texts: [row],
       }),
+    /** The remote store holds the file that the last `upload` of input `id` named (F10). */
+    uploaded: (id: number) => exports.zr_uploaded(handle, BigInt(id)),
     /** The row that takes back the input of `requestId`, or no step once an attempt began. */
     withdraw: (requestId: string) =>
       withBytes(module, {
@@ -239,6 +250,15 @@ export function device(module: Module, options: { pending: number }) {
         texts: [requestId],
       }),
   }
+}
+
+/** The digest and the size of a file from its base64, or `undefined` for other text. */
+export function file(module: Module, data: string): { bytes: number; sha256: string } | undefined {
+  const { kind, text, value } = withBytes(module, {
+    fn: (ptr, len) => take(module, module.exports.zr_file(ptr!, len!)),
+    texts: [data],
+  })
+  return kind === 0 ? { bytes: value, sha256: text } : undefined
 }
 
 /** Whether a reader of a pending list may start at `row`. */

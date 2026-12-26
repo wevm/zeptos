@@ -48,3 +48,8 @@ Unanswered	unanswered-mutation-forget-sent	RefusedNeverRuns
 Unanswered	unanswered-mutation-forget-resent	RefusedNeverRuns
 Unanswered	unanswered-mutation-blind-server	RefusedNeverRuns
 Unanswered	unanswered-witness-late	WitnessLate
+Files	files	-
+Files	files-mutation-mark-first	FilesFirst
+Files	files-mutation-count-unread	FilesFirst
+Files	files-mutation-unplaced	FilesFirst
+Files	files-witness-resumed	WitnessResumed

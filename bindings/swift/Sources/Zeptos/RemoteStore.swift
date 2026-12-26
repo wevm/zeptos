@@ -163,6 +163,9 @@ func encodeComponent(_ text: String) -> String {
 
 /// The store of `Store.remote`, whose agents' scopes belong to `session` when it is set.
 private struct Remote: Sendable {
+  /// The longest row that an append's body holds beside its other fields.
+  private static let maxRowBytes = (16 << 20) - (64 << 10)
+
   let call: RemoteCaller
   let session: String?
 
@@ -172,7 +175,7 @@ private struct Remote: Sendable {
       append: { try await me.append($0, $1, $2, nil) },
       appendFenced: { try await me.append($0, $1, $2, $3) },
       follow: { try await me.follow($0, $1, $2, $3) },
-      read: { try await me.read($0, $1, $2) },
+      maxRowBytes: Self.maxRowBytes, read: { try await me.read($0, $1, $2) },
       send: { try await me.send($0, $1, $2) },
       session: { Remote(call: me.call, session: $0).store },
       wake: { try await me.wake($0) })

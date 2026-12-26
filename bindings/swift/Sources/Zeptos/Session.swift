@@ -1215,11 +1215,7 @@ import Foundation
       do {
         _ = try await session.send(
           SendOptions(
-            attachments: (head["attachments"]?.array ?? []).map {
-              Attachment(
-                data: $0["data"]?.string ?? "", mediaType: $0["media_type"]?.string ?? "",
-                name: $0["name"]?.string)
-            },
+            attachments: try await session.files.fill(head["attachments"]?.array ?? []),
             hand: head["hand"]?.string, meta: head["meta"], prompt: text, requestId: requestId,
             steer: head["steer"]?.bool == true))
         return "ok"
@@ -1234,7 +1230,9 @@ import Foundation
       return ["cancel": "cancelled", "move": "moved", "replace": "replaced", "steer": "steered"][kind]
         ?? "queued"
     }
-    if ["busy", "conflict", "not-queued", "not-running", "out-of-memory", "queue-full"].contains(status) {
+    if ["busy", "conflict", "not-queued", "not-running", "out-of-memory", "queue-full", "too-large"]
+      .contains(status)
+    {
       return status
     }
     return "invalid-command"
@@ -1747,8 +1745,8 @@ import Foundation
   public struct CommandError: ZeptosError {
     public let name = "Session.CommandError"
     /// The engine's status in kebab-case, such as `queue-full`. An input of a shared session adds
-    /// `pending-full` once 64 wait, and `too-large` for a prompt that passes 16 MiB with its
-    /// attachments.
+    /// `pending-full` once 64 wait, and `too-large` for a prompt that passes 16 MiB, or whose
+    /// attachments hold more than 22 MiB together.
     public let code: String
     public var shortMessage: String { "The engine refused the command (\(code))." }
   }

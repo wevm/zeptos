@@ -1,4 +1,4 @@
-//! A session shared through a remote store, on one device (`specs/009-follow`, F1 to F9). A
+//! A session shared through a remote store, on one device (`specs/009-follow`, F1 to F10). A
 //! `Follower` keeps the device's own copy of the session's log and its pending list, sends the
 //! pending inputs, and opens the session's brain when the device may be it and no other process is.
 //! Every decision is `src/remote/device.zig`'s, which the TypeScript package runs through
@@ -15,6 +15,7 @@
 const std = @import("std");
 const inbox_log = @import("inbox");
 const remote = @import("remote");
+const files = @import("files.zig");
 const inbox = @import("inbox.zig");
 const Store = @import("store.zig").Store;
 
@@ -119,6 +120,10 @@ pub const Follower = struct {
     /// The last read of a scope reached its end, and nothing was missed since.
     current: [2]bool = @splat(false),
     leading: bool = false,
+    /// The file on its way to the server, with the rows that arrived.
+    upload: ?struct { id: remote.Id, sha256: [64]u8, at: u32 } = null,
+    /// The last pass stopped after one row of a file, so the next one follows at once.
+    busy: bool = false,
     mutex: std.Io.Mutex = .init,
     mail: std.ArrayList(Mail) = .empty,
     /// A stream covers the scope, so nothing polls it. Under `mutex`, with `cut`.
@@ -278,6 +283,7 @@ pub const Follower = struct {
     /// carries out what the core plans. A remote store that does not answer leaves its work to a
     /// later pass.
     pub fn step(f: *Follower) Error!void {
+        f.busy = false;
         if (f.owner == null) try f.take();
         try f.readLocal();
         if (f.owner == null) return f.dropMail();
@@ -331,7 +337,7 @@ pub const Follower = struct {
         while (true) {
             var arena: std.heap.ArenaAllocator = .init(f.gpa);
             defer arena.deinit();
-            const rows = try f.readStore(f.log_scope, length, arena.allocator());
+            const rows = try f.readStore(f.log_scope, length, page, arena.allocator());
             // The drop that this may plan comes again from `act`, once the journal is known.
             for (rows) |row| f.gpa.free((try f.device.show(row)).text);
             length += @intCast(rows.len);
@@ -359,7 +365,7 @@ pub const Follower = struct {
         while (true) {
             var arena: std.heap.ArenaAllocator = .init(f.gpa);
             defer arena.deinit();
-            const rows = try f.readStore(f.log_scope, f.seen_log, arena.allocator());
+            const rows = try f.readStore(f.log_scope, f.seen_log, page, arena.allocator());
             f.showLog(rows);
             if (rows.len < page) return;
         }
@@ -383,7 +389,7 @@ pub const Follower = struct {
         while (true) {
             var arena: std.heap.ArenaAllocator = .init(f.gpa);
             defer arena.deinit();
-            const rows = try f.readStore(f.pending_scope, f.device.length, arena.allocator());
+            const rows = try f.readStore(f.pending_scope, f.device.length, page, arena.allocator());
             for (rows) |row| try f.ingestPending(row);
             if (rows.len < page) return;
         }
@@ -403,10 +409,11 @@ pub const Follower = struct {
         f: *Follower,
         scope: []const u8,
         from: u32,
+        limit: u32,
         arena: Allocator,
     ) Error![]const []const u8 {
         const local = f.options.local;
-        return local.read(local.ctx, scope, from, page, arena) catch |err| switch (err) {
+        return local.read(local.ctx, scope, from, limit, arena) catch |err| switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.StoreUnavailable,
         };
@@ -568,6 +575,7 @@ pub const Follower = struct {
                 .drop, .refuse, .mark => try f.settle(plan),
                 .admit => if (!try f.admit(plan)) return,
                 .send => if (!try f.send(plan)) return,
+                .upload => if (!try f.copyFile(plan)) return,
             }
         }
     }
@@ -649,6 +657,69 @@ pub const Follower = struct {
             error.Conflict => return f.catchUp(),
         };
         return f.hear(&.{plan.text}, at);
+    }
+
+    /// Sends one row of a file to the server, after those it holds (F10). False when the pass ends
+    /// here, so new rows and the device's lease are served between two rows of a file.
+    fn copyFile(f: *Follower, plan: remote.Plan) Error!bool {
+        defer f.gpa.free(plan.text);
+        var arena: std.heap.ArenaAllocator = .init(f.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const scope = try files.scopeOf(a, f.options.id, plan.text);
+        const known = if (f.upload) |u|
+            u.id == plan.id and std.mem.eql(u8, &u.sha256, plan.text)
+        else
+            false;
+        if (!known) {
+            const held = files.held(f.gpa, f.options.remote, scope, plan.value) catch |err|
+                return if (err == error.OutOfMemory) error.OutOfMemory else false;
+            f.upload = .{ .id = plan.id, .sha256 = plan.text[0..64].*, .at = held };
+        }
+        const at = f.upload.?.at;
+        if (at < plan.value) {
+            const rows = try f.readStore(scope, at, 1, a);
+            // The device lost the file, which nothing brings back.
+            if (rows.len == 0) return f.denyFile(plan.id, "file-missing");
+            switch (f.sendRow(scope, at, rows[0], a) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unavailable => return false,
+                // Another process of the device sent the row.
+                error.Conflict => {
+                    f.upload = null;
+                    return true;
+                },
+            }) {
+                .queued => f.upload.?.at = at + 1,
+                .full => return false,
+                .refused => |word| return f.denyFile(plan.id, word),
+            }
+            f.busy = true;
+        }
+        if (f.upload.?.at < plan.value) return false;
+        f.upload = null;
+        f.device.uploaded(plan.id);
+        return !f.busy;
+    }
+
+    fn sendRow(
+        f: *Follower,
+        scope: []const u8,
+        at: u32,
+        row: []const u8,
+        arena: Allocator,
+    ) Store.Error!Store.Sent {
+        const shared = f.options.remote;
+        if (shared.upload) |call| return call(shared.ctx, scope, at, row, arena);
+        try shared.append(shared.ctx, scope, at, &.{row});
+        return .{ .queued = at };
+    }
+
+    fn denyFile(f: *Follower, id: remote.Id, word: []const u8) Error!bool {
+        f.upload = null;
+        const refusal = try f.device.deny(id, word);
+        try f.settle(refusal);
+        return refusal.kind != .none;
     }
 
     /// Reads the inbox to its end before the next step, which would send the input again.

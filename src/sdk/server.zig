@@ -104,7 +104,8 @@ pub const Grant = union(enum) {
         namespace: ?[]const u8 = null,
         /// Who sends the prompts of a `send`. The server writes it to the prompt's `meta.by`, over
         /// what the device sent. A caller that may `append` writes its rows itself, so an app that
-        /// trusts the author refuses that action.
+        /// trusts the author refuses that action, except on a scope of `file/<session>/`, where a
+        /// device puts the files of its prompts.
         author: ?[]const u8 = null,
     },
 };

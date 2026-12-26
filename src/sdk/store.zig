@@ -44,6 +44,9 @@ pub const Store = struct {
     /// Whether threads may call the store at the same time. The store server orders the calls of
     /// one that may not, so its sessions wait for each other's writes.
     concurrent: bool = false,
+    /// The longest row it takes. A session refuses a prompt whose files make a longer one, where
+    /// the append would close the session.
+    max_row_bytes: u32 = std.math.maxInt(u32),
     /// Latest records in node order and the original append position, or null for a legacy log.
     tree_snapshot: ?*const fn (?*anyopaque, []const u8, std.mem.Allocator) Error!?Snapshot = null,
     /// Check the latest lease and append in one transaction. Without this operation a custom
@@ -85,6 +88,16 @@ pub const Store = struct {
         after: u32,
         arena: std.mem.Allocator,
     ) Error!Sent = null,
+    /// Appends a row of a prompt's file at `expected` (`specs/009-follow` F10), and returns its
+    /// position, or the word of a server that refuses it for good. Without it, a device appends
+    /// the row as any other, and tries again after each failure.
+    upload: ?*const fn (
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        row: []const u8,
+        arena: std.mem.Allocator,
+    ) Error!Sent = null,
     /// Asks the store's server to run session `id` while no device does.
     wake: ?*const fn (ctx: ?*anyopaque, id: []const u8) void = null,
     /// Reports the rows of `scope` from position `from`, then each new one as it lands. Blocks
@@ -110,7 +123,7 @@ pub const Store = struct {
         heard: *const fn (ctx: ?*anyopaque, rows: []const []const u8, from: u32) void,
     };
 
-    /// What became of a sent command.
+    /// What became of a sent command, or of a row of a file.
     pub const Sent = union(enum) {
         /// The position of its row in `inbox/<id>`.
         queued: u32,

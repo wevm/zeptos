@@ -34,6 +34,7 @@ import * as Event from './Event.js'
 import * as Cell from './internal/Cell.js'
 import * as Emitter from './internal/Emitter.js'
 import * as Environment from './internal/Environment.js'
+import * as Files from './internal/Files.js'
 import * as Follow from './internal/Follow.js'
 import * as Pages from './internal/History.js'
 import * as Hooks from './internal/Hooks.js'
@@ -183,6 +184,8 @@ type Base<
   dispose(): Promise<void>
   /** Iterates a request's events, ending after its last. Same as {@link events}. */
   events(options: events.Options): AsyncGenerator<Event.Event, void, undefined>
+  /** Reads a file that a prompt of a shared session named. Same as {@link file}. */
+  file(options: file.Options): Promise<string | undefined>
   /** Reads a request. Same as {@link get}. */
   get(options: get.Options): Promise<Request | undefined>
   /** Reads committed root events. Same as {@link history}. */
@@ -1381,6 +1384,7 @@ function assemble(
     compact: () => compact(session),
     dispose: () => dispose(session),
     events: (eventsOptions) => events(session, eventsOptions),
+    file: (fileOptions) => file(session, fileOptions),
     get: (getOptions) => get(session, getOptions),
     history: (input) => history(session, input),
     id,
@@ -1544,14 +1548,12 @@ async function lead(
     })
     return {
       async admit(command, after) {
+        const attachments = await filled(session, command.attachments)
+        if (typeof attachments === 'string') throw new CommandError({ code: attachments })
         // Nothing runs between this check and the engine's command, so no claim comes between.
         if ((session[internal].inbox?.claimed() ?? 0) > after) return false
         const input = {
-          attachments: command.attachments?.map((attachment) => ({
-            data: attachment.data,
-            mediaType: attachment.media_type as send.Attachment['mediaType'],
-            name: attachment.name,
-          })),
+          attachments,
           hand: command.hand,
           meta: command.meta,
           prompt: command.text,
@@ -1574,6 +1576,25 @@ async function lead(
     if (error instanceof LeaseHeldError) return undefined
     throw error
   }
+}
+
+/** The files of a command with their data, as {@link send} takes them, or why they do not go on. */
+async function filled(session: Session, list: readonly Files.Attachment[] | undefined) {
+  if (!list) return undefined
+  const files = await Files.fill(await place(session), list)
+  if (typeof files === 'string') return files
+  // The files go on as sent, and the engine refuses any that are not valid.
+  return files.map((file) => ({
+    data: file.data,
+    mediaType: file.media_type as send.Attachment['mediaType'],
+    name: file.name,
+  }))
+}
+
+/** Where the files of the session's prompts sit in its own store. */
+async function place(session: Session): Promise<Files.Place> {
+  const client = session.client[Client.internal]
+  return { id: session.id, module: await client.remoteModule(), store: client.store }
 }
 
 /** Reports what the brain on this device publishes besides its log, here and on the channel. */
@@ -1720,6 +1741,11 @@ async function keep(session: Session, options: send.Options): Promise<Request> {
     if (options.steer && sent.status === 'queued') await steer(session, { requestId })
     return state.requests.get(requestId) ?? sent
   }
+  // The command names each file by its digest, and the bytes go up ahead of it.
+  const attachments = options.attachments?.length
+    ? await Files.keep(await place(session), options.attachments)
+    : undefined
+  if (typeof attachments === 'string') throw new CommandError({ code: attachments })
   const refused = await state.follow!.keep({
     type: 'send',
     request_id: requestId,
@@ -1727,11 +1753,7 @@ async function keep(session: Session, options: send.Options): Promise<Request> {
     steer: options.steer ?? false,
     hand: options.hand,
     meta: options.meta,
-    attachments: options.attachments?.map((attachment) => ({
-      media_type: attachment.mediaType,
-      data: attachment.data,
-      name: attachment.name ?? '',
-    })),
+    attachments,
   })
   if (refused) throw new CommandError({ code: refused })
   return state.requests.get(requestId)!
@@ -1871,7 +1893,7 @@ async function answerFor(
     try {
       return JSON.parse(command) as {
         agent?: unknown
-        attachments?: readonly { data: string; media_type: string; name?: string }[]
+        attachments?: readonly Files.Attachment[]
         hand?: string
         meta?: Readonly<Record<string, unknown>>
         request_id?: unknown
@@ -1928,12 +1950,8 @@ async function answerFor(
     if (kind !== 'send' || requestId === undefined || typeof head.text !== 'string')
       return state.engine.command(head as Engine.Command)
     try {
-      // The files go on as sent, and the engine refuses any that are not valid.
-      const attachments = head.attachments?.map((attachment) => ({
-        data: attachment.data,
-        mediaType: attachment.media_type as send.Attachment['mediaType'],
-        name: attachment.name,
-      }))
+      const attachments = await filled(session, head.attachments)
+      if (typeof attachments === 'string') return attachments
       await send(session, {
         attachments,
         hand: head.hand,
@@ -1961,7 +1979,8 @@ async function answerFor(
     status === 'not-queued' ||
     status === 'not-running' ||
     status === 'out-of-memory' ||
-    status === 'queue-full'
+    status === 'queue-full' ||
+    status === 'too-large'
   )
     return status
   return 'invalid-command'
@@ -2710,6 +2729,41 @@ export declare namespace events {
 
 /** The rows {@link events} reads from the store at a time. */
 const page = 256
+
+/**
+ * Returns a file that a prompt of a shared session named, as base64, by the `sha256` of an
+ * `input.accepted` event's attachment. The first call copies it from the client's `remote` to this
+ * device, and a copy that was cut goes on where it stopped. Resolves `undefined` when neither store
+ * holds the whole file, such as for a prompt that no shared session sent. Rejects with
+ * `Store.RemoteError` when the file is not on this device and the server does not answer.
+ *
+ * @example
+ * ```ts
+ * import { Session } from 'zeptos'
+ *
+ * for await (const event of Session.events(session, { requestId: 't1' })) {
+ *   if (event.type !== 'input.accepted') continue
+ *   for (const { mediaType, sha256 } of event.payload.attachments ?? []) {
+ *     const data = await Session.file(session, { sha256 })
+ *     if (data) show(`data:${mediaType};base64,${data}`)
+ *   }
+ * }
+ * ```
+ */
+export async function file(session: Session, options: file.Options): Promise<string | undefined> {
+  const { sha256 } = options
+  const base = session.client[Client.internal].options.remote
+  if (!base) return Files.load(await place(session), sha256)
+  return Files.fetch(await place(session), { remote: base.session?.(session.id) ?? base, sha256 })
+}
+
+/** Types of {@link file}. */
+export declare namespace file {
+  type Options = {
+    /** The SHA-256 of the file's bytes, in lowercase hex. */
+    sha256: string
+  }
+}
 
 /**
  * Returns the request `requestId`, or `undefined` when the session has none. The session holds
@@ -3766,7 +3820,8 @@ export class CommandError extends Errors.BaseError {
 export declare namespace CommandError {
   /**
    * The engine's status. An input of a shared session adds `pending-full` once 64 wait, and
-   * `too-large` for a prompt that passes 16 MiB with its attachments.
+   * `too-large` for a prompt that passes 16 MiB, or whose attachments hold more than 22 MiB
+   * together.
    */
   type Code = Exclude<Engine.Status, 'ok'> | 'pending-full' | 'too-large'
 }

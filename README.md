@@ -448,6 +448,41 @@ process.stdout.write(`${ended.status}, ${session.pending().length} unsent\n`)
 
 Examples: [`take-back.ts`](./bindings/ts/examples/take-back.ts) and [`take_back.zig`](./examples/take_back.zig).
 
+A prompt's files go up ahead of it, a part at a time, so an upload that the network cuts goes on where it stopped. `session.file` reads a file on any device, and keeps a copy there:
+
+```ts
+// Send a file from one device, and read it on another.
+import * as Fs from 'node:fs/promises'
+import { Client, Store } from 'zeptos'
+
+const remote = Store.remote({
+  headers: { authorization: `Bearer ${process.env.BRAIN_TOKEN}` },
+  url: 'https://brain.example.com',
+})
+const phone = Client.create({ providers: [], remote, store: Store.memory() })
+const laptop = Client.create({ providers: [], remote, store: Store.memory() })
+const session = await phone.session.create({ id: 'main' })
+const other = await laptop.session.create({ id: 'main' })
+
+// The prompt's event names each file by its digest.
+const shown = new Promise<string>((resolve) => {
+  other.on('events', (events) => {
+    for (const event of events)
+      if (event.type === 'input.accepted') resolve(event.payload.attachments![0]!.sha256)
+  })
+})
+
+// The phone keeps the file with the prompt, also offline, and sends it ahead of the prompt.
+const data = await Fs.readFile(process.argv[2]!, 'base64')
+const attachments = [{ data, mediaType: 'image/png' }] as const
+const request = await session.send({ attachments, prompt: 'What is in this file?' })
+
+const file = await other.file({ sha256: await shown })
+process.stdout.write(`${Buffer.from(file ?? '', 'base64').length} bytes\n`)
+```
+
+One prompt takes up to 22 MiB of files. Examples: [`shared-files.ts`](./bindings/ts/examples/shared-files.ts) and [`shared_files.zig`](./examples/shared_files.zig).
+
 A program with routes of its own mounts the server beside them. Its `host` names the client and the options of each session, and hears each event:
 
 ```ts

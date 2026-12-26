@@ -169,16 +169,12 @@ extension Session {
     return Follow.Brain(
       session: brain,
       admit: { command, after in
+        let attachments = try await self.files.fill(command["attachments"]?.array ?? [])
         // Nothing runs between this check and the engine's command, so no claim comes between.
         if (brain.inbox?.claimed() ?? 0) > UInt64(after) { return false }
         _ = try await brain.send(
           SendOptions(
-            attachments: (command["attachments"]?.array ?? []).map {
-              Attachment(
-                data: $0["data"]?.string ?? "", mediaType: $0["media_type"]?.string ?? "",
-                name: $0["name"]?.string)
-            },
-            hand: command["hand"]?.string, meta: command["meta"],
+            attachments: attachments, hand: command["hand"]?.string, meta: command["meta"],
             prompt: command["text"]?.string ?? "", requestId: command["request_id"]?.string,
             steer: command["steer"]?.bool))
         return true
@@ -262,12 +258,8 @@ extension Session {
       }
       return requests[requestId] ?? sent
     }
-    let files = options.attachments.map {
-      JSON.object([
-        ("media_type", .string($0.mediaType)), ("data", .string($0.data)),
-        ("name", .string($0.name ?? "")),
-      ])
-    }
+    // The command names each file by its digest, and the bytes go up ahead of it.
+    let files = try await files.keep(options.attachments)
     let command = JSON.object([
       ("type", "send"), ("request_id", .string(requestId)), ("text", .string(options.prompt)),
       ("steer", .bool(options.steer ?? false)), ("hand", options.hand.map { .string($0) }),
