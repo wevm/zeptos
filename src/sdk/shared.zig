@@ -269,7 +269,8 @@ pub const Shared = struct {
         if (options.request_id) |id| {
             if (s.requests.get(id)) |request| return request;
             // The prefix marks the prompts of agents, whose names a device reads without it.
-            if (std.mem.startsWith(u8, id, pages.child_prefix)) return error.InvalidCommand;
+            if (s.ofAgent() and std.mem.startsWith(u8, id, pages.child_prefix))
+                return error.InvalidCommand;
         }
         const data = s.data.allocator();
         const random = uuid(s.io);
@@ -333,13 +334,19 @@ pub const Shared = struct {
             .limit = options.limit,
         }, 0);
         const events = try arena.dupe(Event, page.events);
-        for (events) |*event| pages.mapChild(event, 0);
+        if (s.ofAgent()) for (events) |*event| pages.mapChild(event, 0);
         return .{
             .events = events,
             .has_more = page.has_more,
             .next = page.next,
             .partial = page.partial,
         };
+    }
+
+    /// Whether the log is an agent's, whose prompts it names with a prefix. A device follows an agent
+    /// with `inbox = false`, and a lead may use the prefix in a name of its own.
+    fn ofAgent(s: *const Shared) bool {
+        return s.options.inbox == false;
     }
 
     /// The next event of the log since `share`, or a live delta of the turn that runs, or null
@@ -358,7 +365,7 @@ pub const Shared = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.InvalidEvent => return error.InvalidEvent,
             };
-            pages.mapChild(&event, 0);
+            if (s.ofAgent()) pages.mapChild(&event, 0);
             event.live = item.live;
             return event;
         }
@@ -651,7 +658,7 @@ pub const Shared = struct {
         defer arena.deinit();
         if (event_mod.parse(arena.allocator(), row)) |stored| {
             var event = stored;
-            pages.mapChild(&event, 0);
+            if (s.ofAgent()) pages.mapChild(&event, 0);
             try s.track(event);
         } else |err| {
             // `next` reports the row.

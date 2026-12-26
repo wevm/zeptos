@@ -9708,7 +9708,7 @@ test "a shared session prompts an agent from a device, which follows its turn as
         .request_id = "bye",
     }));
     try testing.expectError(error.UnknownChild, session.child().send(.{ .id = 9, .prompt = "?" }));
-    try testing.expectError(error.InvalidCommand, session.send(.{
+    try testing.expectError(error.InvalidCommand, agent.send(.{
         .prompt = "x",
         .request_id = "host-message-id-x",
     }));
@@ -9745,7 +9745,11 @@ test "a shared session keeps the model that a device switched to, until its host
     try session.settings(.{ .model = "claude-sonnet-5-5" });
     // The session went to rest, so its next prompt opens it again.
     try agents.untilRest();
-    _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    // A lead may use the prefix that marks an agent's prompts.
+    const named = "host-message-id-x";
+    _ = try session.send(.{ .prompt = "ping", .request_id = named });
+    _ = try session.wait(named);
+    try testing.expectEqualStrings(named, (try session.history(a, .{})).events[0].request_id);
     const first = try recorded(a, record, 0);
     try testing.expectEqualStrings("claude-sonnet-5-5", first.object.get("model").?.string);
 

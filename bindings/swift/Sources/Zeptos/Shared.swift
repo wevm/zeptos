@@ -80,6 +80,7 @@ extension Session {
     session.known = ([], [])
     let shared = Shared()
     session.shared = shared
+    session.ofAgent = options.inbox == false
     for plugin in client.plugins + client.defaults where session.namespaces[plugin.id] == nil {
       if let actions = plugin.actions {
         session.namespaces[plugin.id] = actions(Plugin.Context(session: session))
@@ -179,8 +180,10 @@ extension Session {
 
   /// Reads rows of the log's copy, whose first stands at `at`.
   private func read(_ rows: [String], _ at: Int) {
-    // The session may be an agent's, whose prompts the device names as `sendChild` did.
-    let events = rows.map { ChildLog.event((try? JSON.parse($0)) ?? .object([])) }
+    let events = rows.map {
+      let wire = (try? JSON.parse($0)) ?? .object([])
+      return ofAgent ? ChildLog.event(wire) : Event.fromWire(wire)
+    }
     let before = pending().count
     let finished = events.compactMap(track)
     emit(.events, events)
@@ -256,7 +259,7 @@ extension Session {
       return requests[requestId] ?? sent
     }
     // The prefix marks the prompts of agents, whose names a device reads without it.
-    if ChildLog.caller(requestId) != nil { throw CommandError(code: "invalid-command") }
+    if ofAgent && ChildLog.caller(requestId) != nil { throw CommandError(code: "invalid-command") }
     // The command names each file by its digest, and the bytes go up ahead of it.
     let files = try await files.keep(options.attachments)
     let command = JSON.object([

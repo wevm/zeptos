@@ -764,7 +764,7 @@ describe('server', () => {
     await expect(session.child.send({ ...prompt, completion: 'parent' })).rejects.toMatchObject({
       code: 'unsupported',
     })
-    await expect(session.send({ prompt: 'x', requestId: 'host-message-id-x' })).rejects.toThrow(
+    await expect(agent.send({ prompt: 'x', requestId: 'host-message-id-x' })).rejects.toThrow(
       Session.CommandError,
     )
     await device.dispose()
@@ -797,7 +797,10 @@ describe('server', () => {
     await session.settings({ model: 'claude-sonnet-5-5' })
     // The session went to rest, so its next prompt opens it again.
     await rest()
-    await session.wait(await session.send({ prompt: 'ping' }))
+    // A lead may use the prefix that marks an agent's prompts.
+    const requestId = 'host-message-id-x'
+    await session.wait(await session.send({ prompt: 'ping', requestId }))
+    expect((await session.history()).events[0]?.requestId).toBe(requestId)
     expect(await modelOf(0)).toBe('claude-sonnet-5-5')
 
     model = 'claude-haiku-5-5'

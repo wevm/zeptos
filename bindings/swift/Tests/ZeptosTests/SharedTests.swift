@@ -455,7 +455,7 @@ import Zeptos
       _ = try await session.child.send(id: 9, prompt: "Hello?")
     }
     await #expect(throws: Session.CommandError.self) {
-      _ = try await session.send(.init(prompt: "x", requestId: "host-message-id-x"))
+      _ = try await agent.send(.init(prompt: "x", requestId: "host-message-id-x"))
     }
     await phone.dispose()
     await mac.dispose()
@@ -482,8 +482,11 @@ import Zeptos
         await mac.dispose()
         return nil
       }
-      let request = try await session.send(.init(prompt: "ping"))
-      let ended = try await session.wait(requestId: request.requestId)
+      // A lead may use the prefix that marks an agent's prompts.
+      let requestId = "host-message-id-\(model)"
+      _ = try await session.send(.init(prompt: "ping", requestId: requestId))
+      let ended = try await session.wait(requestId: requestId)
+      #expect(try await session.history().events.last?.requestId == requestId)
       await mac.dispose()
       return ended.result?.ok?.model
     }
@@ -500,6 +503,30 @@ import Zeptos
         #"{"model":"claude-opus-5-5","over":"claude-opus-5-5"}"#,
       ])
     await phone.dispose()
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func endsARepeatedModelSwitchOnlyWithTheRowOfTheFirst() async throws {
+    let store = Store.memory()
+    let fenced = try #require(store.appendFenced)
+    let slow = Store.from(
+      append: store.append,
+      appendFenced: { scope, expected, rows, fence in
+        if scope.hasPrefix("model/") {
+          try await Task.sleep(nanoseconds: 50_000_000)
+          throw BaseError("The store is down.")
+        }
+        try await fenced(scope, expected, rows, fence)
+      }, read: store.read)
+    let client = try Client.create(
+      .init(defaults: [], providers: [anthropic(.init(apiKey: "fixture"))], store: slow))
+    let session = try await client.session.create(.init(id: "s1"))
+    let first = Task { try await session.settings(.init(model: "claude-sonnet-5-5")) }
+    await #expect(throws: Session.ClosedError.self) {
+      try await session.settings(.init(model: "claude-sonnet-5-5"))
+    }
+    await #expect(throws: Session.ClosedError.self) { try await first.value }
+    await client.dispose()
   }
 
   /// Appends `row` where `scope` ends, and returns its position plus one.

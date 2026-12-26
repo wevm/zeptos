@@ -303,6 +303,9 @@ import Foundation
   var engine: Engine!
   /// The device's side of a shared session, on a client with `remote`. It runs no engine.
   var shared: Shared?
+  /// The log is an agent's, whose prompts it names with a prefix. A device follows an agent with
+  /// `inbox: false`, and a lead may use the prefix in a name of its own.
+  var ofAgent = false
   var hands: Set<String> = []
   var inbox:
     (claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void)?
@@ -1497,7 +1500,7 @@ import Foundation
               let rows = try await session.client.store.read("log/\(session.id)", from, page)
               for row in rows {
                 let wire = (try? JSON.parse(row)) ?? .object([])
-                let event = session.shared == nil ? Event.fromWire(wire) : ChildLog.event(wire)
+                let event = session.ofAgent ? ChildLog.event(wire) : Event.fromWire(wire)
                 if event.requestId == requestId { queue.append(event) }
               }
               if rows.count < page { break }
@@ -1646,9 +1649,11 @@ import Foundation
   }
 
   /// What `model/<id>` holds: how many rows, and the last one, which names the model that the
-  /// session switched to and the one that its host opened it on.
+  /// session switched to and the one that its host opened it on. `kept` tells whether the row of
+  /// the last switch landed.
   struct Switches {
     var count: Int
+    var kept: Future<Bool>?
     var model: String
     let over: String
 
@@ -1678,26 +1683,29 @@ import Foundation
 
   /// Keeps the model that a session with a lease switched to, for the process that opens it next.
   private func keepModel(_ model: String) async throws {
-    // A host may set its model again and again.
-    guard var next = switches, next.model != model else { return }
-    let at = next.count
-    next.model = model
-    next.count += 1
-    switches = next
-    let row = next.row
-    let previous = saving
-    let kept = Future<Error?>()
-    saving = Future.run {
-      await previous.value
-      do {
-        try await self.store.append("model/\(self.id)", at, [row])
-        kept.resolve(nil)
-      } catch { kept.resolve(error) }
+    guard var next = switches else { return }
+    // A host may set its model again and again. A repeat waits for the row of the first call.
+    if next.model != model {
+      let kept = Future<Bool>()
+      let at = next.count
+      next.model = model
+      next.count += 1
+      next.kept = kept
+      switches = next
+      let row = next.row
+      let previous = saving
+      saving = Future.run {
+        await previous.value
+        do {
+          try await self.store.append("model/\(self.id)", at, [row])
+          kept.resolve(true)
+        } catch {
+          self.storeFailed(error)
+          kept.resolve(false)
+        }
+      }
     }
-    if let error = await kept.value {
-      storeFailed(error)
-      throw ClosedError()
-    }
+    if await switches?.kept?.value == false { throw ClosedError() }
   }
 
   /// Resolves once no request runs and the store holds every event.

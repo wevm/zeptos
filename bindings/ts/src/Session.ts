@@ -258,6 +258,11 @@ type ChildState = {
 
 /** A session's private state. */
 type Internal = {
+  /**
+   * The log is an agent's, whose prompts it names with a prefix. A device follows an agent with
+   * `inbox: false`, and a lead may use the prefix in a name of its own.
+   */
+  agent: boolean
   /** Admissions and withdrawals serialize the check and append for each caller id. */
   admitting: Promise<void>
   children: Map<number, ChildState>
@@ -306,8 +311,11 @@ type Internal = {
   status: Status
   /** Every durable write outside the inbox uses the root's lease. */
   store: Store.Store
-  /** With a lease, the last row of `model/<id>`, and how many rows the scope holds. */
-  switches: (Switch & { count: number }) | undefined
+  /**
+   * With a lease, the last row of `model/<id>`, how many rows the scope holds, and the append of the
+   * last switch.
+   */
+  switches: (Switch & { count: number; kept?: Promise<void> }) | undefined
   /** The list price of a model on the session's provider, or undefined when it is unknown. */
   priceOf: Provider.Provider['price']
   /** The agent tree, with `maxDepth` above 0. */
@@ -1434,6 +1442,7 @@ async function share(
   const { emit, emitter } = Emitter.create<EventMap>()
   const waiting = new Map<number, Pending>()
   const state = {
+    agent: options.inbox === false,
     admitting: Promise.resolve(),
     children: new Map(),
     compacting: false,
@@ -1661,8 +1670,7 @@ function view(session: Session, waiting: Map<number, Pending>): Follow.View {
 
   return {
     log(rows, at) {
-      // The session may be an agent's, whose prompts the device names as `sendChild` did.
-      const events = rows.map(Pages.childEvent)
+      const events = rows.map((row) => eventOf(state, row))
       const before = pendingOf(state, waiting).length
       const finished = events.map(track).filter((request) => request !== undefined)
       state.emit('events', events)
@@ -1749,7 +1757,8 @@ async function keep(session: Session, options: send.Options): Promise<Request> {
     return state.requests.get(requestId) ?? sent
   }
   // The prefix marks the prompts of agents, whose names a device reads without it.
-  if (requestId.startsWith(childPrefix)) throw new CommandError({ code: 'invalid-command' })
+  if (state.agent && requestId.startsWith(childPrefix))
+    throw new CommandError({ code: 'invalid-command' })
   // The command names each file by its digest, and the bytes go up ahead of it.
   const attachments = options.attachments?.length
     ? await Files.keep(await place(session), options.attachments)
@@ -2704,9 +2713,7 @@ export async function* events(
       for (let from = start; ; from += page) {
         const rows = await store.read(`log/${session.id}`, from, page)
         for (const row of rows) {
-          const event = state.follow
-            ? Pages.childEvent(row)
-            : Event.fromWire(JSON.parse(row) as Event.Wire)
+          const event = eventOf(state, row)
           if (event.requestId === requestId) queue.push(event)
         }
         if (rows.length < page) break
@@ -3001,21 +3008,21 @@ export async function settings(session: Session, options: settings.Options): Pro
 async function keepModel(session: Session, model: string) {
   const state = active(session)
   const { switches } = state
-  // A host may set its model again and again.
-  if (!switches || switches.model === model) return
-  switches.model = model
-  const row = JSON.stringify({ model, over: switches.over } satisfies Switch)
-  const kept = state.saving.then(() =>
-    state.store.append(`model/${session.id}`, switches.count++, [row]),
-  )
-  state.saving = kept.catch(() => {})
-  try {
-    await kept
-  } catch (error) {
-    state.emit('error', { error, event: undefined })
-    void dispose(session)
-    throw new ClosedError()
+  if (!switches) return
+  // A host may set its model again and again. A repeat waits for the row of the first call.
+  if (switches.model !== model) {
+    switches.model = model
+    const row = JSON.stringify({ model, over: switches.over } satisfies Switch)
+    switches.kept = state.saving
+      .then(() => state.store.append(`model/${session.id}`, switches.count++, [row]))
+      .catch((error: unknown) => {
+        state.emit('error', { error, event: undefined })
+        void dispose(session)
+        throw new ClosedError()
+      })
+    state.saving = switches.kept.catch(() => {})
   }
+  await switches.kept
 }
 
 /**
@@ -3226,7 +3233,7 @@ function readHistory(
   const { after, child, limit } = options
   return Pages.page(session.client.store, {
     after,
-    child: !!child || !!session[internal].follow,
+    child: !!child || session[internal].agent,
     limit,
     partial: child?.load ? undefined : (child?.partial ?? false),
     sessionId: child?.sessionId ?? session.id,
@@ -3234,6 +3241,11 @@ function readHistory(
 }
 
 const childPrefix = Pages.childPrefix
+
+/** The event of a row of the session's log, with the request named as its sender did. */
+function eventOf(state: Internal, row: string): Event.Event {
+  return state.agent ? Pages.childEvent(row) : Event.fromWire(JSON.parse(row) as Event.Wire)
+}
 
 function newChild(sessionId: string): ChildState {
   return {
