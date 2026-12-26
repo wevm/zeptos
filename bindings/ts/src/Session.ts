@@ -1656,11 +1656,10 @@ function view(session: Session, waiting: Map<number, Pending>): Follow.View {
       changed()
       if (!('refuse' in row)) return
       const { requestId } = input
-      const request: Request = {
-        requestId,
-        result: { error: row.code, status: 'failed' },
-        status: 'failed',
-      }
+      const withdrawn = row.code === 'withdrawn'
+      const status = withdrawn ? 'cancelled' : 'failed'
+      const error = withdrawn ? 'cancelled' : row.code
+      const request: Request = { requestId, result: { error, status }, status }
       state.requests.set(requestId, request)
       state.emit('request', request)
     },
@@ -1719,7 +1718,7 @@ async function keep(session: Session, options: send.Options): Promise<Request> {
     if (options.steer && sent.status === 'queued') await steer(session, { requestId })
     return state.requests.get(requestId) ?? sent
   }
-  const kept = await state.follow!.keep({
+  const refused = await state.follow!.keep({
     type: 'send',
     request_id: requestId,
     text: options.prompt,
@@ -1732,7 +1731,7 @@ async function keep(session: Session, options: send.Options): Promise<Request> {
       name: attachment.name ?? '',
     })),
   })
-  if (!kept) throw new CommandError({ code: 'pending-full' })
+  if (refused) throw new CommandError({ code: refused })
   return state.requests.get(requestId)!
 }
 
@@ -2731,7 +2730,8 @@ export declare namespace get {
  * Cancels the request `requestId` and returns it, or `undefined` when the session has none.
  * Without options, cancels every queued and running request and returns those it cancelled. A
  * queued request ends `cancelled` at once, and a running request stops at the engine's next step.
- * {@link wait} reports both. Throws {@link CommandError} with `busy` while the hand of an
+ * {@link wait} reports both. A `pending` request that this device never tried to send ends at once,
+ * also without a network. Throws {@link CommandError} with `busy` while the hand of an
  * interrupted turn has yet to confirm the workspace.
  *
  * @example
@@ -2763,8 +2763,11 @@ export async function cancel(
   const request = lookup(state, options.requestId)
   if (state.follow) {
     if (!request || !open(request)) return request
-    // A cancel names a request the brain holds, so a pending one is sent first.
-    if (request.status === 'pending') await reached(session, options.requestId)
+    if (request.status === 'pending') {
+      if (await state.follow.withdraw(options.requestId)) return request
+      // A cancel names a request the brain holds, so one that may be on its way gets there first.
+      await reached(session, options.requestId)
+    }
     if (!open(state.requests.get(options.requestId)!)) return request
     const brain = state.follow.brain()
     if (brain) await cancel(brain, options)
@@ -3752,8 +3755,11 @@ export class CommandError extends Errors.BaseError {
 
 /** Types of {@link CommandError}. */
 export declare namespace CommandError {
-  /** The engine's status, or `pending-full` once 64 inputs of a shared session wait. */
-  type Code = Exclude<Engine.Status, 'ok'> | 'pending-full'
+  /**
+   * The engine's status. An input of a shared session adds `pending-full` once 64 wait, and
+   * `too-large` for a prompt that passes 16 MiB with its attachments.
+   */
+  type Code = Exclude<Engine.Status, 'ok'> | 'pending-full' | 'too-large'
 }
 
 /**

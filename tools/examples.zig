@@ -293,6 +293,13 @@ const cases = [_]Case{
             "laptop: Hello from zeptos.\nphone: 0 unconfirmed\n",
     },
     .{
+        .example = "take_back",
+        // Nothing listens on port 9, so the device stays offline.
+        .args = &.{"http://127.0.0.1:9"},
+        .fixture = "anthropic/hello.json",
+        .stdout = "pending, 1 unsent\ncancelled, 0 unsent\n",
+    },
+    .{
         .example = "voice",
         .fixture = "zeptos/voice-hello.json",
         .openai = true,

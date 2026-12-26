@@ -10,9 +10,9 @@
 (* specs/008-inbox models the claims, answers, and the lease of one message    *)
 (* per process. This model keeps that contract (one ordered inbox, a      *)
 (* fence of one lease row, claims in order) and adds what a follower      *)
-(* does: it sends one input at a time, never withdraws, sends a lost one  *)
-(* again under the same request id, copies the log, and wakes the         *)
-(* fallback brain.                                                        *)
+(* does: it sends one input at a time, takes one back only before its     *)
+(* first attempt, sends a lost one again under the same request id,       *)
+(* copies the log, and wakes the fallback brain.                          *)
 (*                                                                         *)
 (* A slow network, an offline device, and a paused process are any delay  *)
 (* between two steps, so they need no action of their own. A crash        *)
@@ -28,7 +28,8 @@ CONSTANTS D, N, Brains, Cap, PendCap, MaxCrash, MaxExpire, MaxRefuse, Bug
 
 Bugs == {"none", "never_resend", "never_nudge", "never_rescue", "admit_again", "unfenced",
          "send_ahead", "direct_overtakes", "drop_on_answer", "drop_on_row",
-         "existing_from_log", "copy_first", "trust_old", "deny_sent", "refuse_known", "no_cap"}
+         "existing_from_log", "copy_first", "trust_old", "deny_sent", "withdraw_sent", "refuse_known",
+         "no_cap"}
 
 ASSUME /\ D \in 1..3 /\ N \in 1..4 /\ Brains \subseteq 1..D /\ Cap \in 1..N /\ PendCap \in 1..N
        /\ Bug \in Bugs
@@ -122,6 +123,13 @@ Deny(e) ==
     /\ ent' = [ent EXCEPT ![e] = "refused"]
     /\ UNCHANGED <<at, fresh, ack, copy, open, woken, crashes, expires>>
     /\ UNCHANGED <<remote, lease>>
+
+\* The user takes an input back. Only one that was never sent or admitted leaves, so its place in
+\* the list does not matter. Planted withdraw_sent takes back one that a message carried.
+Withdraw(e) ==
+    /\ open[Dev(e)] /\ ent[e] = "pending" /\ (fresh[e] \/ Bug = "withdraw_sent")
+    /\ ent' = [ent EXCEPT ![e] = "refused"]
+    /\ UNCHANGED <<at, fresh, ack, copy, open, woken>> /\ UNCHANGED <<remote, lease, faults>>
 
 \* The device reads the answer to its message.
 ReadAnswer(e) ==
@@ -309,8 +317,8 @@ Idle == /\ \/ \A e \in Entries : ent[e] # "pending"
            \/ Bug \in {"never_resend", "never_nudge", "never_rescue"}
         /\ UNCHANGED vars
 
-Next == \/ \E e \in Entries : \/ Submit(e) \/ Send(e) \/ Deny(e) \/ ReadAnswer(e) \/ Lost(e)
-                              \/ Drop(e) \/ Found(e)
+Next == \/ \E e \in Entries : \/ Submit(e) \/ Send(e) \/ Deny(e) \/ Withdraw(e)
+                              \/ ReadAnswer(e) \/ Lost(e) \/ Drop(e) \/ Found(e)
         \/ \E d \in Devices : \/ Copy(d) \/ Nudge(d) \/ CrashDevice(d) \/ Restart(d)
                               \/ CopyFirst(d) \/ \E e \in Entries : Direct(d, e)
         \/ \E p \in Procs : \/ Acquire(p) \/ Claim(p) \/ Admit(p) \/ Answer(p) \/ Refuse(p)

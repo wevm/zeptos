@@ -427,7 +427,7 @@ pub fn build(b: *std.Build) void {
 
     // Examples import the SDK by the name a dependent package uses. `tools/examples.zig` runs
     // each against zeptos-mock, as `zig build examples` and `verify` do.
-    const example_names = [_][]const u8{ "basic", "attachments", "providers", "vendors", "cost", "tools", "background", "rules", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "local", "inbox", "shared", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
+    const example_names = [_][]const u8{ "basic", "attachments", "providers", "vendors", "cost", "tools", "background", "rules", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "local", "inbox", "shared", "take_back", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
     var example_exes: [example_names.len]*std.Build.Step.Compile = undefined;
     const examples = b.step("examples", "Build examples/ into zig-out/bin and run each against zeptos-mock");
     for (example_names, &example_exes) |name, *exe| {

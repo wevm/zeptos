@@ -111,6 +111,13 @@
       ]
     },
     {
+      "id": "withdraw_sending",
+      "breaks": "F7, the user takes back an input whose attempt is under way",
+      "find": "if (!entry.fresh or entry.sending or entry.admitting) return .none;",
+      "replace": "if (!entry.fresh) return .none;",
+      "unreachable": "The device answers first, from the mark that its list holds before any attempt (src/remote/device.zig, withdraw). The lab probes it, and the mutation withdraw_tried of specs/009-follow/dst/follow_device.mutations.json plants the bug there."
+    },
+    {
       "id": "deny_admitted",
       "breaks": "F7",
       "find": "                if (entry.admitting) entry.fresh = false;\n",

@@ -1532,6 +1532,10 @@ import Foundation
     let open = state.requests.values.filter(open)
     let pending = open.filter { $0.status != .running } + open.filter { $0.status == .running }
     if state.shared != nil {
+      // Those that never left end first, so none leaves while a cancel waits for the brain.
+      for request in pending where request.status == .pending {
+        _ = try await state.withdraw(request.requestId)
+      }
       for request in pending { try await state.cancelShared(request) }
       return pending
     }
@@ -1540,7 +1544,8 @@ import Foundation
     return pending
   }
 
-  /// Cancels the request `requestId`, and returns it as it was.
+  /// Cancels the request `requestId`, and returns it as it was. In a shared session, a `pending`
+  /// request that this device never tried to send ends at once, also without a network.
   /// Reports `busy` until an interrupted turn's named hand confirms the workspace.
   public static func cancel(_ session: Session, requestId: String) async throws -> Request? {
     let state = try session.active()
@@ -1741,8 +1746,9 @@ import Foundation
   /// The engine refused a command, with its status as `code`.
   public struct CommandError: ZeptosError {
     public let name = "Session.CommandError"
-    /// The engine's status in kebab-case, such as `queue-full`, or `pending-full` once 64 inputs
-    /// of a shared session wait.
+    /// The engine's status in kebab-case, such as `queue-full`. An input of a shared session adds
+    /// `pending-full` once 64 wait, and `too-large` for a prompt that passes 16 MiB with its
+    /// attachments.
     public let code: String
     public var shortMessage: String { "The engine refused the command (\(code))." }
   }

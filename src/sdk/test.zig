@@ -8697,6 +8697,54 @@ test "a shared session keeps a prompt over a restart without a network, and it r
     try expectSameLog(memory.store(), "log/viem/s1", local.store(), "log/s1");
 }
 
+test "a shared session takes back a prompt without a network, and runs only the others" {
+    keepCancels();
+    // `hello.json` holds one exchange, so a second run would fail.
+    var mock: Mock = try .start("anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var wire: Wire = undefined;
+    try wire.start(&brain);
+    defer wire.stop();
+    wire.cut(true);
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    var device: Device = undefined;
+    try device.start(wire.url, local.store(), .{});
+    defer device.stop();
+    const session = try device.client.share(.{ .id = "s1" });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "wrong", .request_id = "r1" });
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r2" });
+    const taken = try session.cancel("r1");
+    try testing.expectEqual(.cancelled, taken.status);
+    try testing.expectEqualStrings("cancelled", taken.result.?.err);
+    try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+    try testing.expectEqual(.pending, session.get("r2").?.status);
+
+    // No server takes a prompt this long, so it never holds back the one that waits.
+    const long = try testing.allocator.alloc(u8, (16 << 20) + 1);
+    defer testing.allocator.free(long);
+    @memset(long, 'a');
+    try testing.expectError(error.TooLarge, session.send(.{ .prompt = long }));
+
+    wire.cut(false);
+    try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const store = memory.store();
+    const rows = try store.read(store.ctx, "log/viem/s1", 0, 256, arena.allocator());
+    for (rows) |row| try testing.expect(std.mem.indexOf(u8, row, "\"r1\"") == null);
+    try testing.expect(rows.len > 0);
+}
+
 test "a shared session runs on a device with a provider, and the others follow it" {
     keepCancels();
     var mock: Mock = try .start("anthropic/tool.json", null);

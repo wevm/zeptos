@@ -39,6 +39,12 @@
       "replace": "    | some _ => (s.remove id, .refuse id)"
     },
     {
+      "id": "withdraw_sending",
+      "breaks": "F7, the user takes back an input whose attempt is under way",
+      "find": "      if !(e.fresh && !e.sending && !e.admitting) then (s, .none) else (s.remove id, .refuse id)",
+      "replace": "      if !e.fresh then (s, .none) else (s.remove id, .refuse id)"
+    },
+    {
       "id": "fresh_after_loss",
       "breaks": "F7, a lost input counts as never sent",
       "find": "(if ended then s.update e.id ({ · with sent := none }) else s, .none)",

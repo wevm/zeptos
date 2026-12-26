@@ -9,6 +9,12 @@
       "replace": "        f.device.start();\n        try f.readPending();"
     },
     {
+      "id": "withdraw_unread",
+      "breaks": "F7, a process takes an input back past the mark that another one wrote first",
+      "find": "                    try f.readPending();\n                    continue;\n                },\n            };\n            try f.ingestPending(plan.text);\n            return true;",
+      "replace": "                    try f.readPending();\n                    const end = f.device.length;\n                    local.append(local.ctx, f.pending_scope, end, &.{plan.text}) catch continue;\n                },\n            };\n            try f.ingestPending(plan.text);\n            return true;"
+    },
+    {
       "id": "device_unfenced",
       "breaks": "fence, a process that stalled past the device's lease still writes its store",
       "find": "        local.append_fenced.?(local.ctx, scope, at, rows, fence) catch",

@@ -11,16 +11,19 @@
 //! - `{"try":ID}`: the device is about to send an input for the first time, or to admit it as the
 //!   brain. An input without this row or `tried` cannot run yet, so a refusal ends it (F7).
 //! - `{"drop":ID}` and `{"refuse":ID,"code":WORD}`: the input left the list, done or refused.
+//!   `"code":"withdrawn"` says that the user took it back before any attempt.
 //!   `"empty":true` on either marks that nothing waits after it, so a reader may start there.
 //!
 //! One process of a device syncs at a time, under a lease in the device's store. The others read
-//! the same rows and only add inputs. A process that takes over starts a new `Device`, which is a
-//! restart to the core.
+//! the same rows, add inputs, and take back those that no attempt marked. A process that takes over
+//! starts a new `Device`, which is a restart to the core.
 //!
-//! Bounds: at most `core.follow.max_pending` inputs, and the inbox bounds of `src/inbox/log.zig`.
+//! Bounds: at most `core.follow.max_pending` inputs of `rules.max_append_bytes` each, and the inbox
+//! bounds of `src/inbox/log.zig`.
 const std = @import("std");
 const core = @import("core");
 const inbox = @import("inbox");
+const rules = @import("rules.zig");
 
 const follow = core.follow;
 const json = core.json;
@@ -120,23 +123,44 @@ pub const Device = struct {
         d.started = true;
     }
 
-    /// The pending row that adds `command`, to append at `length`, or null when the list is full
-    /// (F8). With `ready` the host sends it at once, so the row counts as its `mark`. The caller
-    /// frees it.
-    pub fn add(d: *const Device, command: []const u8, ready: bool) error{OutOfMemory}!?[]u8 {
+    /// What `add` answers: the row to append at `length`, which the caller frees, that the list is
+    /// full (F8), or that it holds the command's request already.
+    pub const Added = union(enum) { row: []u8, full, kept };
+
+    /// The pending row that adds `command`. Fails for a command longer than a server takes. With
+    /// `ready` the host sends it at once, so the row counts as its `mark`.
+    pub fn add(
+        d: *const Device,
+        command: []const u8,
+        ready: bool,
+    ) error{ OutOfMemory, TooLarge }!Added {
+        // No server takes it, and each attempt would hold back the inputs after it.
+        if (command.len > rules.max_append_bytes) return error.TooLarge;
+        // Another process of the device may keep the same request first. A second input would
+        // still run after a user took back the first.
+        if (try d.holds(command)) return .kept;
         // The core forgets an input it refused, which waits here until its row lands. The row may
         // not land, since another process of the device may take the lease first.
-        if (d.inputs.items.len >= d.state.limit) return null;
+        if (d.inputs.items.len >= d.state.limit) return .full;
         // The input joins the list once its row is read back, so the core only answers here.
         var state = d.state;
         switch (follow.step(&state, .{ .submit = d.length + 1 })) {
             .keep => {},
-            else => return null,
+            else => return .full,
         }
         const end = if (ready) ",\"tried\":true}" else "}";
         const row = try std.mem.concat(d.gpa, u8, &.{ "{\"add\":", command, end });
         assert(row.len > command.len);
-        return row;
+        return .{ .row = row };
+    }
+
+    fn holds(d: *const Device, command: []const u8) error{OutOfMemory}!bool {
+        if (d.inputs.items.len == 0) return false;
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        const head = json.parse(Named, arena.allocator(), command) catch return false;
+        const request = head.request_id orelse return false;
+        return d.named(request.value) != null;
     }
 
     /// Reads the pending row at position `length`. A row that does not read changes nothing.
@@ -157,6 +181,8 @@ pub const Device = struct {
         const gone = if (r.drop) |id| id.value else (r.refuse orelse return).value;
         const i = d.indexOf(gone) orelse return;
         _ = follow.step(&d.state, .{ .dropped = gone });
+        // No attempt was under way, so the inputs after it keep what this process knows of them.
+        _ = follow.step(&d.state, .{ .withdraw = gone });
         d.freeInput(d.inputs.orderedRemove(i));
         // Another process of the device settled the input, so this core never saw it end.
         for (d.state.pending()) |entry| if (entry.id == gone) return d.rebuild();
@@ -246,6 +272,18 @@ pub const Device = struct {
     /// device refused the input, with `code`. No step when an earlier message may have run it.
     pub fn deny(d: *Device, id: Id, code: []const u8) error{OutOfMemory}!Plan {
         return d.settle(follow.step(&d.state, .{ .denied = id }), code);
+    }
+
+    /// The row that takes back the input of `request`, or no step once an attempt to send it began.
+    /// Any process of the device appends it at `length`, without the lease. The first attempt
+    /// marks the input in this list before it leaves (`next`), so of the two rows only one lands
+    /// there, and the other's writer reads it first.
+    pub fn withdraw(d: *const Device, request: []const u8) error{OutOfMemory}!Plan {
+        const id = d.named(request) orelse return .{};
+        if (d.inputs.items[d.indexOf(id).?].tried) return .{};
+        // The input leaves once its row is read back, so the core only answers here.
+        var state = d.state;
+        return d.settle(follow.step(&state, .{ .withdraw = id }), "withdrawn");
     }
 
     /// The device read `count` rows of the log from position `from`: `copy` those after `value`,

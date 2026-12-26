@@ -33,6 +33,7 @@ Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by th
 | [drives.zig](./drives.zig) | `max_drives`: one agent runs at a time, the next in arrival order | [drives.ts](../bindings/ts/examples/drives.ts) |
 | [inbox.zig](./inbox.zig) | A session's inbox and lease in a shared store through `client.inbox()`, as `zeptos send` reaches `zeptos exec` | [inbox.ts](../bindings/ts/examples/inbox.ts) |
 | [server.zig](./server.zig) | The server of a user's devices, with their sessions in Postgres | [shared-server.ts](../bindings/ts/examples/shared-server.ts) |
+| [take_back.zig](./take_back.zig) | A prompt taken back offline, before the device sent it | [take-back.ts](../bindings/ts/examples/take-back.ts) |
 | [code_mode.zig](./code_mode.zig) | Code Mode: the model calls its tools, the host's `weather` among them, from a JavaScript cell, which runs in a Zembed sandbox | [code-mode.ts](../bindings/ts/examples/code-mode.ts) |
 | [sandbox.zig](./sandbox.zig) | The brain's sandbox: a cell's files, shell, and Python, with `perl build.pl` delegated to the workspace over a scratch copy | [sandbox.ts](../bindings/ts/examples/sandbox.ts) |
 | [hand.zig](./hand.zig) | The codex harness's tool calls on a hand over stdio, as `zeptos exec --hand` | [hand.ts](../bindings/ts/examples/hand.ts) |

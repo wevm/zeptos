@@ -101,6 +101,7 @@ void zr_copied(zr_device *device, uint32_t length);
 zr_result *zr_show(zr_device *device, const uint8_t *row, uint32_t len);
 zr_result *zr_direct(zr_device *device, uint64_t id);
 zr_result *zr_deny(zr_device *device, uint64_t id, const uint8_t *code, uint32_t len);
+zr_result *zr_withdraw(const zr_device *device, const uint8_t *request, uint32_t len);
 zr_result *zr_next(zr_device *device, uint64_t now, uint32_t current);
 uint32_t zr_result_kind(const zr_result *result);
 uint64_t zr_result_id(const zr_result *result);

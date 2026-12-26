@@ -34,6 +34,8 @@
 //! - Refusals by the brain and by the server, and wakes that the server loses.
 //! - Streams of rows that end at any point, and outages of the log alone.
 //!
+//! In every fourth seed the user takes inputs back at random moments, from any process of the device.
+//!
 //! The faults then stop, clocks are corrected, and every device opens. Everything must drain
 //! within 240 s of virtual time.
 //!
@@ -47,7 +49,7 @@
 //! - **F7.** No request a device reported as refused is in the journal.
 //! - **F8.** No prefix of a pending list holds more inputs than its limit.
 //! - **Fence.** Every journal and log row lands while its writer's lease row is the last, and so
-//!   does every row that a device's store takes, but for a new input.
+//!   does every row that a device's store takes, but for an input that joins or is taken back.
 //!
 //! A range of 400 seeds or more also fails when no seed reached one of the paths in `totals`.
 //!
@@ -82,7 +84,16 @@ const Event = struct { event: enum { accepted, result }, request_id: []const u8,
 const Named = struct { request_id: []const u8 };
 const Message = struct { msg: Named };
 /// A row of a device's pending list (`src/remote/device.zig`).
-const Input = struct { add: ?Named = null, drop: ?u64 = null, refuse: ?u64 = null };
+const Input = struct {
+    add: ?Named = null,
+    drop: ?u64 = null,
+    refuse: ?u64 = null,
+    code: []const u8 = "",
+
+    fn withdrawn(input: Input) bool {
+        return input.refuse != null and std.mem.eql(u8, input.code, "withdrawn");
+    }
+};
 
 const Append = struct {
     scope: []const u8,
@@ -166,9 +177,8 @@ const Process = struct {
         const w = p.w;
         const d = p.device.?;
         const listed = std.mem.eql(u8, scope, pending_scope);
-        // Any process adds an input. Every other row needs the device's lease.
-        const adds = listed and std.mem.startsWith(u8, rows[0], "{\"add\":");
-        if (!adds and (listed or std.mem.eql(u8, scope, log_scope))) p.checkLease(rows[0]);
+        // Any process adds an input or takes one back. Every other row needs the device's lease.
+        if (std.mem.eql(u8, scope, log_scope)) p.checkLease(rows[0]);
         if (!listed) return;
         for (rows) |bytes| {
             w.note("d{d} p{d} {s}", .{ d.number, p.number, bytes });
@@ -176,8 +186,10 @@ const Process = struct {
             var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
             const row = parse(Input, fixed.allocator(), bytes) orelse
                 return w.fail("d{d} keeps a row that does not read: {s}", .{ d.number, bytes });
+            if (row.add == null and !row.withdrawn()) p.checkLease(bytes);
             if (row.drop) |id| checkDrop(w, d, id);
-            totals.refused += @intFromBool(row.refuse != null);
+            totals.refused += @intFromBool(row.refuse != null and !row.withdrawn());
+            totals.withdrawn += @intFromBool(row.withdrawn());
         }
     }
 
@@ -349,6 +361,8 @@ const World = struct {
     /// The server queues commands, and out of 256, how often it refuses one for good.
     commands: bool,
     denials: u32,
+    /// Out of 256, how often a user takes back an input in one pass of a process.
+    regrets: u32,
     lease_ms: u32,
     /// How long a device's own lease lasts, which its processes take in turn.
     device_lease_ms: u32,
@@ -942,6 +956,15 @@ const Host = struct {
         if (h.d.typed == number) h.d.typed = number - 1;
     }
 
+    /// The user takes back one of the last inputs, from whichever process shows it.
+    fn takeBack(h: *Host) !void {
+        const w = h.w;
+        if (w.regrets == 0 or h.d.typed == 0 or !w.chance(w.regrets)) return;
+        const number = h.d.typed - w.below(@min(h.d.typed, w.pending));
+        const request = try h.gpa.print("d{d}-{d}", .{ h.d.number, number });
+        if (!try h.follower.withdraw(request)) totals.kept += 1;
+    }
+
     /// Joins and leaves the server's stream of rows, which a partition ends.
     fn stream(h: *Host) !void {
         const w = h.w;
@@ -963,6 +986,7 @@ const Host = struct {
     fn step(h: *Host) !void {
         while (!h.w.calm and h.w.nowMs() < h.busy_until) h.w.sleep(20);
         try h.submit();
+        try h.takeBack();
         try h.stream();
         const synced = h.follower.owner != null;
         try h.follower.step();
@@ -1346,6 +1370,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
         .poll_ms = undefined,
         .commands = undefined,
         .denials = undefined,
+        .regrets = 0,
         .lease_ms = undefined,
         .device_lease_ms = undefined,
         .limit = undefined,
@@ -1355,6 +1380,8 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
     };
     var disks: [max_devices]Device = undefined;
     script(&w, &disks);
+    // The other seeds draw nothing more, so those that catch a rare planted bug still do.
+    if (seed % 4 == 1) w.regrets = 1 + w.below(24);
     defer {
         for (w.processes.items) |p| {
             p.heap.deinit();
@@ -1437,6 +1464,9 @@ var totals: struct {
     full: u64 = 0,
     /// Inputs that the server refused, and times another process of a device began to sync.
     denied: u64 = 0,
+    /// Inputs that the user took back, and those that an attempt kept.
+    withdrawn: u64 = 0,
+    kept: u64 = 0,
     takeovers: u64 = 0,
     /// Messages sent again, and answered with a request the journal held.
     resent: u64 = 0,

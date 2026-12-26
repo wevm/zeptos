@@ -243,9 +243,12 @@ extension Session {
     else { return }
     emit(.pending, pending())
     if row["refuse"] == nil { return }
+    let code = row["code"]?.string ?? ""
+    let withdrawn = code == "withdrawn"
+    let status = withdrawn ? RequestStatus.cancelled : .failed
     let request = Request(
       requestId: input.requestId,
-      result: Result(status: .failed, error: row["code"]?.string ?? ""), status: .failed)
+      result: Result(status: status, error: withdrawn ? "cancelled" : code), status: status)
     requests[input.requestId] = request
     emit(.request, request)
   }
@@ -271,7 +274,7 @@ extension Session {
       ("meta", options.meta), ("attachments", files.isEmpty ? nil : .array(files)),
     ])
     guard let follow = shared?.follow else { throw ClosedError() }
-    guard try await follow.keep(command) else { throw CommandError(code: "pending-full") }
+    try await follow.keep(command)
     return requests[requestId] ?? Request(requestId: requestId, status: .pending)
   }
 
@@ -289,14 +292,24 @@ extension Session {
     return answer
   }
 
-  /// Cancels an open request of a shared session. A cancel names a request the brain holds, so a
-  /// pending one is sent first.
+  /// Cancels an open request of a shared session. A pending one that this device never tried to
+  /// send ends at once. A cancel names a request the brain holds, so one that may be on its way gets
+  /// there first.
   func cancelShared(_ request: Request) async throws {
     let requestId = request.requestId
-    if requests[requestId]?.status == .pending { try await reached(requestId) }
+    if requests[requestId]?.status == .pending {
+      if try await withdraw(requestId) { return }
+      try await reached(requestId)
+    }
     guard let now = requests[requestId], Session.open(now) else { return }
     if let brain { _ = try await brain.cancel(requestId: requestId) }
     else { _ = try await ask("cancel", requestId) }
+  }
+
+  /// Takes back a pending request. Returns false once an attempt to send it began.
+  func withdraw(_ requestId: String) async throws -> Bool {
+    guard let follow = shared?.follow else { throw ClosedError() }
+    return try await follow.withdraw(requestId)
   }
 
   /// Returns once a request is no longer pending.
