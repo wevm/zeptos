@@ -8684,7 +8684,8 @@ fn untilRow(store: zeptos.Store, scope: []const u8, end: []const u8) !void {
 
 test "a program mounts a store server, whose sessions run on the client that its host names" {
     keepCancels();
-    var one: Mock = try .start("anthropic/hello.json", null);
+    // The call of the turn that its host cuts may leave before the cut.
+    var one: Mock = try .start("anthropic/two-turns.json", null);
     defer one.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
     var two: Mock = try .start("anthropic/hello.json", null);
     defer two.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
@@ -8737,7 +8738,8 @@ test "a program mounts a store server, whose sessions run on the client that its
     const prompt = "{\"request_id\":\"r2\",\"text\":\"ping\",\"type\":\"send\"}";
     _ = try phone.send.?(phone.ctx, "locked", prompt, 0, a);
     try Watched.until(&program.asked, 1);
-    try io.sleep(.fromMilliseconds(100), .awake);
+    // Longer than the 2 s after which a failed session is tried again.
+    try io.sleep(.fromMilliseconds(2500), .awake);
     try testing.expectEqual(1, program.asked.load(.acquire));
     try testing.expectEqual(0, (try inner.read(inner.ctx, "log/locked", 0, 1, a)).len);
     program.unlocked.store(true, .release);
@@ -8763,6 +8765,8 @@ test "a server's host reads an agent's close from the session's tree" {
     };
     const Tree = struct {
         closed: std.atomic.Value(u32) = .init(0),
+        /// The events of agents.
+        heard: std.atomic.Value(u32) = .init(0),
 
         fn open(
             _: ?*anyopaque,
@@ -8782,11 +8786,21 @@ test "a server's host reads an agent's close from the session's tree" {
             defer tree.deinit();
             if (tree.nodes.len > 1 and tree.nodes[1].status == .closed) t.closed.store(1, .release);
         }
+
+        fn event(
+            ctx: ?*anyopaque,
+            _: zeptos.server.Run,
+            _: *zeptos.Session,
+            e: zeptos.Event,
+        ) void {
+            const t: *@This() = @ptrCast(@alignCast(ctx.?));
+            if (e.agent != 0) _ = t.heard.fetchAdd(1, .acq_rel);
+        }
     };
     var tree: Tree = .{};
     var brain: Brain = undefined;
     try brain.start(memory.store(), &providers, .{
-        .host = .{ .ctx = &tree, .open = Tree.open, .rest = Tree.rest },
+        .host = .{ .ctx = &tree, .open = Tree.open, .event = Tree.event, .rest = Tree.rest },
         .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
     });
     defer brain.stop();
@@ -8800,6 +8814,49 @@ test "a server's host reads an agent's close from the session's tree" {
     _ = try ana.send.?(ana.ctx, "sdk-host-tree", prompt, 0, arena.allocator());
     try untilRow(inner, "log/viem/sdk-host-tree", "\"run.completed\"");
     try Watched.until(&tree.closed, 1);
+    try testing.expect(tree.heard.load(.acquire) > 0);
+}
+
+test "a server's host reads the session during a model call that says nothing" {
+    keepCancels();
+    var mock: Mock = try .start("anthropic/stall.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    const Reads = struct {
+        running: std.atomic.Value(u32) = .init(0),
+
+        fn open(
+            _: ?*anyopaque,
+            _: zeptos.server.Run,
+            _: std.mem.Allocator,
+        ) ?zeptos.server.Host.Opened {
+            return .{};
+        }
+
+        fn rest(ctx: ?*anyopaque, _: zeptos.server.Run, session: *zeptos.Session) void {
+            const r: *@This() = @ptrCast(@alignCast(ctx.?));
+            const request = session.get("r1") orelse return;
+            if (request.status == .running) _ = r.running.fetchAdd(1, .acq_rel);
+        }
+    };
+    var reads: Reads = .{};
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{
+        .host = .{ .ctx = &reads, .open = Reads.open, .rest = Reads.rest },
+    });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    _ = try ana.send.?(ana.ctx, "s1", prompt, 0, arena.allocator());
+    try Watched.until(&reads.running, 3);
 }
 
 /// Forwards TCP to a server until the test cuts the network.

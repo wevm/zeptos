@@ -132,9 +132,10 @@ pub const Host = struct {
     /// Hears each event, stored and live, also of the session's agents. The event lives until the
     /// call returns.
     event: ?*const fn (ctx: ?*anyopaque, run: Run, session: *Session, event: Event) void = null,
-    /// Runs before the session looks for work and once it has no more events, at least once a
-    /// second. An agent's status can change without an event, as when it closes, so a host that
-    /// shows `Session.tree` reads it here.
+    /// Runs before the session looks for work, once it has no more events, and about once a second,
+    /// also during a turn. It may call the session, but not `next` or `wait`. An agent's status can
+    /// change without an event, as when it closes, so a host that shows `Session.tree` reads it
+    /// here.
     rest: ?*const fn (ctx: ?*anyopaque, run: Run, session: *Session) void = null,
     /// The session closed, or never opened, and the client of its `open` is free.
     close: ?*const fn (ctx: ?*anyopaque, run: Run) void = null,
@@ -146,6 +147,19 @@ pub const Host = struct {
         /// The server sets the id and the inbox.
         options: Session.Options = .{},
     };
+};
+
+/// The host's `rest` of one session.
+const Resting = struct {
+    ctx: ?*anyopaque,
+    call: *const fn (ctx: ?*anyopaque, run: Run, session: *Session) void,
+    run: Run,
+    session: *Session,
+
+    fn pulse(ctx: *anyopaque) void {
+        const r: *Resting = @ptrCast(@alignCast(ctx));
+        r.call(r.ctx, r.run, r.session);
+    }
 };
 
 /// A session of the server.
@@ -833,6 +847,9 @@ pub const Server = struct {
         var settings = opened.options;
         settings.id = id;
         settings.inbox = true;
+        if (host) |h| if (h.event != null) {
+            settings.child_events = true;
+        };
         const session = client.session(settings) catch |err| switch (err) {
             // Another process runs the session, until its lease ends. This server heard no row of
             // a holder that appends elsewhere, or that took the lease before this server started.
@@ -843,6 +860,16 @@ pub const Server = struct {
             else => return err,
         };
         defer session.deinit();
+        var resting: Resting = undefined;
+        if (host) |h| if (h.rest) |call| {
+            resting = .{ .ctx = h.ctx, .call = call, .run = asked, .session = session };
+            session.pulse = .{
+                .ctx = &resting,
+                .call = Resting.pulse,
+                .every_ms = poll_ms,
+                .at = .now(s.io, .awake),
+            };
+        };
         var publisher: live.Publisher = try .init(s.gpa, s.io);
         defer publisher.deinit();
         const topic = try space.key(
@@ -862,18 +889,19 @@ pub const Server = struct {
         var idle_at = boot(s.io);
         while (s.fresh(&listener)) {
             // Before the next input, so a model that the host sets here runs it.
-            if (host) |h| if (h.rest) |rest| rest(h.ctx, asked, session);
+            if (session.pulse) |*pulse| pulse.beat(s.io);
             var heard = false;
             while (session.next() catch |err| return if (err == error.Closed) {} else err) |event| {
                 heard = true;
                 idle_at = boot(s.io);
-                if (try publisher.message(event)) |message| {
+                // An agent's text has no topic yet.
+                if (event.agent == 0) if (try publisher.message(event)) |message| {
                     defer s.gpa.free(message);
                     try s.publish(topic, message);
-                }
+                };
                 if (host) |h| if (h.event) |told| told(h.ctx, asked, session, event);
             }
-            if (heard) if (host) |h| if (h.rest) |rest| rest(h.ctx, asked, session);
+            if (heard) if (session.pulse) |*pulse| pulse.beat(s.io);
             // A device often sends its next input once a turn ends.
             const idle = boot(s.io) - idle_at;
             if (idle >= s.options.idle_ms and try session.retire()) return;
@@ -1197,7 +1225,7 @@ const Call = struct {
         const command = body.touched.command orelse return body;
         if (command.type != .send) return body;
         // `read` wrote the text, an object with `type`.
-        var value = parse(std.json.Value, c.arena, body.text).?;
+        var value = try valueOf(c.arena, body.text);
         const given = value.object.getPtr("meta");
         var meta: std.json.ObjectMap = .empty;
         if (given) |sent| if (sent.* == .object) {
@@ -1243,7 +1271,7 @@ const Call = struct {
             touched.command = parse(Command, c.arena, text) orelse
                 return .{ .refused = "invalid-request" };
             // The row is one line of JSON, whatever the body's layout.
-            const value = parse(std.json.Value, c.arena, text).?;
+            const value = try valueOf(c.arena, text);
             const line = try std.json.Stringify.valueAlloc(c.arena, value, .{});
             return .{ .body = .{ .touched = touched, .text = line } };
         }
@@ -1572,6 +1600,14 @@ fn quoted(arena: Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
 fn parse(comptime T: type, arena: Allocator, text: []const u8) ?T {
     const lax: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
     return std.json.parseFromSliceLeaky(T, arena, text, lax) catch null;
+}
+
+/// The value of a text that `parse` read before.
+fn valueOf(arena: Allocator, text: []const u8) error{OutOfMemory}!std.json.Value {
+    return std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}) catch |err| switch (err) {
+        error.OutOfMemory => |e| e,
+        else => unreachable,
+    };
 }
 
 fn timeout(io: std.Io, ms: u64) std.Io.Timeout {

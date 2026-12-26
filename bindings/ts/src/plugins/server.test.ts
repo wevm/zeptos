@@ -656,12 +656,14 @@ describe('server', () => {
     const work = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-host-'))
     const store = Store.memory()
     let agent: string | undefined
+    const heard = new Set<number>()
     const brain = Client.create({
       plugins: [
         workspace({ root: work }),
         server({
           authorize,
           host: {
+            event: ({ agent }) => void heard.add(agent),
             open: () => ({ maxDepth: 2, model: 'custom-claude', orchestration: 'direct' }),
             rest: ({ session }) => void (agent = session.tree().nodes[1]?.status),
           },
@@ -674,6 +676,30 @@ describe('server', () => {
     const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
     await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
     await expect.poll(() => agent, { timeout: 20_000 }).toBe('closed')
+    expect(heard.has(1)).toBe(true)
     await brain.dispose()
   }, 30_000)
+
+  test('lets its host read the session during a model call that says nothing', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/stall.json' })
+    let started = false
+    /** The calls of `rest` since the last event. */
+    let quiet = 0
+    const brain = serve({
+      host: {
+        event({ event }) {
+          if (event.type === 'run.started') started = true
+          quiet = 0
+        },
+        open: () => ({}),
+        rest: () => void quiet++,
+      },
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+    })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    await expect.poll(() => started && quiet, { timeout: 10_000 }).toBe(3)
+    await brain.dispose()
+  })
 })
