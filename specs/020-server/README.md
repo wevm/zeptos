@@ -58,13 +58,15 @@ therefore reads the session's tree in `rest`.
 
 `authorize` may also name the **author** of a prompt. The server writes it to `meta.by` over what
 the device sent, and keeps the rest of `meta`. A caller that may `append` writes its rows itself, so
-an app that trusts the author refuses that action. The answer 404 hides that a session exists.
+an app that trusts the author refuses that action, except on a scope of `file/<session>/`. A device
+puts the [files of its prompts](../009-follow/README.md#files) there, and each scope sits on its own
+session's route. The answer 404 hides that a session exists.
 
 A prompt without a `hand` runs on the session's default one, whoever sent it. In a session of several
 people with hands of their own, `authorize` therefore refuses a `send` that names no hand of its
 caller. The engine refuses to steer a turn from a prompt that names another hand. Such an app also
-refuses `append`, and a `replace` or an `agent` that touches the work of somebody else, since that
-work keeps its hand. A hand with a `description` is open to every turn through `run_on_hand`.
+refuses every other `append`, and a `replace` or an `agent` that touches the work of somebody else,
+since that work keeps its hand. A hand with a `description` is open to every turn through `run_on_hand`.
 
 ### What the server remembers of a session
 

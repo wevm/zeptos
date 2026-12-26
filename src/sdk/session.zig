@@ -49,6 +49,7 @@ const Store = @import("store.zig").Store;
 const Tree = @import("tree.zig").Tree;
 const Trajectory = @import("trajectory.zig").Trajectory;
 const Voice = @import("voice.zig").Voice;
+const files = @import("files.zig");
 const inbox = @import("inbox.zig");
 const hooks = @import("hooks.zig");
 
@@ -1316,10 +1317,10 @@ pub const Session = struct {
         std.mem.replaceScalar(u8, path[dir.len + 1 ..], '/', '_');
         const cwd = std.Io.Dir.cwd();
         cwd.createDirPath(self.io, dir) catch return;
-        const file = cwd.createFile(self.io, path, .{}) catch return;
-        defer file.close(self.io);
+        const out = cwd.createFile(self.io, path, .{}) catch return;
+        defer out.close(self.io);
         var buffer: [4096]u8 = undefined;
-        var writer = file.writerStreaming(self.io, &buffer);
+        var writer = out.writerStreaming(self.io, &buffer);
         writer.interface.writeAll(head) catch return;
         writer.interface.writeAll(self.engine.trace_log.items) catch return;
         writer.interface.flush() catch return;
@@ -2870,7 +2871,17 @@ pub const Session = struct {
         );
         if (if (claimed) self.owner.?.existing(known) else known) return .existing;
         if (kind == .cancel) try self.prepareCancel();
-        self.engine.command(command_bytes) catch |err| return switch (err) {
+        const command_text = if (kind != .send) command_bytes else switch (try self.filled(
+            arena.allocator(),
+            command_bytes,
+        )) {
+            .command => |filled_text| filled_text,
+            .refused => |word| return switch (word) {
+                .invalid_command => .invalid_command,
+                .too_large => .too_large,
+            },
+        };
+        self.engine.command(command_text) catch |err| return switch (err) {
             error.QueueFull => .queue_full,
             error.NotQueued => .not_queued,
             error.NotRunning => .not_running,
@@ -2893,6 +2904,29 @@ pub const Session = struct {
             .replace => .replaced,
             .move => .moved,
             .agent => unreachable,
+        };
+    }
+
+    /// A command with the data of its prompt's files. A store that does not answer closes the
+    /// session, as a refused append does, so the next process reads the claimed message again.
+    fn filled(self: *Session, arena: std.mem.Allocator, bytes: []const u8) Error!files.Filled {
+        var store = self.store.?;
+        store.max_row_bytes = self.client.options.store.?.max_row_bytes;
+        return files.fill(arena, store, self.id, bytes) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            self.close();
+            return error.Closed;
+        };
+    }
+
+    /// A file that a prompt of a shared session named, as base64 in `arena`, by the `sha256` of an
+    /// `input_accepted` event's attachment. Null for one that the session's store does not hold,
+    /// such as a file of a prompt that this session's own `send` took.
+    pub fn file(self: *Session, arena: std.mem.Allocator, sha256: []const u8) Error!?[]const u8 {
+        const store = self.store orelse return null;
+        return files.load(arena, store, self.id, sha256) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.StoreUnavailable,
         };
     }
 

@@ -1,5 +1,5 @@
 //! One device's side of a session it shares through a remote store: the rows of its pending list
-//! and of the session's inbox, over the decisions of `core.follow` (`specs/009-follow`, F1 to F9).
+//! and of the session's inbox, over the decisions of `core.follow` (`specs/009-follow`, F1 to F10).
 //! The host reads rows into it, asks for the next step, and carries out the plan on its stores.
 //!
 //! The pending list is the scope `pending/<session>` of the device's own store. A row is one JSON
@@ -14,6 +14,10 @@
 //!   `"code":"withdrawn"` says that the user took it back before any attempt.
 //!   `"empty":true` on either marks that nothing waits after it, so a reader may start there.
 //!
+//! An input's files travel ahead of it, from the device's store to the remote one (`files.zig`).
+//! The device plans an `upload` for each before the first attempt, so a `try` row also says that
+//! the server holds them (F10).
+//!
 //! One process of a device syncs at a time, under a lease in the device's store. The others read
 //! the same rows, add inputs, and take back those that no attempt marked. A process that takes over
 //! starts a new `Device`, which is a restart to the core.
@@ -23,6 +27,7 @@
 const std = @import("std");
 const core = @import("core");
 const inbox = @import("inbox");
+const files = @import("files.zig");
 const rules = @import("rules.zig");
 
 const follow = core.follow;
@@ -32,7 +37,15 @@ const assert = std.debug.assert;
 pub const Id = follow.Id;
 
 /// An input of the pending list, whose strings are owned.
-const Input = struct { id: Id, request: []u8, command: []u8, tried: bool };
+const Input = struct {
+    id: Id,
+    request: []u8,
+    command: []u8,
+    tried: bool,
+    /// The files it names, of which the server holds the first `held`.
+    files: []files.File,
+    held: u32 = 0,
+};
 
 const PendingRow = struct {
     add: json.Raw = .{},
@@ -51,13 +64,14 @@ pub const Plan = struct {
     kind: Kind = .none,
     /// The input that `send`, `admit`, `drop`, and `refuse` name.
     id: Id = 0,
-    /// The rows to skip for `copy`, and the position to read from for `read`.
+    /// The rows to skip for `copy`, the position to read from for `read`, and the rows of the file
+    /// for `upload`.
     value: u32 = 0,
-    /// The inbox row of `send`, the command of `admit`, and the pending row of `drop`, `refuse`,
-    /// and `mark`.
+    /// The inbox row of `send`, the command of `admit`, the pending row of `drop`, `refuse`, and
+    /// `mark`, and the digest of `upload`.
     text: []u8 = &.{},
 
-    pub const Kind = enum(u8) { none, send, admit, wake, drop, refuse, copy, read, mark };
+    pub const Kind = enum(u8) { none, send, admit, wake, drop, refuse, copy, read, mark, upload };
 };
 
 /// Whether a reader of the pending list may start at `row`.
@@ -108,6 +122,7 @@ pub const Device = struct {
     fn freeInput(d: *Device, input: Input) void {
         d.gpa.free(input.request);
         d.gpa.free(input.command);
+        d.gpa.free(input.files);
     }
 
     /// Starts the pending list at `position`, a row `isBase` accepts. Before any row.
@@ -128,7 +143,8 @@ pub const Device = struct {
     pub const Added = union(enum) { row: []u8, full, kept };
 
     /// The pending row that adds `command`. Fails for a command longer than a server takes. With
-    /// `ready` the host sends it at once, so the row counts as its `mark`.
+    /// `ready` the host sends it at once, so the row counts as its `mark`. One with files waits for
+    /// them first.
     pub fn add(
         d: *const Device,
         command: []const u8,
@@ -148,7 +164,10 @@ pub const Device = struct {
             .keep => {},
             else => return .full,
         }
-        const end = if (ready) ",\"tried\":true}" else "}";
+        var arena: std.heap.ArenaAllocator = .init(d.gpa);
+        defer arena.deinit();
+        const bare = (try files.named(arena.allocator(), command)).len == 0;
+        const end = if (ready and bare) ",\"tried\":true}" else "}";
         const row = try std.mem.concat(d.gpa, u8, &.{ "{\"add\":", command, end });
         assert(row.len > command.len);
         return .{ .row = row };
@@ -199,11 +218,18 @@ pub const Device = struct {
         errdefer d.gpa.free(name);
         const bytes = try d.gpa.dupe(u8, command);
         errdefer d.gpa.free(bytes);
+        const named_files = try d.gpa.dupe(files.File, try files.named(arena, command));
+        errdefer d.gpa.free(named_files);
         const id: Id = d.length;
         const fresh = !row.tried or d.started;
         _ = follow.step(&d.state, .{ .restore = .{ .id = id, .fresh = fresh } });
-        const input: Input = .{ .id = id, .request = name, .command = bytes, .tried = row.tried };
-        d.inputs.appendAssumeCapacity(input);
+        d.inputs.appendAssumeCapacity(.{
+            .id = id,
+            .request = name,
+            .command = bytes,
+            .tried = row.tried,
+            .files = named_files,
+        });
         // An input that the core refused stays here until its row is read back.
         assert(d.inputs.items.len >= d.state.count);
     }
@@ -337,6 +363,13 @@ pub const Device = struct {
             .send, .admit => |id| if (d.inputs.items[d.indexOf(id).?].tried) null else id,
             else => null,
         };
+        // F10: the server holds the input's files before its message can land.
+        if (first) |id| if (d.nextFile(id)) |file| return .{
+            .kind = .upload,
+            .id = id,
+            .value = file.rows(),
+            .text = try d.gpa.dupe(u8, &file.sha256),
+        };
         if (first) |id| return .{
             .kind = .mark,
             .id = id,
@@ -357,6 +390,19 @@ pub const Device = struct {
             .wake => .{ .kind = .wake },
             else => .{},
         };
+    }
+
+    /// The remote store holds the whole file that the last `upload` of input `id` named.
+    pub fn uploaded(d: *Device, id: Id) void {
+        const input = &d.inputs.items[d.indexOf(id) orelse return];
+        assert(input.held < input.files.len);
+        input.held += 1;
+    }
+
+    /// The first file of input `id` that the server may lack.
+    fn nextFile(d: *const Device, id: Id) ?files.File {
+        const input = d.inputs.items[d.indexOf(id).?];
+        return if (input.held < input.files.len) input.files[input.held] else null;
     }
 
     fn commandOf(d: *const Device, id: Id) []const u8 {

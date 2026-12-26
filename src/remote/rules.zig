@@ -12,6 +12,7 @@
 //! Differences from a store in process: the log, the journal, and the tree of a session take only
 //! appends under its lease, so no caller forks a log, and `limit` is at most `max_rows`.
 const std = @import("std");
+const files = @import("files.zig");
 
 const assert = std.debug.assert;
 
@@ -131,7 +132,7 @@ fn decode(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const
     return std.Uri.percentDecodeInPlace(buffer);
 }
 
-const Kind = enum { app, child, inbox, journal, log, owner, partial, sessions, tree };
+const Kind = enum { app, child, file, inbox, journal, log, owner, partial, sessions, tree };
 
 /// The kind of `scope`, or null for one the server does not serve.
 fn kindOf(scope: []const u8) ?Kind {
@@ -190,27 +191,36 @@ pub fn mayRead(session: []const u8, scope: []const u8) Verdict {
         else => {},
     }
     if (session.len == 0) return .forbidden;
-    if (std.mem.eql(u8, named(scope), session)) return .allowed;
+    // A file sits under the session its prompt goes to.
+    if (std.mem.eql(u8, if (kind == .file) holder(scope) else named(scope), session))
+        return .allowed;
     return switch (kind) {
-        .inbox, .tree => .forbidden,
+        .file, .inbox, .tree => .forbidden,
         else => .owned,
     };
 }
 
 /// Whether an append to `scope` may land. `fence` is the inbox scope whose lease the writer names,
 /// or empty without one. A session's records take only appends under its own lease, and its inbox
-/// takes the rows of a brain. Inputs come through `send`.
+/// takes the rows of a brain. Inputs come through `send`, after the rows of their files.
 pub fn mayAppend(session: []const u8, scope: []const u8, fence: []const u8) Verdict {
     const kind = kindOf(scope) orelse return .forbidden;
     const inbox = "inbox/";
     switch (kind) {
-        .app, .sessions, .inbox => return mayRead(session, scope),
+        .app, .file, .sessions, .inbox => return mayRead(session, scope),
         .owner => if (std.mem.eql(u8, named(scope), session)) return .forbidden,
         else => {},
     }
     if (!std.mem.startsWith(u8, fence, inbox)) return .forbidden;
     if (session.len == 0 or !std.mem.eql(u8, fence[inbox.len..], session)) return .forbidden;
     return if (kind == .owner) .claims else mayRead(session, scope);
+}
+
+/// The session of a file's scope, `file/<session>/<sha256>`, or nothing for another shape.
+fn holder(scope: []const u8) []const u8 {
+    const rest = named(scope);
+    const at = std.mem.lastIndexOfScalar(u8, rest, '/') orelse return "";
+    return if (files.isDigest(rest[at + 1 ..])) rest[0..at] else "";
 }
 
 /// What follows the kind of `scope`.

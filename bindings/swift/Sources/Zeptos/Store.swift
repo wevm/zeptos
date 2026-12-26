@@ -50,6 +50,9 @@ public struct Store: Sendable {
   public typealias Follow = @ZeptosActor @Sendable (
     String, Int, AbortSignal, @ZeptosActor ([String]) async throws -> Void
   ) async throws -> Void
+  /// The longest row the store takes. A session refuses a prompt whose files make a longer one,
+  /// where the append would close the session. @default nil, so any length
+  public let maxRowBytes: Int?
   /// Reads at most `limit` rows of `scope` from position `from`.
   public let read: @ZeptosActor @Sendable (String, Int, Int) async throws -> [String]
   /// Queues a command in a session's inbox on the server, which writes the row, and returns the
@@ -84,22 +87,22 @@ public struct Store: Sendable {
   /// Custom stores can supply a transactional append alongside the ordinary operations.
   public static func from(
     append: @escaping @ZeptosActor @Sendable (String, Int, [String]) async throws -> Void,
-    appendFenced: AppendFenced? = nil, follow: Follow? = nil,
+    appendFenced: AppendFenced? = nil, follow: Follow? = nil, maxRowBytes: Int? = nil,
     read: @escaping @ZeptosActor @Sendable (String, Int, Int) async throws -> [String],
     send: Send? = nil, session: (@ZeptosActor @Sendable (String) -> Store)? = nil,
     treeSnapshot: ReadTree? = nil,
     wake: (@ZeptosActor @Sendable (String) async throws -> Void)? = nil
   ) -> Store {
     Store(
-      append: append, appendFenced: appendFenced, follow: follow, read: read, send: send,
-      session: session, treeSnapshot: treeSnapshot, wake: wake)
+      append: append, appendFenced: appendFenced, follow: follow, maxRowBytes: maxRowBytes,
+      read: read, send: send, session: session, treeSnapshot: treeSnapshot, wake: wake)
   }
 
   /// Only the session uses this view. The inbox keeps the original store for lease changes.
   func scoped(_ fence: Fence?) -> Store {
     guard let fence, let appendFenced else { return self }
-    return Store.from(append: { try await appendFenced($0, $1, $2, fence) }, read: read,
-      treeSnapshot: treeSnapshot)
+    return Store.from(append: { try await appendFenced($0, $1, $2, fence) },
+      maxRowBytes: maxRowBytes, read: read, treeSnapshot: treeSnapshot)
   }
 
   private static func builtIn(

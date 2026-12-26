@@ -13,9 +13,16 @@ import * as Pg from 'pg'
 import * as Replay from '../../test/Replay.js'
 
 const root = Path.resolve(import.meta.dirname, '../..')
-/** The repository of `run-on-hand.ts`, which its model makes and clones. */
+/** The repository of `run-on-hand.ts`, which its model makes and clones, and `dot`. */
 const clones = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-example-clones-'))
 afterAll(() => Fs.rm(clones, { force: true, recursive: true }))
+/** A 1x1 PNG of 70 bytes. */
+const dot = Path.join(clones, 'dot.png')
+await Fs.writeFile(
+  dot,
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+)
 /** Resolves the package from its source, and sends each vendor's requests to the mock. */
 const imports = [
   ['--import', './scripts/internal/resolve.ts'],
@@ -226,6 +233,13 @@ const examples: readonly {
     // The server reads its first input at once, though its process is younger than the 5 s between
     // two reads of the store.
     within: 4_000,
+  },
+  {
+    args: [dot],
+    file: 'examples/shared-files.ts',
+    fixture: 'anthropic/hello.json',
+    serve: 'examples/shared-server.ts',
+    stdout: '70 bytes\nHello from zeptos.\n',
   },
   {
     file: 'examples/mount.ts',

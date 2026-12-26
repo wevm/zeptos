@@ -40,10 +40,11 @@ const weather = (call: () => string | Promise<string>) =>
 async function cloud(
   options: { brain?: boolean; call?: () => string | Promise<string>; fixture: string } & {
     leaseMs?: number
+    record?: string
   },
 ) {
-  const { brain = true, call = () => 'Sunny, 21C', fixture, leaseMs = 30_000 } = options
-  const mock = await Replay.start({ fixture })
+  const { brain = true, call = () => 'Sunny, 21C', fixture, leaseMs = 30_000, record } = options
+  const mock = await Replay.start({ fixture, record })
   const providers = [anthropic({ apiKey: 'fixture', baseUrl: mock.url })]
   const store = Store.memory()
   const client = Client.create({
@@ -55,6 +56,7 @@ async function cloud(
           const caller = request.headers.get('authorization') ?? ''
           // A guest reads the session and sends nothing.
           if (caller === 'guest' && touched.action === 'send') return { forbidden: true }
+          if (caller === 'reader' && touched.action === 'append') return { forbidden: true }
           return { caller, namespace: 'viem' }
         },
         brain,
@@ -566,6 +568,159 @@ describe('send', () => {
     expect(session.pending()).toStrictEqual([])
     const request = await session.send({ prompt: 'ping' })
     expect((await session.wait(request)).status).toBe('completed')
+  })
+})
+
+/** A file of `length` bytes that no two offsets share, with its digest. */
+async function fileOf(length: number) {
+  const bytes = Uint8Array.from({ length }, (_, i) => (i * 2654435761) >>> 24)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  const data = Buffer.from(bytes).toString('base64')
+  return { data, sha256: Buffer.from(digest).toString('hex') }
+}
+
+describe('file', () => {
+  test('sends a file ahead of its prompt, goes on after a cut, and reads it elsewhere', async () => {
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-file-'))
+    opened.push(() => Fs.rm(record, { force: true, recursive: true }))
+    const at = await cloud({ fixture: 'anthropic/hello.json', record })
+    const store = Store.memory()
+    // Four rows: three of 512 KiB, and a rest.
+    const { data, sha256 } = await fileOf(1_200_000)
+    const uploads: number[] = []
+    // The network goes with the second row, whose answer is lost.
+    at.http.fault = (request) => {
+      const { pathname } = new URL(request.url)
+      if (uploads.length >= 2) return 'before'
+      if (!pathname.endsWith('/append')) return undefined
+      uploads.push(Date.now())
+      return uploads.length === 2 ? 'after' : undefined
+    }
+    const before = device(at, { name: 'phone', store })
+    const cut = await before.session.create({ id: 's1' })
+    await cut.send({
+      attachments: [{ data, mediaType: 'image/png' }],
+      prompt: 'ping',
+      requestId: 'r1',
+    })
+    const scope = `file/viem/s1/${sha256}`
+    while ((await at.store.read(scope, 0, 9)).length < 2)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(cut.pending()).toHaveLength(1)
+    await before.dispose()
+    expect(await at.store.read('inbox/viem/s1', 0, 9)).toStrictEqual([])
+
+    const paths: string[] = []
+    at.http.fault = (request) => {
+      const { pathname } = new URL(request.url)
+      if (/append|send/.test(pathname)) paths.push(pathname.split('/').at(-1)!)
+      return undefined
+    }
+    const session = await device(at, { name: 'phone', store }).session.create({ id: 's1' })
+    expect((await session.wait({ requestId: 'r1' })).status).toBe('completed')
+    // The two rows that the server held stay, and the prompt follows the last one.
+    expect(paths).toStrictEqual(['append', 'append', 'send'])
+    const { body } = await Replay.request(record, 0)
+    expect(JSON.stringify(body)).toContain(data)
+    // Only the device that shows the file reads it.
+    for (const row of await at.store.read('inbox/viem/s1', 0, 256))
+      expect(row.length).toBeLessThan(512)
+
+    const local = Store.memory()
+    const web = await device(at, { name: 'web', store: local }).session.create({ id: 's1' })
+    while (!(await web.get({ requestId: 'r1' }))?.result)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    const { events } = await web.history()
+    const accepted = events.find((event) => event.type === 'input.accepted')
+    expect(accepted?.payload.attachments).toStrictEqual([
+      { mediaType: 'image/png', name: '', sha256 },
+    ])
+    expect(await local.read(`file/s1/${sha256}`, 0, 9)).toStrictEqual([])
+    expect(await web.file({ sha256 })).toBe(data)
+    at.http.fault = () => 'before'
+    expect(await web.file({ sha256 })).toBe(data)
+    await expect(web.file({ sha256: '../s2' })).resolves.toBe(undefined)
+  })
+
+  test('refuses files that differ from their digest, are no base64, or are too large', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    const session = await device(at, { name: 'phone' }).session.create({ id: 's1' })
+    const { data, sha256 } = await fileOf(30)
+    // Another row stands under the digest, so the device takes the file for one the server has.
+    await at.store.append(`file/viem/s1/${sha256}`, 0, ['AAAA'])
+    const attachments = [{ data, mediaType: 'image/png' }] as const
+    const differs = await session.send({ attachments, prompt: 'ping' })
+    expect((await session.wait(differs)).result).toStrictEqual({
+      error: 'invalid-command',
+      status: 'failed',
+    })
+    // A client of another make claims a smaller size than its file has.
+    const small = await fileOf(31)
+    await at.store.append(`file/viem/s1/${small.sha256}`, 0, [small.data])
+    const remote = Store.remote({ headers: { authorization: 'phone' }, url: at.http.url })
+    const file = { bytes: 30, media_type: 'image/png', sha256: small.sha256 }
+    const command = { attachments: [file], request_id: 'r0', text: 'ping', type: 'send' }
+    const seq = await remote.send('s1', JSON.stringify(command))
+    await expect
+      .poll(() => at.store.read('inbox/viem/s1', 0, 256))
+      .toContain(JSON.stringify({ answer: seq, text: 'invalid-command' }))
+    for (const [text, code] of [
+      ['iVBORw', 'invalid-command'],
+      ['A'.repeat(31 << 20), 'too-large'],
+    ] as const)
+      await expect(
+        session.send({ attachments: [{ data: text, mediaType: 'image/png' }], prompt: 'ping' }),
+      ).rejects.toMatchObject({ code })
+    expect(session.pending()).toStrictEqual([])
+  })
+
+  test('ends a prompt whose file the server refuses, and runs the next one', async () => {
+    const at = await cloud({ fixture: 'anthropic/hello.json' })
+    const session = await device(at, { name: 'reader' }).session.create({ id: 's1' })
+    const { data } = await fileOf(30)
+    const refused = await session.send({
+      attachments: [{ data, mediaType: 'image/png' }],
+      prompt: 'let me in',
+    })
+    expect((await session.wait(refused)).result).toStrictEqual({
+      error: 'forbidden',
+      status: 'failed',
+    })
+    const next = await session.send({ prompt: 'ping' })
+    expect((await session.wait(next)).status).toBe('completed')
+  })
+
+  test('runs a file on the device that sends it, and refuses one its journal cannot hold', async () => {
+    const at = await cloud({ brain: false, fixture: 'anthropic/hello.json' })
+    const mac = device(at, { name: 'mac', providers: at.providers })
+    const session = await mac.session.create({ id: 's1' })
+    const small = await fileOf(30)
+    const large = await fileOf(10_000_000)
+    const refused = await session.send({
+      attachments: [{ data: large.data, mediaType: 'image/png' }],
+      prompt: 'ping',
+    })
+    expect((await session.wait(refused)).result?.error).toBe('too-large')
+    // The journal holds the prompt and its file in one row.
+    const both = await session.send({
+      attachments: [{ data: (await fileOf(8 << 20)).data, mediaType: 'image/png' }],
+      prompt: 'a'.repeat(5 << 20),
+    })
+    expect((await session.wait(both)).result?.error).toBe('too-large')
+
+    // The brain cannot read the file for longer than one call tries.
+    let dropped = 0
+    at.http.fault = (request) => {
+      if (!request.url.includes('file%2F') || !request.url.includes('limit=8')) return undefined
+      return dropped++ < 7 ? 'before' : undefined
+    }
+    const request = await session.send({
+      attachments: [{ data: small.data, mediaType: 'image/png' }],
+      prompt: 'ping',
+    })
+    expect((await session.wait(request)).status).toBe('completed')
+    expect(dropped).toBeGreaterThan(7)
+    expect(await at.store.read(`file/viem/s1/${small.sha256}`, 0, 9)).toStrictEqual([small.data])
   })
 })
 

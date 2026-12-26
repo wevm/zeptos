@@ -20,6 +20,7 @@ const Client = @import("client.zig").Client;
 const Session = @import("session.zig").Session;
 const Store = @import("store.zig").Store;
 const event_mod = @import("event.zig");
+const files = @import("files.zig");
 const follow = @import("follow.zig");
 const inbox = @import("inbox.zig");
 const live = @import("live.zig");
@@ -123,8 +124,11 @@ pub const Shared = struct {
         InvalidEvent,
         /// 64 inputs wait already (F8).
         PendingFull,
-        /// The prompt with its attachments is longer than the 16 MiB that a server takes.
+        /// The prompt is longer than the 16 MiB that a server takes, or its attachments hold more
+        /// than 22 MiB together.
         TooLarge,
+        /// An attachment is not base64.
+        InvalidCommand,
         RequestNotFound,
         /// No brain answered in time.
         RemoteUnavailable,
@@ -264,13 +268,45 @@ pub const Shared = struct {
             .text = options.prompt,
             .steer = options.steer,
             .hand = options.hand,
-            .attachments = options.attachments,
+            .attachments = s.keepFiles(options.attachments) catch |err| switch (err) {
+                error.Conflict, error.Unavailable => return error.StoreUnavailable,
+                else => |e| return e,
+            },
             .meta = options.meta,
         }, .{ .emit_null_optional_fields = false }) catch return error.OutOfMemory;
         if (!try s.reader.keep(command)) return error.PendingFull;
         s.stir();
         if (s.lost) return error.OutOfMemory;
         return s.requests.get(id).?;
+    }
+
+    fn keepFiles(s: *Shared, list: []const Session.Attachment) files.KeepError![]const files.Named {
+        // The command names each file by its digest, and the bytes go up ahead of it.
+        return files.keep(s.data.allocator(), s.local.store(), s.id, list);
+    }
+
+    /// A file that a prompt named, as base64 in `arena`, by the `sha256` of an `input_accepted`
+    /// event's attachment. The first call copies it from the remote store to this device's, and a
+    /// copy that was cut goes on where it stopped. Null when neither store holds the whole file,
+    /// such as while another device still sends it.
+    pub fn file(s: *Shared, arena: Allocator, sha256: []const u8) Error!?[]const u8 {
+        const local = s.local.store();
+        return s.fileOf(arena, local, sha256) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Conflict => error.StoreUnavailable,
+            error.Unavailable => error.RemoteUnavailable,
+        };
+    }
+
+    fn fileOf(
+        s: *Shared,
+        arena: Allocator,
+        local: Store,
+        sha256: []const u8,
+    ) Store.Error!?[]const u8 {
+        if (try files.load(arena, local, s.id, sha256)) |data| return data;
+        try files.copy(s.gpa, s.remote, local, s.id, sha256);
+        return files.load(arena, local, s.id, sha256);
     }
 
     /// The next event of the log since `share`, or a live delta of the turn that runs, or null
@@ -308,7 +344,9 @@ pub const Shared = struct {
         while (true) {
             const request = s.requests.get(request_id) orelse return error.RequestNotFound;
             if (request.result != null) return request;
-            _ = try s.listen();
+            if (try s.next() != null) continue;
+            // A refused input ends without an event.
+            if (s.requests.get(request_id).?.result == null) try s.pause(s.seen, tick_ms);
         }
     }
 
@@ -629,6 +667,7 @@ pub const Shared = struct {
             // A device store that fails is read again at the next tick.
             s.follower.step() catch {};
             s.note();
+            if (s.follower.busy) continue;
             try s.pause(since, tick_ms);
         }
     }
@@ -885,6 +924,7 @@ const Observed = struct {
             .append = append,
             .append_fenced = appendFenced,
             .read = read,
+            .max_row_bytes = o.shared.remote.max_row_bytes,
         };
     }
 

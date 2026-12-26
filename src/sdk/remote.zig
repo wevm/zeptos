@@ -12,6 +12,7 @@ const std = @import("std");
 const host = @import("host");
 const Channel = @import("channel.zig").Channel;
 const Store = @import("store.zig").Store;
+const rules = @import("remote").rules;
 
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -26,6 +27,8 @@ const stall_ms = 45_000;
 /// The most bytes one answer or one event of a stream holds: a row of the largest append, whose
 /// JSON may double it, and the largest batch besides.
 const max_answer_bytes = 64 << 20;
+/// The longest row that an append's body holds beside its other fields.
+const max_row_bytes = rules.max_append_bytes - (64 << 10);
 
 pub const Remote = struct {
     gpa: Allocator,
@@ -78,9 +81,11 @@ pub const Remote = struct {
             .append_fenced = appendFenced,
             .read = read,
             .send = send,
+            .upload = upload,
             .wake = wake,
             .follow = follow,
             .session = session,
+            .max_row_bytes = max_row_bytes,
         };
     }
 
@@ -134,34 +139,56 @@ pub const Remote = struct {
     };
 
     fn write(self: *Remote, a: Append) Store.Error!void {
-        assert(a.rows.len > 0);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        const body = try json(arena.allocator(), .{
+        return switch (try self.put(arena.allocator(), a)) {
+            .queued => {},
+            .full, .refused => error.Unavailable,
+        };
+    }
+
+    fn upload(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        row: []const u8,
+        arena: Allocator,
+    ) Store.Error!Store.Sent {
+        const self: *Remote = @ptrCast(@alignCast(ctx.?));
+        return self.put(arena, .{ .scope = scope, .expected = expected, .rows = &.{row} });
+    }
+
+    /// Appends rows, or returns the word of a server that refuses them for good.
+    fn put(self: *Remote, arena: Allocator, a: Append) Store.Error!Store.Sent {
+        assert(a.rows.len > 0);
+        const body = try json(arena, .{
             .scope = a.scope,
             .expected = a.expected,
             .rows = a.rows,
             .fence = a.fence,
         });
-        const path = try route(arena.allocator(), a.session, a.scope, "append");
+        const path = try route(arena, a.session, a.scope, "append");
         var unsure = false;
         for (0..attempts) |attempt| {
             if (attempt > 0) try self.pause(@intCast(attempt - 1));
-            const answer = self.call(arena.allocator(), .POST, path, body) catch |err| {
+            const answer = self.call(arena, .POST, path, body) catch |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
                 unsure = true;
                 continue;
             };
-            if (answer.status == 204) return;
-            const code = answer.code(arena.allocator());
+            if (answer.status == 204) return .{ .queued = a.expected };
+            const code = answer.code(arena);
             self.refused(code);
             if (std.mem.eql(u8, code, "fenced")) return error.Conflict;
             if (std.mem.eql(u8, code, "conflict")) {
                 // An earlier attempt may have landed these rows without its answer arriving.
-                if (unsure and try self.same(arena.allocator(), a)) return;
+                if (unsure and try self.same(arena, a))
+                    return .{ .queued = a.expected };
                 return error.Conflict;
             }
-            if (!std.mem.eql(u8, code, "unavailable")) return error.Unavailable;
+            // A token may be renewed.
+            if (std.mem.eql(u8, code, "unauthorized")) return error.Unavailable;
+            if (!std.mem.eql(u8, code, "unavailable")) return .{ .refused = code };
             unsure = true;
         }
         return error.Unavailable;
@@ -436,6 +463,21 @@ pub const Remote = struct {
                 return Remote.send(of(c).remote, to, command, after, a);
             }
 
+            fn upload(
+                c: ?*anyopaque,
+                scope: []const u8,
+                expected: u32,
+                row: []const u8,
+                a: Allocator,
+            ) Store.Error!Store.Sent {
+                return of(c).remote.put(a, .{
+                    .scope = scope,
+                    .expected = expected,
+                    .rows = &.{row},
+                    .session = of(c).id,
+                });
+            }
+
             fn wake(c: ?*anyopaque, to: []const u8) void {
                 Remote.wake(of(c).remote, to);
             }
@@ -446,6 +488,8 @@ pub const Remote = struct {
             .append_fenced = Calls.appendFenced,
             .read = Calls.read,
             .send = Calls.send,
+            .upload = Calls.upload,
+            .max_row_bytes = max_row_bytes,
             .wake = Calls.wake,
             .follow = Calls.follow,
         };

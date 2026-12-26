@@ -9,15 +9,17 @@ import CZeptos
 
   /// What a device does next, `Plan` in `src/remote/device.zig`.
   struct Plan {
-    enum Kind: UInt32 { case none, send, admit, wake, drop, refuse, copy, read, mark }
+    enum Kind: UInt32 { case none, send, admit, wake, drop, refuse, copy, read, mark, upload }
 
     /// The input that `send`, `admit`, `drop`, and `refuse` name.
     let id: UInt64
     /// The step.
     let kind: Kind
-    /// The row of `send`, `drop`, `refuse`, and `mark`, or the command of `admit`.
+    /// The row of `send`, `drop`, `refuse`, and `mark`, the command of `admit`, or the digest of
+    /// `upload`.
     let text: String
-    /// The rows to skip for `copy`, and the position to read from for `read`.
+    /// The rows to skip for `copy`, the position to read from for `read`, or the rows of the file
+    /// for `upload`.
     let value: Int
   }
 
@@ -85,6 +87,8 @@ import CZeptos
   func show(_ row: String) throws -> Plan {
     try take(Self.with(row) { zr_show(device, $0, $1) }).plan
   }
+  /// The remote store holds the file that the last `upload` of input `id` named (F10).
+  func uploaded(_ id: UInt64) { zr_uploaded(device, id) }
   /// The row that takes back the input of `requestId`, or no step once an attempt began.
   func withdraw(_ requestId: String) throws -> Plan {
     try take(Self.with(requestId) { zr_withdraw(device, $0, $1) }).plan

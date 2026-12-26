@@ -12,13 +12,14 @@
  * @module
  */
 import * as Store from '../Store.js'
+import * as Files from './Files.js'
 import * as Inbox from './Inbox.js'
 import * as Remote from './Remote.js'
 import * as Rows from './Rows.js'
 
 /** An engine `send` command, as a device keeps it. */
 export type Command = {
-  attachments?: readonly { data: string; media_type: string; name: string }[] | undefined
+  attachments?: readonly Files.Attachment[] | undefined
   hand?: string | undefined
   meta?: Readonly<Record<string, unknown>> | undefined
   request_id: string
@@ -293,6 +294,8 @@ function sync(
   let follows = false
   let online = false
   let read = false
+  /** The file on its way to the server, with the rows that arrived. */
+  let sending: { at: number; id: number; scope: string } | undefined
   let wokeAt = -Infinity
 
   function added(row: string, at: number) {
@@ -429,10 +432,49 @@ function sync(
       }
       const refused = error instanceof Store.RemoteError && error.final
       if (!refused || error.code === 'unauthorized') return false
-      const refusal = device.deny(plan.id, error.code)
-      await settle(refusal)
-      return refusal.kind !== 'none'
+      return deny(plan.id, error.code)
     }
+  }
+
+  /**
+   * Copies a file's rows to the server, after those it holds (F10). Resolves false when a retry
+   * should wait. The user may take back the input between two rows.
+   */
+  async function upload(plan: Remote.Plan): Promise<boolean> {
+    const scope = `file/${id}/${plan.text}`
+    try {
+      if (sending?.id !== plan.id || sending.scope !== scope) {
+        const at = await Files.held(remote, { rows: plan.value, scope })
+        sending = { at, id: plan.id, scope }
+      }
+      if (sending.at < plan.value) {
+        const rows = await local.read(scope, sending.at, 1)
+        // The device lost the file, which nothing brings back.
+        if (rows.length === 0) return deny(plan.id, 'file-missing')
+        await remote.append(scope, sending.at, rows)
+        sending.at++
+        await owner.hold()
+      }
+    } catch (error) {
+      const refused = error instanceof Store.RemoteError && error.final
+      if (!refused && !(error instanceof Store.ConflictError || error instanceof Store.RemoteError))
+        throw error
+      // Another process of the device sent the row, or the call failed on the way.
+      if (!refused) sending = undefined
+      if (!refused) return error instanceof Store.ConflictError
+      return error.code === 'unauthorized' ? false : deny(plan.id, error.code)
+    }
+    if (sending.at < plan.value) return true
+    sending = undefined
+    device.uploaded(plan.id)
+    return true
+  }
+
+  /** Reports an input as refused, unless an earlier message may have run it. */
+  async function deny(inputId: number, code: string): Promise<boolean> {
+    const refusal = device.deny(inputId, code)
+    await settle(refusal)
+    return refusal.kind !== 'none'
   }
 
   /** Carries out the device's next steps. Resolves false when a retry should wait. */
@@ -450,6 +492,8 @@ function sync(
       }
       if (plan.kind === 'send') {
         if (!(await send(plan))) return false
+      } else if (plan.kind === 'upload') {
+        if (!(await upload(plan))) return false
       } else if (plan.kind === 'admit') {
         const after = device.inbox.length()
         await owner.confirm()
@@ -458,11 +502,11 @@ function sync(
         try {
           if (!(await brain.admit(JSON.parse(plan.text) as Command, after))) return false
         } catch (error) {
+          // The files did not arrive from the server, which says nothing about the input.
+          if (error instanceof Store.RemoteError && !error.final) return false
           const code = (error as { code?: unknown }).code
           if (typeof code !== 'string') return false
-          const refusal = device.deny(plan.id, code)
-          if (refusal.kind === 'none') return false
-          await settle(refusal)
+          if (!(await deny(plan.id, code))) return false
           continue
         }
         await settle(device.direct(plan.id))

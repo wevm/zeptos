@@ -37,6 +37,18 @@
       "breaks": "F7, a brain admits a queued input after it refused the message a successor sent for it",
       "find": "brain.admit(brain.ctx, plan.text, after)",
       "replace": "brain.admit(brain.ctx, plan.text, after | std.math.maxInt(u32))"
+    },
+    {
+      "id": "row_unanswered",
+      "breaks": "F10, a row without an answer counts as one the server holds",
+      "find": "                error.Unavailable => return false,\n                // Another process of the device sent the row.",
+      "replace": "                error.Unavailable => @as(Store.Sent, .{ .queued = at }),\n                // Another process of the device sent the row."
+    },
+    {
+      "id": "last_row_left",
+      "breaks": "F10, a file counts as whole without its last row",
+      "find": "        if (f.upload.?.at < plan.value) return false;",
+      "replace": "        if (f.upload.?.at + 1 < plan.value) return false;"
     }
   ]
 }

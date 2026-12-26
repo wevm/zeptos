@@ -427,7 +427,7 @@ pub fn build(b: *std.Build) void {
 
     // Examples import the SDK by the name a dependent package uses. `tools/examples.zig` runs
     // each against zeptos-mock, as `zig build examples` and `verify` do.
-    const example_names = [_][]const u8{ "basic", "attachments", "providers", "vendors", "cost", "tools", "background", "rules", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "event_times", "local", "inbox", "shared", "take_back", "mount", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
+    const example_names = [_][]const u8{ "basic", "attachments", "providers", "vendors", "cost", "tools", "background", "rules", "parallel", "retries", "queue", "resume", "compact", "switch", "agents", "relatives", "plan", "messages", "hand", "run_on_hand", "drives", "stream", "event_times", "local", "inbox", "shared", "shared_files", "take_back", "mount", "server", "voice", "voice_gemini", "sqlite", "trajectory", "code_mode", "sandbox", "sandbox_files", "custom_agent", "music", "image", "ping", "effort", "structured_output", "mcp", "plugin", "hooks", "yield", "transport", "claude_code" };
     var example_exes: [example_names.len]*std.Build.Step.Compile = undefined;
     const examples = b.step("examples", "Build examples/ into zig-out/bin and run each against zeptos-mock");
     for (example_names, &example_exes) |name, *exe| {
@@ -738,7 +738,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "hands", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{ .{ .name = "core", .module = sim_core }, .{ .name = "host", .module = sim_host } }, .tables = &.{ "specs/011-hands/dst/hands", "specs/011-hands/dst/hands_brain", "specs/011-hands/dst/hands_memory" } },
         .{ .name = "inbox_log", .seeds = 1000, .gate_seeds = 1000, .mutate_seeds = 1000, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }}, .tables = &.{ "specs/008-inbox/dst/inbox_log", "specs/008-inbox/dst/inbox_log_owner" } },
         // The SDK's follower, owner, and stores. It shares `sim_inbox` with the SDK.
-        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
+        .{ .name = "follow", .seeds = 8000, .gate_seeds = 1000, .mutate_seeds = 800, .imports = &.{ .{ .name = "inbox", .module = sim_inbox }, .{ .name = "remote", .module = sim_remote }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{ "specs/009-follow/dst/follow", "specs/009-follow/dst/follow_device", "specs/009-follow/dst/follow_host" } },
         .{ .name = "voice", .seeds = 2000, .gate_seeds = 600, .mutate_seeds = 300, .imports = &.{.{ .name = "voice", .module = b.createModule(.{ .root_source_file = b.path("src/voice/conversation.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"src/sim/voice"} },
         .{ .name = "retry", .seeds = 1000, .gate_seeds = 100, .mutate_seeds = 81, .imports = &.{.{ .name = "engine", .module = sim_engine }}, .tables = &.{"specs/003-retry/dst/retry"} },
         // Each seed serves about 11 streams, once a byte at a time.

@@ -154,6 +154,17 @@
         "sim",
         "-Dsim=follow"
       ]
+    },
+    {
+      "id": "files_behind",
+      "breaks": "F10, an input leaves before the server holds its files",
+      "find": "        if (first) |id| if (d.nextFile(id)) |file| return .{",
+      "replace": "        if (first) |id| if (false) if (d.nextFile(id)) |file| return .{",
+      "file": "src/remote/device.zig",
+      "check": [
+        "sim",
+        "-Dsim=follow"
+      ]
     }
   ]
 }

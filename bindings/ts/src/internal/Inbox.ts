@@ -84,6 +84,7 @@ export type Answer =
   | 'replaced'
   | 'sent'
   | 'steered'
+  | 'too-large'
   | 'unknown-agent'
   | 'unowned'
   | 'unread-full'
@@ -108,6 +109,7 @@ const answers: ReadonlySet<string> = new Set<Answer>([
   'replaced',
   'sent',
   'steered',
+  'too-large',
   'unknown-agent',
   'unowned',
   'unread-full',

@@ -30,7 +30,9 @@ device's own store                    remote store
   pending/<id>  unsettled inputs        inbox/<id>    messages, the lease
   log/<id>      copy of the event log   journal/<id>  what a brain resumes
   inbox/pending/<id>  device's lease    log/<id>      events to show
+  file/<id>/<sha256>  a prompt's file   file/<id>/<sha256>  the same rows
 
+  file:   file/<id>/<sha256> --> file/<id>/<sha256> --> brain, and any device that shows it
   input:  pending/<id> --> inbox/<id> --> brain --> journal/<id>
   output: brain --> log/<id> --> copy --> screen
 ```
@@ -73,6 +75,30 @@ answers `existing`, so the resend runs nothing twice.
 
 **A device that is the brain skips the inbox.** It admits its own oldest input into the journal, unless
 that input is already on its way as a message.
+
+### Files
+
+A prompt's files go up ahead of it, so a large one delays no row of the inbox, and a device reads a
+file only when it shows it. A command names each file by its SHA-256 and its size.
+
+The device cuts a file's base64 every 512 KiB into the rows of `file/<session>/<sha256>` in its own
+store. Its sync appends the same rows to the remote store, one at a time, and reads new rows between
+two of them. A row either lands at its place or conflicts, so an upload that stopped goes on from
+the scope's length. The device finds that length with a binary search.
+
+The device writes the input's `try` row only once the remote store holds every row of its files. A
+later process therefore trusts that row and uploads nothing again. Until then the user may still
+take back the input.
+
+The brain joins the rows, checks them against the digest, and gives the engine the data. It answers
+`invalid-command` for a file that is missing or differs. It reads only its own session's files, so a
+prompt cannot name another session's. Uploads need the server's leave to `append` to a scope of
+`file/<session>/`.
+
+The files of one prompt hold at most 22 MiB, which is 29 MiB in base64. Anthropic's Messages API
+takes requests of 32 MiB. A brain on a device answers `too-large` once a prompt and its files pass
+about 9 MiB, since the server takes 16 MiB for one row of its journal, and that row holds both.
+Nothing deletes a file's rows.
 
 ### Two facts before an input leaves the list
 
@@ -206,6 +232,7 @@ every crash and resend. F1 and F9 promise progress.
 - **F7. An input reported as refused never runs.** Inv `RefusedNeverRuns`. Mutation `spec:trust_old`, `code:old_message`. Test `sim:follow`.
 - **F8. A device keeps at most `limits.pending` inputs, and refuses the next one with `pending-full`.** Inv `PendingBounded`. Mutation `spec:no_cap`, `code:no_cap`. Test `lab:follow`.
 - **F9. Every turn the journal admits ends, also when its brain stops after every device saw the request.** Property `TurnsEnd` under the fairness of F1. Mutation `spec:never_rescue`, `code:never_rescue`. Test `sim:follow`.
+- **F10. An input leaves a device only once the server holds every row of its files.** Inv `FilesFirst`. Mutation `spec:mark_first`, `code:files_behind`. Test `sim:follow`.
 
 The model checks F1 and F9 under weak fairness of every protocol step, with strong fairness of
 `Send`. Devices share an inbox with a cap, so one may find room and lose it again and again. Strong
@@ -278,6 +305,12 @@ states with three attempts and two refusals. Three planted faults each violate F
 forgets the message once it is the brain, one that forgets it on a resend, and a server that queues
 one attempt twice.
 
+[Files.tla](tla/Files.tla) follows one file of three rows that two processes of a device upload.
+Appends land late, or land without an answer, and processes crash. `files` checks F10 over 6,127
+states with seven attempts and two crashes. Three planted faults each violate it: a device that marks
+the input first, one that counts a row without an answer, and a store that takes a row at any place.
+A witness reaches an upload that goes on after a crash.
+
 [Follow.lean](lean/Follow.lean) proves the device's side of F3 to F8 for every number of inputs and
 every order of rows: an input leaves only after those before it, a drop needs both facts, a refusal
 needs its cause, and the copy is a prefix of the log. A [differential
@@ -301,9 +334,10 @@ the model:
 - Processes crash between any two store calls, and two of them may share one device.
 - Two processes of one device both believe that they sync, while the server and the brain refuse a lot.
 - A user takes back inputs at random moments, from either process of a device.
+- In every fourth seed inputs carry files of up to five rows. F10 is checked when a message lands and when a device admits its own input.
 - Wall clocks step ahead by up to two terms or back by up to an hour, far past the margin. The clocks are corrected before F1 and F9 are checked.
 
-Twelve more planted faults, in the store's fence, the device rows and the follower, each fail it.
+Fifteen more planted faults, in the store's fence, the device rows and the follower, each fail it.
 
 What the checks leave out:
 
@@ -329,12 +363,13 @@ zig build mutate -Dpackets=sim-follow -Dtla2tools="$TLA2TOOLS_JAR"
 ## References
 
 - [Core](../../src/core/follow.zig): `State`, `Event`, `Plan`, `step`
-- [Device rows](../../src/remote/device.zig): `Device`, `add`, `withdraw`, `next`, `rows`, `show`
+- [Device rows](../../src/remote/device.zig): `Device`, `add`, `withdraw`, `next`, `uploaded`, `rows`, `show`
+- [Files](../../src/remote/files.zig): `File`, `read`, `named`, and their rows in a store in [Zig](../../src/sdk/files.zig) and [TypeScript](../../bindings/ts/src/internal/Files.ts)
 - Followers in [Zig](../../src/sdk/follow.zig), [TypeScript](../../bindings/ts/src/internal/Follow.ts) and [Swift](../../bindings/swift/Sources/Zeptos/Follow.swift), and the servers in [Zig](../../src/sdk/server.zig) and [TypeScript](../../bindings/ts/src/plugins/server.ts)
 - [Session inbox](../008-inbox/README.md), [journal](../006-journal/README.md) and [prompt queue](../004-queue/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [fence](dst/follow.mutations.json), the [device rows](dst/follow_device.mutations.json) and the [follower](dst/follow_host.mutations.json)
 
-jxom approved F1 to F9 on 2026-12-23, and the fairness of F1 on 2026-12-25.
+jxom approved F1 to F9 on 2026-12-23, the fairness of F1 on 2026-12-25, and F10 on 2026-12-26.
 A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art

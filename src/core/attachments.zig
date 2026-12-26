@@ -14,7 +14,9 @@
 //! images before text. Codex CLI keeps the order the user typed, which a host that sends one
 //! prompt and its files cannot express, so the engine picks the same order for all three.
 const std = @import("std");
+const builtin = @import("builtin");
 const json = @import("json.zig");
+const sums = @import("digest.zig");
 
 /// The media types a prompt may carry: the four image types every provider accepts, and PDF.
 pub const Kind = enum {
@@ -59,17 +61,47 @@ pub const Attachment = struct {
 /// The SHA-256 of the bytes `data` encodes, decoded a block at a time. `data` must be valid base64.
 pub fn digest(data: []const u8) [32]u8 {
     std.debug.assert(validBase64(data));
+    if (comptime builtin.cpu.arch.isWasm()) return digestSmall(data);
     var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
     var bytes: [3 * 1024]u8 = undefined;
     var at: usize = 0;
     while (at < data.len) {
         const chunk = data[at..@min(data.len, at + 4 * 1024)];
-        const n = std.base64.standard.Decoder.calcSizeForSlice(chunk) catch unreachable;
+        const n = decodedLen(chunk);
         std.base64.standard.Decoder.decode(bytes[0..n], chunk) catch unreachable;
         hash.update(bytes[0..n]);
         at += chunk.len;
     }
     return hash.finalResult();
+}
+
+/// `digest` without the standard library's hash and decoder, whose unrolled rounds and tables add
+/// 17 KB to `zeptos-remote.wasm`.
+fn digestSmall(data: []const u8) [32]u8 {
+    var hash: sums.Sha256 = .{};
+    var bits: u32 = 0;
+    for (data, 1..) |c, count| {
+        const value: u32 = switch (c) {
+            'A'...'Z' => c - 'A',
+            'a'...'z' => c - 'a' + 26,
+            '0'...'9' => c - '0' + 52,
+            '+' => 62,
+            '/' => 63,
+            else => 0,
+        };
+        bits = bits << 6 | value;
+        if (count % 4 != 0) continue;
+        const three = [_]u8{ @truncate(bits >> 16), @truncate(bits >> 8), @truncate(bits) };
+        hash.update(three[0..decodedLen(data[count - 4 .. count])]);
+    }
+    return hash.finalResult();
+}
+
+/// The bytes that valid base64 decodes to.
+pub fn decodedLen(data: []const u8) usize {
+    std.debug.assert(data.len % 4 == 0);
+    const padding = data.len - std.mem.trimEnd(u8, data, "=").len;
+    return data.len / 4 * 3 - padding;
 }
 
 /// The most files one prompt carries, Anthropic's limit of images in one request.

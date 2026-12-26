@@ -243,6 +243,8 @@
   private var follows = false
   private var online = false
   private var read = false
+  /// The file on its way to the server, with the rows that arrived.
+  private var sending: (at: Int, id: UInt64, scope: String)?
   private var wokeAt = -Double.infinity
 
   /// Whether an input kept now goes to the server at once.
@@ -336,8 +338,8 @@
         try await remote.append(scope, expected, rows)
         landed(scope, rows, expected)
       },
-      appendFenced: fenced, follow: remote.follow, read: remote.read,
-      treeSnapshot: remote.treeSnapshot)
+      appendFenced: fenced, follow: remote.follow, maxRowBytes: remote.maxRowBytes,
+      read: remote.read, treeSnapshot: remote.treeSnapshot)
   }
 
   private func lead() async {
@@ -400,10 +402,49 @@
       return true
     } catch let error as Store.RemoteError {
       if !error.final || error.code == "unauthorized" { return false }
-      let refusal = try device.deny(plan.id, code: error.code)
-      try await settle(refusal)
-      return refusal.kind != .none
+      return try await deny(plan.id, error.code)
     }
+  }
+
+  /// Copies one row of a file to the server, after those it holds (F10). Returns false when a retry
+  /// should wait. The user may take back the input between two rows.
+  private func upload(_ plan: RemoteDevice.Plan) async throws -> Bool {
+    let remote = options.remote
+    let scope = "file/\(options.id)/\(plan.text)"
+    do {
+      if sending?.id != plan.id || sending?.scope != scope {
+        sending = (try await Files.held(remote, scope: scope, rows: plan.value), plan.id, scope)
+      }
+      let at = sending!.at
+      if at < plan.value {
+        let rows = try await local.read(scope, at, 1)
+        // The device lost the file, which nothing brings back.
+        if rows.isEmpty { return try await deny(plan.id, "file-missing") }
+        try await remote.append(scope, at, rows)
+        sending!.at = at + 1
+        try await owner.held()
+      }
+    } catch is Store.ConflictError {
+      // Another process of the device sent the row.
+      sending = nil
+      return true
+    } catch let error as Store.RemoteError {
+      if error.code == "unauthorized" { return false }
+      if error.final { return try await deny(plan.id, error.code) }
+      sending = nil
+      return false
+    }
+    if sending!.at < plan.value { return true }
+    sending = nil
+    device.uploaded(plan.id)
+    return true
+  }
+
+  /// Reports an input as refused, unless an earlier message may have run it.
+  private func deny(_ id: UInt64, _ code: String) async throws -> Bool {
+    let refusal = try device.deny(id, code: code)
+    try await settle(refusal)
+    return refusal.kind != .none
   }
 
   /// Admits an input into the brain on this device. Returns false when a retry should wait.
@@ -417,10 +458,7 @@
       let code = (error as? Session.CommandError)?.code
         ?? (error is Session.InvalidOptionError ? "invalid-command" : nil)
       guard let code else { return false }
-      let refusal = try device.deny(plan.id, code: code)
-      if refusal.kind == .none { return false }
-      try await settle(refusal)
-      return true
+      return try await deny(plan.id, code)
     }
     try await settle(device.direct(plan.id))
     return true
@@ -440,6 +478,7 @@
         try? await options.remote.wake?(options.id)
         return true
       case .send: if !(try await send(plan)) { return false }
+      case .upload: if !(try await upload(plan)) { return false }
       case .admit: if !(try await admit(plan)) { return false }
       default: try await settle(plan)
       }
