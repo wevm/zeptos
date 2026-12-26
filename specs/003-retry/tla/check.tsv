@@ -9,6 +9,7 @@ Retry	retry-lab	-
 Retry	retry-lane-messages	-
 Retry	retry-lane-responses	-
 Retry	retry-lane-chat	-
+Retry	retry-offline	-
 Retry	retry-mutation-off-by-one-attempts	AttemptsBounded
 Retry	retry-mutation-retry-rejected	OnlyTransientRetries
 Retry	retry-mutation-ignore-retry-after	DelayFollowsSchedule
@@ -22,6 +23,9 @@ Retry	retry-mutation-deadline-resets	CallEnds
 Retry	retry-mutation-chat-reads-header	LaneDecides
 Retry	retry-mutation-retry-quota	LaneDecides
 Retry	retry-mutation-late-body-stalls	LateBodyKeepsKind
+Retry	retry-mutation-offline-counts	OfflineWaits
+Retry	retry-mutation-offline-forever	OfflineWaits
 Retry	retry-witness-last-attempt	WitnessLastAttempt
 Retry	retry-witness-long-patient-wait	WitnessLongPatientWait
 Retry	retry-witness-late-body	WitnessLateBody
+Retry	retry-witness-offline-hour	WitnessOfflineHour

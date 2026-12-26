@@ -4,7 +4,7 @@
 //! The journal runs on the drive model of `disk.zig`, which injects the faults.
 //!
 //! Each run appends batches of records of random sizes through `Journal.append`, some holding an
-//! engine checkpoint, which restarts the file, and some the bytes of a journal. Between appends
+//! engine checkpoint, which restarts the file, and some the bytes of a journal or of its seal. Between appends
 //! it injects these faults:
 //! - **Death at an operation.** The process dies at the Nth write, truncation, sync, create, or
 //!   rename of an append or of an open, a write cut short at any byte. The power goes with it or
@@ -13,7 +13,7 @@
 //! - **Full disk.** A write stops short with `NoSpaceLeft`, in an append or in an open.
 //! - **Power loss** and **crash** between appends.
 //! - **Flipped bit.** A bit changes in the file's name or version, or in a frame's length, either
-//!   CRC, an entry's length, or an entry's bytes.
+//!   CRC, an entry's length, an entry's bytes, or the seal that ends the file.
 //! - **Version 0.** A run may start from a file in the format before the header.
 //! - **New directories.** A run first makes the path that `zeptos` keeps its sessions in, as
 //!   several starts would, each of which may die on the way.
@@ -26,13 +26,13 @@
 //!   acknowledged records, and the unacknowledged batch whole or not at all. One tail is
 //!   refused: a torn append whose head is lost and whose entries hold the bytes of a whole frame.
 //!   Salvage then loses no acknowledged record.
-//! - **Corrupt is refused.** A flipped bit in any append but the last fails `open` with
-//!   `Corrupt`, returns no records, and leaves the file as it was. `salvage` then returns the
+//! - **Corrupt is refused.** A flipped bit in any append with a frame or a seal after it fails
+//!   `open` with `Corrupt`, returns no records, and leaves the file as it was. `salvage` then returns the
 //!   records before it and leaves the damaged file under `<name>.corrupt`, or `<name>.corrupt.N`
 //!   beside earlier copies, which stay whatever comes later. A flipped bit in the
-//!   last append reads as a cut append, which the store's format cannot tell apart, except in a
-//!   checkpoint that starts the file: no crash cuts one. One in the version refuses with
-//!   `Unsupported`.
+//!   last append of a file that lost its seal reads as a cut append, except in a checkpoint that
+//!   starts the file: no crash cuts one. One in the seal loses nothing, and one in the version
+//!   refuses with `Unsupported`. Each open and append that no fault met leaves the seal.
 //! - **The path stays.** Once `makePath` returns, no power loss takes a directory back.
 //!
 //! A drive that acknowledges a sync and then loses it is left out: nothing in software recovers
@@ -138,7 +138,18 @@ const World = struct {
                 .{ w.durable.items.len, err },
             );
         };
-        return w.check(@ptrCast(entries.items), pending);
+        try w.check(@ptrCast(entries.items), pending);
+        return w.requireSeal();
+    }
+
+    /// Requires the seal at the end of the file, after an open or an append that no fault met.
+    fn requireSeal(w: *World) !void {
+        if (w.failure != null) return;
+        const end = w.journal.?.end;
+        const bytes = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
+        defer w.gpa.free(bytes);
+        if (bytes.len != end + 12 or !std.mem.eql(u8, bytes[@intCast(end)..], &sealFor(end)))
+            w.fail("no seal ends the file after its {d} bytes", .{end});
     }
 
     /// Whether the file's bad tail lost its head and holds the bytes of a whole frame. The store
@@ -227,7 +238,12 @@ const World = struct {
             } else if (entry.len >= 16 and journal_mod.isCheckpoint(entry)) {
                 entry[12] = 0;
             } else if (entry.len >= 40 and r.uintLessThan(u8, 4) == 0) {
-                entry[20..40].* = embeddedFrame();
+                // A tool that printed this journal returns its frames, or its seals so far.
+                if (r.boolean()) entry[20..40].* = embeddedFrame() else {
+                    const seal = sealFor(if (w.journal) |j| j.end else 8);
+                    var at: u64 = 20;
+                    while (at + 12 <= entry.len) : (at += 12) entry[@intCast(at)..][0..12].* = seal;
+                }
                 totals.embedded += 1;
             }
             try out.append(w.gpa, entry);
@@ -258,6 +274,7 @@ const World = struct {
                 try w.journal.?.append(@ptrCast(records.items));
                 w.note("append {d} records", .{records.items.len});
                 try w.appended(@ptrCast(records.items));
+                try w.requireSeal();
             },
             4...6 => {
                 try w.batch(&records);
@@ -289,29 +306,37 @@ const World = struct {
         }
     }
 
-    /// Flips a bit in one region of the file. A flip in any append but the last is refused and
-    /// salvaged, one in the last drops it, and one in the header refuses the file.
+    /// Flips a bit in one region of the file. A flip in an append is refused and salvaged, one in
+    /// the last append of a file without its seal drops it, one in the seal changes nothing, and one
+    /// in the header refuses the file.
     fn flip(w: *World) !void {
         const r = w.rng.random();
         w.close();
         w.disk.restart();
-        const bytes = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
-        defer w.gpa.free(bytes);
+        const whole = try w.disk.dir.readFileAlloc(w.disk.real, name, w.gpa, .limited(64 << 20));
+        defer w.gpa.free(whole);
+        var bytes = whole;
         if (bytes.len <= 8 or w.copies.items.len == copy_names.len) return w.reopen(&.{});
         // The frames, read by hand before the flip.
         var starts: std.ArrayList(u64) = .empty;
         defer starts.deinit(w.gpa);
         var end: u64 = 8;
-        while (end < bytes.len) {
+        while (end + 12 < bytes.len) {
             try starts.append(w.gpa, end);
             end += 12 + std.mem.readInt(u32, bytes[@intCast(end)..][0..4], .little);
         }
-        assert(end == bytes.len);
+        assert(end <= bytes.len);
+        // A fault can stop the write of the seal, which leaves a part of it. A power loss or a cut
+        // append takes it, and a host from before the seal wrote none.
+        if (r.uintLessThan(u8, 4) == 0) bytes = bytes[0..@intCast(end)];
+        const sealed = std.mem.eql(u8, bytes[@intCast(end)..], &sealFor(end));
+        if (!sealed) totals.unsealed += 1;
         const region = r.enumValue(Region);
+        if (starts.items.len == 0 or (region == .seal and !sealed)) return w.reopen(&.{});
         const index = r.uintLessThan(u64, starts.items.len);
         const last = index + 1 == starts.items.len;
         const frame = starts.items[@intCast(index)];
-        const stop = if (last) bytes.len else starts.items[@intCast(index + 1)];
+        const stop = if (last) end else starts.items[@intCast(index + 1)];
         const at = switch (region) {
             .magic => r.uintLessThan(u64, 7),
             .version => 7,
@@ -320,6 +345,7 @@ const World = struct {
             .head_crc => frame + 8 + r.uintLessThan(u64, 4),
             .entry_length => frame + 12 + r.uintLessThan(u64, 4),
             .entry => frame + 12 + r.uintLessThan(u64, stop - frame - 12),
+            .seal => end + r.uintLessThan(u64, 12),
         };
         totals.flips[@backingInt(region)] += 1;
         bytes[@intCast(at)] ^= @as(u8, 1) << r.int(u3);
@@ -327,6 +353,7 @@ const World = struct {
         try w.disk.settle(name);
         w.note("flip a bit of the {t} at byte {d} of {d}", .{ region, at, bytes.len });
         if (region == .version) return w.refuseVersion(bytes);
+        if (region == .seal) return w.reopen(&.{});
         // The records before the damage.
         var before: u64 = 0;
         if (region != .magic) for (starts.items[0..@intCast(index)]) |start| {
@@ -339,7 +366,7 @@ const World = struct {
         // the bit makes its record another type.
         const checkpoint = index == 0 and journal_mod.isCheckpoint(w.durable.items[0]) and
             at != frame + 12 + 4 + 12;
-        if (last and region != .magic and !checkpoint) {
+        if (last and region != .magic and !checkpoint and !sealed) {
             w.durable.shrinkRetainingCapacity(shrink(w, before));
             return w.reopen(&.{});
         }
@@ -466,7 +493,7 @@ const World = struct {
 };
 
 /// Where a bit flips.
-const Region = enum { magic, version, length, payload_crc, head_crc, entry_length, entry };
+const Region = enum { magic, version, length, payload_crc, head_crc, entry_length, entry, seal };
 
 /// What every seed of a run did, printed at the end so a change that stops reaching a path shows.
 var totals: struct {
@@ -476,6 +503,8 @@ var totals: struct {
     kept_pending: u64 = 0,
     embedded: u64 = 0,
     refused_tails: u64 = 0,
+    /// Files without a whole seal when a bit was to flip.
+    unsealed: u64 = 0,
     flips: [std.enums.values(Region).len]u64 = @splat(0),
 } = .{};
 
@@ -484,6 +513,13 @@ fn embeddedFrame() [20]u8 {
     var out: [20]u8 = undefined;
     out[12..].* = .{ 4, 0, 0, 0, 1, 2, 3, 4 };
     writeHead(out[0..12], 8, std.hash.Crc32.hash(out[12..]));
+    return out;
+}
+
+/// The seal of a file whose last frame ends at `at`: the head of a frame of 2^32 - 1 bytes.
+fn sealFor(at: u64) [12]u8 {
+    var out: [12]u8 = undefined;
+    writeHead(&out, 0xffffffff, @intCast(at));
     return out;
 }
 
@@ -607,7 +643,8 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print(
         "store sim: {d} seeds from {d}, {d} failures ({d} stopped appends, {d} of an " ++
             "unacknowledged batch kept, {d} stopped opens, {d} stopped salvages, {d} entries that " ++
-            "hold a frame, {d} torn tails refused for one, flips by region {any})\n",
+            "hold a frame or a seal, {d} torn tails refused for one, {d} files without a seal, " ++
+            "flips by region {any})\n",
         .{
             seeds,
             first,
@@ -618,6 +655,7 @@ pub fn main(init: std.process.Init) !void {
             totals.stopped_salvages,
             totals.embedded,
             totals.refused_tails,
+            totals.unsealed,
             totals.flips,
         },
     );

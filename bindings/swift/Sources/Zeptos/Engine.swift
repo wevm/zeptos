@@ -448,8 +448,10 @@ import Foundation
     guard let response else { return }
     switch response {
     case let .failure(error):
-      // A transport's timeout, or the head deadline, is a failure a retry may fix.
-      return complete(op.id, Engine.isTimeout(error) ? 2 : 0, describe(error))
+      // A transport's timeout, or the head deadline, is a failure a retry may fix. Without a
+      // network the request never left the device, and its attempt does not count.
+      let status: UInt32 = Engine.isOffline(error) ? 3 : Engine.isTimeout(error) ? 2 : 0
+      return complete(op.id, status, describe(error))
     case let .success(response):
       if let body = response.body { streams[op.id] = Stream(body: body, deadline: deadline) }
       let head = response.ok ? "" : Engine.retryHead(response.headers)
@@ -747,6 +749,13 @@ import Foundation
     if error is TimeoutError { return true }
     return (error as NSError).domain == NSURLErrorDomain
       && (error as NSError).code == NSURLErrorTimedOut
+  }
+
+  /// Whether `error` reports a device without a network: the built-in client's, or URLSession's.
+  static func isOffline(_ error: Error) -> Bool {
+    if error is HTTP.OfflineError { return true }
+    return (error as NSError).domain == NSURLErrorDomain
+      && (error as NSError).code == NSURLErrorNotConnectedToInternet
   }
 
   /// The retry headers of a failed response as `name: value` lines, in the engine's order. An

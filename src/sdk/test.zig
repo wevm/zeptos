@@ -742,6 +742,8 @@ const Bridge = struct {
     calls: u32 = 0,
     canceled: u32 = 0,
     closed: u32 = 0,
+    /// Requests that find no network first, which no other count holds.
+    offline: u32 = 0,
     seen: [4]Seen = undefined,
     drips: [4]Drip = undefined,
 
@@ -771,6 +773,10 @@ const Bridge = struct {
         sent: zeptos.Transport.Request,
     ) zeptos.Transport.Error!zeptos.Transport.Response {
         const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        if (self.offline > 0) {
+            self.offline -= 1;
+            return error.Offline;
+        }
         const n = self.calls;
         if (n == self.seen.len) return error.RequestFailed;
         self.calls += 1;
@@ -874,10 +880,11 @@ test "a provider's transport answers its requests in process, the reply streamed
 test "a transport's late head is canceled and retried, and its 429 holds for its retry-after-ms" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
-    // A call that never answers, then `zeptos/retry-429.json`: a 429 with `retry-after-ms: 1200`,
-    // then `Done.`.
+    // No network, a call that never answers, then `zeptos/retry-429.json`: a 429 with
+    // `retry-after-ms: 1200`, then `Done.`.
     var bridge: Bridge = try .load(arena_state.allocator(), "zeptos/retry-429.json", 3);
     bridge.hangs = 1;
+    bridge.offline = 1;
     var client: zeptos.Client = try .init(testing.allocator, io, .{
         .providers = &.{zeptos.providers.anthropic(.{
             .base_url = "bridge://local",
@@ -906,8 +913,9 @@ test "a transport's late head is canceled and retried, and its 429 holds for its
         },
         else => {},
     };
-    try testing.expectEqual(@as(usize, 2), classes.items.len);
-    try testing.expectEqualStrings("transport_timeout", classes.items[0]);
+    try testing.expectEqual(@as(usize, 3), classes.items.len);
+    try testing.expectEqualStrings("offline", classes.items[0]);
+    try testing.expectEqualStrings("transport_timeout", classes.items[1]);
     // The 429's own `retry-after-ms`, read from the transport's headers, bounds the wait from
     // below. The second attempt's backoff may be longer (`src/core/retry.zig`, `@max`).
     try testing.expect(throttle_ns.? >= 1200 * std.time.ns_per_ms);
@@ -7573,9 +7581,9 @@ const Watched = struct {
     together: u32 = 1,
     held: std.atomic.Value(bool) = .init(false),
     go: std.atomic.Value(bool) = .init(false),
-    /// How many lease rows the store refuses first, or reads of the index.
+    /// How many lease rows the store refuses first, or reads of the scopes with this prefix.
     refuse: std.atomic.Value(u32) = .init(0),
-    refuse_index: bool = false,
+    refuse_reads: []const u8 = "",
     reads: std.atomic.Value(u32) = .init(0),
     inside: std.atomic.Value(u32) = .init(0),
     most: std.atomic.Value(u32) = .init(0),
@@ -7605,7 +7613,7 @@ const Watched = struct {
         defer _ = w.inside.fetchSub(1, .acq_rel);
         const inner = w.memory.store();
         const leases = std.mem.startsWith(u8, rows[0], "{\"lease\":");
-        if (leases and !w.refuse_index) try w.refused();
+        if (leases and w.refuse_reads.len == 0) try w.refused();
         if (w.hold_before) try w.holds(rows);
         try inner.append(inner.ctx, scope, expected, rows);
         if (std.mem.startsWith(u8, scope, "app/"))
@@ -7651,7 +7659,7 @@ const Watched = struct {
     ) zeptos.Store.Error![]const []const u8 {
         const w: *Watched = @ptrCast(@alignCast(ctx.?));
         if (std.mem.startsWith(u8, scope, "app/")) _ = w.reads.fetchAdd(1, .acq_rel);
-        if (w.refuse_index and std.mem.startsWith(u8, scope, "sessions/")) try w.refused();
+        if (w.refuse_reads.len > 0 and std.mem.startsWith(u8, scope, w.refuse_reads)) try w.refused();
         const inner = w.memory.store();
         return inner.read(inner.ctx, scope, from, limit, arena);
     }
@@ -8103,6 +8111,11 @@ test "a server recalls its namespaces after the store refused the first read" {
     try promptRuns(.{ .refuse = 2, .recalled = true });
 }
 
+test "a server runs on an open turn after another process failed to open its session" {
+    keepCancels();
+    try promptRuns(.{ .left = true, .recalled = true });
+}
+
 /// A prompt runs with no device and no second message to ask for a brain.
 fn promptRuns(o: struct {
     /// How many of the brain's calls the store refuses.
@@ -8111,6 +8124,8 @@ fn promptRuns(o: struct {
     held_ms: u64 = 0,
     /// The prompt stood before the server started.
     recalled: bool = false,
+    /// A session left the prompt's turn open, and the next one could not read the log.
+    left: bool = false,
 }) !void {
     var mock: Mock = try .start("anthropic/hello.json", null);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
@@ -8128,16 +8143,29 @@ fn promptRuns(o: struct {
         });
         try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
     }
-    if (o.recalled) {
-        try inner.append(inner.ctx, "sessions/viem", 0, &.{"{\"session\":\"s1\"}"});
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "sk-test", .base_url = mock.url() }),
+    };
+    if (o.recalled) try inner.append(inner.ctx, "sessions/viem", 0, &.{"{\"session\":\"s1\"}"});
+    if (o.left) {
+        watched.refuse_reads = "log/";
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &providers,
+            .defaults = &.{},
+            .store = watched.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "viem/s1" });
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        session.deinit();
+        watched.refuse.store(1, .release);
+        try testing.expectError(error.StoreUnavailable, client.session(.{ .id = "viem/s1" }));
+    } else if (o.recalled) {
         const row = try a.print("{{\"msg\":{s}}}", .{prompt});
         try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{row});
     }
     watched.refuse.store(o.refuse, .release);
-    watched.refuse_index = o.recalled;
-    const providers = [_]zeptos.providers.Provider{
-        zeptos.providers.anthropic(.{ .api_key = "[REDACTED:api-key]", .base_url = mock.url() }),
-    };
+    watched.refuse_reads = if (o.recalled) "sessions/" else "";
     var brain: Brain = undefined;
     const namespaces: []const []const u8 = if (o.recalled) &.{"viem"} else &.{};
     try brain.start(watched.store(), &providers, .{ .namespaces = namespaces });

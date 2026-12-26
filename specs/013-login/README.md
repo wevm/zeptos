@@ -38,6 +38,10 @@ so a reader finds the old login or the new one, never a part. The temporary name
 token, so a holder back from a sleep cannot write into the file of the next holder. A reservation
 removes a temporary file older than 10 minutes, which a process that died left.
 
+A save and a sign-out then sync the home, so a power loss brings back no login that they replaced or
+deleted. A sign-in also syncs the home's parent, since it may have made the home. A system that
+refuses the sync fails nothing, because every process already sees the change.
+
 A save and a sign-out also remove every other temporary file of the login first. A holder that slept
 past its lease then has nothing to rename, and the login stays as the newer action left it.
 
@@ -268,8 +272,9 @@ some seeds takes no `flock`, as Node and Swift do. In a part of those, each hold
 lock goes stale and wakes as the other process breaks it. In a tenth of the seeds a user signs out
 while a holder sleeps, and the login must stay gone. In another tenth the user signs in while a
 holder sleeps inside its save, and the new login must reach the file and stay there. In some seeds a
-holder sleeps inside its release and wakes beside the lock's next owner. A full run takes 4,000 seeds
-and the gate 700. It catches [21 planted bugs](dst/login.mutations.json).
+holder sleeps inside its release and wakes beside the lock's next owner. At the end of a run without
+a crash, the last sync of the home must hold the login file as it is. A full run takes 4,000 seeds
+and the gate 700. It catches [25 planted bugs](dst/login.mutations.json).
 
 These parts have no check, or only a weaker one:
 

@@ -146,10 +146,11 @@ pub const CompactionUsage =
 pub const Retrying = struct {
     /// Which model call of the request failed, from 0.
     model_call_index: u32,
-    /// What failed, such as `http_server` or `stream_overloaded`.
+    /// What failed, such as `http_server`, or `offline` for a machine without a network.
     error_class: []const u8,
     /// The attempt that failed, from 1.
     attempt: u32,
+    /// The next attempt, or `attempt` again when the request never left the machine.
     next_attempt: u32,
     max_attempts: u32,
     /// How long the session waits before the next attempt.

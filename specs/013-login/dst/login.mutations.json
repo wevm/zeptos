@@ -127,6 +127,30 @@
       "breaks": "G4, a holder that slept between its check and its temporary file brings back the login that a sign-out deleted",
       "find": "                reserved = reserve(self.io, self.dir, self.name, &lock.?.token) catch\n                    break :blk machine.step(&state, .unreachable_issuer);\n                // G6: a holder whose lock a waiter broke never reaches the issuer.\n                if (!owns(self.io, lock.?, .stamp)) break :blk machine.step(&state, .lock_lost);\n",
       "replace": "                if (!owns(self.io, lock.?, .stamp)) break :blk machine.step(&state, .lock_lost);\n                reserved = reserve(self.io, self.dir, self.name, &lock.?.token) catch\n                    break :blk machine.step(&state, .unreachable_issuer);\n"
+    },
+    {
+      "id": "save_unsynced",
+      "breaks": "G4, a power loss brings back the login that a refresh replaced",
+      "find": "    file.close(io);\n    settle(io, dir, \".\");\n",
+      "replace": "    file.close(io);\n"
+    },
+    {
+      "id": "sync_before_rename",
+      "breaks": "G4, a sync that the rename follows keeps the old login",
+      "find": "    try dir.rename(path, dir, name, io);\n    file.close(io);\n    settle(io, dir, \".\");\n",
+      "replace": "    settle(io, dir, \".\");\n    try dir.rename(path, dir, name, io);\n    file.close(io);\n"
+    },
+    {
+      "id": "sign_out_unsynced",
+      "breaks": "G4, a power loss brings the login back after a sign-out",
+      "find": "        defer settle(io, dir, \".\");\n        dir.deleteFile(",
+      "replace": "        dir.deleteFile("
+    },
+    {
+      "id": "absent_unsynced",
+      "breaks": "G4, a power loss brings back a login that another process deleted before the sign-out",
+      "find": "        defer settle(io, dir, \".\");\n        dir.deleteFile(\n            io,\n            source.name,\n        ) catch |err| break :blk .{ record, err != error.FileNotFound };\n",
+      "replace": "        dir.deleteFile(\n            io,\n            source.name,\n        ) catch |err| break :blk .{ record, err != error.FileNotFound };\n        settle(io, dir, \".\");\n"
     }
   ]
 }

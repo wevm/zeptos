@@ -42,6 +42,8 @@ export type Codec = {
    */
   call(options: {
     callId: string
+    /** The session has no past and the hand has not restarted, which a `Write` needs to know. */
+    fresh: boolean
     harness: string
     hostContext: string
     id: bigint
@@ -263,7 +265,7 @@ export async function codec(compiled: WebAssembly.Module): Promise<Codec> {
           (a) =>
             exports.zh_call(
               options.id,
-              options.resumable ? 1 : 0,
+              (options.resumable ? 1 : 0) | (options.fresh ? 2 : 0),
               a[0]!,
               a[1]!,
               a[2]!,
@@ -445,6 +447,8 @@ export type Hand = Catalog & {
     input: string
     model: string
     name: string
+    /** The session has a past from before this connection. @default true */
+    resumed?: boolean | undefined
     sessionId: string
     signal: AbortSignal
     turn: number
@@ -818,7 +822,6 @@ function open(
     const { call, other, read } = options
     const run = async (): Promise<Outcome> => {
       const id = nextId++
-      const message = frame(id)
       let current: Wire | undefined
       do {
         if (closed || (call && (closing || call.signal.aborted))) return 'not-dispatched'
@@ -833,6 +836,8 @@ function open(
         // A connection that dropped meanwhile needs another, and the lease another look.
       } while (wire !== current)
 
+      // A new connection can lead to another runtime, so the frame is written only now.
+      const message = frame(id)
       const { promise, resolve } = Promise.withResolvers<Outcome>()
       sent.set(id, {
         heard(text, from) {
@@ -878,7 +883,16 @@ function open(
     connected: () => wire !== undefined,
     async call(options) {
       const outcome = await request(
-        (id) => codec.call({ ...options, hostContext, id, resumable: catalog.resumable }),
+        (id) =>
+          codec.call({
+            ...options,
+            // A hand that restarted forgot what the session read.
+            fresh:
+              options.name === 'Write' && options.resumed === false && runtime === catalog.runtime,
+            hostContext,
+            id,
+            resumable: catalog.resumable,
+          }),
         {
           alone: false,
           call: options,

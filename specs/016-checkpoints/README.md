@@ -27,7 +27,7 @@ The [native host](../../src/host/journal.zig) keeps one file per session,
 
 ```text
  +-------------------+------------------+------------------+----
- | "zeptosJ" 0x01    | frame, append 1  | frame, append 2  | ...
+ | "zeptosJ" 0x01    | frame, append 1  | frame, append 2  | ... seal
  | 8 bytes           |                  |                  |
  +-------------------+------------------+------------------+----
                       |
@@ -46,6 +46,11 @@ An append is one write and one sync, so the file holds it whole or an open drops
 sync adds `F_FULLFSYNC`, since `fsync` alone leaves data in the drive's cache. The file has no lock,
 since the [inbox](../008-inbox/README.md) decides which process owns a session.
 
+A **seal** of 12 bytes ends the file: `0xffffffff`, its own offset as a u32, and the CRC-32 of those 8
+bytes. The host writes it after the sync of the frame before it, without another sync, and the next
+append overwrites it. A seal has the form of a frame's head with a length no file holds. A host from
+before the seal therefore drops it as a torn tail, and the version stays 1.
+
 A file without the 8-byte header is version 0, which framed each record alone. The host rewrites it at
 open. A later version is refused with `Unsupported`.
 
@@ -56,8 +61,8 @@ keep any subset of its pages. The host therefore reads a bad frame by what follo
 
 - **No valid frame follows.** The frame is a **torn tail**, an append without an acknowledgement. The
   host drops it, truncates the file and syncs.
-- **A valid frame follows.** An acknowledged append is damaged. The host refuses the file with
-  `Corrupt`.
+- **A valid frame or the seal follows.** An acknowledged append is damaged. The host refuses the file
+  with `Corrupt`.
 - **The frame starts the file and holds a checkpoint.** The host refuses the file too. A
   [checkpoint](#checkpoints) reaches the drive before the file has its name, so no crash cuts one. Most
   sessions rest as one checkpoint, and dropping it would drop the whole session.
@@ -69,11 +74,13 @@ record can hold the bytes of a frame, as a tool result that printed a journal do
 to `<name>.corrupt` and syncs the copy. When an earlier salvage left other bytes there, the copy goes to
 `<name>.corrupt.1`, and so on. Each copy gets its name by a rename, so a name never holds a part of one.
 
-The rule has two blind spots. Damage in the last acknowledged append, other than such a checkpoint, looks
-like a torn tail, and the host drops that append without a word. No reader of the file can tell the two
-apart, since both leave a bad frame at its end. A torn append that lost its head and whose payload
-holds a whole frame looks like damage, and the host refuses the file. A salvage then loses no
-acknowledged record.
+The seal carries its offset, since a tool result can also hold the seal of the file that a tool printed.
+Damage in the seal itself loses nothing.
+
+The rule has two blind spots. A power loss can take the seal, which no sync covers. Damage in the last
+append before the next open then looks like a torn tail, and the host drops that append without a word.
+An open writes the seal again. A torn append that lost its head and whose payload holds a whole frame
+looks like damage, and the host refuses the file. A salvage then loses no acknowledged record.
 
 ### Directories
 
@@ -90,6 +97,7 @@ clean and a later sync skips them.
 
 The host therefore writes the last frame again. It then syncs the file and its directory before `open`
 returns. A checkpoint alone in its file needs no second write, since it was synced before its rename.
+Last, the open writes the seal if the file lacks one.
 
 ### Checkpoints
 
@@ -136,16 +144,19 @@ steps. P3 also promises that an open ends, under weak fairness of the host.
 
 - **P1. An open returns every record the host may act on: each acknowledged append, and each record that an earlier open returned, whatever crashes, power losses and failed syncs came between.** Inv `Durable`. Mutation `spec:no_sync`, `code:no_sync`, and `spec:no_dir_sync`, `code:no_dir_sync`, and `spec:no_open_sync`, `code:no_open_sync`, and `spec:no_open_dir_sync`, `code:no_open_dir_sync`, and `spec:no_tail_rewrite`, `code:no_tail_rewrite`, and `code:path_unsynced`, and `code:found_path_unsynced`. Test `sim:store`.
 - **P2. An append without an acknowledgement comes back whole or not at all, and nothing else follows the acknowledged ones.** Inv `WholeAppends`. Mutation `spec:torn_returned`, `code:entries_apart`. Test `sim:store`.
-- **P3. A file that only crashes, power losses and failed syncs touched opens, and every open ends.** The torn append that holds a whole frame is the one exception. Inv `TornOpens`. Property `OpensAgain`. Mutation `spec:torn_as_corrupt`, `code:torn_as_corrupt`, and `spec:stuck_open`, and `code:keep_torn_tail`, and `spec:no_tmp_sync`, `code:no_tmp_sync`. Test `sim:store`.
-- **P4. An open refuses a file with damage in any append but the last, and in a checkpoint that starts the file, and leaves its bytes as they are.** Inv `DamageRefused`. Mutation `spec:damage_as_torn`, `code:no_head_crc`, and `spec:checkpoint_as_torn`, `code:checkpoint_as_torn`. Test `sim:store`.
+- **P3. A file that only crashes, power losses and failed syncs touched opens, and every open ends.** The torn append that holds a whole frame is the one exception. Inv `TornOpens`. Property `OpensAgain`. Mutation `spec:torn_as_corrupt`, `code:torn_as_corrupt`, and `spec:stuck_open`, and `code:keep_torn_tail`, and `spec:no_tmp_sync`, `code:no_tmp_sync`, and `spec:seal_early`, `code:seal_early`, and `code:seal_anywhere`. Test `sim:store`.
+- **P4. An open refuses a file with damage in any append that a frame or a seal follows, and in a checkpoint that starts the file, and leaves its bytes as they are.** Status: pending jxom approval of the seal. Inv `DamageRefused`. Mutation `spec:damage_as_torn`, `code:no_head_crc`, and `spec:seal_ignored`, `code:seal_ignored`, and `code:open_unsealed`, and `spec:checkpoint_as_torn`, `code:checkpoint_as_torn`. Test `sim:store`.
 - **P5. A salvage cuts a file only once a copy of it is on the drive, and leaves the copies that earlier salvages kept.** Inv `CopyKept`. Mutation `spec:no_copy`, `code:torn_tail_kept_by_salvage`, and `spec:copy_unsynced`, `code:copy_unsynced`, and `code:one_copy`. Test `sim:store`.
 
 P1 assumes a drive that keeps what a sync confirmed. No software recovers from one that does not.
 
 ## Alternatives
 
-**A record that closes each append.** A second write after the sync would tell a torn tail from a flipped
-bit in the last append. It doubles the syncs of a serial tool call, to detect damage in one frame.
+**A sync of the seal.** It would close the first blind spot. It also doubles the syncs of a serial tool
+call, to detect damage in one frame after a power loss.
+
+**The seal in the same write as its append.** It saves one write. A power loss can then keep the seal and
+lose a page of the append, and the host would refuse a file that no damage touched.
 
 **A checkpoint appended to the file.** The log then never shrinks, and an open reads bytes it does not
 use. The rename costs one directory sync and keeps the file near twice the state.
@@ -159,10 +170,11 @@ both, which is safe, but file systems offer no call that drops the start of a fi
 
 [Checkpoints.tla](tla/Checkpoints.tla) models the file, the page cache, the drive and the directory. The
 host may die before any write, sync or rename. A power loss keeps each unsynced frame whole, torn or not
-at all, and either name after a rename. One bit may flip in a file at rest.
+at all, and either name after a rename. The seal is a last slot that a power loss may lose, and its write
+may fail. One bit may flip in a file at rest.
 
-The config `checkpoints` allows 5 appends and 4 faults, and has 143,911 distinct states. The verdict table
-has 20 rows: that config, 13 planted faults and 6 witnesses. A witness is a state
+The config `checkpoints` allows 5 appends and 4 faults, and has 349,675 distinct states. The verdict table
+has 24 rows: that config, 15 planted faults and 8 witnesses. A witness is a state
 that TLC must reach, such as an old file under the name after a rename.
 
 ### Proof
@@ -170,25 +182,27 @@ that TLC must reach, such as an old file under the name after a rename.
 [Checkpoints.lean](lean/Checkpoints.lean) proves what the bytes decide, for every file and any checksum:
 
 - `whole_file` and `keeps_acknowledged`: whatever bytes follow the acknowledged appends, an open that succeeds returns them first, and a salvage always succeeds.
-- `torn_append`: an append cut at any byte is dropped whole, and the file opens.
-- `damage_refused` and `checkpoint_refused`: a bad frame before a valid one refuses the file, and so does a bad checkpoint at its start.
+- `torn_append` and `torn_over_seal`: an append cut at any byte is dropped whole, and the file opens.
+- `short_tail`: a file without its seal, or with a damaged one, opens and keeps every append.
+- `earlier_damage_refused`, `last_damage_refused` and `checkpoint_refused`: a bad frame before a valid one or before the seal refuses the file, and so does a bad checkpoint at its start.
 - `checkpoints_outweighed` and `tail_bounded`: the two bounds under [Checkpoints](#checkpoints).
 
-`damage_refused` assumes that a head whose checksum holds names the frame's real length. A flipped bit in
+The first two assume that a head whose checksum holds names the frame's real length. A flipped bit in
 the head breaks that checksum, since a CRC detects every single-bit error.
 
 The [differential lab](../../tests/labs/checkpoints_model_lab.zig) writes and reads 3,200 files with the
-real `append` and `open`: whole, cut, zeroed, extended and with flipped bits. The Lean copy must agree on
-every byte and record. The eight planted bugs that change what the bytes mean fail it. The other 13
-change syncs, copies or versions. Fifteen planted faults in the proof each break it.
+real `append` and `open`: whole, without a seal, cut, zeroed, extended and with flipped bits. The Lean
+copy must agree on every byte and record. The ten planted bugs that change what the bytes mean fail it.
+The other 15 change syncs, copies or versions. Eighteen planted faults in the proof each break it.
 
 ### Simulation
 
 The [store simulation](../../src/sim/store.zig) runs the real file code on a model of a drive. A power loss
 keeps or drops each 32-byte page of an unsynced write on its own. Each seed runs up to 120 actions with
-power losses, crashes, failed syncs, full disks, checkpoints and flipped bits.
+power losses, crashes, failed syncs, full disks, checkpoints and flipped bits. A quarter of the files
+lose their seal before a bit flips.
 
-The gate runs 200 seeds and the full run 2,000. All 21 [planted bugs](dst/store.mutations.json)
+The gate runs 200 seeds and the full run 2,000. All 25 [planted bugs](dst/store.mutations.json)
 fail it.
 
 ### What the checks leave out
@@ -218,7 +232,7 @@ zig build mutate -Dpackets=sim-store -Dtla2tools="$TLA2TOOLS_JAR"
 - [Journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the file](dst/store.mutations.json) and [in the proof](lean/mutations.json)
 
-jxom approved P1 to P5 on 2026-12-25. A change to a law reopens its model, its code and its planted
+jxom approved P1 to P5 on 2026-12-25, before P4 covered the seal. A change to a law reopens its model, its code and its planted
 bugs.
 
 ### Prior art

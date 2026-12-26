@@ -259,7 +259,9 @@
     // the row (2026-12-25, headroom).
     // The login's list of temporary files before its lock check: 16,644,176 bytes on an orb, +3,200, plus
     // 1 KiB (2026-12-25, next owner's file).
-    .zeptos_bytes = 16_662_096,
+    // A session that closes early or fails to open keeps its open turn (#191): 16,664,144 bytes on
+    // CI, plus 16 KiB as above.
+    .zeptos_bytes = 16_680_528,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -429,7 +431,11 @@
     // (2026-12-25, second crash).
     // The count of crashes and the end of a turn at six: 721,201 bytes, plus 256
     // (2026-12-25, the end of a crash loop).
-    .wasm_bytes = 721_457,
+    // Cached tokens, a blocked steer's reason and a crashed cell: 721,493 bytes, plus 256
+    // (2026-12-25, cached tokens).
+    // A call waits for a network, by R13: 721,768 bytes, plus 256
+    // (2026-12-25, offline retries).
+    .wasm_bytes = 722_024,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -706,7 +712,8 @@
     // Shared-session gaps, as zeptos_bytes above: 15,895,248 bytes, plus 1 KiB.
     // 15,897,040 bytes on an orb with #135, plus 16 KiB, as zeptos_bytes above.
     // The login's list of temporary files, as zeptos_bytes above: 15,897,936 bytes, plus 1 KiB.
-    .zeptos_anthropic_bytes = 15_916_112,
+    // #191, as zeptos_bytes above: 15,916,624 bytes on CI, plus 16 KiB.
+    .zeptos_anthropic_bytes = 15_933_008,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -878,7 +885,9 @@
     // The row is the measured size and a margin (2026-12-25, large events).
     // The login's list of temporary files, as zeptos_bytes above: 16,128,336 bytes, plus 1 KiB.
     // 16,134,480 bytes on CI with #150, plus 16 KiB, as zeptos_bytes above.
-    .zeptos_openai_bytes = 16_150_864,
+    // Checksums in the store of `zeptos serve`: 16,152,016 bytes, plus 16 KiB (2026-12-26, serve
+    // checksums).
+    .zeptos_openai_bytes = 16_168_400,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -1009,7 +1018,9 @@
     // (2026-12-25, second crash).
     // The count of crashes and the end of a turn at six: 445,913 bytes, plus 256
     // (2026-12-25, the end of a crash loop).
-    .wasm_anthropic_bytes = 446_169,
+    // A call waits for a network, by R13: 446,513 bytes, plus 256
+    // (2026-12-25, offline retries).
+    .wasm_anthropic_bytes = 446_769,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -1123,7 +1134,9 @@
     // (2026-12-25, steer hooks).
     // The count of crashes and the end of a turn at six: 521,538 bytes, plus 256
     // (2026-12-25, the end of a crash loop).
-    .wasm_openai_bytes = 521_794,
+    // A call waits for a network, by R13: 522,115 bytes, plus 256
+    // (2026-12-25, offline retries).
+    .wasm_openai_bytes = 522_371,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1348,7 +1361,9 @@
     // (2026-12-25, steer hooks).
     // The count of crashes and the end of a turn at six: 248,270 bytes, plus 256
     // (2026-12-25, the end of a crash loop).
-    .wasm_chat_bytes = 248_526,
+    // A call waits for a network, by R13: 248,844 bytes, plus 256
+    // (2026-12-25, offline retries).
+    .wasm_chat_bytes = 249_100,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

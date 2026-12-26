@@ -160,7 +160,9 @@ import Network
       // A refresh that slept past its lease then has nothing to save. The next owner may be about
       // to save one, which would undo a sign-out that lost the lock itself.
       if !self.deleteOthers(owner) { throw LoginError("lock-timeout") }
-      return (unlink(self.file) == 0, saved)
+      let existed = unlink(self.file) == 0
+      Login.settle(self.home)
+      return (existed, saved)
     }
     if let refresh = saved?.refreshToken, !refresh.isEmpty, issuer == .claude {
       // The revoke body, in a fixed field order.
@@ -449,6 +451,8 @@ extension Login {
   /// owner.
   func save(_ owner: Owner, _ record: Record) throws {
     try commit(owner, try reserve(owner), record, lost: .fail)
+    // A first sign-in made the home itself.
+    Login.settle((home as NSString).deletingLastPathComponent)
   }
 
   /// What `commit` does once its holder lost the lock.
@@ -484,7 +488,17 @@ extension Login {
       throw LoginError("issuer-unreachable")
     }
     close(fd)
+    Login.settle(home)
     return record
+  }
+
+  /// Syncs a directory, so a power loss takes back no rename or deletion in it. Every process
+  /// already sees the change, so a system that refuses the sync fails nothing.
+  static func settle(_ directory: String) {
+    let fd = open(directory, O_RDONLY)
+    if fd < 0 { return }
+    fsync(fd)
+    close(fd)
   }
 
   /// Closes a reserved file and deletes it.

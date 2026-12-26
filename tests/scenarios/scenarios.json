@@ -1898,7 +1898,7 @@
   },
   {
     "name": "hand-write-unread",
-    "note": "A hand cannot tell whether its session is new, so a Write over a file that the hand never served to the model fails until the model reads it.",
+    "note": "A new session on a hand writes over a file that its model never read, as Claude Code does.",
     "fixture": "zeptos/write-after-restart.json",
     "mode": "script",
     "workspace": {
@@ -1929,6 +1929,97 @@
       },
       {
         "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hand-write-reopened",
+    "note": "A process that opens a session with a past says so to its hand by leaving the `fresh` flag out. A Write over a file that the hand did not serve since fails until the model reads it.",
+    "fixture": "zeptos/write-after-restart.json",
+    "mode": "script",
+    "workspace": {
+      "a.txt": "one\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Show a.txt.",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "Overwrite it.",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hand-write-restarted",
+    "note": "The cloud hand ends after the first turn, and turn 2 waits on the local one for that end. The process that serves turn 3 knows nothing of the first turn, so a Write over a file fails until the model reads it.",
+    "fixture": "zeptos/write-after-hand-restart.json",
+    "mode": "script",
+    "workspace": {
+      "cloud/a.txt": "one\n",
+      "local/b.txt": "two\n"
+    },
+    "hand": {
+      "ids": ["cloud", "local"],
+      "lazy": {
+        "idleMs": 200,
+        "misplaced": []
+      }
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5",
+      "hand": "cloud"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Show a.txt.",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "hand": "local",
+          "prompt": "Wait for it.",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "send": {
+          "prompt": "Overwrite it.",
+          "requestId": "r3"
+        }
+      },
+      {
+        "wait": "r3"
       }
     ]
   },
@@ -2930,6 +3021,32 @@
     ]
   },
   {
+    "name": "agents-interrupt-idle",
+    "note": "The model reads that the agent it interrupts has no turn to stop, not that it has none itself.",
+    "fixture": "zeptos/agents-interrupt-idle.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "maxDepth": 2
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "agents-root-message",
     "fixture": "zeptos/agents-root-message.json",
     "mode": "script",
@@ -3870,6 +3987,44 @@
     ]
   },
   {
+    "name": "crashes-end-cell",
+    "note": "crashes-end for a turn cut in a Code Mode cell that a snapshot could resume. The session ends the turn without a run of the cell.",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 4,
+      "times": 1
+    },
+    "fixture": "zeptos/spare/codex-cell-reuse.json",
+    "provider": "openai",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true,
+        "crashes": 5
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "crashes-below",
     "note": "A fifth holder in a row stopped in the open turn, so the next one still runs the turn on.",
     "storeFails": {
@@ -3981,6 +4136,47 @@
           "prompt": "ping",
           "requestId": "r1"
         }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "crashes-end-closed",
+    "note": "The holder that ends a turn after its sixth crash closes, since the store refuses the end's record. Its closed lease keeps the count, so the next one ends the turn as failed with code `crashes` too, and runs no more of it.",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 2
+    },
+    "fixture": "zeptos/bash-echo.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true,
+        "crashes": 5
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
       },
       {
         "wait": "r1"
@@ -7611,6 +7807,102 @@
       },
       {
         "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "codex-cached",
+    "note": "The Responses API counts cached tokens in the input. A call of 100,000 input tokens, 90,000 of them cached, stays below 90% of a 180,000 token window, so nothing compacts.",
+    "fixture": "zeptos/codex-cached.json",
+    "provider": "openai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex",
+      "compaction": {
+        "windowTokens": 180000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "codex-cached-resume",
+    "note": "codex-cached with a second prompt in a session that resumes. It reads the first turn's estimate from the journal, so nothing compacts before that prompt either.",
+    "fixture": "zeptos/codex-cached.json",
+    "provider": "openai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex",
+      "compaction": {
+        "windowTokens": 180000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "generic-cached",
+    "note": "Chat Completions counts cached tokens in the prompt too. A call of 100,000 prompt tokens, 90,000 of them cached, stays below 80% of a 200,000 token window, so nothing compacts.",
+    "fixture": "zeptos/generic-cached.json",
+    "provider": "openaiCompatible",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic",
+      "compaction": {
+        "windowTokens": 200000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
       }
     ]
   },
@@ -13519,6 +13811,31 @@
       {
         "send": {
           "prompt": "update a",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "retry-offline",
+    "note": "Two connects find no network, which count as no attempt, then a host is unreachable and a 500 answers, which count as two (R13).",
+    "fixture": "zeptos/retry-500.json",
+    "refused": [
+      "offline",
+      "offline",
+      "host"
+    ],
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
           "requestId": "r1"
         }
       },

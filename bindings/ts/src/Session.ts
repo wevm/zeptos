@@ -443,7 +443,8 @@ export async function create<
     const log = recovery?.request ? [] : await readAll(store, `log/${id}`)
     return { emit, emitter, journal, log, recovery }
   })().catch(async (error: unknown) => {
-    await owner?.release()
+    // A turn of an earlier process may be open, so a session that does not open releases nothing (B2).
+    await owner?.release({ cut: true })
     throw error
   })
   const { emit, emitter, journal } = opened
@@ -504,7 +505,7 @@ export async function create<
     async (error: unknown) => {
       // The session never opens, so no later dispose releases its lease.
       emit('status', 'closed')
-      await owner?.release()
+      await owner?.release({ cut: true })
       throw error
     },
   )
@@ -756,7 +757,7 @@ export async function create<
   if (refused) {
     // The session never opens, so plugins release what they opened for it.
     emit('status', 'closed')
-    await owner?.release()
+    await owner?.release({ cut: true })
     throw new InvalidOptionError(refused)
   }
 
@@ -790,7 +791,7 @@ export async function create<
       : await configured.workspace?.rules?.(harness).catch(async (error: unknown) => {
           // The session never opens, so no later dispose releases its lease.
           emit('status', 'closed')
-          await owner?.release()
+          await owner?.release({ cut: true })
           throw error
         })
   // What every node of the session's tree shares, its session id and journal flag aside.
@@ -881,7 +882,7 @@ export async function create<
       const entry = JSON.parse(row) as TreeRow
       const { hand, node } = entry
       if (node !== 0 && (hand === undefined ? named : !state.hands.has(hand))) {
-        await owner?.release()
+        await owner?.release({ cut: true })
         emit('status', 'closed')
         throw new InvalidOptionError({ option: 'hand', reason: 'must match the saved agent tree' })
       }
@@ -921,7 +922,7 @@ export async function create<
       }
       const entries = await restoreChild(child, { root: id, store }).catch(
         async (error: unknown) => {
-          await owner?.release()
+          await owner?.release({ cut: true })
           emit('status', 'closed')
           throw error
         },
@@ -1343,7 +1344,7 @@ export async function create<
     state.tree?.close()
     state.engine.close()
     emit('status', 'closed')
-    await owner?.release()
+    await owner?.release({ cut: true })
     throw new CommandError({ code: resumed })
   }
 

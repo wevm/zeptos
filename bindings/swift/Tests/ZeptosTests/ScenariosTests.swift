@@ -7,10 +7,16 @@ import Testing
 /// TypeScript package (`describe('scenarios')`) run the same scenarios against the same goldens,
 /// so a binding that drifts fails here or there, and the golden shows which one moved.
 @Suite(.serialized) struct Scenarios {
-  /// Run the full shared corpus unless `ZEPTOS_SCENARIO` selects a subset.
+  /// Run the full shared corpus unless `ZEPTOS_SCENARIO` selects a subset by name, or
+  /// `ZEPTOS_SCENARIO_SHARD=I/N` every Nth scenario from the Ith.
   static let selected: [String] = {
-    let only = ProcessInfo.processInfo.environment["ZEPTOS_SCENARIO"]?.split(separator: ",").map(String.init)
-    return Scenario.names.filter { only?.contains($0) ?? true }
+    let environment = ProcessInfo.processInfo.environment
+    let only = environment["ZEPTOS_SCENARIO"]?.split(separator: ",").map(String.init)
+    let names = Scenario.names.filter { only?.contains($0) ?? true }
+    guard let shard = environment["ZEPTOS_SCENARIO_SHARD"] else { return names }
+    let parts = shard.split(separator: "/").compactMap { Int($0) }
+    precondition(parts.count == 2 && parts[1] > 0 && (0..<parts[1]).contains(parts[0]))
+    return stride(from: parts[0], to: names.count, by: parts[1]).map { names[$0] }
   }()
 
   @Test(.timeLimit(.minutes(1)), arguments: selected)

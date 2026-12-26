@@ -4906,7 +4906,8 @@ fn resumeFails(
         std.mem.writeInt(u32, head[4..8], std.hash.Crc32.hash(extra), .little);
         std.mem.writeInt(u32, head[8..12], std.hash.Crc32.hash(head[0..8]), .little);
         const data = switch (case) {
-            .refused => try std.mem.concat(arena, u8, &.{ bytes, &head, extra }),
+            // The next frame takes the place of the journal's 12-byte seal.
+            .refused => try std.mem.concat(arena, u8, &.{ bytes[0 .. bytes.len - 12], &head, extra }),
             .cut => bytes[0..first_end],
             // A flipped bit in the second frame, which valid frames follow.
             .salvaged => flipped: {

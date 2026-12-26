@@ -29,14 +29,14 @@
     {
       "id": "torn_as_corrupt",
       "breaks": "P3: torn is not corrupt: a zero-extended or unordered tail is refused",
-      "find": "    while (p < bytes.len) : (p += 1) if (frameAt(bytes, p, version) != null) return error.Corrupt;\n",
+      "find": "    while (p < bytes.len) : (p += 1)\n        if (frameAt(bytes, p, version) != null or sealedAt(bytes, p)) return error.Corrupt;\n",
       "replace": "    p += 0;\n    if (at < bytes.len) return error.Corrupt;\n"
     },
     {
       "id": "no_sync",
       "breaks": "P1: durable: an acknowledged append is lost at a power loss",
-      "find": "                try syncFile(self.io, file);\n                self.end += written;\n",
-      "replace": "                self.end += written;\n",
+      "find": "                try syncFile(self.io, file);\n                self.end += written;\n                self.seal();\n",
+      "replace": "                self.end += written;\n                self.seal();\n",
       "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
     },
     {
@@ -112,6 +112,32 @@
       "breaks": "P4: corrupt is refused: a flipped bit in a checkpoint that starts the file drops the session",
       "find": "    if (version == 1 and at == start and wasCheckpoint(bytes[at..])) return error.Corrupt;\n",
       "replace": ""
+    },
+    {
+      "id": "seal_ignored",
+      "breaks": "P4: corrupt is refused: a flipped bit in the last answered append drops it",
+      "find": "        if (frameAt(bytes, p, version) != null or sealedAt(bytes, p)) return error.Corrupt;\n",
+      "replace": "        if (frameAt(bytes, p, version) != null) return error.Corrupt;\n"
+    },
+    {
+      "id": "seal_early",
+      "breaks": "P3: torn is not corrupt: a seal goes out before its append is on the drive",
+      "find": "                try syncFile(self.io, file);\n                self.end += written;\n                self.seal();\n",
+      "replace": "                self.end += written;\n                self.seal();\n                errdefer self.end -= written;\n                try syncFile(self.io, file);\n",
+      "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the syncs"
+    },
+    {
+      "id": "seal_anywhere",
+      "breaks": "P3: torn is not corrupt: a cut append that holds a printed seal is refused",
+      "find": "std.mem.eql(u8, found, &sealFor(at))",
+      "replace": "Crc.hash(found[0..8]) == std.mem.readInt(u32, found[8..12], .little)"
+    },
+    {
+      "id": "open_unsealed",
+      "breaks": "P4: corrupt is refused: an open leaves the append it returned without a seal",
+      "find": "        if (!whole) j.seal();\n",
+      "replace": "",
+      "unmodeled": "the proof reads the file's bytes, and Checkpoints.tla models the seal that an open writes"
     },
     {
       "id": "one_copy",

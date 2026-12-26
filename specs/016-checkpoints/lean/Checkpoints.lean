@@ -1,9 +1,8 @@
 /-
 A journal file returns every append that it acknowledged, in order, whatever a crash leaves after
 them, and a damaged append is refused instead of dropped. `Checkpoints.tla` model-checks the syncs
-and renames around the file. This file proves what its bytes decide, for every file and any
-    checksum, in
-core Lean with no library. It also bounds what checkpoints cost.
+and renames around the file. This file proves what its bytes decide, for every file and any checksum,
+in core Lean with no library. It also bounds what checkpoints cost.
 
 `frame` and `parse` are `writeFrame` and `parse` of `src/host/journal.zig` for version 1, without
 the header. `tests/labs/checkpoints_model_lab.zig` compares both with the Zig code.
@@ -32,9 +31,24 @@ def frame (crc : Bytes → UInt32) (records : List Bytes) : Bytes :=
   let p := payload records
   head crc p ++ (u32 (crc (head crc p)).toNat ++ p)
 
-/-- The file after its header: a frame for each append. -/
+/-- A frame for each append. -/
 def encode (crc : Bytes → UInt32) (appends : List (List Bytes)) : Bytes :=
   appends.flatMap (frame crc)
+
+/-- A length that no frame has, which starts a seal. -/
+def endless : Nat := 4294967295
+
+/-- The seal of a file whose last frame ends `at` bytes into it. -/
+def sealFor (crc : Bytes → UInt32) (at_ : Nat) : Bytes :=
+  let head := u32 endless ++ u32 at_
+  head ++ u32 (crc head).toNat
+
+/-- The bytes of the header, which come before those that this file reads. -/
+def header : Nat := 8
+
+/-- The file after its header: the frames and a seal. -/
+def file (crc : Bytes → UInt32) (appends : List (List Bytes)) : Bytes :=
+  encode crc appends ++ sealFor crc (header + (encode crc appends).length)
 
 /-- The records that fill `p`, or none. Each record takes 4 bytes or more, so `fuel` is the length
 of `p`. -/
@@ -78,17 +92,27 @@ def ones (b : UInt8) : Nat := ((List.range 8).filter fun i => b.toNat.testBit i)
 def wasCheckpoint (b : Bytes) : Bool :=
   decide (32 ≤ b.length) && decide ((((b.drop 16).take 12).map ones).sum ≤ 1) && b.getD 28 0 == 6
 
-/-- Whether the bytes `b` from a bad frame on are damage and no torn append. `first` when no frame
-comes before them. -/
-def damaged (crc : Bytes → UInt32) (first : Bool) (b : Bytes) : Bool :=
-  first && wasCheckpoint b ||
-    (List.range b.length).any fun i => decide (after crc b ≤ i) && (readFrame crc (b.drop i)).isSome
+/-- Whether the seal of a file with `at_` bytes before it starts `b`. -/
+def isSeal (crc : Bytes → UInt32) (at_ : Nat) (b : Bytes) : Bool := b.take 12 == sealFor crc at_
 
-/-- The records of a file and the length it keeps, or none for one that `open` refuses. -/
+/-- Whether a valid frame or a seal starts `b`, which lies `at_` bytes into the file. -/
+def answered (crc : Bytes → UInt32) (at_ : Nat) (b : Bytes) : Bool :=
+  (readFrame crc b).isSome || isSeal crc at_ b
+
+/-- Whether the bytes `b` from a bad frame on, `at_` bytes into the file, are damage and no torn
+append. `first` when no frame comes before them. -/
+def damaged (crc : Bytes → UInt32) (first : Bool) (at_ : Nat) (b : Bytes) : Bool :=
+  first && wasCheckpoint b ||
+    (List.range b.length).any fun i => decide (after crc b ≤ i) && answered crc (at_ + i) (b.drop i)
+
+/-- The records of a file and the length of its frames, or none for one that `open` refuses. What
+follows a seal is a torn append. -/
 def parse (crc : Bytes → UInt32) (salvage : Bool) (b : Bytes) : Option (List Bytes × Nat) :=
   let (appends, rest) := readAll crc (b.length + 1) b
-  if !salvage && damaged crc appends.isEmpty rest then none
-  else some (appends.flatten, b.length - rest.length)
+  let kept := b.length - rest.length
+  if !salvage && !isSeal crc (header + kept) rest && damaged crc appends.isEmpty (header + kept) rest
+  then none
+  else some (appends.flatten, kept)
 
 /-! ## When a checkpoint goes out -/
 
@@ -147,7 +171,7 @@ def answer (line : String) : String :=
   | ["w", text] =>
     let appends := (text.splitOn ";").dropLast.map fun a =>
       (a.splitOn ",").dropLast.map (unhex ·.toList)
-    hex (encode crc32 appends)
+    hex (file crc32 appends)
   | [mode, text] => match parse crc32 (mode == "s") (unhex text.toList) with
     | none => "refused"
     | some (records, kept) => records.foldl (fun out r => out ++ hex r ++ ",") s!"{kept} "
@@ -269,9 +293,10 @@ theorem parse_encode (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ 
     (rest : Bytes) : ∃ fuel, 0 < fuel ∧
       parse crc salvage (encode crc appends ++ rest) =
         let (more, last) := readAll crc fuel rest
-        if !salvage && damaged crc (appends ++ more).isEmpty last then none
-        else some ((appends ++ more).flatten, (encode crc appends ++ rest).length -
-            last.length) := by
+        let kept := (encode crc appends ++ rest).length - last.length
+        if !salvage && !isSeal crc (header + kept) last &&
+          damaged crc (appends ++ more).isEmpty (header + kept) last then none
+        else some ((appends ++ more).flatten, kept) := by
   have le := encode_length crc appends
   refine ⟨(encode crc appends ++ rest).length + 1 - appends.length, by simp; omega, ?_⟩
   have := read_encode crc appends fits
@@ -280,18 +305,91 @@ theorem parse_encode (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ 
     (encode crc appends ++ rest).length + 1 by simp; omega] at this
   simp only [parse, this]
 
-theorem damaged_nil (first : Bool) : damaged crc first [] = false := by
-  simp [damaged, wasCheckpoint]
-
-/-- P1 and P2: a whole file returns every record, in order, and keeps every byte. -/
-theorem whole_file (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a) :
-    parse crc salvage (encode crc appends) =
-      some (appends.flatten, (encode crc appends).length) := by
-  obtain ⟨fuel, pos, e⟩ := parse_encode crc salvage appends fits []
+/-- What `parse` reads when a bad frame follows `appends`. -/
+theorem parse_stop (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a)
+    {rest : Bytes} (none : readFrame crc rest = none) :
+    parse crc salvage (encode crc appends ++ rest) =
+      if !salvage && !isSeal crc (header + (encode crc appends).length) rest &&
+        damaged crc appends.isEmpty (header + (encode crc appends).length) rest then Option.none
+      else some (appends.flatten, (encode crc appends).length) := by
+  obtain ⟨fuel, pos, e⟩ := parse_encode crc salvage appends fits rest
   obtain ⟨fuel, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.pos_iff_ne_zero.1 pos)
-  have none : readAll crc (fuel + 1) [] = ([], []) := by simp [readAll, read_short]
-  simp only [List.append_nil, Nat.succ_eq_add_one, none, damaged_nil] at e
-  simpa using e
+  have stop : readAll crc (fuel + 1) rest = ([], rest) := by simp [readAll, none]
+  have kept : (encode crc appends ++ rest).length - rest.length = (encode crc appends).length := by
+    simp
+  simp only [Nat.succ_eq_add_one, stop, kept, List.append_nil] at e
+  exact e
+
+theorem seal_length (at_ : Nat) : (sealFor crc at_).length = 12 := rfl
+
+theorem seal_starts (at_ : Nat) (rest : Bytes) : isSeal crc at_ (sealFor crc at_ ++ rest) = true := by
+  simp [isSeal, List.take_left' (seal_length crc at_)]
+
+theorem seal_short {b : Bytes} (short : b.length < 12) (at_ : Nat) : isSeal crc at_ b = false := by
+  rw [isSeal, beq_eq_false_iff_ne]
+  intro e
+  have := congrArg List.length e
+  rw [seal_length] at this
+  simp at this; omega
+
+/-- The head of a seal holds its checksum and names a length that no file has. -/
+theorem seal_after {at_ : Nat} {b : Bytes} (h : isSeal crc at_ b = true) :
+    after crc b = 12 + endless := by
+  have e : b.take 12 = sealFor crc at_ := by simpa [isSeal] using h
+  have long : 12 ≤ b.length := by
+    have := congrArg List.length e
+    rw [seal_length] at this
+    simp at this; omega
+  have shape : b = (u32 endless ++ u32 at_) ++ (u32 (crc (u32 endless ++ u32 at_)).toNat ++
+      b.drop 12) := by
+    rw [← List.append_assoc]
+    exact (List.take_append_drop 12 b).symm.trans (by rw [e]; rfl)
+  have a : read32 b = endless := by
+    rw [shape, List.append_assoc]; exact read32_u32 (by decide) _
+  have t : b.take 8 = u32 endless ++ u32 at_ := by
+    rw [shape]; exact List.take_left' rfl
+  have c : read32 (b.drop 8) = (crc (u32 endless ++ u32 at_)).toNat := by
+    rw [shape, List.drop_left' (show (u32 endless ++ u32 at_).length = 8 from rfl)]
+    exact read32_u32 (crc_small _ _) _
+  rw [after, ite_eq_left ⟨long, by rw [t, c]⟩, a]
+
+theorem seal_no_frame (at_ : Nat) : readFrame crc (sealFor crc at_) = none := by
+  have a : read32 (sealFor crc at_) = endless := by
+    rw [sealFor, List.append_assoc]; exact read32_u32 (by decide) _
+  rw [readFrame, a, seal_length, ite_eq_left (.inr (by decide))]
+
+/-- P1 and P2: a whole file returns every record, in order. -/
+theorem whole_file (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a) :
+    parse crc salvage (file crc appends) =
+      some (appends.flatten, (encode crc appends).length) := by
+  have := seal_starts crc (header + (encode crc appends).length) []
+  rw [List.append_nil] at this
+  rw [file, parse_stop crc salvage appends fits (seal_no_frame crc _), this]
+  simp
+
+/-- P3: 12 bytes or fewer after the frames, none of them a frame, lose nothing. So a file without a
+seal opens, and so does one with a damaged seal. -/
+theorem short_tail (salvage : Bool) (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a)
+    (tail : Bytes) (none : readFrame crc tail = none) (short : tail.length ≤ 12) :
+    parse crc salvage (encode crc appends ++ tail) =
+      some (appends.flatten, (encode crc appends).length) := by
+  have quiet : ∀ first at_, damaged crc first at_ tail = false := by
+    intro first at_
+    have kind : wasCheckpoint tail = false := by
+      simp [wasCheckpoint]; intro; omega
+    have : ((List.range tail.length).any fun i => decide (after crc tail ≤ i) &&
+        answered crc (at_ + i) (tail.drop i)) = false := by
+      rw [List.any_eq_false]
+      intro i m
+      by_cases zero : i = 0
+      · have : 1 ≤ after crc tail := by rw [after]; split <;> omega
+        subst zero; simp; omega
+      · have less : (tail.drop i).length < 12 := by
+          rw [List.mem_range] at m; simp; omega
+        simp [answered, read_short crc less, seal_short crc less]
+    simp [damaged, kind, this]
+  rw [parse_stop crc salvage appends fits none, quiet]
+  simp
 
 /-- P1: whatever bytes follow the acknowledged appends, a file that opens returns them first, and a
 salvage always opens. -/
@@ -304,23 +402,24 @@ theorem keeps_acknowledged (salvage : Bool) (appends : List (List Bytes))
   rw [e]
   simp only
   split
-  · next h => simp at h; exact .inl ⟨h.1, rfl⟩
+  · next h => simp at h; exact .inl ⟨h.1.1, rfl⟩
   · exact .inr ⟨(readAll crc fuel tail).1.flatten, _, by rw [List.flatten_append]⟩
 
-/-- A frame cut short is no frame, and nothing after its start reads as one. -/
+/-- A frame cut short is no frame, and nothing after its start reads as one or as a seal. -/
 theorem cut_frame {records : List Bytes} (fits : Fits records) {k : Nat}
-    (cut : k < (frame crc records).length) :
+    (cut : k < (frame crc records).length) (at_ : Nat) :
     readFrame crc ((frame crc records).take k) = none ∧
       ((List.range ((frame crc records).take k).length).any fun i =>
         decide (after crc ((frame crc records).take k) ≤ i) &&
-          (readFrame crc (((frame crc records).take k).drop i)).isSome) = false := by
+          answered crc (at_ + i) (((frame crc records).take k).drop i)) = false := by
   have full := frame_length crc records
   by_cases k12 : k < 12
   · have short : ((frame crc records).take k).length < 12 := by simp; omega
     refine ⟨read_short crc short, ?_⟩
     rw [List.any_eq_false]
     intro i _
-    simp [read_short crc (b := ((frame crc records).take k).drop i) (by simp at short ⊢; omega)]
+    have less : (((frame crc records).take k).drop i).length < 12 := by simp at short ⊢; omega
+    simp [answered, read_short crc less, seal_short crc less]
   · have size : ((frame crc records).take k).length = k := by simp; omega
     have shape : (frame crc records).take k = head crc (payload records) ++
         (u32 (crc (head crc (payload records))).toNat ++ (payload records).take (k - 12)) := by
@@ -352,46 +451,104 @@ theorem torn_append (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fit
     (kind : appends = [] → wasCheckpoint ((frame crc records).take k) = false) :
     parse crc false (encode crc appends ++ (frame crc records).take k) =
       some (appends.flatten, (encode crc appends).length) := by
-  obtain ⟨fuel, pos, e⟩ := parse_encode crc false appends fits ((frame crc records).take k)
-  obtain ⟨fuel, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.pos_iff_ne_zero.1 pos)
-  obtain ⟨none, quiet⟩ := cut_frame crc fit cut
-  have stop : readAll crc (fuel + 1) ((frame crc records).take k) =
-      ([], (frame crc records).take k) := by simp [readAll, none]
-  simp only [Nat.succ_eq_add_one, stop, damaged, quiet, List.append_nil, Bool.or_false] at e
-  rw [e]
+  obtain ⟨none, quiet⟩ := cut_frame crc fit cut (header + (encode crc appends).length)
   have clean : (appends.isEmpty && wasCheckpoint ((frame crc records).take k)) = false := by
     cases appends with
     | nil => simpa using kind rfl
     | cons a as => rfl
-  simp [clean]
+  rw [parse_stop crc false appends fits none, damaged, quiet, clean]
+  simp
 
-/-- P4: a bad frame with a valid one after it is refused. `bad` takes the damaged frame's place, and
-its head, if its checksum holds, names no more than its length. -/
+/-- P2 and P3: an append cut inside its head leaves the rest of the seal it writes over. The append is
+dropped whole, and the file opens. -/
+theorem torn_over_seal (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a)
+    (records : List Bytes) (fit : Fits records) (some_record : records ≠ []) (k : Nat)
+    (cut : k < 12) (at_ : Nat) :
+    parse crc false (encode crc appends ++ ((frame crc records).take k ++ (sealFor crc at_).drop k)) =
+      some (appends.flatten, (encode crc appends).length) := by
+  have full := frame_length crc records
+  have size : ((frame crc records).take k ++ (sealFor crc at_).drop k).length = 12 := by
+    simp [seal_length]; omega
+  have pos : 0 < read32 ((frame crc records).take k ++ (sealFor crc at_).drop k) := by
+    by_cases k4 : 4 ≤ k
+    · have shape : (frame crc records).take k ++ (sealFor crc at_).drop k =
+          u32 (payload records).length ++ (((frame crc records).drop 4).take (k - 4) ++
+            (sealFor crc at_).drop k) := by
+        rw [← List.append_assoc]
+        congr 1
+        conv => lhs; rw [show k = 4 + (k - 4) by omega, List.take_add]
+        congr 1
+      rw [shape, read32_u32 fit]
+      cases records with
+      | nil => exact absurd rfl some_record
+      | cons r rs => simp [payload, u32_length]; omega
+    · have last : ((frame crc records).take k ++ (sealFor crc at_).drop k).getD 3 0 = 255 := by
+        have less : ((frame crc records).take k).length = k := by simp; omega
+        rw [List.getD_eq_getElem?_getD, List.getElem?_append_right (by omega), less,
+          List.getElem?_drop, show k + (3 - k) = 3 by omega]
+        rfl
+      rw [read32, last]; simp
+  apply short_tail crc false appends fits _ _ (by omega)
+  rw [readFrame, ite_eq_left (by omega)]
+
+/-- P4: a bad frame with a valid one or a seal after it is refused. `bad` takes the damaged frame's
+place, and its head, if its checksum holds, names no more than its length. -/
 theorem damage_refused (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a) (bad : Bytes)
-    (records : List Bytes) (fit : Fits records) (rest : Bytes)
-    (none : readFrame crc (bad ++ (frame crc records ++ rest)) = none)
-    (long : after crc (bad ++ (frame crc records ++ rest)) ≤ bad.length) :
-    parse crc false (encode crc appends ++ (bad ++ (frame crc records ++ rest))) = Option.none := by
-  obtain ⟨fuel, pos, e⟩ := parse_encode crc false appends fits (bad ++ (frame crc records ++ rest))
-  obtain ⟨fuel, rfl⟩ := Nat.exists_eq_succ_of_ne_zero (Nat.pos_iff_ne_zero.1 pos)
-  have stop : readAll crc (fuel + 1) (bad ++ (frame crc records ++ rest)) =
-      ([], bad ++ (frame crc records ++ rest)) := by simp [readAll, none]
-  have found : ((List.range (bad ++ (frame crc records ++ rest)).length).any fun i =>
-      decide (after crc (bad ++ (frame crc records ++ rest)) ≤ i) &&
-        (readFrame crc ((bad ++ (frame crc records ++ rest)).drop i)).isSome) = true := by
+    (rest : Bytes) (some_rest : rest ≠ [])
+    (proof : answered crc (header + (encode crc appends).length + bad.length) rest = true)
+    (none : readFrame crc (bad ++ rest) = none) (small : bad.length < endless)
+    (long : after crc (bad ++ rest) ≤ bad.length) :
+    parse crc false (encode crc appends ++ (bad ++ rest)) = Option.none := by
+  have unsealed : isSeal crc (header + (encode crc appends).length) (bad ++ rest) = false := by
+    rw [Bool.eq_false_iff]
+    intro h
+    have := seal_after crc h
+    omega
+  have found : ((List.range (bad ++ rest).length).any fun i =>
+      decide (after crc (bad ++ rest) ≤ i) &&
+        answered crc (header + (encode crc appends).length + i) ((bad ++ rest).drop i)) = true := by
     rw [List.any_eq_true]
     refine ⟨bad.length, ?_, ?_⟩
-    · have := frame_length crc records
+    · have := List.length_pos_iff.2 some_rest
       simp; omega
-    · simp [long, List.drop_left' rfl, read_frame crc fit]
-  simp only [Nat.succ_eq_add_one, stop, damaged, found] at e
-  rw [e]; simp
+    · simp [long, List.drop_left' rfl, proof]
+  rw [parse_stop crc false appends fits none, unsealed, damaged, found]
+  simp
+
+/-- P4: damage in an append that a whole one follows is refused. -/
+theorem earlier_damage_refused (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a)
+    (bad : Bytes) (records : List Bytes) (fit : Fits records) (rest : Bytes)
+    (none : readFrame crc (bad ++ (frame crc records ++ rest)) = none)
+    (small : bad.length < endless)
+    (long : after crc (bad ++ (frame crc records ++ rest)) ≤ bad.length) :
+    parse crc false (encode crc appends ++ (bad ++ (frame crc records ++ rest))) = Option.none := by
+  apply damage_refused crc appends fits bad _ _ _ none small long
+  · intro h
+    have size := frame_length crc records
+    have := congrArg List.length h
+    rw [List.length_append, size, List.length_nil] at this
+    omega
+  · simp [answered, read_frame crc fit]
+
+/-- P4: damage in the last append is refused while the seal lasts. -/
+theorem last_damage_refused (appends : List (List Bytes)) (fits : ∀ a ∈ appends, Fits a)
+    (bad : Bytes) (none : readFrame crc (bad ++ sealFor crc (header + (encode crc appends).length +
+      bad.length)) = none) (small : bad.length < endless)
+    (long : after crc (bad ++ sealFor crc (header + (encode crc appends).length + bad.length)) ≤
+      bad.length) :
+    parse crc false (encode crc appends ++
+      (bad ++ sealFor crc (header + (encode crc appends).length + bad.length))) = Option.none := by
+  apply damage_refused crc appends fits bad _ (by simp [sealFor, u32]) _ none small long
+  have := seal_starts crc (header + (encode crc appends).length + bad.length) []
+  rw [List.append_nil] at this
+  simp [answered, this]
 
 /-- P4: a checkpoint that starts the file is refused when damage leaves its record's head. -/
 theorem checkpoint_refused (bad : Bytes) (none : readFrame crc bad = none)
-    (kind : wasCheckpoint bad = true) : parse crc false bad = Option.none := by
-  have stop : readAll crc (bad.length + 1) bad = ([], bad) := by simp [readAll, none]
-  simp [parse, stop, damaged, kind]
+    (unsealed : isSeal crc header bad = false) (kind : wasCheckpoint bad = true) :
+    parse crc false bad = Option.none := by
+  have := parse_stop crc false [] (by simp) none
+  simpa [encode, unsealed, damaged, kind] using this
 
 end
 

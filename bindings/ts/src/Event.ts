@@ -68,11 +68,12 @@ export type Payloads = {
     delayNs: number
     /** The failure's text. */
     error: string
-    /** What failed, such as `http_server` or `stream_overloaded`. */
+    /** What failed, such as `http_server`, or `offline` for a machine without a network. */
     errorClass: string
     maxAttempts: number
     /** Which model call of the request failed, from 0. */
     modelCallIndex: number
+    /** The next attempt, or `attempt` again when the request never left the machine. */
     nextAttempt: number
     /** Whether the server asked for the wait with `retry-after-ms` or `retry-after`. */
     serverRequestedDelay: boolean

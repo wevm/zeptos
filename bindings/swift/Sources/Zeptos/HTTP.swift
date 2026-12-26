@@ -43,6 +43,12 @@ public enum HTTP {
     let shortMessage: String
   }
 
+  /// A request that never left the device, which has no network.
+  struct OfflineError: ZeptosError {
+    let name = "HTTP.OfflineError"
+    let shortMessage: String
+  }
+
   /// The idle connections of one transport, each open to the origin it is named by.
   final class Pool: @unchecked Sendable {
     /// How long a connection waits for its next request, in seconds.
@@ -250,8 +256,13 @@ public enum HTTP {
         write()
         receive()
       case let .failed(error), let .waiting(error):
+        // A name that does not resolve and a missing network fail alike, but only the second has
+        // no path. A request that was written may have left before the network went.
+        let offline = !request.isEmpty && connection.currentPath?.status == .unsatisfied
         closed = true
-        fail(Failure(shortMessage: "\(error)"))
+        fail(
+          offline
+            ? OfflineError(shortMessage: "\(error)") : Failure(shortMessage: "\(error)"))
         connection.cancel()
       case .cancelled:
         closed = true

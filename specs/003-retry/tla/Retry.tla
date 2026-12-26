@@ -30,6 +30,8 @@
 (*   stall             a timeout: the response head or a read of the      *)
 (*                     stream missed its deadline, or the attempt missed  *)
 (*                     its total deadline.                                *)
+(*   offline           the machine has no network, so the request never    *)
+(*                     left it. It is no attempt and has its own waits.    *)
 (* A lane is a provider's protocol, and it fixes which errors are          *)
 (* transient. With Lane "any" the world picks a kind outright. With a     *)
 (* named lane it picks an HTTP status, the x-should-retry header and      *)
@@ -48,7 +50,7 @@ CONSTANTS ToolsOff, Index, Seed, Kinds, RetryAfters, Lane, LateBodies, Bug
 Bugs == {"none", "off_by_one_attempts", "retry_rejected", "ignore_retry_after",
          "unbounded_wait", "attempt_after_cancel", "silent_retry", "stall_forgotten",
          "retry_after_success", "lost_timer", "deadline_resets", "chat_reads_header",
-         "retry_quota", "late_body_stalls"}
+         "retry_quota", "late_body_stalls", "offline_counts", "offline_forever"}
 
 \* The engine's constants, as src/core/retry.zig holds them.
 BaseMs            == 500
@@ -58,6 +60,7 @@ ThrottledAttempts == 10
 ThrottledWaitMs   == 180000
 PatienceMs        == 600000
 LongestWaitMs     == 60000
+OfflineMs         == 3600000
 MaxAttempts       == IF ToolsOff THEN 3 ELSE 11
 
 \* Kinds is the world's choice of failure kinds for one config, so each config stays small.
@@ -93,7 +96,7 @@ Failures == {[kind |-> k, ra |-> r] : k \in IF Lane = "any" THEN Kinds \cap Http
             \cup {[kind |-> k, ra |-> 0] : k \in Kinds \cap StreamKinds}
 
 ASSUME /\ ToolsOff \in BOOLEAN /\ Index \in 0..3 /\ Seed \in 0..25
-       /\ Kinds \subseteq HttpKinds \cup StreamKinds
+       /\ Kinds \subseteq HttpKinds \cup StreamKinds \cup {"offline"}
        /\ RetryAfters \subseteq Nat
        /\ 0 \in RetryAfters /\ Lane \in Lanes /\ LateBodies \in BOOLEAN /\ Bug \in Bugs
 
@@ -115,7 +118,7 @@ Attempts(k)  == IF Throttled(k) THEN ThrottledAttempts ELSE MaxAttempts
 \* The jitter is a function of the session's seed, the call index, and the attempt, so the core
 \* reads no entropy itself.
 Jitter(n)  == 100 + ((Seed + Index * 31 + n * 17) % (JitterPercent + 1))
-Backoff(n) == (Min(BaseMs * Pow2[n - 1], CapMs) * Jitter(n)) \div 100
+Backoff(n) == (Min(BaseMs * Pow2[Min(n - 1, 16)], CapMs) * Jitter(n)) \div 100
 \* A Retry-After with the jitter above it. A plain wait's jitter stops at the 60 s ceiling, or at
 \* the server's own value past it.
 Hinted(k, ra, n) == LET spread == (ra * Jitter(n)) \div 100
@@ -135,6 +138,9 @@ Delay(k, ra, n, w) ==
     THEN IF Patient(k) THEN Max(Backoff(n), Share(w, k, n)) ELSE Backoff(n)
     ELSE ExpectedDelay(k, ra, n, w)
 
+\* The wait number m for a network, which ends with the call's hour.
+OfflineDelay(m, ms) == Min(Backoff(m), OfflineMs - ms)
+
 VARIABLES
     phase,      \* the call's phase
     attempt,    \* the attempt in flight or just failed, from 1
@@ -147,16 +153,19 @@ VARIABLES
     announced,  \* the host saw a retrying event for the current wait
     cancelled,  \* the user cancelled (world fact, for the law)
     sentAfterCancel, \* an attempt started after cancel (history variable)
-    pinged      \* the attempt in flight received bytes without content
+    pinged,     \* the attempt in flight received bytes without content
+    offline,    \* the waits for a network: how many, and their milliseconds in all
+    counted     \* failed attempts whose request left the machine (history variable)
 
 vars == <<phase, attempt, waited, stalled, stalls, last, cause, announced, cancelled,
-          sentAfterCancel, pinged>>
+          sentAfterCancel, pinged, offline, counted>>
 
 NoFailure == [kind |-> "none", ra |-> 0, delay |-> 0]
 
 Init == /\ phase = "sending" /\ attempt = 1 /\ waited = 0 /\ stalled = FALSE /\ stalls = 0
         /\ last = NoFailure /\ cause = <<>> /\ announced = FALSE /\ cancelled = FALSE
-        /\ sentAfterCancel = FALSE /\ pinged = FALSE
+        /\ sentAfterCancel = FALSE /\ pinged = FALSE /\ offline = [waits |-> 0, ms |-> 0]
+        /\ counted = 0
 
 \* Planted off_by_one_attempts allows one attempt more, and planted
 \* unbounded_wait drops the 60 s ceiling and the throttled budget.
@@ -172,7 +181,7 @@ Exhausted(k, n, w, d) ==
 Succeed == /\ phase = "sending" /\ phase' = "completed"
            /\ UNCHANGED <<attempt, waited, stalled, stalls, last, cause, announced, cancelled,
                           sentAfterCancel>>
-           /\ UNCHANGED pinged
+           /\ UNCHANGED <<pinged, offline, counted>>
 
 \* An attempt fails. The module gives up, or announces the retry and starts the timer.
 React(f) ==
@@ -187,9 +196,27 @@ React(f) ==
           THEN phase' = "failed" /\ UNCHANGED <<waited, announced>>
           ELSE /\ phase' = "waiting" /\ waited' = waited + d
                /\ announced' = (Bug # "silent_retry")
-       /\ UNCHANGED <<attempt, cancelled, sentAfterCancel, pinged>>
+       /\ counted' = counted + 1
+       /\ UNCHANGED <<attempt, cancelled, sentAfterCancel, pinged, offline>>
 
 Fail(f) == React(f) /\ cause' = <<>>
+
+\* The machine has no network. The request goes again under the same number after its own wait, and
+\* the call ends once those waits took an hour. Planted offline_counts uses the attempt up, and
+\* planted offline_forever drops the hour.
+Offline ==
+    LET m == offline.waits + 1
+        d == IF Bug = "offline_forever" THEN Backoff(m) ELSE OfflineDelay(m, offline.ms)
+    IN /\ phase = "sending" /\ ~pinged /\ "offline" \in Kinds
+       /\ IF offline.ms >= OfflineMs /\ Bug # "offline_forever"
+          THEN /\ phase' = "failed" /\ last' = [kind |-> "offline", ra |-> 0, delay |-> 0]
+               /\ UNCHANGED <<attempt, offline, announced>>
+          ELSE /\ phase' = "waiting" /\ last' = [kind |-> "offline", ra |-> 0, delay |-> d]
+               /\ attempt' = IF Bug = "offline_counts" THEN attempt ELSE attempt - 1
+               /\ offline' = [waits |-> m, ms |-> offline.ms + d]
+               /\ announced' = TRUE
+       /\ cause' = <<>>
+       /\ UNCHANGED <<waited, stalled, stalls, cancelled, sentAfterCancel, pinged, counted>>
 
 \* An HTTP error in a named lane.
 Refuse(c, ra) == React([kind |-> KindOf(c), ra |-> ra]) /\ cause' = <<c, FALSE>>
@@ -206,7 +233,7 @@ LateBody(c, ra) ==
 \* The stream sends bytes without content, such as a ping.
 Ping == /\ phase = "sending" /\ ~pinged /\ pinged' = TRUE
         /\ UNCHANGED <<phase, attempt, waited, stalled, stalls, last, cause, announced, cancelled,
-                       sentAfterCancel>>
+                       sentAfterCancel, offline, counted>>
 
 \* The host's attempt deadline passes: the attempt fails as a timeout. Planted deadline_resets
 \* restarts the deadline on every read, as a stall timer does, so a stream that pings never ends.
@@ -219,7 +246,7 @@ Wake == /\ phase = "waiting" /\ Bug # "lost_timer"
         /\ (~cancelled \/ Bug = "attempt_after_cancel")
         /\ phase' = "sending" /\ attempt' = attempt + 1 /\ announced' = FALSE
         /\ sentAfterCancel' = (sentAfterCancel \/ cancelled) /\ pinged' = FALSE
-        /\ UNCHANGED <<waited, stalled, stalls, last, cause, cancelled>>
+        /\ UNCHANGED <<waited, stalled, stalls, last, cause, cancelled, offline, counted>>
 
 \* Cancel ends an attempt in flight or a wait.
 Cancel == /\ ~cancelled
@@ -228,7 +255,7 @@ Cancel == /\ ~cancelled
              THEN phase' = "cancelled"
              ELSE UNCHANGED phase
           /\ UNCHANGED <<attempt, waited, stalled, stalls, last, cause, announced, sentAfterCancel>>
-          /\ UNCHANGED pinged
+          /\ UNCHANGED <<pinged, offline, counted>>
 
 \* Planted: a completed call sends again.
 Reopen == /\ Bug = "retry_after_success" /\ phase = "completed" /\ ~cancelled
@@ -236,7 +263,7 @@ Reopen == /\ Bug = "retry_after_success" /\ phase = "completed" /\ ~cancelled
           /\ phase' = "sending" /\ attempt' = attempt + 1
           /\ UNCHANGED <<waited, stalled, stalls, last, cause, announced, cancelled,
                          sentAfterCancel>>
-          /\ UNCHANGED pinged
+          /\ UNCHANGED <<pinged, offline, counted>>
 
 \* A finished call stays finished. Without this TLC reports every end as a deadlock.
 Done == phase \in Terminal /\ UNCHANGED vars
@@ -245,6 +272,7 @@ Next == \/ Succeed
         \/ \E f \in Failures : Fail(f)
         \/ \E c \in IF Lane = "any" THEN {} ELSE Causes, ra \in RetryAfters :
                Refuse(c, ra) \/ LateBody(c, ra)
+        \/ Offline
         \/ Ping
         \/ Deadline
         \/ Wake
@@ -259,12 +287,13 @@ Fairness == /\ WF_vars(Deadline)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
-TypeOK == /\ phase \in Phases /\ attempt \in 1..(MaxAttempts + 1) /\ waited \in Nat
+TypeOK == /\ phase \in Phases /\ attempt \in 0..(MaxAttempts + 1) /\ waited \in Nat
           /\ stalled \in BOOLEAN /\ stalls \in 0..2
-          /\ last \in [kind : HttpKinds \cup StreamKinds \cup {"none"}, ra : Nat, delay : Nat]
+          /\ last \in [kind : HttpKinds \cup StreamKinds \cup {"none", "offline"}, ra : Nat,
+                       delay : Nat]
           /\ cause = <<>> \/ cause \in Causes \X BOOLEAN
           /\ announced \in BOOLEAN /\ cancelled \in BOOLEAN /\ sentAfterCancel \in BOOLEAN
-          /\ pinged \in BOOLEAN
+          /\ pinged \in BOOLEAN /\ offline \in [waits : Nat, ms : Nat] /\ counted \in Nat
 
 \* R1. A call makes at most 11 attempts, 3 with tools off.
 AttemptsBounded == attempt <= MaxAttempts
@@ -276,13 +305,13 @@ OnlyTransientRetries == phase = "waiting" => Transient(last.kind)
 \* for a patient failure at least its jittered share of the patience left. The wait was added to
 \* waited when it started, so waited - last.delay is what had been waited before it.
 DelayFollowsSchedule ==
-    phase = "waiting" =>
+    phase = "waiting" /\ last.kind # "offline" =>
         last.delay = ExpectedDelay(last.kind, last.ra, attempt, waited - last.delay)
 
 \* R4. A plain wait is at most 60 s, throttled waits total at most 180 s, and patient waits
 \* total at most 600 s.
 WaitBudget ==
-    phase = "waiting" =>
+    phase = "waiting" /\ last.kind # "offline" =>
         IF Patient(last.kind)
         THEN waited <= PatienceMs
         ELSE /\ last.delay <= LongestWaitMs
@@ -314,6 +343,18 @@ LaneDecides ==
 \* R12. A deadline missed in an error body is no timeout: the failure keeps its error's kind.
 LateBodyKeepsKind == cause # <<>> => last.kind \in HttpKinds
 
+\* R13. A request that cannot leave the machine is not an attempt. Its waits follow the backoff, at
+\* most 40 s each, total at most an hour, and the call fails only once they have.
+OfflineWaits ==
+    /\ phase = "waiting" => attempt = counted
+    /\ phase = "sending" => attempt = counted + 1
+    /\ offline.ms <= OfflineMs
+    /\ last.kind = "offline" =>
+           /\ phase = "waiting" =>
+                  /\ last.delay = OfflineDelay(offline.waits, offline.ms - last.delay)
+                  /\ last.delay \in 1..40000
+           /\ phase = "failed" => offline.ms = OfflineMs
+
 \* R8. An ended call stays ended.
 EndsAreFinal == [][(phase \in Terminal) => (phase' = phase)]_vars
 
@@ -325,6 +366,8 @@ CallEnds == <>(phase \in Terminal)
 WitnessLastAttempt == attempt < MaxAttempts
 \* A call retries after an error body that missed the deadline.
 WitnessLateBody == ~(phase = "waiting" /\ cause # <<>> /\ cause[2])
+\* A call waits a whole hour for a network, after its last attempt but one failed otherwise.
+WitnessOfflineHour == ~(offline.ms = OfflineMs /\ attempt = MaxAttempts)
 \* A patient wait passes the 60 s ceiling that a plain wait may not.
 WitnessLongPatientWait == ~(phase = "waiting" /\ Patient(last.kind) /\ last.delay > LongestWaitMs)
 =============================================================================

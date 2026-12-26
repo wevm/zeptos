@@ -436,6 +436,10 @@ pub const Hand = struct {
     writer: std.Io.Mutex = .init,
     /// The runtime allowed to receive acks, null between connections.
     runtime: ?u64 = null,
+    /// The runtime of the first catalog, and whether a later one had another. A hand that restarted
+    /// forgot what the session read.
+    first_runtime: ?u64 = null,
+    restarted: bool = false,
     /// The number of the connection that is open, as the ledger counts them.
     link: u32 = 0,
     /// Bytes read from the socket that the frame reader had no room for yet.
@@ -465,6 +469,8 @@ pub const Hand = struct {
         message: ?*[]const u8 = null,
         /// Runs with no other request, for a cell or the end of a turn.
         alone: bool = false,
+        /// The session has no past, which the hand hears unless it restarted since.
+        fresh: bool = false,
         /// Answers the `callback` frames of a cell. Null answers each with an `Err`.
         host_tools: ?HostTools = null,
         /// Takes each host tool call the callbacks made, oldest first, in the request's arena, so
@@ -809,6 +815,8 @@ pub const Hand = struct {
         const runtime = std.hash.Wyhash.hash(0, runtime_id);
         self.mutex.lockUncancelable(self.io);
         _ = core.hands.step(&self.ledger, .{ .connected = runtime });
+        self.restarted = self.restarted or runtime != (self.first_runtime orelse runtime);
+        self.first_runtime = self.first_runtime orelse runtime;
         const link = self.ledger.conn;
         self.mutex.unlock(self.io);
         self.writer.lockUncancelable(self.io);
@@ -1010,6 +1018,7 @@ pub const Hand = struct {
                     self.sendUnlocked(link, writeRequest(outgoing, .{
                         .id = self.flights[x].id,
                         .resumable = self.resumable,
+                        .fresh = options.fresh and !self.restarted,
                     }));
                 },
                 .resume_call => {
@@ -1042,7 +1051,10 @@ pub const Hand = struct {
         }
     }
 
-    fn writeRequest(outgoing: Outgoing, options: struct { id: u64, resumable: bool }) []const u8 {
+    fn writeRequest(
+        outgoing: Outgoing,
+        options: struct { id: u64, resumable: bool, fresh: bool },
+    ) []const u8 {
         var out: json.Out = .init(outgoing.buffer);
         core.hands.writeRequest(&out, options.id, outgoing.operation, .{
             .max_frame_bytes = max_frame_bytes,
@@ -1052,6 +1064,7 @@ pub const Hand = struct {
             .answers = true,
             .asks = true,
             .shared_images = true,
+            .fresh = options.fresh,
         }) catch unreachable;
         return out.written();
     }

@@ -99,6 +99,8 @@ export function hand(options: hand.Options): Plugin.Plugin {
       let attached =
         id === undefined && declared === undefined ? await attach(session.id) : undefined
       let connecting: ReturnType<typeof attach> | undefined
+      // The runtime of the hand first used. Another one forgot what the session read.
+      let first: string | undefined
       let selected = false
       // The session's turn, from 1, which names each call's `turn_id`.
       let turn = 1
@@ -226,7 +228,9 @@ export function hand(options: hand.Options): Plugin.Plugin {
               const target = declared === undefined ? attached : await reached(call.signal)
               if (!target) throw new Error('The hand is not attached.')
               if (typeof target === 'string') return { error: true, text: target }
-              return await (call.cell ? target.cell(request) : target.call(request))
+              first ??= target.runtime
+              const resumed = call.resumed !== false || target.runtime !== first
+              return await (call.cell ? target.cell(request) : target.call({ ...request, resumed }))
             } finally {
               running--
             }

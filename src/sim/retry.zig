@@ -19,6 +19,9 @@
 //!   a status, an `x-should-retry` and a body that names a used-up quota or none. The engine asks
 //!   for a wait or ends the run, as the table `ends` says, which was written from the providers'
 //!   documented rules and not from the core. 81 seeds cover every error.
+//! - **Offline (R13).** One call finds no network at most of its requests and gets a 500 at the
+//!   others. Its waits for a network last at most 40 s each, and the call ends once they took an
+//!   hour in all, or at the eleventh 500 before that.
 //!
 //! Usage: retry_sim [first_seed] [count], as `src/sim/engine.zig`.
 const std = @import("std");
@@ -33,6 +36,11 @@ const sessions = 32;
 const min_distinct = 8;
 /// Operations one engine may ask for before its wait, a fetch and two reads.
 const max_ops = 8;
+/// What a call may wait for a network in all, and at once: 32 s and its jitter.
+const offline_ms = 3_600_000;
+const offline_wait_ms = 40_000;
+/// Requests of one offline call: 119 waits, 11 attempts, and room to report more.
+const max_requests = 200;
 
 /// One 429 and the smallest wait it allows. The jitter adds 0 to 25 percent, in 26 steps.
 const Case = struct {
@@ -89,6 +97,7 @@ const Host = struct {
     ops: [max_ops]OpHeader = undefined,
     len: u32 = 0,
     wait_ms: ?u64 = null,
+    wait_id: u64 = 0,
     /// The run ended.
     ended: bool = false,
     failure: ?[]const u8 = null,
@@ -97,6 +106,7 @@ const Host = struct {
         const h: *Host = @ptrCast(@alignCast(ctx.?));
         std.debug.assert(header.id != 0);
         if (header.kind == .wait) {
+            h.wait_id = header.id;
             h.wait_ms = std.fmt.parseInt(u64, payload, 10) catch {
                 h.failure = "a wait's payload is not a number of milliseconds";
                 return;
@@ -128,9 +138,22 @@ fn waitOf(
     answer: Answer,
 ) error{ OutOfMemory, Failed }!?u64 {
     var host: Host = .{};
-    const e = Engine.open(gpa, .{}, .{ .ctx = &host, .op = Host.onOp, .emit = Host.onEmit }) catch
-        return error.OutOfMemory;
+    const e = try open(gpa, &host, seed, lane);
     defer e.close();
+    try serve(e, &host, answer);
+    return host.wait_ms;
+}
+
+/// An engine with one prompt under way, whose first request waits in `host`.
+fn open(
+    gpa: std.mem.Allocator,
+    host: *Host,
+    seed: u32,
+    lane: Lane,
+) error{ OutOfMemory, Failed }!*Engine {
+    const e = Engine.open(gpa, .{}, .{ .ctx = host, .op = Host.onOp, .emit = Host.onEmit }) catch
+        return error.OutOfMemory;
+    errdefer e.close();
     var buf: [256]u8 = undefined;
     const settings = std.fmt.bufPrint(
         &buf,
@@ -142,6 +165,13 @@ fn waitOf(
     e.command("{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"ping\"}") catch
         return error.Failed;
     _ = e.poll();
+    return e;
+}
+
+/// Answers the engine's request with `answer`, until the engine waits or ends the run.
+fn serve(e: *Engine, host: *Host, answer: Answer) error{Failed}!void {
+    std.debug.assert(host.wait_ms == null);
+    std.debug.assert(!host.ended);
     var at: u32 = 0;
     var sent_body = false;
     while (host.wait_ms == null and !host.ended and host.failure == null) : (at += 1) {
@@ -160,7 +190,39 @@ fn waitOf(
     }
     if (host.failure != null) return error.Failed;
     std.debug.assert(host.ended != (host.wait_ms != null));
-    return host.wait_ms;
+}
+
+/// R13: a machine without a network, whose requests sometimes reach a server that answers 500.
+fn runOffline(seed: u64) ?[]const u8 {
+    var safe: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+    defer _ = safe.deinit();
+    var rng: std.Random.DefaultPrng = .init(seed);
+    var host: Host = .{};
+    const e = open(safe.allocator(), &host, @truncate(seed), .claude) catch
+        return "an engine did not open";
+    defer e.close();
+    var away_ms: u64 = 0;
+    var refused: u32 = 0;
+    for (0..max_requests) |_| {
+        const offline = rng.random().uintLessThan(u32, 16) != 0;
+        refused += @intFromBool(!offline);
+        const answer: Answer = .{ .status = if (offline) 3 else 500, .head = "" };
+        serve(e, &host, answer) catch return "an engine neither waited nor ended (R13)";
+        const wait = host.wait_ms orelse {
+            if (offline and away_ms != offline_ms) return "a call gave up before its hour (R13)";
+            if (!offline and refused != 11) return "a call gave up before 11 attempts (R1, R13)";
+            return null;
+        };
+        if (offline) away_ms += wait;
+        if (offline and wait > offline_wait_ms) return "an offline wait passed 40 s (R13)";
+        if (away_ms > offline_ms) return "a call waited for a network past its hour (R13)";
+        if (refused >= 11) return "a call made a twelfth attempt (R1, R13)";
+        host.wait_ms = null;
+        host.len = 0;
+        e.complete(host.wait_id, 0, "") catch return "an engine refused its timer";
+        _ = e.poll();
+    }
+    return "a call without a network did not end (R13)";
 }
 
 /// R11: the engine waits exactly when the lane's table says that the error is transient.
@@ -190,7 +252,7 @@ fn runFault(seed: u64, f: Fault) ?[]const u8 {
 fn runSeed(seed: u64) ?[]const u8 {
     for (cases) |case| if (runCase(seed, case)) |failure| return failure;
     for (0..2) |i| if (runFault(seed, faultAt(seed * 2 + i))) |failure| return failure;
-    return null;
+    return runOffline(seed);
 }
 
 fn runCase(seed: u64, case: Case) ?[]const u8 {

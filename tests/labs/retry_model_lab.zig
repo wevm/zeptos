@@ -3,7 +3,7 @@
 //!
 //! Usage: retry_model_lab LEAN Retry.lean
 //!
-//! The cases are every pair of failures from 6 kinds, 9 Retry-After values and both stream states,
+//! The cases are every pair of failures from 7 kinds, 9 Retry-After values and both stream states,
 //! with tools on and off, and 20,000 seeded runs of a whole call. A run draws its seed and index
 //! from all 32-bit values and its Retry-After from the bounds of each rule and from all of `u64`,
 //! so runs reach the eleventh attempt, every reason to end, and the saturating sums.
@@ -45,17 +45,17 @@ fn step(lines: Lines, state: *retry.State, event: retry.Event) !void {
     const plan = retry.step(state, event);
     try writeEvent(lines.cases, event);
     const w = lines.expected;
-    try w.print("{t},{d},{d},{c},{t},", .{
-        state.phase, state.attempt, state.waited_ms, bit(state.stalled), state.reason,
+    try w.print("{t},{d},{d},{d},{d},{c},{t},", .{
+        state.phase,      state.attempt,      state.waited_ms, state.offline_waits,
+        state.offline_ms, bit(state.stalled), state.reason,
     });
     switch (plan) {
         .none => try w.writeAll("none "),
         .send => |n| try w.print("send:{d} ", .{n}),
         .wait => |r| {
-            std.debug.assert(r.next_attempt == r.attempt + 1);
-            try w.print("wait:{d}:{d}:{d}:{c}:{c} ", .{
-                r.attempt,        r.max_attempts, r.delay_ms, bit(r.server_requested_delay),
-                bit(r.throttled),
+            try w.print("wait:{d}:{d}:{d}:{d}:{c}:{c} ", .{
+                r.attempt,                     r.next_attempt,   r.max_attempts, r.delay_ms,
+                bit(r.server_requested_delay), bit(r.throttled),
             });
         },
         .end => |e| try w.print("end:{t}:{t} ", .{ e.phase, e.reason }),
@@ -86,7 +86,9 @@ const failure_count = std.enums.values(retry.Kind).len * afters.len * 2;
 /// A failure for one run, whose `bias` keeps most of its failures on kinds that go on.
 fn drawFailure(random: std.Random, bias: retry.Kind) retry.Failure {
     var failure = failureAt(random.uintLessThan(u64, failure_count));
-    if (random.uintLessThan(u32, 4) != 0) failure.kind = bias;
+    // An hour offline is over 100 failures in a row that end nothing.
+    const others: u32 = if (bias == .offline) 100 else 4;
+    if (random.uintLessThan(u32, others) != 0) failure.kind = bias;
     failure.retry_after_ms = switch (random.uintLessThan(u32, 16)) {
         0 => failure.retry_after_ms,
         1 => random.uintAtMost(u64, 700_000),
@@ -223,9 +225,12 @@ pub fn main(init: std.process.Init) !void {
             random.int(u32),
         );
         const bias = kinds[1 + random.uintLessThan(u64, kinds.len - 1)];
-        // Two events for each of 11 attempts, and room for strays.
-        for (0..30) |_| {
-            const event: retry.Event = switch (random.uintLessThan(u32, 40)) {
+        // Two events for each of 11 attempts and 118 waits for a network, and room for strays.
+        const events: u32 = if (bias == .offline) 300 else 30;
+        // A stray cancel would end nearly every run of that length before its hour.
+        const strays: u32 = if (bias == .offline) 2000 else 40;
+        for (0..events) |_| {
+            const event: retry.Event = switch (random.uintLessThan(u32, strays)) {
                 0 => .start,
                 1 => .succeeded,
                 2 => .timer_fired,

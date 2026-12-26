@@ -392,6 +392,7 @@ export async function signOut(login: Login): Promise<boolean> {
       () => true,
       () => false,
     )
+    await settle(internal.home)
     return { existed, saved }
   })
   if (saved.saved?.refresh_token && internal.issuer === 'claude') {
@@ -508,7 +509,11 @@ async function save(
   options: { owner: Owner; record: Omit<Record, 'version'> },
 ): Promise<Record> {
   const { owner, record } = options
-  return commit(login, { lost: 'fail', owner, record, reserved: await reserve(login, owner) })
+  const reserved = await reserve(login, owner)
+  const saved = await commit(login, { lost: 'fail', owner, record, reserved })
+  // A first sign-in made the home itself.
+  await settle(process.getBuiltinModule('node:path').dirname(login.home))
+  return saved
 }
 
 /**
@@ -614,7 +619,20 @@ async function commit(
     throw error
   }
   await reserved.handle.close()
+  await settle(login.home)
   return saved
+}
+
+/**
+ * Syncs a directory, so a power loss takes back no rename or deletion in it. Every process already
+ * sees the change, so a system that refuses the sync fails nothing.
+ */
+async function settle(directory: string): Promise<void> {
+  const fs = process.getBuiltinModule('node:fs/promises')
+  const handle = await fs.open(directory, 'r').catch(() => undefined)
+  if (!handle) return
+  await handle.sync().catch(() => undefined)
+  await handle.close()
 }
 
 /** Closes a reserved file and deletes it. */

@@ -10,8 +10,8 @@
 //! process saved or redeems the refresh token at the issuer and saves what it returns. Before it
 //! redeems it checks that the `node-lock` still names it and stamps it (`owns`), and writes the
 //! temporary file the reply goes into (`reserve`), so a full disk fails the refresh before the
-//! refresh token is spent. The save then overwrites that file with mode 0600 and renames it. The
-//! caller sends the request once more with the token `recover` leaves in `access`.
+//! refresh token is spent. The save then overwrites that file with mode 0600, renames it, and
+//! syncs the directory, so a power loss brings back no spent refresh token. The caller sends the request once more with the token `recover` leaves in `access`.
 //!
 //! The refresh request is a JSON body with `grant_type` `refresh_token`, the refresh token,
 //! Claude Code's client id, and its scopes without `org:create_api_key`, sent to
@@ -204,6 +204,8 @@ fn save(
     const reserved = try reserve(io, dir, name, &lock.token);
     errdefer discard(io, dir, reserved);
     try commit(io, name, lock, reserved, record, .fail);
+    // A first sign-in made the home itself.
+    settle(io, dir, "..");
 }
 
 /// A temporary file and its name, `<name>.<token>.tmp`. A holder that slept past its lease may
@@ -269,6 +271,19 @@ fn commit(
     if (!deleteOthers(io, lock, name, path) and lost == .fail) return error.LockLost;
     try dir.rename(path, dir, name, io);
     file.close(io);
+    settle(io, dir, ".");
+}
+
+/// Syncs the directory `path` of `dir`, so a power loss takes back no rename or deletion in it.
+/// Every process already sees the change, so a file system that refuses the sync fails nothing.
+fn settle(io: std.Io, dir: std.Io.Dir, path: []const u8) void {
+    std.debug.assert(path.len > 0);
+    // `iterate` opens it for reading, since an `O_PATH` handle refuses `fsync`.
+    const self = dir.openDir(io, path, .{ .iterate = true }) catch |err|
+        return if (err == error.Canceled) io.recancel();
+    defer self.close(io);
+    const file: std.Io.File = .{ .handle = self.handle, .flags = .{ .nonblocking = false } };
+    file.sync(io) catch |err| if (err == error.Canceled) io.recancel();
 }
 
 /// Closes a reserved file and deletes it.
@@ -1396,6 +1411,8 @@ pub fn signOut(
         // A refresh that slept past its lease then has nothing to save. The next owner may be about
         // to save one, which would undo a sign-out that lost the lock itself.
         if (!deleteOthers(io, lock, source.name, "")) return error.LockTimeout;
+        // Another process may have deleted the login without a sync, so this one always syncs.
+        defer settle(io, dir, ".");
         dir.deleteFile(
             io,
             source.name,

@@ -48,6 +48,9 @@
 //!   save, and the login file still holds it at the end.
 //! - **One process at the issuer (G6).** No refresh reaches the issuer while another one of a
 //!   live process is there, unless one of the two was paused since it checked its lock.
+//! - **Durable (G4).** The home was synced after the last save or sign-out, so a power loss brings
+//!   back no older login. The sim checks it at the end of a run without a crash. A user also signs
+//!   out there when a refusal already deleted the login.
 //! - **Every process settles (G5).** Every process that was not killed ends within 10 minutes of
 //!   virtual time. A request fails only after a refused refresh, an issuer fault, a resend whose
 //!   token expired meanwhile, or a lock wait past `lock_wait_ms` behind an issuer fault or a
@@ -196,6 +199,8 @@ const World = struct {
     releases: bool = false,
     /// Draws the pauses, so a seed's other choices stay.
     sleeps: std.Random.DefaultPrng,
+    /// The login file as the last sync of the home left it, which a power loss brings back.
+    durable: ?[]const u8 = null,
     failure: ?[]const u8 = null,
     failure_buf: [512]u8 = undefined,
     trace: bool,
@@ -468,8 +473,12 @@ fn read(w: *World) void {
 
 /// A user who signs out, once a holder sleeps, on a process that can break its lock.
 fn leave(w: *World) void {
+    while (w.pauses == 0) sleepMs(w.sim.io(), 100);
+    signOut(w);
+}
+
+fn signOut(w: *World) void {
     const io = w.sim.io();
-    while (w.pauses == 0) sleepMs(io, 100);
     var heap: std.heap.ArenaAllocator = .init(w.arena);
     var client: std.http.Client = .{ .allocator = heap.allocator(), .io = io };
     var issuer = login.claude;
@@ -680,6 +689,10 @@ fn grant(w: *World, request: *std.http.Server.Request) void {
 /// only write of 32 bytes.
 fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) void {
     const w: *World = @ptrCast(@alignCast(ctx));
+    if (kind == .sync) {
+        w.durable = readLogin(w) catch return w.fail("out of memory", .{});
+        return;
+    }
     const saving = kind == .write and std.mem.startsWith(u8, bytes, "{\"version\"");
     const stamping = kind == .write and bytes.len == 32;
     if (w.joins and process == user_process and (saving or stamping)) {
@@ -728,6 +741,17 @@ fn moved(ctx: *anyopaque, process: u32, kind: sim_io.Move, bytes: []const u8) vo
     // The two moments that matter to a lease: with the lock just taken, and with it checked.
     const odds: u32 = if (w.edge and p.stamps == w.edge_stamp and process != w.sim.unlocked) 1 else 6;
     if (w.sleeps.random().uintLessThan(u32, odds) == 0) w.sleep(p);
+}
+
+/// The bytes of the login file, in the world's arena, or null when there is none.
+fn readLogin(w: *World) error{OutOfMemory}!?[]const u8 {
+    const real = w.sim.backing.io();
+    var dir = Io.Dir.cwd().openDir(real, home, .{}) catch return null;
+    defer dir.close(real);
+    const bytes = dir.readFileAlloc(real, "claude.json", w.arena, .limited(16_384)) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else null;
+    assert(bytes.len > 0);
+    return bytes;
 }
 
 /// How long a refresh that reached the issuer is there for certain. The client gives up on it
@@ -862,6 +886,8 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
         ) });
     }
 
+    w.durable = try readLogin(&w);
+
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(0) };
     sim.spawning = issuer_process;
     var server = address.listen(io, .{}) catch |err| {
@@ -944,10 +970,26 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     for (procs) |*p| if (!p.killed) {
         if (Sim.finished(p.future.?)) p.future.?.await(io) else sim.killProcess(p.id);
     };
+    // A user signs out of a login that a process deleted, since the issuer refused it.
+    const signed_out = w.crashes == 0 and !w.leaves and !w.joins and try readLogin(&w) == null;
+    if (signed_out and w.failure == null) signOut(&w);
     sim.killProcess(issuer_process);
     sim.killProcess(reader_process);
     if (w.leaves or w.joins) sim.killProcess(user_process);
 
+    // A user who did not finish may stand between a rename and its sync, as a killed process may.
+    if (w.failure == null and w.crashes == 0 and (!w.leaves or w.left) and w.joins == w.joined) {
+        // A login that the issuer refused may come back, since it is refused again.
+        if (try readLogin(&w)) |saved| {
+            if (!std.mem.eql(u8, saved, w.durable orelse "nothing")) w.fail(
+                "G4: a power loss would bring back {s} for {s}",
+                .{ w.durable orelse "nothing", saved },
+            );
+        } else if (w.left and w.durable != null) w.fail(
+            "G4: a power loss would bring the login back after a sign-out",
+            .{},
+        );
+    }
     if (w.failure == null and w.left) {
         var dir = try Io.Dir.cwd().openDir(real_io, home, .{});
         defer dir.close(real_io);

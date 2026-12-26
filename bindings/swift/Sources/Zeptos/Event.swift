@@ -111,6 +111,7 @@ public struct Event: Sendable, Equatable, Codable {
     public let errorClass: String
     public let maxAttempts: Int
     public let modelCallIndex: Int
+    /// The next attempt, or `attempt` again when the request never left the device.
     public let nextAttempt: Int
     public let serverRequestedDelay: Bool
     public let throttled: Bool

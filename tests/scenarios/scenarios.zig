@@ -103,6 +103,9 @@ const Scenario = struct {
     /// The model call deadlines, such as a short stall timeout for a stalled stream, and the
     /// deadline of an MCP tool call, which this SDK takes as `Mcp.Options.tool_ms`.
     deadlines: ?struct { stallMs: ?u64 = null, attemptMs: ?u64 = null, toolMs: ?u32 = null } = null,
+    /// How the first connects to the provider fail, in order: `offline` as on a machine without a
+    /// network, and `host` as an unreachable host on one that has a network.
+    refused: []const Refused = &.{},
     /// The most model calls in one turn, the default when null.
     modelCalls: ?u32 = null,
     /// `allow` answers every permit in `ask` mode with allow. Without it every gated call is
@@ -383,6 +386,8 @@ const World = struct {
 fn unswept(scenario: Scenario) ?[]const u8 {
     if (scenario.storeFails) |f| if (f.times == std.math.maxInt(u32))
         return "its store never takes an append again";
+    // The session that closed is the fifth, and a turn ends once six processes in a row stopped.
+    for (scenario.steps) |step| if (step.crashes == 4) return "one more crash ends its turn";
     return null;
 }
 
@@ -441,6 +446,9 @@ fn sweepScenario(
             .io = world.io,
             .cut = cut,
             .raced = whole.raced,
+            .counts = for (scenario.steps) |step| {
+                if (step.crashes != null) break true;
+            } else false,
         };
         watched.name = try arena.print("{s}, append {d} {s}", .{
             scenario.name,
@@ -487,6 +495,43 @@ const watchdog_seconds = 120;
 var watched: struct { name: []const u8 = "", started: std.atomic.Value(u32) = .init(0) } = .{};
 
 /// Ends the process when one scenario runs longer than `watchdog_seconds`.
+const Refused = enum { offline, host };
+
+/// The `refused` connects of the running scenario. The scenarios run one at a time.
+const Network = struct {
+    var inner: *const std.Io.VTable = undefined;
+    var patched: std.Io.VTable = undefined;
+    var refused: []const Refused = &.{};
+    var down = false;
+
+    /// `io` with the connects of `list` refused.
+    fn over(io: std.Io, list: []const Refused) std.Io {
+        if (list.len == 0) return io;
+        inner = io.vtable;
+        patched = io.vtable.*;
+        patched.netConnectIp = connect;
+        refused = list;
+        down = false;
+        return .{ .userdata = io.userdata, .vtable = &patched };
+    }
+
+    fn connect(
+        userdata: ?*anyopaque,
+        address: *const std.Io.net.IpAddress,
+        options: std.Io.net.IpAddress.ConnectOptions,
+    ) std.Io.net.IpAddress.ConnectError!std.Io.net.Socket {
+        // The host looks for a route with a datagram socket, which loopback stands in for.
+        if (options.mode == .dgram) {
+            if (down) return error.NetworkUnreachable;
+            return inner.netConnectIp(userdata, &.{ .ip4 = .loopback(9) }, options);
+        }
+        if (refused.len == 0) return inner.netConnectIp(userdata, address, options);
+        down = refused[0] == .offline;
+        refused = refused[1..];
+        return if (down) error.NetworkUnreachable else error.HostUnreachable;
+    }
+};
+
 fn watchdog(io: std.Io) void {
     var last: u32 = 0;
     var idle: u32 = 0;
@@ -543,13 +588,16 @@ const Tools = struct {
 const Hook = struct {
     spec: HookSpec,
     event: []const u8,
-    calls: u32 = 0,
     log: *std.json.Array,
-    /// In the sweep, the last question before the crash is asked again when no record holds its
-    /// answer, and gets the answer it had.
+    /// In the sweep, a question is asked again after the crash when no record holds its answer, and
+    /// gets its latest answer. A batch can ask several about its calls, which their ids tell apart.
+    /// Of the others, only the last one before the crash can come again.
     probe: ?*sweep.Probe = null,
     revived: bool = false,
-    question: []const u8 = "",
+    questions: std.ArrayList([]const u8) = .empty,
+    /// The questions of the session that the store's own refusal ended. The run without a crash
+    /// asks those again too, so they do not count here.
+    refused: ?usize = null,
 
     fn run(
         ctx: ?*anyopaque,
@@ -586,20 +634,30 @@ const Hook = struct {
             .{ .bool = input.stop_hook_active },
         );
         try self.log.append(.{ .object = entry });
-        if (self.probe) |probe| {
-            const question = try std.json.Stringify.valueAlloc(
-                a,
-                std.json.Value{ .object = entry },
-                .{},
-            );
-            if (probe.crashed and !self.revived) {
-                self.revived = true;
-                if (std.mem.eql(u8, question, self.question)) self.calls -= 1;
+        const question = try std.json.Stringify.valueAlloc(
+            a,
+            std.json.Value{ .object = entry },
+            .{},
+        );
+        const asked = self.questions.items;
+        const again: ?usize = again: {
+            const probe = self.probe orelse break :again null;
+            if (probe.refused != null and self.refused == null) self.refused = asked.len;
+            if (!probe.crashed) break :again null;
+            defer self.revived = true;
+            const from = if (input.tool_use_id.len > 0)
+                0
+            else if (self.revived) asked.len else asked.len -| 1;
+            var i = asked.len;
+            while (i > @max(from, self.refused orelse 0)) {
+                i -= 1;
+                if (std.mem.eql(u8, asked[i], question)) break :again i;
             }
-            self.question = question;
-        }
-        defer self.calls += 1;
-        const value = self.spec.outputs[@min(self.calls, self.spec.outputs.len - 1)];
+            break :again null;
+        };
+        if (again == null) try self.questions.append(a, question);
+        const turn = again orelse self.questions.items.len - 1;
+        const value = self.spec.outputs[@min(turn, self.spec.outputs.len - 1)];
         return output(input.arena, value);
     }
 
@@ -938,7 +996,7 @@ fn run(
         &hook_log,
         probe,
     ) else .{};
-    var client: zeptos.Client = try .init(gpa, io, .{
+    var client: zeptos.Client = try .init(gpa, Network.over(io, scenario.refused), .{
         .providers = &.{provider},
         .plugins = plugins.items,
         .defaults = &.{},
@@ -1001,6 +1059,7 @@ fn run(
     // How many events of each type `next` returned, for `until`.
     var seen: std.StringHashMapUnmanaged(u32) = .empty;
     var run_state: Run = .{
+        .io = io,
         .arena = arena,
         .client = &client,
         .options = options,
@@ -1257,6 +1316,8 @@ fn bySession(
 /// A `wait` step's outcome, with the TypeScript package's names, copied out of the session.
 /// The session a scenario's steps drive, and what they record.
 const Run = struct {
+    /// The runner's own I/O, which `Network` does not refuse.
+    io: std.Io,
     arena: std.mem.Allocator,
     client: *zeptos.Client,
     options: zeptos.Session.Options,
@@ -1302,7 +1363,7 @@ const Run = struct {
         std.debug.assert(probe.dead);
         if (self.open) self.session.deinit();
         self.open = false;
-        try restartMock(self.client.io, self.client.gpa, self.mock_url);
+        try restartMock(self.io, self.client.gpa, self.mock_url);
         probe.dead = false;
         self.session = for (0..400) |_| {
             break self.client.session(self.options) catch |err| {
@@ -1438,7 +1499,7 @@ const Run = struct {
             self.open = false;
             // The planted failure ended the process before it read its reply, as a crash does.
             if (self.probe) |p| if (p.refused != null)
-                try restartMock(self.client.io, self.client.gpa, self.mock_url);
+                try restartMock(self.io, self.client.gpa, self.mock_url);
             if (s.crashes) |n| try self.leaveCrashed(n);
             self.session = try self.client.session(self.options);
             self.open = true;

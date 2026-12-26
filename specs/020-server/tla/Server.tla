@@ -26,13 +26,13 @@ CONSTANTS
     Restarts, \* times the server dies and another starts
     Recalls,  \* the server recalls the session's namespace as it starts
     Sick,     \* how many turns kill each process that runs them
-    Limit,    \* holders in a row that may stop in the middle of one turn
+    Limit,    \* holders that may stop in the middle of one turn
     Bug
 
 Bugs == {"none", "forget_cut", "forget_failed", "forget_held", "drop_again", "second_task",
          "recall_once", "early_release", "keep_entry", "ignore_lapse",
          "no_limit", "forget_count", "count_from_input", "late_end", "carry_count", "clear_own",
-         "count_close"}
+         "count_close", "close_forgets", "release_unopened"}
 ASSUME /\ Messages \in Nat /\ Holders \in Nat /\ Faults \in Nat /\ Restarts \in Nat
        /\ Sick \in Nat /\ Limit \in Nat \ {0} /\ Recalls \in BOOLEAN /\ Bug \in Bugs
 
@@ -41,7 +41,7 @@ VARIABLES
     turn,     \* a turn is open
     lease,    \* [by, runs]: who took it last ("none" once released), and whether its term runs
     cut,      \* the last term ran out, which no row of its holder ended
-    stops,    \* the count in the lease row: holders in a row whose term ran out
+    stops,    \* the count in the lease row: holders whose term ran out since a release
     sick,     \* the open turn kills each process that runs it
     alive,    \* the holder that took the lease last still acts
     known,    \* what the server remembers: "none", "live", "ended", or "retry"
@@ -52,8 +52,8 @@ VARIABLES
     recalled, \* the server read what an earlier one left
     landed, holders, faults, restarts,
     sicks,    \* sick turns so far
-    runs,     \* ghost: holders in a row that ran this turn
-    cuts,     \* ghost: holders in a row whose term ran out in the middle of this turn
+    runs,     \* ghost: holders that ran this turn, without those that closed in its middle
+    cuts,     \* ghost: holders whose term ran out in the middle of this turn
     wronged   \* ghost: the limit ended a turn before its time
 count == <<cut, stops, sick, sicks, runs, cuts, wronged>>
 vars == <<left, turn, lease, alive, known, tasks, phase, again, up, recalled,
@@ -84,12 +84,17 @@ Least(a, b) == IF a < b THEN a ELSE b
 \* The holder must end the turn instead of running it. Planted no_limit never does.
 Spent == turn /\ stops >= Limit /\ Bug # "no_limit"
 
-\* A holder takes the lease. Its row carries the count on: one more if the last term ran out, and
-\* zero if its holder ended it. The row cannot tell whether a turn is open. Planted count_close
-\* counts both, and late_end runs the turn once more before it looks.
+\* The count that a holder's first row carries: one more if the last term ran out, the same if its
+\* holder closed, and zero after a release. The row cannot tell whether a turn is open. Planted
+\* count_close counts a close too, and close_forgets starts again after one.
+Carried ==
+    IF lease.by = "none" THEN 0
+    ELSE IF cut \/ Bug = "count_close" THEN Least(stops + 1, Limit)
+    ELSE IF Bug = "close_forgets" THEN 0 ELSE stops
+
+\* A holder takes the lease. Planted late_end runs the turn once more before it looks.
 Count ==
-    LET stopped == lease.by # "none" /\ (cut \/ Bug = "count_close")
-        next == IF stopped THEN Least(stops + 1, Limit) ELSE 0
+    LET next == Carried
         ends == next >= Limit /\ ~(Bug = "late_end" /\ stops < Limit) /\ Bug # "no_limit"
     IN /\ stops' = next /\ cut' = FALSE
        /\ runs' = IF ~turn THEN 0 ELSE IF ends THEN runs ELSE Least(runs + 1, Limit + 1)
@@ -117,8 +122,13 @@ Finish ==
     /\ wronged' = (wronged \/ (Spent /\ cuts < Limit))
     /\ UNCHANGED <<cut, stops, sicks, runs, cuts>>
 
-\* A row of the holder ends its term, so the holders in a row start again.
+\* A release ends the count.
 Ended == cut' = FALSE /\ runs' = 0 /\ cuts' = 0 /\ UNCHANGED <<stops, sick, sicks, wronged>>
+
+\* A holder closes and its row ends the term. It did not stop in the turn, and the count stays.
+Closed ==
+    /\ cut' = FALSE /\ runs' = IF turn /\ ~Spent /\ runs > 0 THEN runs - 1 ELSE runs
+    /\ UNCHANGED <<stops, sick, sicks, cuts, wronged>>
 
 -----------------------------------------------------------------------------
 \* The world around the server.
@@ -159,7 +169,7 @@ Close ==
     /\ lease' = [lease EXCEPT !.runs = FALSE] /\ alive' = FALSE
     /\ known' = IF lease.by = "device" /\ up
                 THEN IF Bug = "forget_cut" THEN "none" ELSE "ended" ELSE known
-    /\ Ended /\ Idle /\ UNCHANGED <<left, turn, up, recalled, landed, holders, faults, restarts>>
+    /\ Closed /\ Idle /\ UNCHANGED <<left, turn, up, recalled, landed, holders, faults, restarts>>
 
 \* A holder dies, or loses its network for good. Nothing tells the server.
 Die ==
@@ -216,11 +226,17 @@ Settle == IF again THEN phase' = "opening" /\ again' = FALSE /\ UNCHANGED tasks
 Later(k) == IF k # "none" \/ Bug = "forget_failed" THEN k ELSE "retry"
 
 \* The brain opens the session. Another holder's term sends it away, and the server keeps that
-\* term's end, which it may never have heard. Planted forget_held keeps nothing.
+\* term's end, which it may never have heard. Planted forget_held keeps nothing. A brain that has
+\* the lease can still fail to open the session, and its last row says that a turn may be open.
+\* Planted release_unopened releases instead.
 Open ==
     /\ up /\ phase = "opening"
     /\ \/ /\ faults < Faults /\ faults' = faults + 1 /\ known' = Later(known)
           /\ Settle /\ UNCHANGED <<lease, alive, count>>
+       \/ /\ ~lease.runs /\ faults < Faults /\ faults' = faults + 1 /\ known' = "ended"
+          /\ lease' = [by |-> IF Bug = "release_unopened" THEN "none" ELSE "server", runs |-> FALSE]
+          /\ alive' = FALSE /\ stops' = Carried /\ cut' = FALSE /\ Settle
+          /\ UNCHANGED <<sick, sicks, runs, cuts, wronged>>
        \/ /\ lease.runs /\ UNCHANGED <<faults, lease, alive, count>>
           /\ known' = IF known = "none" /\ Bug # "forget_held" THEN "live" ELSE known
           /\ Settle
@@ -254,7 +270,7 @@ Fail ==
     /\ \E written \in BOOLEAN :
         /\ lease' = [lease EXCEPT !.runs = ~written]
         /\ known' = IF written THEN "ended" ELSE known
-        /\ IF written THEN Ended ELSE UNCHANGED count
+        /\ IF written THEN Closed ELSE UNCHANGED count
     /\ Settle /\ UNCHANGED <<left, turn, up, recalled, landed, holders, restarts>>
 
 \* The server dies with all that it remembers, and another starts. Planted forget_count kept the
@@ -307,7 +323,7 @@ EveryTurnEnds == <>[](~turn)
 \* B5. The server keeps an entry only for a term that another process may still run.
 RestCostsNothing == <>[](tasks = 0 /\ (known = "none" \/ (lease.runs /\ alive)))
 
-\* B11. A turn whose holders stop runs at most Limit times in a row, and no other turn ends for it.
+\* B11. At most Limit holders stop in a turn that runs, and no other turn ends for it.
 RunsAreBounded == runs <= Limit
 OnlyStopsEnd == ~wronged
 

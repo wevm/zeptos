@@ -326,7 +326,8 @@ fn writeCall(out: *json.Out, c: server.Call) json.Error!void {
         try out.raw(
             if (c.flags.output_prefix) ",\"output_prefix\":true" else ",\"output_prefix\":false",
         );
-        try out.raw(if (c.flags.resumable) ",\"resumable\":true}" else ",\"resumable\":false}");
+        try out.raw(if (c.flags.resumable) ",\"resumable\":true" else ",\"resumable\":false");
+        try out.raw(if (c.flags.fresh) ",\"fresh\":true}" else ",\"fresh\":false}");
     }
 }
 

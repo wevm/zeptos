@@ -62,9 +62,10 @@ const packets = [_]Packet{
     // The arguments are each config's `ToolsOff`, `Index`, and `Seed`.
     .{ .name = "retry", .dir = "specs/003-retry", .labs = &.{
         .{ .config = "retry-lab", .args = &.{ "0", "0", "0" } },
-        .{ .config = "retry-hint", .args = &.{ "0", "1", "13" } },
+        .{ .config = "retry-hint", .args = &.{ "0", "1", "13" }, .rss = 5 << 29 },
         .{ .config = "retry-tools-off", .args = &.{ "1", "0", "0" } },
         .{ .config = "retry-throttled-lab", .args = &.{ "0", "2", "0" } },
+        .{ .config = "retry-offline", .args = &.{ "0", "0", "0" } },
     }, .integration = true },
     // The arguments are each config's `Cap` and `MaxSteps`.
     .{ .name = "queue", .dir = "specs/004-queue", .labs = &.{
@@ -757,9 +758,9 @@ pub fn build(b: *std.Build) void {
         }, .tables = &.{} },
         // Each seed runs real git and bash processes over real clones, about 0.8 s.
         .{ .name = "offload", .seeds = 200, .gate_seeds = 24, .mutate_seeds = 60, .imports = &.{.{ .name = "core", .module = sim_core }}, .tables = &.{"specs/017-offload/dst/offload"} },
-        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 50, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/016-checkpoints/dst/store"} },
+        .{ .name = "store", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{.{ .name = "journal", .module = b.createModule(.{ .root_source_file = b.path("src/host/journal.zig"), .target = b.graph.host, .optimize = sim_mode }) }}, .tables = &.{"specs/016-checkpoints/dst/store"} },
         // The store of `zeptos serve`, on the same model of a drive.
-        .{ .name = "files", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 100, .imports = &.{ .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/cli/files.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }} }) }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{"specs/008-inbox/dst/files"} },
+        .{ .name = "files", .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .imports = &.{ .{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/cli/files.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "zeptos", .module = sim_sdk }} }) }, .{ .name = "zeptos", .module = sim_sdk } }, .tables = &.{"specs/008-inbox/dst/files"} },
     };
     var sim_exes: [sims.len]*std.Build.Step.Compile = undefined;
     for (sims, &sim_exes) |sim, *sim_exe| {

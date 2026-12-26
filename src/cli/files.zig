@@ -1,13 +1,26 @@
 //! The store of `zeptos serve`: one append-only file per scope in a directory, `<home>/store`, each
-//! row one JSON string on its own line. A comma ends each line of an append but its last, so an
-//! append that a crash cut counts for none of its rows, and `append` returns after the `fsync`. An
-//! exclusive lock on `lock` keeps a second server off the directory.
+//! row a line of its own. An exclusive lock on `lock` keeps a second server off the directory.
+//!
+//! A line holds the row as a JSON string, a space, or `+` for a row after the first of its append,
+//! and the CRC-32 of the line and its place in the file as 8 hexadecimal digits. A comma ends each
+//! line of an append but its last, so an append that a crash cut counts for none of its rows.
+//! `append` returns after the `fsync`. It then writes a seal over the end, without another `fsync`:
+//! the CRC-32 of the seal's own place between two `=`. The next append overwrites it.
 //!
 //! The first use of a scope recovers its file, since a device acts on every row it reads. It drops
 //! a last append that a crash cut, writes the last whole one again, and syncs the file and its
-//! name. A power loss can keep an append's end and lose a page before it, which then reads as
-//! zeros. JSON escapes a zero, so an append that holds one is cut too. The write comes first
-//! because Linux counts the pages of a failed `fsync` as clean, and a later one skips them.
+//! name. The write comes first because Linux counts the pages of a failed `fsync` as clean, and a
+//! later one skips them.
+//!
+//! Damage: a crash can cut only the last append, and no seal follows it. So a bad line with a seal
+//! or the first line of a later append behind it is an acknowledged row that went bad. The scope
+//! then answers no call, and `report` hears where the file broke. A power loss may take the seal,
+//! and damage in the last append then reads as a cut one. A read checks each row again, so damage
+//! that comes after the first use fails the read.
+//!
+//! A file from before the checksums holds lines of a JSON string alone, which are read as they are.
+//! A power loss leaves zeros in the place of a lost page, and JSON escapes a zero, so such an append
+//! that holds one is cut too. A server from before the checksums does not read a file that has some.
 //!
 //! Bounds: an open scope holds 8 bytes per row, the place of each line, and at most
 //! `max_scopes` are open besides those in use. The rest are read again when they are next used.
@@ -22,6 +35,10 @@ const Allocator = std.mem.Allocator;
 const Store = zeptos.Store;
 const assert = std.debug.assert;
 
+/// The bytes of a line after its row: the mark and the checksum.
+const sum_len = 9;
+/// The bytes of a seal, no more than those of the shortest append.
+const seal_len = 10;
 /// The scopes whose rows' places are in memory.
 const max_scopes = 1024;
 /// The longest file name that the systems in use take, less room for the suffix.
@@ -32,6 +49,8 @@ pub const Files = struct {
     io: std.Io,
     dir: std.Io.Dir,
     lock: std.Io.File,
+    /// Hears once of each damaged file, with its name and the place of the first bad line.
+    report: ?*const fn (file: []const u8, at: u64) void = null,
     /// Guards `scopes` and each scope's `users`.
     mutex: std.Io.Mutex = .init,
     scopes: std.StringHashMapUnmanaged(*Scope) = .empty,
@@ -48,6 +67,8 @@ pub const Files = struct {
         starts: std.ArrayList(u64) = .empty,
         /// The last lease row, for a fence.
         lease: ?u32 = null,
+        /// Whether an acknowledged row went bad. The scope then answers no call until a restart.
+        damaged: bool = false,
     };
 
     pub const OpenError = error{
@@ -180,85 +201,243 @@ pub const Files = struct {
 
     /// Reads the rows' places from the scope's file. The caller holds its lock.
     fn load(f: *Files, scope: *Scope) Store.Error!void {
+        if (scope.damaged) return error.Unavailable;
         scope.starts.clearRetainingCapacity();
         scope.lease = null;
         try scope.starts.append(f.gpa, 0);
-        var name: [max_name + 8]u8 = undefined;
-        if (f.dir.openFile(f.io, nameOf(scope.name, &name), .{ .mode = .read_write })) |file| {
+        var buf: [max_name + 8]u8 = undefined;
+        const name = nameOf(scope.name, &buf);
+        if (f.dir.openFile(f.io, name, .{ .mode = .read_write })) |file| {
             defer file.close(f.io);
             const buffer = try f.gpa.alloc(u8, 64 << 10);
             defer f.gpa.free(buffer);
-            const last = try f.scan(file, scope, buffer);
-            f.recover(file, last, buffer) catch return error.Unavailable;
+            const found = try f.scan(file, scope, buffer);
+            if (found.damage) |at| {
+                scope.damaged = true;
+                if (f.report) |report| report(name, at);
+                return error.Unavailable;
+            }
+            f.recover(file, found, buffer) catch return error.Unavailable;
         } else |err| if (err != error.FileNotFound) return error.Unavailable;
         scope.loaded = true;
     }
 
-    /// The bytes of a file's last whole append.
-    const Last = struct { start: u64 = 0, end: u64 = 0 };
+    /// What `scan` finds in a file.
+    const Found = struct {
+        /// The bytes of the last whole append. What follows it is a seal, or a write that a crash cut.
+        start: u64 = 0,
+        end: u64 = 0,
+        /// Whether a seal ends the file.
+        sealed: bool = false,
+        /// The first bad line, when an acknowledged append holds it.
+        damage: ?u64 = null,
+    };
 
-    /// Reads the places of a file's rows, and returns the last whole append. What follows it is a
-    /// write that a crash cut.
-    fn scan(f: *Files, file: std.Io.File, loaded: *Scope, buffer: []u8) Store.Error!Last {
-        const lease = "\"{\\\"lease\\\":";
-        var head: [lease.len]u8 = undefined;
-        var head_len: u32 = 0;
-        var at: u64 = 0;
-        var last: u8 = 0;
-        // Whether the append being read holds a zero, which only a lost page leaves.
-        var cut = false;
-        // What the last whole append left.
-        var whole: struct { starts: usize = 1, lease: ?u32 = null, last: Last = .{} } = .{};
-        while (true) {
-            const n = file.readPositionalAll(f.io, buffer, at) catch return error.Unavailable;
-            for (buffer[0..n], at..) |c, i| {
-                if (c != '\n') {
-                    if (head_len < head.len) {
-                        head[head_len] = c;
-                        head_len += 1;
-                    }
-                    last = c;
-                    cut = cut or c == 0;
-                    continue;
-                }
-                const row: u32 = @intCast(loaded.starts.items.len - 1);
-                if (std.mem.eql(u8, head[0..head_len], lease)) loaded.lease = row;
-                head_len = 0;
-                try loaded.starts.append(f.gpa, i + 1);
-                // A zero in the place of the comma does not end the append.
-                if (last == ',' or last == 0) continue;
-                if (!cut) whole = .{
-                    .starts = loaded.starts.items.len,
-                    .lease = loaded.lease,
-                    .last = .{ .start = whole.last.end, .end = i + 1 },
-                };
-                cut = false;
-            }
-            at += n;
-            if (n < buffer.len) break;
+    /// Reads the places of a file's rows.
+    fn scan(f: *Files, file: std.Io.File, loaded: *Scope, buffer: []u8) Store.Error!Found {
+        const size = file.length(f.io) catch return error.Unavailable;
+        var found: Found = .{};
+        if (size >= seal_len) {
+            var tail: [seal_len]u8 = undefined;
+            const n = file.readPositionalAll(f.io, &tail, size - seal_len) catch
+                return error.Unavailable;
+            found.sealed = n == seal_len and std.mem.eql(u8, &tail, &sealFor(size - seal_len));
         }
-        loaded.starts.shrinkRetainingCapacity(whole.starts);
-        loaded.lease = whole.lease;
-        assert(loaded.starts.items.len > 0);
-        assert(loaded.starts.getLast() == whole.last.end);
-        return whole.last;
+        // The bytes of the lines, without a seal.
+        const stop = if (found.sealed) size - seal_len else size;
+        var reader: Reader = .{ .gpa = f.gpa, .scope = loaded };
+        var line: std.ArrayList(u8) = .empty;
+        defer line.deinit(f.gpa);
+        var at: u64 = 0;
+        while (at < stop) {
+            const part = buffer[0..@intCast(@min(buffer.len, stop - at))];
+            const n = file.readPositionalAll(f.io, part, at) catch return error.Unavailable;
+            if (n != part.len) return error.Unavailable;
+            at += n;
+            var rest: []const u8 = part;
+            while (std.mem.indexOfScalar(u8, rest, '\n')) |end| {
+                try line.appendSlice(f.gpa, rest[0..end]);
+                rest = rest[end + 1 ..];
+                found.damage = try reader.take(line.items);
+                if (found.damage != null) return found;
+                line.clearRetainingCapacity();
+            }
+            try line.appendSlice(f.gpa, rest);
+        }
+        found.start = reader.start;
+        found.end = reader.end;
+        // A seal lands only once the append before it is on the drive.
+        if (found.sealed and found.end != stop)
+            found.damage = reader.bad orelse loaded.starts.getLast();
+        loaded.starts.shrinkRetainingCapacity(reader.rows + 1);
+        loaded.lease = reader.lease;
+        assert(loaded.starts.getLast() == found.end);
+        return found;
     }
+
+    /// Reads a file's lines in order into a scope.
+    const Reader = struct {
+        gpa: Allocator,
+        scope: *Scope,
+        /// The bytes of the last whole append, the rows up to its end, and the last lease of those.
+        start: u64 = 0,
+        end: u64 = 0,
+        rows: u32 = 0,
+        lease: ?u32 = null,
+        /// Where the append being read starts, and whether it holds a bad line.
+        append: u64 = 0,
+        cut: bool = false,
+        /// The first bad line after the last whole append.
+        bad: ?u64 = null,
+
+        /// Reads the next line, without its newline. Returns the place of the first bad line once
+        /// this one shows that an acknowledged append holds it.
+        fn take(r: *Reader, text: []const u8) error{OutOfMemory}!?u64 {
+            const scope = r.scope;
+            const start = scope.starts.getLast();
+            assert(start >= r.append);
+            const line: Line = .from(text, start);
+            // An append starts only once the drive holds those before it.
+            if (line.kind == .first and (r.bad != null or start != r.append))
+                return r.bad orelse r.append;
+            const good = switch (line.kind) {
+                .first, .plain => true,
+                .later => start != r.append,
+                .bad => false,
+            };
+            if (!good) {
+                r.bad = r.bad orelse start;
+                r.cut = true;
+                if (joinsAppends(text, start)) return r.bad;
+            }
+            const row: u32 = @intCast(scope.starts.items.len - 1);
+            if (std.mem.startsWith(u8, text, "\"{\\\"lease\\\":")) scope.lease = row;
+            try scope.starts.append(r.gpa, start + text.len + 1);
+            if (line.more) return null;
+            r.append = scope.starts.getLast();
+            if (!r.cut) {
+                r.rows = row + 1;
+                r.lease = scope.lease;
+                r.start = r.end;
+                r.end = r.append;
+                // An old server kept a cut append before a whole one, and only its rows are lost.
+                r.bad = null;
+            }
+            r.cut = false;
+            return null;
+        }
+
+        /// Whether the bad line `text` at `start` holds the first line of a later append, since the
+        /// newline before it went bad.
+        fn joinsAppends(text: []const u8, start: u64) bool {
+            var from: u64 = sum_len + 1;
+            while (std.mem.indexOfScalarPos(u8, text, @intCast(from), '"')) |i| : (from = i + 1) {
+                assert(i > sum_len);
+                const mark = text[i - sum_len - 1];
+                if (mark != ' ' and mark != '+') continue;
+                if (Line.from(text[i..], start + i).kind == .first) return true;
+            }
+            return false;
+        }
+    };
 
     /// Makes what `scan` found durable: drops the bytes after the last whole append, writes that
     /// append again, and syncs the file and its name.
-    fn recover(f: *Files, file: std.Io.File, last: Last, buffer: []u8) !void {
-        assert(last.start <= last.end);
-        try file.setLength(f.io, last.end);
-        var at = last.start;
-        while (at < last.end) {
-            const part = buffer[0..@intCast(@min(buffer.len, last.end - at))];
+    fn recover(f: *Files, file: std.Io.File, found: Found, buffer: []u8) !void {
+        assert(found.start <= found.end);
+        assert(found.damage == null);
+        if (!found.sealed) try file.setLength(f.io, found.end);
+        var at = found.start;
+        while (at < found.end) {
+            const part = buffer[0..@intCast(@min(buffer.len, found.end - at))];
             if (try file.readPositionalAll(f.io, part, at) != part.len) return error.Unexpected;
             try file.writePositionalAll(f.io, part, at);
             at += part.len;
         }
         try file.sync(f.io);
         try f.syncNames();
+        if (!found.sealed) f.seal(file, found.end);
     }
+
+    /// Writes the seal after the last append, which the drive holds. No sync follows. A file without
+    /// one reads the same, so a failed write fails nothing.
+    fn seal(f: *Files, file: std.Io.File, at: u64) void {
+        file.writePositionalAll(f.io, &sealFor(at), at) catch |err|
+            if (err == error.Canceled) f.io.recancel();
+    }
+
+    /// The seal of a file whose last append ends at `at`.
+    fn sealFor(at: u64) [seal_len]u8 {
+        var out: [seal_len]u8 = undefined;
+        out[0] = '=';
+        out[1..9].* = sumOf("=", false, at);
+        // No newline: one that outlived the append written over it could end a line of that append.
+        out[9] = '=';
+        return out;
+    }
+
+    /// The checksum of `text`, which starts at `at` in a file, as hexadecimal digits.
+    fn sumOf(text: []const u8, more: bool, at: u64) [8]u8 {
+        var crc: std.hash.Crc32 = .init();
+        crc.update(text);
+        crc.update(if (more) "," else "");
+        crc.update(std.mem.asBytes(&std.mem.nativeToLittle(u64, at)));
+        var out: [8]u8 = undefined;
+        _ = std.fmt.bufPrint(&out, "{x:0>8}", .{crc.final()}) catch unreachable;
+        return out;
+    }
+
+    /// A line of a file, without its newline.
+    const Line = struct {
+        kind: enum {
+            /// It holds the first row of an append.
+            first,
+            /// It holds a later row of an append.
+            later,
+            /// It holds a row without a checksum.
+            plain,
+            /// Its checksum differs, or it is no line that the store writes.
+            bad,
+        },
+        /// Whether its append has more lines.
+        more: bool,
+        /// The row's JSON string.
+        json: []const u8,
+
+        /// Whether `body` is one JSON string as the store wrote it. A flipped bit can end a line inside a
+        /// row, or make the last digit of a checksum a quote.
+        fn isString(body: []const u8) bool {
+            if (body[0] != '"') return false;
+            if (std.mem.indexOfScalar(u8, body, 0) != null) return false;
+            var i: u64 = 1;
+            while (i < body.len) : (i += 1) switch (body[@intCast(i)]) {
+                '"' => return i + 1 == body.len,
+                '\\' => i += 1,
+                else => {},
+            };
+            return false;
+        }
+
+        /// Reads the line `text` that starts at `at` in the file.
+        fn from(text: []const u8, at: u64) Line {
+            const comma = std.mem.endsWith(u8, text, ",");
+            const body = text[0 .. text.len - @intFromBool(comma)];
+            // A zero in the place of the comma does not end the append.
+            const more = comma or std.mem.endsWith(u8, text, "\x00");
+            const bad: Line = .{ .kind = .bad, .more = more, .json = "" };
+            if (body.len < 2) return bad;
+            if (isString(body)) return .{ .kind = .plain, .more = more, .json = body };
+            if (body.len < 2 + sum_len) return bad;
+            const marked = body[0 .. body.len - 8];
+            const json = marked[0 .. marked.len - 1];
+            if (!std.mem.eql(u8, body[marked.len..], &sumOf(marked, comma, at))) return bad;
+            return .{ .kind = switch (marked[json.len]) {
+                ' ' => .first,
+                '+' => .later,
+                else => return bad,
+            }, .more = more, .json = json };
+        }
+    };
 
     /// Syncs the directory, where a new file's name lives.
     fn syncNames(f: *Files) !void {
@@ -296,9 +475,13 @@ pub const Files = struct {
         {
             errdefer known.starts.shrinkRetainingCapacity(last + 1);
             for (rows, 1..) |row, count| {
+                const at = bytes.written().len;
                 std.json.Stringify.value(row, .{}, &bytes.writer) catch return error.OutOfMemory;
-                const end = if (count < rows.len) ",\n" else "\n";
-                bytes.writer.writeAll(end) catch return error.OutOfMemory;
+                bytes.writer.writeByte(if (count == 1) ' ' else '+') catch return error.OutOfMemory;
+                const more = count < rows.len;
+                const sum = sumOf(bytes.written()[at..], more, start + at);
+                bytes.writer.print("{s}{s}\n", .{ &sum, if (more) "," else "" }) catch
+                    return error.OutOfMemory;
                 known.starts.appendAssumeCapacity(start + bytes.written().len);
             }
         }
@@ -325,6 +508,7 @@ pub const Files = struct {
         try file.writePositionalAll(f.io, line.bytes, line.at);
         try file.sync(f.io);
         if (line.at == 0) try f.syncNames();
+        f.seal(file, line.at + line.bytes.len);
     }
 
     fn appendFenced(
@@ -389,8 +573,9 @@ pub const Files = struct {
         const rows = try arena.alloc([]const u8, lines.len - 1);
         for (rows, lines[0 .. lines.len - 1], lines[1..]) |*row, start, end| {
             const whole = bytes[@intCast(start - lines[0])..@intCast(end - 1 - lines[0])];
-            const line = std.mem.trimEnd(u8, whole, ",");
-            row.* = std.json.parseFromSliceLeaky([]const u8, arena, line, .{}) catch |err|
+            const line: Line = .from(whole, start);
+            if (line.kind == .bad) return error.Unavailable;
+            row.* = std.json.parseFromSliceLeaky([]const u8, arena, line.json, .{}) catch |err|
                 return if (err == error.OutOfMemory) error.OutOfMemory else error.Unavailable;
         }
         return rows;

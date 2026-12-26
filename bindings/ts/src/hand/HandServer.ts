@@ -466,8 +466,8 @@ async function session(options: {
           input: call.input,
           model: call.model,
           name: call.name,
-          // A brain does not say what its sessions read before this hand started.
-          resumed: true,
+          // Without the flag the session may have read files that this hand knows nothing of.
+          resumed: !call.fresh,
           sessionId: name,
           signal,
         })

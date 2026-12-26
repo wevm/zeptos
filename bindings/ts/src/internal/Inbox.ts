@@ -398,7 +398,7 @@ export type Owner = {
    * is known now and not at the next renewal. Throws {@link LeaseLostError} then.
    */
   confirm(): Promise<void>
-  /** How many holders in a row stopped in the middle of the turn this process goes on with. */
+  /** How many holders stopped in the middle of the turn this process goes on with. */
   readonly crashes: number
   /**
    * Whether a claimed message's request is one the session holds, so it is answered with it (X6).

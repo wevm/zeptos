@@ -276,7 +276,7 @@ Before an upgrade, finish interrupted turns that use hands or host tools. Older 
 
 Reopening the same session restores queued, cancelled and steered requests from the journal even if the event log lacks their results. It also reports the end of a turn that a crash kept out of the event log. A pending steer joins the next new model call once. A tool call that a crash cut off reports an interruption instead of running twice.
 
-A turn that stops six processes in a row does not run again. The seventh ends it as `run.failed` with the code `crashes`, sends no model call, and goes on with the next request. Only a session on a client store counts them:
+A turn that stops six processes does not run again. The seventh ends it as `run.failed` with the code `crashes`, sends no model call, and goes on with the next request. Only a session on a client store counts them:
 
 ```ts
 // After a crash, a session opened with the same id picks its request up.
@@ -1083,7 +1083,7 @@ On Cloudflare Workers, `sandbox({ module })` takes Zembed's `zembed-core-py.wasm
 
 ### Retries
 
-The engine sends a failed model call again after a backoff when the error is transient, such as HTTP 429, 500, or a cut stream. `model.attempt.retrying` announces it. Deadlines bound each attempt, tool call, and permit, and `limits.modelCalls` bounds a turn:
+The engine sends a failed model call again after a backoff when the error is transient, such as HTTP 429, 500, or a cut stream. `model.attempt.retrying` announces it. Without a network the call waits for one, up to an hour, and those tries do not count as attempts. Deadlines bound each attempt, tool call, and permit, and `limits.modelCalls` bounds a turn:
 
 ```ts
 // Print each retry of a failed model call.

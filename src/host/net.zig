@@ -60,9 +60,10 @@ pub const Transport = struct {
     /// until it returns.
     request: *const fn (ctx: ?*anyopaque, request: Request) Error!Response,
 
-    /// A failure a retry may fix, as a request that failed on the way, or the cancelation of
-    /// the call.
-    pub const Error = error{ RequestFailed, Canceled };
+    /// A failure a retry may fix, as a request that failed on the way, a request that never left
+    /// the machine, which has no network, or the cancelation of the call. A call waits up to an
+    /// hour for a network.
+    pub const Error = error{ RequestFailed, Offline, Canceled };
 
     /// One request the engine wrote, as TypeScript's `Transport.Request`.
     pub const Request = struct {
@@ -298,7 +299,7 @@ pub const Net = struct {
     session: []const u8 = "",
     /// The error the last fetch's connect or send failed with, which `RequestFailed` folds
     /// away, so the failure's text can name it, as `RequestFailed: ConnectionRefused`.
-    cause: ?Cause = null,
+    cause: ?dialer.Cause = null,
 
     pub fn init(gpa: std.mem.Allocator, io: std.Io, provider: Provider) Net {
         return .{
@@ -402,10 +403,17 @@ pub const Net = struct {
         };
     }
 
-    /// Only a request that failed on the way may succeed when sent again.
+    /// Only a request that failed on the way or never left the machine may succeed when sent again.
     fn fetchRefused(self: *Net, err: FetchError) Fetched {
         var text: [96]u8 = undefined;
-        const status = @intFromBool(err != error.RequestFailed);
+        const status: u32 = switch (err) {
+            error.Offline => 3,
+            error.RequestFailed => status: {
+                const cause = self.cause orelse break :status 0;
+                break :status if (dialer.offline(self.client.io, cause)) 3 else 0;
+            },
+            else => 1,
+        };
         return .failure(status, "{s}", .{self.errorText(&text, err)});
     }
 
@@ -508,17 +516,14 @@ pub const Net = struct {
         /// A transport answered with a status outside 100 to 599.
         InvalidStatus,
         RequestFailed,
+        /// The machine has no network, as a transport reports it.
+        Offline,
         ConnectTimedOut,
         HeadTimedOut,
         AttemptTimedOut,
     };
 
-    /// What `std.http` can fail a connect or a send with.
-    const Cause = std.http.Client.RequestError ||
-        std.http.Client.Request.ReceiveHeadError ||
-        std.Io.Writer.Error;
-
-    fn failed(self: *Net, err: Cause) error{RequestFailed} {
+    fn failed(self: *Net, err: dialer.Cause) error{RequestFailed} {
         self.cause = err;
         return error.RequestFailed;
     }
@@ -736,7 +741,10 @@ pub const Net = struct {
         ) orelse return if (left <= self.deadlines.first_byte_ms)
             error.AttemptTimedOut
         else
-            error.HeadTimedOut) catch return error.RequestFailed;
+            error.HeadTimedOut) catch |err| return switch (err) {
+            error.Offline => error.Offline,
+            error.RequestFailed, error.Canceled => error.RequestFailed,
+        };
         // A status from outside the process is checked, never asserted.
         if (response.status < 100 or response.status > 599) {
             if (response.close) |close| close(response.ctx);

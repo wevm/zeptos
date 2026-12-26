@@ -15,6 +15,11 @@
 (* writes the last frame again, and syncs the file and the directory       *)
 (* before the host acts on what it read.                                   *)
 (*                                                                         *)
+(* A seal ends the file: a last slot that the host writes once the frames  *)
+(* before it are on the drive, and does not sync. The next append takes    *)
+(* its place. A bad frame before a seal is damage. The seal's own write    *)
+(* may fail, as on a full disk, which fails nothing.                       *)
+(*                                                                         *)
 (* A power loss leaves each frame that the drive does not hold whole,      *)
 (* torn or absent. Once, a bit flips in a frame at rest.                   *)
 (***************************************************************************)
@@ -24,7 +29,8 @@ CONSTANTS MaxAppends, MaxFaults, Bug
 
 Bugs == {"none", "no_sync", "no_dir_sync", "no_tmp_sync", "no_open_sync", "no_open_dir_sync",
          "no_tail_rewrite", "torn_returned", "torn_as_corrupt", "damage_as_torn",
-         "checkpoint_as_torn", "no_copy", "copy_unsynced", "stuck_open"}
+         "checkpoint_as_torn", "no_copy", "copy_unsynced", "stuck_open", "seal_ignored",
+         "seal_early"}
 
 ASSUME MaxAppends \in 1..6 /\ MaxFaults \in 0..4 /\ Bug \in Bugs
 
@@ -52,6 +58,10 @@ Frame(has, ck, ok) == [has |-> has, ck |-> ck, ok |-> ok]
 Empty  == [c |-> <<>>, d |-> <<>>, skip |-> {}]
 NoFile == [c |-> <<Frame(<<>>, FALSE, "none")>>, d |-> <<>>, skip |-> {}]
 
+\* The slot of a seal, and the frames of `c` with one after them.
+Seal == [has |-> <<>>, ck |-> FALSE, ok |-> "seal"]
+Frames(c) == IF c # <<>> /\ c[Len(c)].ok = "seal" THEN SubSeq(c, 1, Len(c) - 1) ELSE c
+
 Torn(f) == [f EXCEPT !.ok = "torn"]
 IsPrefix(a, b) == Len(a) <= Len(b) /\ SubSeq(b, 1, Len(a)) = a
 
@@ -67,8 +77,10 @@ Read(c) == IF c = <<>> THEN <<>> ELSE Head(c).has \o Read(Tail(c))
 \* file is bad.
 Refuses(c) ==
     LET n == Good(c) IN
-    /\ n < Len(c)
-    /\ \/ \E i \in (n + 2)..Len(c) : c[i].ok = "good" /\ Bug # "damage_as_torn"
+    \* What follows a seal is an append that a crash cut.
+    /\ n < Len(c) /\ c[n + 1].ok # "seal"
+    /\ \/ \E i \in (n + 2)..Len(c) : \/ c[i].ok = "good" /\ Bug # "damage_as_torn"
+                                     \/ c[i].ok = "seal" /\ Bug \notin {"damage_as_torn", "seal_ignored"}
        \/ n = 0 /\ c[1].ck /\ Bug # "checkpoint_as_torn"
        \/ Bug = "torn_as_corrupt"
 
@@ -78,6 +90,8 @@ Dirty(f) == {i \in DOMAIN f.c : ~Same(f, i)} \ f.skip
 Synced(f) == [f EXCEPT !.d = [i \in DOMAIN f.c |-> IF Same(f, i) \/ i \in Dirty(f)
                                                    THEN f.c[i] ELSE Torn(f.c[i])]]
 Failed(f) == [f EXCEPT !.skip = @ \cup Dirty(f)]
+\* `f` after the write of a seal it lacks, or after that write failed.
+Sealed(f) == IF Frames(f.c) # f.c THEN {f} ELSE {f, [f EXCEPT !.c = Append(@, Seal), !.skip = @ \ {Len(f.c) + 1}]}
 
 \* What a power loss leaves of `f`: either length, and each frame the drive did not hold as the
 \* cache had it, as the drive had it, or torn.
@@ -95,21 +109,23 @@ Init == /\ pc = "ready" /\ main = Empty /\ prev = NoFile /\ tmp = Empty /\ next 
         /\ flight = 0 /\ log = <<>> /\ seen = <<>> /\ faults = 0 /\ flipped = FALSE
         /\ hurt = FALSE /\ copy = "none" /\ dropped = FALSE
 
-\* One write at the end of the file.
+\* One write at the end of the file, over the seal. Planted seal_early writes the new seal with it.
 Write == /\ pc = "ready" /\ next \in Ids
-         /\ main' = [main EXCEPT !.c = Append(@, Frame(<<next>>, FALSE, "good"))]
+         /\ LET c == Append(Frames(main.c), Frame(<<next>>, FALSE, "good"))
+            IN  main' = [main EXCEPT !.c = IF Bug = "seal_early" THEN Append(c, Seal) ELSE c,
+                                     !.skip = @ \ {Len(c)}]
          /\ flight' = next /\ next' = next + 1 /\ pc' = "sync"
          /\ UNCHANGED <<prev, tmp, log, seen, faults, flipped, hurt, copy, dropped>>
 
-\* The sync that acknowledges the append.
+\* The sync that acknowledges the append, and the seal after it.
 Sync == /\ pc = "sync" /\ pc' = "ready"
-        /\ main' = IF Bug = "no_sync" THEN main ELSE Synced(main)
+        /\ main' \in Sealed(IF Bug = "no_sync" THEN main ELSE Synced(main))
         /\ log' = Append(log, flight) /\ flight' = 0
         /\ UNCHANGED <<prev, tmp, next, seen, faults, flipped, hurt, copy, dropped>>
 
 \* An append that ends in a checkpoint writes a new file, over any an earlier try left.
 Fresh == /\ pc = "ready" /\ next \in Ids
-         /\ tmp' = [tmp EXCEPT !.c = <<Frame(Append(log, next), TRUE, "good")>>, !.skip = {}]
+         /\ tmp' = [tmp EXCEPT !.c = <<Frame(Append(log, next), TRUE, "good"), Seal>>, !.skip = {}]
          /\ flight' = next /\ next' = next + 1 /\ pc' = "tmp_sync"
          /\ UNCHANGED <<main, prev, log, seen, faults, flipped, hurt, copy, dropped>>
 
@@ -133,8 +149,10 @@ DirSync == /\ pc = "dir_sync" /\ pc' = "ready"
 Kept == LET c == Whole(main.c)
             n == Len(c)
             again == n > 1 \/ (n = 1 /\ ~c[1].ck)
-        IN  [c |-> c, d |-> main.d,
-             skip |-> {i \in main.skip : i <= n
+            \* A whole file keeps its seal.
+            sealed == IF Len(main.c) = n + 1 /\ main.c[n + 1].ok = "seal" THEN <<Seal>> ELSE <<>>
+        IN  [c |-> c \o sealed, d |-> main.d,
+             skip |-> {i \in main.skip : i <= Len(c \o sealed)
                                          /\ (i # n \/ ~again \/ Bug = "no_tail_rewrite")}]
 
 \* Planted stuck_open waits for a torn frame to become whole.
@@ -153,7 +171,8 @@ OpenSync == /\ pc = "open_sync" /\ pc' = "open_dir"
 OpenDir == /\ pc = "open_dir" /\ pc' = "ready"
            /\ prev' = IF Bug = "no_open_dir_sync" THEN prev ELSE NoFile
            /\ log' = seen /\ flight' = 0
-           /\ UNCHANGED <<main, tmp, next, seen, faults, flipped, hurt, copy, dropped>>
+           /\ main' \in Sealed(main)
+           /\ UNCHANGED <<tmp, next, seen, faults, flipped, hurt, copy, dropped>>
 
 \* A salvage copies the file, syncs the copy, and cuts the file before the damage.
 Copy == /\ pc = "refused" /\ copy # "drive"
@@ -193,20 +212,21 @@ Power == /\ Fault /\ pc' = "closed" /\ tmp' = Empty /\ prev' = NoFile
          /\ copy' = IF copy = "drive" THEN copy ELSE "none"
          /\ UNCHANGED <<next, flight, log, seen, flipped, hurt, dropped>>
 
-\* A bit flips in a whole frame that rests on the drive. In the last frame it reads as a cut append,
-\* whose loss no format without a later write can tell, except in a checkpoint that starts the file.
+\* A bit flips in a whole frame or in the seal of a file that rests on the drive. In the last frame of
+\* a file without a seal it reads as a cut append, except in a checkpoint that starts the file. In the
+\* seal it changes nothing.
 Flip == /\ pc = "closed" /\ ~flipped /\ prev = NoFile
         /\ \E i \in DOMAIN main.c :
-             /\ main.c[i].ok = "good" /\ main.c = main.d
+             /\ main.c[i].ok \in {"good", "seal"} /\ main.c = main.d
              /\ LET bad == [main.c EXCEPT ![i].ok = "flipped"]
                     rest == Read(SubSeq(main.c, 1, i - 1))
-                    silent == i = Len(main.c) /\ ~(i = 1 /\ main.c[1].ck)
                     \* A frame cut after the damage follows it with no whole frame.
-                    alone == ~\E j \in (i + 1)..Len(main.c) : main.c[j].ok = "good"
-                    last == silent \/ (alone /\ ~(i = 1 /\ main.c[1].ck))
+                    alone == ~\E j \in (i + 1)..Len(main.c) : main.c[j].ok \in {"good", "seal"}
+                    last == alone /\ ~(i = 1 /\ main.c[1].ck)
+                    seal == main.c[i].ok = "seal"
                 IN  /\ main' = [c |-> bad, d |-> bad, skip |-> {}]
-                    /\ hurt' = ~last
-                    /\ log' = IF last THEN Common(log, rest) ELSE log
+                    /\ hurt' = (~seal /\ ~last)
+                    /\ log' = IF last /\ ~seal THEN Common(log, rest) ELSE log
         /\ flipped' = TRUE
         /\ UNCHANGED <<pc, prev, tmp, next, flight, seen, faults, copy, dropped>>
 
@@ -222,9 +242,9 @@ Fairness == WF_vars(Open) /\ WF_vars(OpenSync) /\ WF_vars(OpenDir) /\ WF_vars(Co
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
-Files == [c : Seq([has : Seq(Ids), ck : BOOLEAN, ok : {"good", "torn", "flipped", "none"}]),
-          d : Seq([has : Seq(Ids), ck : BOOLEAN, ok : {"good", "torn", "flipped", "none"}]),
-          skip : SUBSET (1..(MaxAppends + 1))]
+Files == [c : Seq([has : Seq(Ids), ck : BOOLEAN, ok : {"good", "torn", "flipped", "seal", "none"}]),
+          d : Seq([has : Seq(Ids), ck : BOOLEAN, ok : {"good", "torn", "flipped", "seal", "none"}]),
+          skip : SUBSET (1..(MaxAppends + 2))]
 TypeOK == /\ pc \in {"ready", "sync", "tmp_sync", "rename", "dir_sync", "closed", "refused",
                      "open_sync", "open_dir", "copy_sync"}
           /\ main \in Files /\ prev \in Files /\ tmp \in Files
@@ -240,7 +260,8 @@ Durable == Opened => IsPrefix(log, seen)
 \* P2.
 WholeAppends == Opened => seen \in {log, Append(log, flight)}
 \* P3.
-TornOpens == pc = "refused" => flipped
+\* The damaged file can come back with a power loss that takes a salvage.
+TornOpens == pc = "refused" => hurt \/ dropped
 \* P4.
 DamageRefused == hurt => pc \in {"closed", "refused", "copy_sync"}
 \* P5.
@@ -250,8 +271,13 @@ OpensAgain == pc = "closed" ~> pc \in {"ready", "refused"}
 
 WitnessCheckpointAfterPower == ~(Opened /\ faults > 0 /\ main.c # <<>> /\ main.c[1].ck)
 WitnessOldFileAfterRename == ~(Opened /\ flight # 0 /\ Len(log) > 1 /\ seen = log /\ faults = 1)
-WitnessTornTail == ~(pc = "closed" /\ main.c # <<>> /\ main.c[Len(main.c)].ok = "torn" /\ ~flipped)
+WitnessTornTail == ~(pc = "closed" /\ main.c # <<>> /\ main.c[Len(main.c)].ok = "torn"
+                     /\ main.c[Len(main.c)].has # <<>> /\ ~flipped)
 WitnessUnansweredKept == ~(Opened /\ flight # 0 /\ seen = Append(log, flight))
 WitnessSalvaged == ~(pc = "ready" /\ dropped /\ Len(log) > 0)
+WitnessSealRefuses == ~(pc = "refused" /\ \E i \in 1..(Len(main.c) - 1) :
+                          i > 1 /\ main.c[i].ok = "flipped" /\ main.c[i + 1].ok = "seal")
+WitnessLostSeal == ~(pc = "closed" /\ flipped /\ ~hurt /\ Len(main.c) > 1
+                     /\ main.c[Len(main.c)].ok = "flipped" /\ main.c[Len(main.c)].has # <<>>)
 WitnessSkipped == ~(pc = "closed" /\ main.skip # {})
 =============================================================================

@@ -22,6 +22,8 @@ const Lab = struct {
     sent_after_cancel: bool = false,
     stalls: u32 = 0,
     announced: bool = false,
+    /// Failures of attempts that left the machine.
+    counted: u32 = 0,
     last: Record = .{ .kind = "none", .ra = 0, .delay = 0 },
     /// The plan of the last step said the call ended.
     ended: bool = false,
@@ -50,7 +52,9 @@ const Lab = struct {
         switch (event) {
             .failed => |f| {
                 // The attempt deadline is the model's `stall` with no Retry-After.
-                const fields: Record = if (std.mem.eql(u8, label, "Deadline"))
+                const fields: Record = if (f.kind == .offline)
+                    .{ .kind = "offline", .ra = 0, .delay = 0 }
+                else if (std.mem.eql(u8, label, "Deadline"))
                     .{ .kind = "stall", .ra = 0, .delay = 0 }
                 else
                     record(label);
@@ -59,6 +63,7 @@ const Lab = struct {
                     .ra = fields.ra,
                     .delay = if (plan == .wait) plan.wait.delay_ms else lab.last.delay,
                 };
+                if (f.kind != .offline) lab.counted += 1;
                 if (f.kind == .timeout) lab.stalls = @min(lab.stalls + 1, 2);
                 lab.announced = plan == .wait;
             },
@@ -73,9 +78,13 @@ const Lab = struct {
                 if (n != lab.state.attempt or lab.state.phase != .sending) return false;
             },
             .wait => |w| {
-                if (w.attempt != before.attempt or
-                    w.next_attempt != before.attempt + 1) return false;
-                if (lab.state.waited_ms != before.waited_ms + w.delay_ms) return false;
+                const offline = event.failed.kind == .offline;
+                if (w.attempt != before.attempt) return false;
+                if (w.next_attempt != before.attempt + @intFromBool(!offline)) return false;
+                const waited = lab.state.waited_ms - before.waited_ms;
+                const away = lab.state.offline_ms - before.offline_ms;
+                if (waited != if (offline) 0 else w.delay_ms) return false;
+                if (away != if (offline) w.delay_ms else 0) return false;
             },
             .end => |e| if (e.phase != lab.state.phase or
                 e.reason != lab.state.reason) return false,
@@ -94,6 +103,7 @@ fn eventFor(label: []const u8) ?retry.Event {
     if (std.mem.eql(u8, label, "Ping")) return null;
     // The attempt deadline, here before the head arrived, which counts as a timeout all the same.
     if (std.mem.eql(u8, label, "Deadline")) return .{ .failed = .{ .kind = .timeout } };
+    if (std.mem.eql(u8, label, "Offline")) return .{ .failed = .{ .kind = .offline } };
     if (std.mem.startsWith(u8, label, "Fail(")) {
         const fields = record(label);
         const after: ?u64 = if (fields.ra == 0) null else fields.ra;
@@ -158,16 +168,21 @@ fn number(text: []const u8, key: []const u8) u64 {
 }
 
 /// The refinement mapping: the model's variables as a function of the module's state and the
-/// history rebuilt from its plans. `phase`, `attempt`, `waited`, and `stalled` are the module's
-/// own fields. `stalls`, `announced`, `cancelled`, `sentAfterCancel`, and `last` are rebuilt from
-/// events and plans, and `last.delay` is compared while a wait runs, the only time a plan
-/// reports it. `ended` checks that a plan says the call ended exactly on the step that ends it.
+/// history rebuilt from its plans. `phase`, `attempt`, `waited`, `offline`, and `stalled` are the
+/// module's own fields. `stalls`, `counted`, `announced`, `cancelled`, `sentAfterCancel`, and
+/// `last` are rebuilt from events and plans, and `last.delay` is compared while a wait runs, the
+/// only time a plan reports it. `ended` checks that a plan says the call ended exactly on the step
+/// that ends it.
 fn refines(lab: Lab, node: graph.Node, terminal_before: bool) ?[]const u8 {
     const s = lab.state;
     if (!std.mem.eql(u8, @tagName(s.phase), node.get("phase"))) return "phase";
     if (s.attempt != node.int("attempt")) return "attempt";
     if (s.waited_ms != node.int("waited")) return "waited";
     if (s.stalled != node.boolean("stalled")) return "stalled";
+    const offline = node.get("offline");
+    if (s.offline_waits != number(offline, "waits |-> ")) return "offline.waits";
+    if (s.offline_ms != number(offline, "ms |-> ")) return "offline.ms";
+    if (lab.counted != node.int("counted")) return "counted";
     if (lab.stalls != node.int("stalls")) return "stalls";
     if (lab.announced != node.boolean("announced")) return "announced";
     if (lab.cancelled != node.boolean("cancelled")) return "cancelled";
@@ -246,8 +261,8 @@ pub fn main(init: std.process.Init) !void {
     config_tools_off = std.mem.eql(u8, args[2], "1");
     config_index = try std.fmt.parseInt(u32, args[3], 10);
     config_seed = try std.fmt.parseInt(u32, args[4], 10);
-    // The design config's graph is about 280 MB of dot.
-    const text = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(1 << 30));
+    // The largest graph, of `retry-hint`, is 1.1 GB of dot.
+    const text = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(5 << 28));
     const g = try graph.Graph.parse(arena, text);
     if (g.initials.len != 1) return error.OneInitialState;
 

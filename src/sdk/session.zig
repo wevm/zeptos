@@ -852,6 +852,7 @@ pub const Session = struct {
                 ).remote.outputTokenBudget(options.harness == .claude, model),
                 .host_context = &self.host_context,
                 .harness = if (options.harness == .claude) "claude" else "codex",
+                .fresh = true,
             };
             if (target.id == null) self.hand = try self.attach(target);
         } else if (client.workspace != null) {
@@ -918,7 +919,9 @@ pub const Session = struct {
             };
         }
         errdefer if (self.owner) |*o| {
-            o.release(io, .{});
+            // A turn of an earlier process may be open, so a session that does not open releases
+            // nothing (B2). One that closed on a store failure has ended its term.
+            if (self.status == .open) o.release(io, .{ .cut = true });
             o.deinit(gpa);
         };
         // A tree's rows from an earlier process, owned by `gpa`.
@@ -1130,6 +1133,7 @@ pub const Session = struct {
         w.print("],\"crashes\":{d},\"seq\":{d}}}", .{ crashes, self.log_rows }) catch
             return error.OutOfMemory;
         if (self.workspace) |*workspace| workspace.tools.resumed = true;
+        self.hand_context.fresh = false;
         try self.engine.command(bytes.written());
         try self.reportEnds();
         const inbox_state = &self.engine.inbox;
@@ -1219,8 +1223,12 @@ pub const Session = struct {
     /// Closes the engine and stops the workspace commands that run. Later actions return
     /// `error.Closed`, and `get` still reads requests.
     pub fn close(self: *Session) void {
+        self.stop(self.running != null or self.anyQueued());
+    }
+
+    /// Closes the engine and ends the lease's term. With `cut`, a turn may be open.
+    fn stop(self: *Session, cut: bool) void {
         if (self.status == .closed) return;
-        const cut = self.running != null or self.anyQueued();
         self.status = .closed;
         self.model.ditch(self.gpa);
         self.drainStores();
@@ -3356,7 +3364,7 @@ pub const Session = struct {
         // The engine stopped with its request open, as after a crash, so the session closes, and
         // one opened on the same store resumes the request.
         if (failure != null or lost) {
-            self.close();
+            self.stop(true);
             return error.Closed;
         }
     }
