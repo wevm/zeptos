@@ -17,7 +17,8 @@ revokes its caller, and never hold up a server that stops.
 ### The server and its store
 
 The server answers each route for one **namespace**, the part of the store that `authorize` returned
-for the caller. It decides no order: the store refuses an append at any position but the end, and the
+for the caller. Without one, the caller reaches the whole store, whose rows sit where a client
+without a server keeps them. The server decides no order: the store refuses an append at any position but the end, and the
 [inbox](../008-inbox/README.md) decides who runs a session.
 
 ```text
@@ -28,7 +29,42 @@ device <-- follow, subscribe ----- server
 ```
 
 The **fallback brain** opens the session as any other process would. It takes the lease, runs what
-waits, and releases the lease once nothing arrived for 1 s.
+waits, and releases the lease once nothing arrived for `idle_ms`, 1 s by default.
+
+### The program around the server
+
+A program with its own routes mounts the server beside them. TypeScript passes a request to
+`server.fetch`. Zig calls `start`, then `handle` for each request, then `stop`.
+
+A `host` connects the program to the sessions that the server runs. Without one, each session runs
+on the server's client.
+
+| Call | When | What it is for |
+| --- | --- | --- |
+| `open` | before the server opens a session | names the client and the options |
+| `event` | for each event, stored and live, also of an agent | shows a session outside its devices |
+| `rest` | once open, after its events, and at least once a second | reads what changes without an event |
+| `close` | once for each `open` that returned options | frees what `open` made |
+
+The session uses the providers, plugins and hooks of the client that `open` names. Its rows still go
+to the store of the server's client, so each device follows it.
+
+`open` may decline, such as without a key for the model. The session then rests with its messages in
+the inbox. The next message, a device's `wake`, or the program's `run` asks again. No timer does,
+since only the program knows when the answer changes.
+
+An agent's status can change without an event, as when it closes. A program that shows agents
+therefore reads the session's tree in `rest`.
+
+`authorize` may also name the **author** of a prompt. The server writes it to `meta.by` over what
+the device sent, and keeps the rest of `meta`. A caller that may `append` writes its rows itself, so
+an app that trusts the author refuses that action. The answer 404 hides that a session exists.
+
+A prompt without a `hand` runs on the session's default one, whoever sent it. In a session of several
+people with hands of their own, `authorize` therefore refuses a `send` that names no hand of its
+caller. The engine refuses to steer a turn from a prompt that names another hand. Such an app also
+refuses `append`, and a `replace` or an `agent` that touches the work of somebody else, since that
+work keeps its hand. A hand with a `description` is open to every turn through `run_on_hand`.
 
 ### What the server remembers of a session
 
@@ -106,6 +142,8 @@ them unless the last one alone is longer.
 - The store keeps each `append` and refuses a stale one ([shared sessions](../009-follow/README.md)).
 - The clocks of the server and the holders agree to within the lease's margin.
 - The app removes a grant before it calls `close`.
+- `open` returns options for each session that needs a brain. B3 and B4 hold for no session that it
+  declines, until the program calls `run`.
 - Store calls fail a finite number of times, and the server restarts a finite number of times.
 
 The last one hides a cost. A turn that kills its process on each run starts again with each server,

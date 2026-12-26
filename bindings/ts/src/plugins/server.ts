@@ -21,6 +21,7 @@
  * @module
  */
 import * as Client from '../Client.js'
+import type * as Event from '../Event.js'
 import * as Remote from '../internal/Remote.js'
 import * as Socket from '../internal/Socket.js'
 import * as Space from '../internal/Space.js'
@@ -42,8 +43,16 @@ export type Server = {
    * over HTTP.
    */
   connect(socket: connect.Socket, options?: connect.Options): connect.ReturnType
-  /** Answers one request. Pass it to `Bun.serve`, `Deno.serve`, or a Worker's `fetch`. */
+  /**
+   * Answers one request. Pass it to `Bun.serve`, `Deno.serve`, or a Worker's `fetch`. A program
+   * with routes of its own calls it for the requests under `path`.
+   */
   fetch(request: Request): Promise<Response>
+  /**
+   * Runs a session unless some process holds its lease: one that a crash left in the middle, or
+   * whose `host.open` returned `undefined` before.
+   */
+  run(session: server.Run): void
 }
 
 /** Types of {@link Server}'s `connect`. */
@@ -129,7 +138,8 @@ export declare namespace server {
   type Options = {
     /**
      * Admits a request and names its namespace. Runs on every route, with what the call touches.
-     * Returns `undefined` for 401 and `{ forbidden: true }` for 403. It checks a stream when it
+     * Returns `undefined` for 401, `{ forbidden: true }` for 403, and `{ notFound: true }` for 404,
+     * which hides that the session exists. It checks a stream when it
      * opens, so an app that revokes access also calls `client.server.close`. A stream that
      * opens during that call is checked again.
      */
@@ -139,43 +149,100 @@ export declare namespace server {
      * @default the run lives as long as the process
      */
     background?: ((work: Promise<void>) => void) | undefined
-    /** Runs sessions that no device runs. @default true when the client has providers */
+    /** Runs sessions that no device runs. @default true with a `host` or the client's providers */
     brain?: boolean | undefined
+    /**
+     * Names what each session runs with, and hears what it does.
+     * @default every session runs on the server's client
+     */
+    host?: Host | undefined
+    /** How long a session without work stays open for its next input. @default 1000 */
+    idleMs?: number | undefined
     /**
      * The namespaces whose sessions the server runs on as it starts, when an earlier one stopped
      * in the middle of a turn. Without them, such a session waits for a device or its next input.
-     * @default []
+     * `undefined` names the whole store. @default []
      */
-    namespaces?: readonly string[] | undefined
+    namespaces?: readonly (string | undefined)[] | undefined
     /** The URL path the routes live under, such as `/v1/spaces/viem/sync`. @default '/' */
     path?: string | undefined
-    /**
-     * The options a fallback run opens a session with, such as its model. Devices that may run
-     * the session pass the same ones. @default the defaults of `session.create`
-     */
-    session?: ((input: SessionInput) => SessionOptions | Promise<SessionOptions>) | undefined
   }
 
-  /** What `session` receives. */
-  type SessionInput = {
-    /** The namespace the session lives in. */
-    namespace: string
+  /**
+   * The program whose sessions the server runs. An error that `event`, `rest`, or `close` throws
+   * goes to the client's `error` listeners.
+   */
+  type Host = {
+    /** The session closed, or never opened. */
+    close?: ((run: Run) => void) | undefined
+    /** Hears each event, stored and live, also of the session's agents. */
+    event?: ((input: Heard) => void) | undefined
+    /**
+     * Returns what the session runs with, such as its model. Devices that may run the session pass
+     * the same options. `undefined` leaves the session at rest, such as without a key for its
+     * model: its messages then wait for the next one, for a device that asks, or for `run`.
+     */
+    open(run: Run): Opened | undefined | Promise<Opened | undefined>
+    /**
+     * Runs once the session opened, after its events, and at least once a second. An agent's
+     * status can change without an event, as when it closes, so a host that shows the session's
+     * agents reads them here.
+     */
+    rest?: ((input: Rested) => void) | undefined
+  }
+
+  /** What a session runs with. The server sets the id and the lease. */
+  type Opened = Omit<Session.create.Options, 'id' | 'inbox'> & {
+    /**
+     * The client whose providers, plugins, and hooks the session uses. The session's rows go to the
+     * store of the server's client all the same. @default the server's client
+     */
+    client?: Client.Client | undefined
+  }
+
+  /** A session of the server. */
+  type Run = {
+    /** The part of the store it lives in. @default the whole store */
+    namespace?: string | undefined
     /** The session to run. */
     sessionId: string
   }
 
-  /** The options of a fallback run. The server sets the id and the lease. */
-  type SessionOptions = Omit<Session.create.Options, 'id' | 'inbox'>
+  /** What `rest` receives. */
+  type Rested = Run & {
+    /** The open session. */
+    session: Session.Session
+  }
+
+  /** What `event` receives. */
+  type Heard = Rested & {
+    /** The agent whose event it is, and 0 for the session itself. */
+    agent: number
+    event: Event.Event
+    /** The event is a piece of text or tool input, which has no row in the log. */
+    live: boolean
+  }
 
   /** What `authorize` answers. */
   type Grant =
     | {
         /** Who sent the request, which `client.server.close` names. */
         caller: string
-        /** The tenant whose sessions the caller reaches. */
-        namespace: string
+        /**
+         * Who sends the prompts of a `send`. The server writes it to the prompt's `meta.by`, over
+         * what the device sent. A caller that may `append` writes its rows itself, so an app that
+         * trusts the author refuses that action. @default the device's own `meta`
+         */
+        author?: string | undefined
+        /**
+         * The tenant whose sessions the caller reaches. Without it, the caller reaches the whole
+         * store, whose rows sit where a client without a server keeps them. A server gives all of
+         * its callers a namespace, or none. @default the whole store
+         */
+        namespace?: string | undefined
       }
     | { forbidden: true }
+    | { notFound: true }
     | undefined
 
   /** What a request touches. */
@@ -228,23 +295,24 @@ function create(client: Client.Client, options: server.Options): Server {
       reason: 'needs `appendFenced` with the server plugin',
     })
   const base = `/${options.path ?? ''}`.replace(/\/+/g, '/').replace(/\/$/, '')
-  const brain = options.brain !== false && client.providers.length > 0
-  const spaces = new Map<string, Space.Space>()
+  const brain = options.brain !== false && (!!options.host || client.providers.length > 0)
+  const spaces = new Map<string | undefined, Space.Space>()
   let ended = false
   const streams = new Set<Stream>()
   /** How often `close` ran, so a stream that opens meanwhile asks `authorize` again. */
   let closes = 0
 
-  function spaceOf(module: Remote.Module, namespace: string) {
+  function spaceOf(module: Remote.Module, namespace: string | undefined) {
     const known = spaces.get(namespace)
     if (known) return known
     const space = Space.create(client, {
       background: options.background,
       brain: brain && !ended,
       done: () => spaces.delete(namespace),
+      host: options.host,
+      idleMs: options.idleMs,
       module,
       namespace,
-      session: options.session,
     })
     spaces.set(namespace, space)
     return space
@@ -273,12 +341,14 @@ function create(client: Client.Client, options: server.Options): Server {
     // The host upgrades a socket before it calls `fetch`.
     if (route.action === 'socket') return refuse(426, 'upgrade-required')
 
-    const call = await read(request, route)
-    if (call instanceof Response) return call
+    const body = await read(request, route)
+    if (body instanceof Response) return body
     const seen = closes
-    const grant = await options.authorize(request, call.touched)
+    const grant = await options.authorize(request, body.touched)
     if (!grant) return refuse(401, 'unauthorized')
     if ('forbidden' in grant) return refuse(403, 'forbidden')
+    if ('notFound' in grant) return refuse(404, 'not-found')
+    const call = grant.author === undefined ? body : signed(body, grant.author)
     const space = spaceOf(module, grant.namespace)
     return space.using(() => serve({ call, closes: seen, grant, request, route, space }))
   }
@@ -287,7 +357,7 @@ function create(client: Client.Client, options: server.Options): Server {
   async function admits(input: Admitted): Promise<boolean> {
     if (closes === input.closes) return true
     const grant = await options.authorize(input.request, input.call.touched)
-    if (!grant || 'forbidden' in grant) return false
+    if (!grant || 'forbidden' in grant || 'notFound' in grant) return false
     return grant.caller === input.grant.caller && grant.namespace === input.grant.namespace
   }
 
@@ -378,6 +448,14 @@ function create(client: Client.Client, options: server.Options): Server {
     },
     connect: (socket, input = {}) => Socket.serve(socket, { fetch, headers: input.headers }),
     fetch,
+    run(session) {
+      const work = (async () => {
+        const space = spaceOf(await internal.remoteModule(), session.namespace)
+        await space.using(async () => space.wake(session.sessionId))
+      })()
+      const settled = work.catch(internal.fail)
+      options.background?.(settled)
+    },
   }
 }
 
@@ -385,7 +463,7 @@ type Admitted = {
   call: Call
   /** How often `close` had run before `authorize` did. */
   closes: number
-  grant: { caller: string; namespace: string }
+  grant: { caller: string; namespace?: string | undefined }
   request: Request
   route: Remote.Route
   space: Space.Space
@@ -396,6 +474,15 @@ type Call = {
   append?: { expected: number; fence: Store.Fence | undefined }
   message?: string
   touched: server.Touched
+}
+
+/** The call of a prompt with `author` in its `meta.by`. Any other call stays as it is. */
+function signed(call: Call, author: string): Call {
+  if (call.touched.action !== 'send' || call.touched.command.type !== 'send') return call
+  const command = JSON.parse(call.message!) as { meta?: unknown }
+  const { meta } = command
+  const kept = typeof meta === 'object' && !Array.isArray(meta) ? meta : {}
+  return { ...call, message: JSON.stringify({ ...command, meta: { ...kept, by: author } }) }
 }
 
 function refuse(status: number, code: string, detail: { actual?: number } = {}): Response {

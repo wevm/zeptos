@@ -20,15 +20,21 @@
 //! grow with the open streams. Appends to different scopes run side by side in a store that
 //! declares itself `concurrent`. One mutex orders the calls of any other.
 //!
-//! Differences from TypeScript: the server listens itself, since Zig has no `fetch` handler that
-//! a host calls, and it serves no `/socket` route, so each stream takes a connection. There the
-//! host's own server bounds the time of a request. A conflict names no `actual` length.
+//! A program with routes of its own mounts the server beside them: it accepts the connections, and
+//! `Server.handle` answers each request it does not answer itself. A `Host` names the client and
+//! the options each session runs with, and hears what the session does.
+//!
+//! Differences from TypeScript: `serve` listens by itself, and `handle` takes the place of `fetch`,
+//! so a program that mounts the server calls `start` and `stop`. It serves no `/socket` route, so
+//! each stream takes a connection. There the host's own server bounds the time of a request. A
+//! conflict names no `actual` length.
 const std = @import("std");
 const inbox_log = @import("inbox");
 const remote = @import("remote");
 const Client = @import("client.zig").Client;
 const Session = @import("session.zig").Session;
 const Store = @import("store.zig").Store;
+const Event = @import("event.zig").Event;
 const follow = @import("follow.zig");
 const inbox = @import("inbox.zig");
 const live = @import("live.zig");
@@ -53,8 +59,6 @@ const poll_ms = 1000;
 const expired_ms = 250;
 /// How long a session waits after its brain failed, and a namespace after its recall did.
 const retry_ms = 2000;
-/// How long a fallback brain waits for another input before it releases the lease.
-const linger_ms = 1000;
 /// The most a request's head holds, as Node bounds it. Each connection keeps a buffer this long.
 const max_head_bytes = 16 << 10;
 /// A request's body and its answer may each take this many times `Options.head_ms`, as Node allows
@@ -89,11 +93,19 @@ pub const Touched = struct {
 pub const Grant = union(enum) {
     unauthorized,
     forbidden,
+    /// Hides that the session exists, where `forbidden` confirms it.
+    not_found,
     allowed: struct {
         /// Names the caller to `Server.close`.
         caller: []const u8,
-        /// The store's part that the caller reaches.
-        namespace: []const u8 = "",
+        /// The store's part that the caller reaches. Null for the whole store, whose rows then sit
+        /// where a client without a server keeps them. A server gives all of its callers a
+        /// namespace, or none, since a caller without one reaches the rows of every other.
+        namespace: ?[]const u8 = null,
+        /// Who sends the prompts of a `send`. The server writes it to the prompt's `meta.by`, over
+        /// what the device sent. A caller that may `append` writes its rows itself, so an app that
+        /// trusts the author refuses that action.
+        author: ?[]const u8 = null,
     },
 };
 
@@ -109,17 +121,38 @@ pub const Authorize = struct {
     ) Grant,
 };
 
-/// Answers the settings of a fallback brain's session, such as its model.
-pub const Settings = struct {
+/// The program whose sessions the server runs. Each session has a thread of its own, which makes
+/// all of its calls. A call that waits holds up its session alone.
+pub const Host = struct {
     ctx: ?*anyopaque = null,
-    call: *const fn (
-        ctx: ?*anyopaque,
-        run: Run,
-        arena: Allocator,
-    ) Session.Options,
+    /// Returns what the session runs with. The arena lives until the session closed. Null leaves the
+    /// session at rest, such as without a key for its model: its messages then wait for the next
+    /// one, for a device that asks, or for `Server.run`.
+    open: *const fn (ctx: ?*anyopaque, run: Run, arena: Allocator) ?Opened,
+    /// Hears each event, stored and live, also of the session's agents. The event lives until the
+    /// call returns.
+    event: ?*const fn (ctx: ?*anyopaque, run: Run, session: *Session, event: Event) void = null,
+    /// Runs before the session looks for work and once it has no more events, at least once a
+    /// second. An agent's status can change without an event, as when it closes, so a host that
+    /// shows `Session.tree` reads it here.
+    rest: ?*const fn (ctx: ?*anyopaque, run: Run, session: *Session) void = null,
+    /// The session closed, or never opened, and the client of its `open` is free.
+    close: ?*const fn (ctx: ?*anyopaque, run: Run) void = null,
 
-    /// The session that a fallback brain opens.
-    pub const Run = struct { namespace: []const u8, session_id: []const u8 };
+    pub const Opened = struct {
+        /// The client whose providers, plugins, and hooks the session uses. Null for the server's.
+        /// The session's rows go to the store of the server's client all the same.
+        client: ?*const Client = null,
+        /// The server sets the id and the inbox.
+        options: Session.Options = .{},
+    };
+};
+
+/// A session of the server.
+pub const Run = struct {
+    /// The part of the store it lives in, as `Grant` names it.
+    namespace: ?[]const u8 = null,
+    session_id: []const u8,
 };
 
 /// An error that reached no caller.
@@ -129,11 +162,15 @@ pub const Failure = Client.InitError || Session.OpenError || Session.Error || in
 
 pub const Options = struct {
     authorize: Authorize,
-    /// Run a session that no device runs. Needs one of the client's `providers`.
+    /// Run a session that no device runs. Needs a `host` or one of the client's `providers`.
     brain: bool = true,
+    /// Names what each session runs with, and hears what it does. Null runs every session on the
+    /// server's client.
+    host: ?Host = null,
+    /// How long a session without work stays open for its next input, in milliseconds.
+    idle_ms: u32 = 1000,
     /// The path the routes live under, such as `/sync`.
     path: []const u8 = "",
-    session: ?Settings = null,
     /// The most connections open at once, from 1. One more is closed as it opens, and its device
     /// tries again. Each open stream holds one, on a thread and a file descriptor of its own.
     max_connections: u32 = 1024,
@@ -143,7 +180,8 @@ pub const Options = struct {
     head_ms: u32 = 60_000,
     /// The namespaces whose sessions a server that crashed or restarted left in the middle, which
     /// it runs on as it starts. Without them, a session waits for a device or its next input.
-    namespaces: []const []const u8 = &.{},
+    /// Null names the whole store.
+    namespaces: []const ?[]const u8 = &.{},
     /// Hears an error that reached no caller, such as a brain that could not open.
     fail: ?*const fn (err: Failure) void = null,
 };
@@ -199,7 +237,8 @@ const Index = struct {
     const Ticket = struct { id: []const u8, result: ?Store.Error!void = null };
 };
 
-/// A server of one client. `init`, then `serve` on a listener.
+/// A server of one client. `init`, then `serve` on a listener, or `start` and `handle` in a program
+/// that accepts the connections.
 pub const Server = struct {
     gpa: Allocator,
     io: std.Io,
@@ -223,6 +262,8 @@ pub const Server = struct {
     /// The sessions a fallback brain runs, and whether one was asked for meanwhile.
     running: std.StringHashMapUnmanaged(bool) = .empty,
     stopping: bool = false,
+    /// The timers and the brains, and the connections of `serve`.
+    tasks: std.Io.Group = .init,
 
     /// `client` needs a `store` with `append_fenced`. It and `options` must outlive the server.
     pub fn init(client: *const Client, options: Options) error{InvalidStore}!Server {
@@ -249,15 +290,9 @@ pub const Server = struct {
     /// Serves `listener` until the task is canceled. Open sessions of the fallback brain stop
     /// where they are, as after a crash, and resume at the next wake.
     pub fn serve(s: *Server, listener: *std.Io.net.Server) error{ Canceled, AcceptFailed }!void {
-        var tasks: std.Io.Group = .init;
         // Without a unit of concurrency there is no server, only a listener that nobody hears.
-        defer {
-            s.stop();
-            tasks.cancel(s.io);
-        }
-        tasks.concurrent(s.io, watch, .{ s, &tasks }) catch return error.AcceptFailed;
-        // Its own task, since a store that never answers holds `watch`.
-        tasks.concurrent(s.io, cutLate, .{s}) catch return error.AcceptFailed;
+        defer s.stop();
+        s.start() catch return error.AcceptFailed;
         while (true) {
             const stream = listener.accept(s.io) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
@@ -275,21 +310,64 @@ pub const Server = struct {
                 stream.close(s.io);
                 continue;
             }
-            tasks.concurrent(s.io, connection, .{ s, &tasks, stream }) catch {
+            s.tasks.concurrent(s.io, connection, .{ s, stream }) catch {
                 stream.close(s.io);
                 s.leave();
             };
         }
     }
 
-    fn stop(s: *Server) void {
-        s.mutex.lockUncancelable(s.io);
-        defer s.mutex.unlock(s.io);
-        s.stopping = true;
-        for (s.listeners) |first| {
-            var it = first;
-            while (it) |l| : (it = l.next) l.changed.signal(s.io);
+    /// Starts the server in a program that accepts the connections and calls `handle`. The server
+    /// must not move from here on. Call `stop` also when this fails.
+    pub fn start(s: *Server) std.Io.ConcurrentError!void {
+        try s.tasks.concurrent(s.io, watch, .{s});
+        // Its own task, since a store that never answers holds `watch`.
+        try s.tasks.concurrent(s.io, cutLate, .{s});
+    }
+
+    /// Ends the open streams, stops the sessions where they are, as after a crash, and returns once
+    /// they closed. The program ends its connections before `deinit`.
+    pub fn stop(s: *Server) void {
+        {
+            s.mutex.lockUncancelable(s.io);
+            defer s.mutex.unlock(s.io);
+            s.stopping = true;
+            for (s.listeners) |first| {
+                var it = first;
+                while (it) |l| : (it = l.next) l.changed.signal(s.io);
+            }
         }
+        s.tasks.cancel(s.io);
+    }
+
+    /// Answers one request of a connection that the program accepted, whose body is unread. Returns
+    /// false when the program must close the connection. Any thread may call it after `start`. The
+    /// program bounds the time of a head and the number of its connections, and `Options.head_ms`
+    /// bounds the body and the answer, past which the server shuts `stream` down.
+    pub fn handle(
+        s: *Server,
+        stream: std.Io.net.Stream,
+        request: *http.Server.Request,
+    ) !bool {
+        var open: Connection = .{ .stream = stream };
+        s.track(&open);
+        defer s.untrack(&open);
+        sendAtOnce(stream);
+        return s.answer(&open, request);
+    }
+
+    fn answer(s: *Server, open: *Connection, request: *http.Server.Request) !bool {
+        s.limit(open, @as(u64, s.options.head_ms) * body_share);
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        var call: Call = .{ .s = s, .open = open, .arena = arena.allocator() };
+        return call.answer(request);
+    }
+
+    /// Runs a session unless some process holds its lease: one that a crash left in the middle, or
+    /// whose `Host.open` returned null before. Any thread may call it after `start`.
+    pub fn run(s: *Server, session: Run) void {
+        s.wake(.{ .server = s, .namespace = session.namespace }, session.session_id);
     }
 
     fn admit(s: *Server) bool {
@@ -447,30 +525,30 @@ pub const Server = struct {
 
     /// Starts a brain for each lease that reached its deadline without a release, first those an
     /// earlier server left.
-    fn watch(s: *Server, tasks: *std.Io.Group) std.Io.Cancelable!void {
-        var left: std.ArrayList([]const u8) = .empty;
+    fn watch(s: *Server) std.Io.Cancelable!void {
+        var left: std.ArrayList(?[]const u8) = .empty;
         defer left.deinit(s.gpa);
         if (s.brains()) left.appendSlice(s.gpa, s.options.namespaces) catch |err| s.report(err);
         var recall_at: u64 = 0;
         while (true) {
             if (left.items.len > 0 and boot(s.io) >= recall_at) {
-                s.recallAll(tasks, &left);
+                s.recallAll(&left);
                 recall_at = boot(s.io) + retry_ms;
             }
             try s.io.sleep(.fromMilliseconds(expired_ms), .awake);
             while (s.expired()) |key| {
                 defer s.gpa.free(key);
-                const at = std.mem.indexOfScalar(u8, key, 0).?;
-                s.wake(tasks, .{ .server = s, .namespace = key[0..at] }, key[at + 1 ..]);
+                const session = sessionOf(key);
+                s.wake(.{ .server = s, .namespace = session.namespace }, session.session_id);
             }
         }
     }
 
     /// Recalls each namespace, and keeps those whose store failed.
-    fn recallAll(s: *Server, tasks: *std.Io.Group, left: *std.ArrayList([]const u8)) void {
+    fn recallAll(s: *Server, left: *std.ArrayList(?[]const u8)) void {
         var kept: u32 = 0;
         for (left.items) |namespace| {
-            s.recall(tasks, .{ .server = s, .namespace = namespace }) catch |err| {
+            s.recall(.{ .server = s, .namespace = namespace }) catch |err| {
                 s.report(err);
                 left.items[kept] = namespace;
                 kept += 1;
@@ -480,7 +558,7 @@ pub const Server = struct {
     }
 
     /// Reads the last lease of each session in the index.
-    fn recall(s: *Server, tasks: *std.Io.Group, space: Space) !void {
+    fn recall(s: *Server, space: Space) !void {
         var length: u32 = 0;
         while (true) {
             var arena: std.heap.ArenaAllocator = .init(s.gpa);
@@ -490,7 +568,7 @@ pub const Server = struct {
             for (rows) |row| {
                 const Entry = struct { session: []const u8 };
                 const entry = parse(Entry, arena.allocator(), row) orelse continue;
-                if (try s.recallOne(space, entry.session)) s.wake(tasks, space, entry.session);
+                if (try s.recallOne(space, entry.session)) s.wake(space, entry.session);
             }
             length += @intCast(rows.len);
             if (rows.len < 256) return;
@@ -533,12 +611,12 @@ pub const Server = struct {
     }
 
     /// Reads the rows that landed in a session's inbox, and wakes the scope's listeners.
-    fn landed(s: *Server, tasks: *std.Io.Group, space: Space, a: Landed) void {
+    fn landed(s: *Server, space: Space, a: Landed) void {
         s.tell(space, a.scope);
         const kind = "inbox/";
         if (!std.mem.startsWith(u8, a.scope, kind) or !s.brains()) return;
         const id = a.scope[kind.len..];
-        if (s.hear(space, id, a)) s.wake(tasks, space, id);
+        if (s.hear(space, id, a)) s.wake(space, id);
     }
 
     /// Keeps a session's lease as its rows land. True when a message stands after the last lease
@@ -597,12 +675,14 @@ pub const Server = struct {
     }
 
     /// Adds a session to its namespace's index, in one append with the others that wait.
-    fn indexed(s: *Server, tasks: *std.Io.Group, space: Space, id: []const u8) Store.Error!void {
-        var view: View = .{ .space = space, .tasks = tasks };
+    fn indexed(s: *Server, space: Space, id: []const u8) Store.Error!void {
+        var view: View = .{ .space = space };
         var ticket: Index.Ticket = .{ .id = id };
+        const name = try space.key(s.gpa, "");
+        defer s.gpa.free(name);
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
-        const index = try s.indexOf(space.namespace);
+        const index = try s.indexOf(name);
         index.users += 1;
         defer index.users -= 1;
         try index.waiting.append(s.gpa, &ticket);
@@ -638,11 +718,11 @@ pub const Server = struct {
         return follow.index(s.gpa, s.io, store, .{ .length = length, .ids = ids });
     }
 
-    /// The index of a namespace. The caller holds `mutex`.
-    fn indexOf(s: *Server, namespace: []const u8) error{OutOfMemory}!*Index {
-        if (s.indexes.get(namespace)) |known| return known;
+    /// The index of the namespace that `key` names. The caller holds `mutex`.
+    fn indexOf(s: *Server, key: Key) error{OutOfMemory}!*Index {
+        if (s.indexes.get(key)) |known| return known;
         if (s.indexes.count() >= max_indexes) s.dropIndex();
-        const name = try s.gpa.dupe(u8, namespace);
+        const name = try s.gpa.dupe(u8, key);
         errdefer s.gpa.free(name);
         const index = try s.gpa.create(Index);
         errdefer s.gpa.destroy(index);
@@ -666,29 +746,33 @@ pub const Server = struct {
     }
 
     fn brains(s: *const Server) bool {
-        return s.options.brain and s.client.options.providers.len > 0;
+        const able = s.options.host != null or s.client.options.providers.len > 0;
+        return s.options.brain and able;
     }
 
     /// Runs session `id` unless some process holds its lease.
-    fn wake(s: *Server, tasks: *std.Io.Group, space: Space, id: []const u8) void {
+    fn wake(s: *Server, space: Space, id: []const u8) void {
         if (!s.brains()) return;
         const key = space.key(s.gpa, id) catch |err| return s.report(err);
-        const first = first: {
+        const started = started: {
             s.mutex.lockUncancelable(s.io);
             defer s.mutex.unlock(s.io);
-            if (s.stopping) break :first false;
+            if (s.stopping) break :started false;
             const known = s.running.getOrPut(s.gpa, key) catch |err| {
                 s.report(err);
-                break :first false;
+                break :started false;
             };
             known.value_ptr.* = known.found_existing;
-            break :first !known.found_existing;
+            if (known.found_existing) break :started false;
+            // Under the mutex, since `stop` ends only the tasks that stand when it takes it.
+            s.tasks.concurrent(s.io, runBrain, .{ s, key }) catch |err| {
+                assert(s.running.remove(key));
+                s.report(err);
+                break :started false;
+            };
+            break :started true;
         };
-        if (!first) return s.gpa.free(key);
-        tasks.concurrent(s.io, runBrain, .{ s, tasks, key }) catch |err| {
-            s.report(err);
-            s.settled(key);
-        };
+        if (!started) s.gpa.free(key);
     }
 
     /// Starts another brain for a session in `retry_ms`, or at the deadline of its lease.
@@ -702,13 +786,6 @@ pub const Server = struct {
         };
         if (known.found_existing) s.gpa.free(key) else known.value_ptr.* = .{};
         known.value_ptr.retry = wall(s.io) +| retry_ms;
-    }
-
-    fn settled(s: *Server, key: Key) void {
-        s.mutex.lockUncancelable(s.io);
-        defer s.mutex.unlock(s.io);
-        assert(s.running.remove(key));
-        s.gpa.free(key);
     }
 
     /// Whether a brain was asked for while one ran. Forgets the session otherwise.
@@ -726,10 +803,10 @@ pub const Server = struct {
     }
 
     /// The task of one session's fallback brain, until nothing is left of the session.
-    fn runBrain(s: *Server, tasks: *std.Io.Group, key: Key) std.Io.Cancelable!void {
+    fn runBrain(s: *Server, key: Key) std.Io.Cancelable!void {
         while (true) {
             // A brain may fail before it took the lease, so no deadline would start another.
-            s.brain(tasks, key) catch |err| {
+            s.brain(key) catch |err| {
                 s.report(err);
                 s.later(key) catch |full| s.report(full);
             };
@@ -737,23 +814,23 @@ pub const Server = struct {
         }
     }
 
-    fn brain(s: *Server, tasks: *std.Io.Group, key: Key) !void {
+    fn brain(s: *Server, key: Key) !void {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
-        const at = std.mem.indexOfScalar(u8, key, 0).?;
-        const id = key[at + 1 ..];
-        const space: Space = .{ .server = s, .namespace = key[0..at] };
-        var view: View = .{ .space = space, .tasks = tasks };
-        var client = try s.client.fork(view.store());
-        defer client.deinit();
-        var settings: Session.Options = if (s.options.session) |settings|
-            settings.call(
-                settings.ctx,
-                .{ .namespace = space.namespace, .session_id = id },
-                arena.allocator(),
-            )
+        const asked = sessionOf(key);
+        const id = asked.session_id;
+        const space: Space = .{ .server = s, .namespace = asked.namespace };
+        var view: View = .{ .space = space };
+        const host = s.options.host;
+        const opened: Host.Opened = if (host) |h|
+            h.open(h.ctx, asked, arena.allocator()) orelse return
         else
             .{};
+        // Last, once the session and its fork of the host's client are gone.
+        defer if (host) |h| if (h.close) |done| done(h.ctx, asked);
+        var client = try (opened.client orelse s.client).fork(view.store());
+        defer client.deinit();
+        var settings = opened.options;
         settings.id = id;
         settings.inbox = true;
         const session = client.session(settings) catch |err| switch (err) {
@@ -768,29 +845,39 @@ pub const Server = struct {
         defer session.deinit();
         var publisher: live.Publisher = try .init(s.gpa, s.io);
         defer publisher.deinit();
-        const topic = try arena.allocator().print("{s}\x00sessions/{s}/live", .{
-            space.namespace, id,
-        });
+        const topic = try space.key(
+            arena.allocator(),
+            try arena.allocator().print("sessions/{s}/live", .{id}),
+        );
         // Only the session's inbox brings it work.
         var listener: Listener = .{
             .kind = .scope,
-            .place = try arena.allocator().print("{s}\x00inbox/{s}", .{ space.namespace, id }),
+            .place = try space.key(
+                arena.allocator(),
+                try arena.allocator().print("inbox/{s}", .{id}),
+            ),
         };
         s.listen(&listener);
         defer s.unlisten(&listener);
         var idle_at = boot(s.io);
         while (s.fresh(&listener)) {
+            // Before the next input, so a model that the host sets here runs it.
+            if (host) |h| if (h.rest) |rest| rest(h.ctx, asked, session);
+            var heard = false;
             while (session.next() catch |err| return if (err == error.Closed) {} else err) |event| {
+                heard = true;
                 idle_at = boot(s.io);
                 if (try publisher.message(event)) |message| {
                     defer s.gpa.free(message);
                     try s.publish(topic, message);
                 }
+                if (host) |h| if (h.event) |told| told(h.ctx, asked, session, event);
             }
+            if (heard) if (host) |h| if (h.rest) |rest| rest(h.ctx, asked, session);
             // A device often sends its next input once a turn ends.
             const idle = boot(s.io) - idle_at;
-            if (idle >= linger_ms and try session.retire()) return;
-            try s.wait(&listener, @min(poll_ms, linger_ms -| idle + 1));
+            if (idle >= s.options.idle_ms and try session.retire()) return;
+            try s.wait(&listener, @min(poll_ms, s.options.idle_ms -| idle + 1));
         }
     }
 
@@ -820,11 +907,11 @@ pub const Server = struct {
     /// The task of one connection, which answers its requests in order.
     fn connection(
         s: *Server,
-        tasks: *std.Io.Group,
         stream: std.Io.net.Stream,
     ) std.Io.Cancelable!void {
         defer s.leave();
         defer stream.close(s.io);
+        sendAtOnce(stream);
         const head = s.gpa.create([max_head_bytes]u8) catch return;
         defer s.gpa.destroy(head);
         var out: [4096]u8 = undefined;
@@ -836,17 +923,8 @@ pub const Server = struct {
         defer s.untrack(&open);
         while (true) {
             s.limit(&open, s.options.head_ms);
-            var arena: std.heap.ArenaAllocator = .init(s.gpa);
-            defer arena.deinit();
             var request = server.receiveHead() catch return;
-            s.limit(&open, @as(u64, s.options.head_ms) * body_share);
-            var call: Call = .{
-                .s = s,
-                .tasks = tasks,
-                .open = &open,
-                .arena = arena.allocator(),
-            };
-            const keep = call.answer(&request) catch |err| {
+            const keep = s.answer(&open, &request) catch |err| {
                 s.report(err);
                 return;
             };
@@ -858,31 +936,42 @@ pub const Server = struct {
 /// One namespace of the server's store.
 const Space = struct {
     server: *Server,
-    namespace: []const u8,
+    /// Null for the whole store.
+    namespace: ?[]const u8,
 
+    /// The key of a session, a scope, or a topic, which `sessionOf` reads back. A namespace starts
+    /// with `=`, so an empty one differs from none.
     fn key(space: Space, gpa: Allocator, id: []const u8) error{OutOfMemory}!Key {
-        return std.mem.concat(gpa, u8, &.{ space.namespace, "\x00", id });
+        const namespace = space.namespace orelse return std.mem.concat(gpa, u8, &.{ "\x00", id });
+        return std.mem.concat(gpa, u8, &.{ "=", namespace, "\x00", id });
     }
 
-    fn append(space: Space, tasks: *std.Io.Group, a: Append) Store.Error!void {
+    /// Where `scope` lives in the store of the server's client.
+    fn place(space: Space, scope: []const u8) error{OutOfMemory}![]u8 {
+        const gpa = space.server.gpa;
+        const namespace = space.namespace orelse return gpa.dupe(u8, scope);
+        return rules.place(gpa, namespace, scope);
+    }
+
+    fn append(space: Space, a: Append) Store.Error!void {
         const s = space.server;
-        const place = try rules.place(s.gpa, space.namespace, a.scope);
-        defer s.gpa.free(place);
+        const placed = try space.place(a.scope);
+        defer s.gpa.free(placed);
         // The index comes first, so a crash between the two leaves a session that is listed.
         if (a.expected == 0 and std.mem.startsWith(u8, a.scope, "inbox/"))
-            try s.indexed(tasks, space, a.scope["inbox/".len..]);
+            try s.indexed(space, a.scope["inbox/".len..]);
         {
             const store = s.client.options.store.?;
             if (!store.concurrent) s.store_mutex.lockUncancelable(s.io);
             defer if (!store.concurrent) s.store_mutex.unlock(s.io);
             if (a.fence) |fence| {
-                const at = try rules.place(s.gpa, space.namespace, fence.scope);
+                const at = try space.place(fence.scope);
                 defer s.gpa.free(at);
-                const placed: Store.Fence = .{ .scope = at, .owner = fence.owner };
-                try store.append_fenced.?(store.ctx, place, a.expected, a.rows, placed);
-            } else try store.append(store.ctx, place, a.expected, a.rows);
+                const guard: Store.Fence = .{ .scope = at, .owner = fence.owner };
+                try store.append_fenced.?(store.ctx, placed, a.expected, a.rows, guard);
+            } else try store.append(store.ctx, placed, a.expected, a.rows);
         }
-        s.landed(tasks, space, .{ .scope = a.scope, .from = a.expected, .rows = a.rows });
+        s.landed(space, .{ .scope = a.scope, .from = a.expected, .rows = a.rows });
     }
 
     const Append = struct {
@@ -901,19 +990,18 @@ const Space = struct {
         arena: Allocator,
     ) Store.Error![]const []const u8 {
         const s = space.server;
-        const place = try rules.place(s.gpa, space.namespace, scope);
-        defer s.gpa.free(place);
+        const placed = try space.place(scope);
+        defer s.gpa.free(placed);
         const store = s.client.options.store.?;
         if (!store.concurrent) s.store_mutex.lockUncancelable(s.io);
         defer if (!store.concurrent) s.store_mutex.unlock(s.io);
-        return store.read(store.ctx, place, range.from, range.limit, arena);
+        return store.read(store.ctx, placed, range.from, range.limit, arena);
     }
 
     /// Queues a command and returns its row's position, or null when the inbox is full. With
     /// `request_id`, a message of that request at `after` or later stands for this one.
     fn send(
         space: Space,
-        tasks: *std.Io.Group,
         input: struct {
             session: []const u8,
             command: []const u8,
@@ -934,7 +1022,7 @@ const Space = struct {
             if (input.request_id) |id| if (try space.sentAt(scope, input.after, id)) |at| return at;
             if (log.unclaimed() >= inbox_limit) return null;
             const at = log.length;
-            space.append(tasks, .{ .scope = scope, .expected = at, .rows = &.{row} }) catch |err|
+            space.append(.{ .scope = scope, .expected = at, .rows = &.{row} }) catch |err|
                 switch (err) {
                     // A brain or another device wrote to the inbox meanwhile.
                     error.Conflict => continue,
@@ -949,8 +1037,7 @@ const Space = struct {
         const gpa = space.server.gpa;
         const scope = try gpa.print("inbox/{s}", .{id});
         defer gpa.free(scope);
-        var tasks: std.Io.Group = .init;
-        var view: View = .{ .space = space, .tasks = &tasks };
+        var view: View = .{ .space = space };
         if (try inbox.seek(gpa, view.store(), scope, inbox_log.isBase)) |base| log.begin(base);
         while (true) {
             var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -992,10 +1079,16 @@ const Space = struct {
     }
 };
 
+/// The session that a key of `Space.key` names.
+fn sessionOf(key: Key) Run {
+    const at = std.mem.indexOfScalar(u8, key, 0).?;
+    assert(at == 0 or key[0] == '=');
+    return .{ .namespace = if (at == 0) null else key[1..at], .session_id = key[at + 1 ..] };
+}
+
 /// A namespace's scopes as a store, for the fallback brain and the index.
 const View = struct {
     space: Space,
-    tasks: *std.Io.Group,
 
     fn store(view: *View) Store {
         return .{ .ctx = view, .append = append, .append_fenced = fenced, .read = read };
@@ -1009,7 +1102,7 @@ const View = struct {
     ) Store.Error!void {
         const view: *View = @ptrCast(@alignCast(ctx.?));
         const input: Space.Append = .{ .scope = scope, .expected = expected, .rows = rows };
-        return view.space.append(view.tasks, input);
+        return view.space.append(input);
     }
 
     fn fenced(
@@ -1020,7 +1113,7 @@ const View = struct {
         fence: Store.Fence,
     ) Store.Error!void {
         const view: *View = @ptrCast(@alignCast(ctx.?));
-        return view.space.append(view.tasks, .{
+        return view.space.append(.{
             .scope = scope,
             .expected = expected,
             .rows = rows,
@@ -1043,7 +1136,6 @@ const View = struct {
 /// One request.
 const Call = struct {
     s: *Server,
-    tasks: *std.Io.Group,
     open: *Connection,
     arena: Allocator,
 
@@ -1088,8 +1180,9 @@ const Call = struct {
         switch (grant) {
             .unauthorized => return refuse(request, "unauthorized"),
             .forbidden => return refuse(request, "forbidden"),
+            .not_found => return refuse(request, "not-found"),
             .allowed => |allowed| return c.serve(request, .{
-                .body = body,
+                .body = if (allowed.author) |author| try c.signed(body, author) else body,
                 .caller = allowed.caller,
                 .closes = closes,
                 .headers = headers.items,
@@ -1097,6 +1190,24 @@ const Call = struct {
                 .space = .{ .server = c.s, .namespace = allowed.namespace },
             }),
         }
+    }
+
+    /// The body of a prompt with `author` in its `meta.by`. Any other body stays as it is.
+    fn signed(c: *Call, body: Body, author: []const u8) error{OutOfMemory}!Body {
+        const command = body.touched.command orelse return body;
+        if (command.type != .send) return body;
+        // `read` wrote the text, an object with `type`.
+        var value = parse(std.json.Value, c.arena, body.text).?;
+        const given = value.object.getPtr("meta");
+        var meta: std.json.ObjectMap = .empty;
+        if (given) |sent| if (sent.* == .object) {
+            meta = sent.object;
+        };
+        try meta.put(c.arena, "by", .{ .string = author });
+        try value.object.put(c.arena, "meta", .{ .object = meta });
+        var out = body;
+        out.text = try std.json.Stringify.valueAlloc(c.arena, value, .{});
+        return out;
     }
 
     /// Reads what a request touches, or the word that refuses its body.
@@ -1179,7 +1290,7 @@ const Call = struct {
             .append => return c.append(request, a),
             .send => {
                 const command = touched.command.?;
-                const at = try a.space.send(c.tasks, .{
+                const at = try a.space.send(.{
                     .session = touched.session,
                     .command = a.body.text,
                     .request_id = if (command.type == .send) command.request_id else null,
@@ -1198,7 +1309,7 @@ const Call = struct {
                 };
                 return respond(request, .ok, try std.json.Stringify.valueAlloc(c.arena, page, .{}));
             },
-            .wake => c.s.wake(c.tasks, a.space, touched.session),
+            .wake => c.s.wake(a.space, touched.session),
             .publish => {
                 const topic = try a.space.key(c.arena, touched.name);
                 try c.s.publish(topic, a.body.text);
@@ -1234,7 +1345,7 @@ const Call = struct {
                 std.mem.eql(u8, touched.rows[0], try quoted(c.arena, touched.session)),
         };
         if (!allowed) return refuse(request, "forbidden");
-        a.space.append(c.tasks, .{
+        a.space.append(.{
             .scope = touched.name,
             .expected = a.body.expected,
             .rows = touched.rows,
@@ -1263,9 +1374,9 @@ const Call = struct {
         if (c.s.closed() == a.closes) return true;
         const authorize = c.s.options.authorize;
         return switch (authorize.call(authorize.ctx, a.headers, a.body.touched, c.arena)) {
-            .unauthorized, .forbidden => false,
+            .unauthorized, .forbidden, .not_found => false,
             .allowed => |allowed| std.mem.eql(u8, allowed.caller, a.caller) and
-                std.mem.eql(u8, allowed.namespace, a.space.namespace),
+                sameNamespace(allowed.namespace, a.space.namespace),
         };
     }
 
@@ -1379,6 +1490,25 @@ const Call = struct {
         try out.flush();
     }
 };
+
+fn sameNamespace(a: ?[]const u8, b: ?[]const u8) bool {
+    const one = a orelse return b == null;
+    return std.mem.eql(u8, one, b orelse return false);
+}
+
+/// Sets TCP_NODELAY, so a stream's words leave one by one. Nagle's algorithm holds each until the
+/// reader acknowledged the last, a round trip later. A Unix socket refuses the option and needs none.
+fn sendAtOnce(stream: std.Io.net.Stream) void {
+    const on: c_int = 1;
+    // `std.posix.setsockopt` stops the process when the peer already ended the connection.
+    _ = std.posix.system.setsockopt(
+        stream.socket.handle,
+        std.posix.IPPROTO.TCP,
+        std.posix.TCP.NODELAY,
+        std.mem.asBytes(&on),
+        @sizeOf(c_int),
+    );
+}
 
 /// The first rows that fit one answer, at least one.
 fn cut(rows: []const []const u8) []const []const u8 {

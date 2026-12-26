@@ -7446,10 +7446,11 @@ const Brain = struct {
         cut_bytes: u32 = 0,
         max_connections: u32 = 1024,
         head_ms: u32 = 60_000,
-        namespaces: []const []const u8 = &.{},
+        host: ?zeptos.server.Host = null,
+        idle_ms: u32 = 1000,
+        namespaces: []const ?[]const u8 = &.{},
         path: []const u8 = "",
         plugins: []const zeptos.Plugin = &.{},
-        session: ?zeptos.server.Settings = null,
     };
 
     fn start(
@@ -7469,9 +7470,10 @@ const Brain = struct {
             .brain = o.brain,
             .max_connections = o.max_connections,
             .head_ms = o.head_ms,
+            .host = o.host,
+            .idle_ms = o.idle_ms,
             .namespaces = o.namespaces,
             .path = o.path,
-            .session = o.session,
         });
         const any: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
         b.listener = try any.listen(io, .{ .reuse_address = true });
@@ -8281,7 +8283,7 @@ fn promptRuns(o: struct {
     watched.refuse.store(o.refuse, .release);
     watched.refuse_reads = if (o.recalled) "sessions/" else "";
     var brain: Brain = undefined;
-    const namespaces: []const []const u8 = if (o.recalled) &.{"viem"} else &.{};
+    const namespaces: []const ?[]const u8 = if (o.recalled) &.{"viem"} else &.{};
     try brain.start(watched.store(), &providers, .{ .namespaces = namespaces });
     defer brain.stop();
     var remote = brain.remote(asUser("ana/viem"));
@@ -8536,6 +8538,268 @@ test "a store server's fallback brain runs an input that no device runs, and fre
     const sessions = try ana.read(ana.ctx, "sessions", 0, 10, a);
     try testing.expectEqual(1, sessions.len);
     try testing.expect(std.mem.startsWith(u8, sessions[0], "{\"session\":\"s1\""));
+}
+
+/// A program with a client for each project and a route of its own, which mounts a `Server`.
+const Program = struct {
+    server: zeptos.Server,
+    providers: [2][1]zeptos.providers.Provider,
+    projects: [2]zeptos.Client,
+    listener: std.Io.net.Server,
+    connections: std.Io.Group = .init,
+    url_buffer: [64]u8 = undefined,
+    url: []const u8 = "",
+    /// Whether `locked` may run.
+    unlocked: std.atomic.Value(bool) = .init(false),
+    asked: std.atomic.Value(u32) = .init(0),
+    stored: std.atomic.Value(u32) = .init(0),
+    closed: std.atomic.Value(u32) = .init(0),
+
+    fn start(p: *Program, base: *const zeptos.Client, urls: [2][]const u8) !void {
+        p.* = .{
+            .server = undefined,
+            .providers = undefined,
+            .projects = undefined,
+            .listener = undefined,
+        };
+        for (&p.providers, &p.projects, urls) |*provider, *project, url| {
+            provider.* = .{zeptos.providers.anthropic(.{ .api_key = "test", .base_url = url })};
+            project.* = try .init(testing.allocator, io, .{ .providers = provider, .defaults = &.{} });
+        }
+        p.server = try .init(base, .{
+            .authorize = .{ .call = admit },
+            .host = .{ .ctx = p, .open = open, .event = event, .close = close },
+            .idle_ms = 0,
+            .path = "/sync",
+        });
+        const any: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+        p.listener = try any.listen(io, .{ .reuse_address = true });
+        p.url = try std.fmt.bufPrint(&p.url_buffer, "http://127.0.0.1:{d}", .{
+            p.listener.socket.address.getPort(),
+        });
+        try p.server.start();
+        try p.connections.concurrent(io, accept, .{p});
+    }
+
+    fn stop(p: *Program) void {
+        p.server.stop();
+        p.connections.cancel(io);
+        p.listener.deinit(io);
+        p.server.deinit();
+        for (&p.projects) |*project| project.deinit();
+    }
+
+    fn accept(p: *Program) std.Io.Cancelable!void {
+        while (true) {
+            const stream = p.listener.accept(io) catch return;
+            p.connections.concurrent(io, connection, .{ p, stream }) catch stream.close(io);
+        }
+    }
+
+    fn connection(p: *Program, stream: std.Io.net.Stream) std.Io.Cancelable!void {
+        defer stream.close(io);
+        var in: [4096]u8 = undefined;
+        var out: [4096]u8 = undefined;
+        var reader = stream.reader(io, &in);
+        var writer = stream.writer(io, &out);
+        var server: std.http.Server = .init(&reader.interface, &writer.interface);
+        while (true) {
+            var request = server.receiveHead() catch return;
+            if (std.mem.eql(u8, request.head.target, "/projects"))
+                request.respond("[1,2]", .{}) catch return
+            else if (!(p.server.handle(stream, &request) catch return)) return;
+        }
+    }
+
+    fn admit(
+        _: ?*anyopaque,
+        headers: []const std.http.Header,
+        touched: zeptos.server.Touched,
+        _: std.mem.Allocator,
+    ) zeptos.server.Grant {
+        if (std.mem.eql(u8, touched.session, "secret")) return .not_found;
+        for (headers) |header| if (std.mem.eql(u8, header.name, "authorization"))
+            return .{ .allowed = .{ .caller = "phone", .author = header.value } };
+        return .unauthorized;
+    }
+
+    fn open(
+        ctx: ?*anyopaque,
+        run: zeptos.server.Run,
+        _: std.mem.Allocator,
+    ) ?zeptos.server.Host.Opened {
+        const p: *Program = @ptrCast(@alignCast(ctx.?));
+        std.debug.assert(run.namespace == null);
+        const locked = std.mem.eql(u8, run.session_id, "locked");
+        if (locked) _ = p.asked.fetchAdd(1, .acq_rel);
+        if (locked and !p.unlocked.load(.acquire)) return null;
+        return .{ .client = &p.projects[@intFromBool(locked)] };
+    }
+
+    fn event(
+        ctx: ?*anyopaque,
+        _: zeptos.server.Run,
+        session: *zeptos.Session,
+        e: zeptos.Event,
+    ) void {
+        const p: *Program = @ptrCast(@alignCast(ctx.?));
+        if (!e.live) _ = p.stored.fetchAdd(1, .acq_rel);
+        // As a program that ends a turn on a question.
+        if (e.payload == .run_started and std.mem.eql(u8, e.request_id, "cut"))
+            _ = session.cancel(.{ .request_id = e.request_id }) catch unreachable;
+    }
+
+    fn close(ctx: ?*anyopaque, _: zeptos.server.Run) void {
+        const p: *Program = @ptrCast(@alignCast(ctx.?));
+        _ = p.closed.fetchAdd(1, .acq_rel);
+    }
+};
+
+/// Sends a prompt to the server, and waits until the store holds the end of its turn, `end`.
+fn turnOf(store: zeptos.Store, inner: zeptos.Store, o: struct {
+    session: []const u8,
+    request: []const u8,
+    end: []const u8,
+}) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try store.send.?(store.ctx, o.session, try a.print(
+        "{{\"meta\":{{\"by\":\"eve\",\"n\":1}},\"request_id\":\"{s}\",\"text\":\"ping\",\"type\":\"send\"}}",
+        .{o.request},
+    ), 0, a);
+    try untilRow(inner, try a.print("log/{s}", .{o.session}), o.end);
+}
+
+fn untilRow(store: zeptos.Store, scope: []const u8, end: []const u8) !void {
+    for (0..1000) |_| {
+        var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena.deinit();
+        const rows = try store.read(store.ctx, scope, 0, 100, arena.allocator());
+        if (rows.len > 0 and std.mem.indexOf(u8, rows[rows.len - 1], end) != null) return;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
+    return error.TestTimeout;
+}
+
+test "a program mounts a store server, whose sessions run on the client that its host names" {
+    keepCancels();
+    var one: Mock = try .start("anthropic/hello.json", null);
+    defer one.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var two: Mock = try .start("anthropic/hello.json", null);
+    defer two.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const inner = memory.store();
+    // It runs no session itself.
+    var base: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{},
+        .defaults = &.{},
+        .store = inner,
+    });
+    defer base.deinit();
+    var program: Program = undefined;
+    try program.start(&base, .{ one.url(), two.url() });
+    defer program.stop();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var http: std.http.Client = .{ .allocator = testing.allocator, .io = io };
+    defer http.deinit();
+    var body: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer body.deinit();
+    _ = try http.fetch(.{
+        .location = .{ .url = try a.print("{s}/projects", .{program.url}) },
+        .response_writer = &body.writer,
+    });
+    try testing.expectEqualStrings("[1,2]", body.written());
+
+    var remote: zeptos.Remote = .init(testing.allocator, io, .{
+        .url = try a.print("{s}/sync", .{program.url}),
+        .headers = asUser("ana"),
+    });
+    defer remote.deinit();
+    const phone = remote.store();
+    try turnOf(phone, inner, .{ .session = "s1", .request = "r1", .end = "\"run.completed\"" });
+    // The server wrote who sent the prompt, and kept the rest of the device's data.
+    const rows = try inner.read(inner.ctx, "log/s1", 0, 100, a);
+    const accepted = try std.json.parseFromSliceLeaky(std.json.Value, a, rows[0], .{});
+    const meta = accepted.object.get("payload").?.object.get("meta").?.object;
+    try testing.expectEqualStrings("ana", meta.get("by").?.string);
+    try testing.expectEqual(1, meta.get("n").?.integer);
+    try testing.expectEqual(2, meta.count());
+    try Watched.until(&program.closed, 1);
+    try testing.expectEqual(rows.len, program.stored.load(.acquire));
+    try turnOf(phone, inner, .{ .session = "s1", .request = "cut", .end = "\"run.failed\"" });
+
+    // The host has no key for this one yet. The prompt waits, and no timer asks again.
+    const prompt = "{\"request_id\":\"r2\",\"text\":\"ping\",\"type\":\"send\"}";
+    _ = try phone.send.?(phone.ctx, "locked", prompt, 0, a);
+    try Watched.until(&program.asked, 1);
+    try io.sleep(.fromMilliseconds(100), .awake);
+    try testing.expectEqual(1, program.asked.load(.acquire));
+    try testing.expectEqual(0, (try inner.read(inner.ctx, "log/locked", 0, 1, a)).len);
+    program.unlocked.store(true, .release);
+    program.server.run(.{ .session_id = "locked" });
+    try untilRow(inner, "log/locked", "\"run.completed\"");
+
+    const hidden = try phone.send.?(phone.ctx, "secret", prompt, 0, a);
+    try testing.expectEqualStrings("not-found", hidden.refused);
+}
+
+test "a server's host reads an agent's close from the session's tree" {
+    keepCancels();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var mock: Mock = try .startIn("script", "zeptos/agents-subtree.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    const Tree = struct {
+        closed: std.atomic.Value(u32) = .init(0),
+
+        fn open(
+            _: ?*anyopaque,
+            _: zeptos.server.Run,
+            _: std.mem.Allocator,
+        ) ?zeptos.server.Host.Opened {
+            return .{ .options = .{
+                .max_depth = 2,
+                .model = "custom-claude",
+                .orchestration = .direct,
+            } };
+        }
+
+        fn rest(ctx: ?*anyopaque, _: zeptos.server.Run, session: *zeptos.Session) void {
+            const t: *@This() = @ptrCast(@alignCast(ctx.?));
+            var tree = session.tree(testing.allocator) catch return;
+            defer tree.deinit();
+            if (tree.nodes.len > 1 and tree.nodes[1].status == .closed) t.closed.store(1, .release);
+        }
+    };
+    var tree: Tree = .{};
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{
+        .host = .{ .ctx = &tree, .open = Tree.open, .rest = Tree.rest },
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
+    });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const inner = memory.store();
+    const ana = remote.store();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    _ = try ana.send.?(ana.ctx, "sdk-host-tree", prompt, 0, arena.allocator());
+    try untilRow(inner, "log/viem/sdk-host-tree", "\"run.completed\"");
+    try Watched.until(&tree.closed, 1);
 }
 
 /// Forwards TCP to a server until the test cuts the network.
@@ -9073,19 +9337,19 @@ test "a shared session cancels a turn that another process runs" {
         zeptos.providers.anthropic(.{ .api_key = "fixture", .base_url = mock.url() }),
     };
     const Direct = struct {
-        fn call(
+        fn open(
             _: ?*anyopaque,
-            run: zeptos.server.Settings.Run,
+            run: zeptos.server.Run,
             _: std.mem.Allocator,
-        ) zeptos.Session.Options {
-            std.debug.assert(std.mem.eql(u8, run.namespace, "viem"));
-            return .{ .orchestration = .direct };
+        ) ?zeptos.server.Host.Opened {
+            std.debug.assert(std.mem.eql(u8, run.namespace.?, "viem"));
+            return .{ .options = .{ .orchestration = .direct } };
         }
     };
     var brain: Brain = undefined;
     try brain.start(memory.store(), &providers, .{
         .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
-        .session = .{ .call = Direct.call },
+        .host = .{ .open = Direct.open },
     });
     defer brain.stop();
     var local: zeptos.store.Memory = .init(testing.allocator);

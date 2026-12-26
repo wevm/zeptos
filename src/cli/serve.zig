@@ -100,22 +100,22 @@ const Host = struct {
             Sha256.hash(header.value[scheme.len..], &given, .{});
             Sha256.hash(host.options.token, &wanted, .{});
             if (std.crypto.timing_safe.eql([32]u8, given, wanted))
-                return .{ .allowed = .{ .caller = "device" } };
+                return .{ .allowed = .{ .caller = "device", .namespace = "" } };
         }
         return .unauthorized;
     }
 
-    fn settings(
+    fn open(
         ctx: ?*anyopaque,
-        _: zeptos.server.Settings.Run,
+        _: zeptos.server.Run,
         _: std.mem.Allocator,
-    ) zeptos.Session.Options {
+    ) ?zeptos.server.Host.Opened {
         const host: *const Host = @ptrCast(@alignCast(ctx.?));
-        return .{
+        return .{ .options = .{
             .harness = host.options.harness,
             .model = host.options.model,
             .orchestration = host.options.orchestration,
-        };
+        } };
     }
 
     fn fail(err: zeptos.server.Failure) void {
@@ -182,10 +182,10 @@ pub fn run(
     var host: Host = .{ .options = options };
     var server: zeptos.Server = try .init(&client, .{
         .authorize = .{ .ctx = &host, .call = Host.authorize },
-        .brain = options.brain,
+        .brain = options.brain and provider != null,
+        .host = .{ .ctx = &host, .open = Host.open },
         .max_connections = options.max_connections orelse 1024,
         .namespaces = &.{""},
-        .session = .{ .ctx = &host, .call = Host.settings },
         .fail = Host.fail,
     });
     defer server.deinit();
