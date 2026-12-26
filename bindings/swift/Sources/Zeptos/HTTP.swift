@@ -36,6 +36,12 @@ public enum HTTP {
     let shortMessage: String
   }
 
+  /// A request that never left the device, which has no network.
+  struct OfflineError: ZeptosError {
+    let name = "HTTP.OfflineError"
+    let shortMessage: String
+  }
+
   /// Sends `request` and returns once its head arrives.
   @ZeptosActor static func send(_ request: Transport.Request) async throws -> Transport.Response {
     guard let url = URL(string: request.url), let host = url.host,
@@ -140,7 +146,12 @@ public enum HTTP {
           })
         receive()
       case let .failed(error), let .waiting(error):
-        fail(Failure(shortMessage: "\(error)"))
+        // A name that does not resolve and a missing network fail alike, but only the second has
+        // no path.
+        let offline = connection.currentPath?.status == .unsatisfied
+        fail(
+          offline
+            ? OfflineError(shortMessage: "\(error)") : Failure(shortMessage: "\(error)"))
         connection.cancel()
       case .cancelled:
         retained = nil

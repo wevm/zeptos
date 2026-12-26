@@ -12,6 +12,7 @@ import { Client, type Event, type Hook, Provider, type Session, Store } from 'ze
 import * as ChildProcess from 'node:child_process'
 import { codeMode, hand, mcp, sandbox, trajectory, workspace } from 'zeptos/plugins'
 import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
+import { http } from 'zeptos/transports'
 import { Image } from 'zembed'
 import * as Replay from './Replay.js'
 import { tools } from './Tools.js'
@@ -42,6 +43,11 @@ export type Scenario = {
     | undefined
   /** The fixture under `tests/fixtures` that `zeptos-mock` replays. */
   fixture: string
+  /**
+   * How the first requests to the provider fail, in order: `offline` as on a machine without a
+   * network, and `host` as an unreachable host on one that has a network.
+   */
+  refused?: readonly ('host' | 'offline')[] | undefined
   /** The most model calls in one turn (`limits.modelCalls`), the default when undefined. */
   modelCalls?: number | undefined
   /**
@@ -255,7 +261,24 @@ export async function run(scenario: Scenario): Promise<unknown> {
   }
 
   const server = await Replay.start({ fixture: scenario.fixture, mode: scenario.mode, record })
-  const options = { apiKey: 'test-key', baseUrl: server.url }
+  // Each refused request fails as Node's `fetch` does, worded as the Zig host words it.
+  const unsent = [...(scenario.refused ?? [])]
+  const transport = http({
+    async fetch(url, init) {
+      const refused = unsent.shift()
+      if (!refused) return fetch(url, init)
+      const [code, text] =
+        refused === 'offline'
+          ? ['EAI_AGAIN', 'NetworkUnreachable']
+          : ['EHOSTUNREACH', 'HostUnreachable']
+      throw new TypeError(`RequestFailed: ${text}`, { cause: Object.assign(new Error(), { code }) })
+    },
+  })
+  const options = {
+    apiKey: 'test-key',
+    baseUrl: server.url,
+    ...(scenario.refused ? { transport } : {}),
+  }
   const provider = (() => {
     if (scenario.provider === 'openai') return openai(options)
     if (scenario.provider === 'acme') return acme({ ...options, baseUrl: `${server.url}/v1` })

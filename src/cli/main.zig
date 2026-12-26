@@ -641,12 +641,25 @@ const Host = struct {
                 u32,
             ), attempt: Uint(
                 u32,
+            ), next_attempt: Uint(
+                u32,
             ), max_attempts: Uint(u32), delay_ns: Uint(u64), @"error": String } };
             const p = (try core.json.parse(Retrying, fba.allocator(), event)).payload;
-            return self.retrying(
+            // A request that never left the machine is no attempt, so its number goes again.
+            if (p.next_attempt.value == p.attempt.value) return self.replayAfter(
                 p.model_call_index.value,
-                p.attempt.value,
-                p.max_attempts.value,
+                "no network, retrying",
+                p.delay_ns.value,
+                p.@"error".value,
+            );
+            var failed: [64]u8 = undefined;
+            return self.replayAfter(
+                p.model_call_index.value,
+                try std.fmt.bufPrint(
+                    &failed,
+                    "model request failed (attempt {d} of {d}), retrying",
+                    .{ p.attempt.value, p.max_attempts.value },
+                ),
                 p.delay_ns.value,
                 p.@"error".value,
             );
@@ -718,11 +731,10 @@ const Host = struct {
 
     /// Prints the notice, and when the call's text already showed, starts a replay of the next
     /// attempt against it.
-    fn retrying(
+    fn replayAfter(
         self: *Host,
         call: u32,
-        attempt: u32,
-        max_attempts: u32,
+        notice: []const u8,
         delay_ns: u64,
         message: []const u8,
     ) !void {
@@ -730,8 +742,8 @@ const Host = struct {
         // The notice, with trailing spaces and colons cut.
         const tenths = delayTenths(delay_ns);
         const line = try self.gpa.print(
-            "model request failed (attempt {d} of {d}), retrying in {d}.{d}s: {s}",
-            .{ attempt, max_attempts, tenths / 10, tenths % 10, message },
+            "{s} in {d}.{d}s: {s}",
+            .{ notice, tenths / 10, tenths % 10, message },
         );
         defer self.gpa.free(line);
         std.debug.print("zeptos: {s}\n", .{std.mem.trimEnd(u8, line, " :")});

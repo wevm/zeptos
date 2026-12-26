@@ -62,9 +62,10 @@ const packets = [_]Packet{
     // The arguments are each config's `ToolsOff`, `Index`, and `Seed`.
     .{ .name = "retry", .dir = "specs/003-retry", .labs = &.{
         .{ .config = "retry-lab", .args = &.{ "0", "0", "0" } },
-        .{ .config = "retry-hint", .args = &.{ "0", "1", "13" } },
+        .{ .config = "retry-hint", .args = &.{ "0", "1", "13" }, .rss = 5 << 29 },
         .{ .config = "retry-tools-off", .args = &.{ "1", "0", "0" } },
         .{ .config = "retry-throttled-lab", .args = &.{ "0", "2", "0" } },
+        .{ .config = "retry-offline", .args = &.{ "0", "0", "0" } },
     }, .integration = true },
     // The arguments are each config's `Cap` and `MaxSteps`.
     .{ .name = "queue", .dir = "specs/004-queue", .labs = &.{

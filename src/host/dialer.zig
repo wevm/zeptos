@@ -1,5 +1,6 @@
 //! What the clients of `std.http` need besides Zig 0.17.1's own: `over`, a connect on macOS that a
-//! late cancel signal does not break, and `abandon`, the end of a request that failed.
+//! late cancel signal does not break, `abandon`, the end of a request that failed, and `offline`,
+//! whether it failed for want of a network.
 //!
 //! `std.Io.Threaded` interrupts a canceled call with a signal, which can arrive after that call
 //! ended. When it interrupts the thread's next `connect`, `posixConnect` calls `connect` again.
@@ -32,6 +33,49 @@ pub fn over(io: Io) Io {
 pub fn abandon(request: *std.http.Client.Request) void {
     if (request.connection) |connection| connection.closing = true;
     request.deinit();
+}
+
+/// An address of each family that no network answers (RFC 5737, RFC 3849).
+const probes = [_]net.IpAddress{
+    .{ .ip4 = .{ .bytes = .{ 192, 0, 2, 1 }, .port = 9 } },
+    .{ .ip6 = .{ .bytes = .{ 0x20, 0x01, 0x0d, 0xb8 } ++ @as([12]u8, @splat(0)), .port = 9 } },
+};
+
+/// What `std.http` can fail a connect or a send with.
+pub const Cause = std.http.Client.RequestError ||
+    std.http.Client.Request.ReceiveHeadError ||
+    Io.Writer.Error;
+
+/// Whether a connect failed with `err` because the machine has no network. A name server that did
+/// not answer says so. macOS reports a wrong name and a machine without a network alike, so any
+/// other error counts only without a route.
+pub fn offline(io: Io, err: Cause) bool {
+    return switch (err) {
+        error.NameServerFailure => true,
+        error.HostUnreachable,
+        error.NetworkDown,
+        error.NetworkUnreachable,
+        error.UnknownHostName,
+        => !routed(io),
+        else => false,
+    };
+}
+
+/// Whether the machine can send to the internet. A datagram socket that connects sends nothing and
+/// fails without a route. macOS keeps routes over idle tunnels, which own only a link-local
+/// address.
+fn routed(io: Io) bool {
+    for (probes) |probe| {
+        const stream = probe.connect(io, .{ .mode = .dgram, .protocol = .udp }) catch |err| {
+            if (err == error.Canceled) io.recancel();
+            continue;
+        };
+        defer stream.close(io);
+        const local = stream.socket.address;
+        if (local != .ip6) return true;
+        if (local.ip6.bytes[0] != 0xfe or local.ip6.bytes[1] & 0xc0 != 0x80) return true;
+    }
+    return false;
 }
 
 const standard: Io.VTable = Threaded.io(undefined).vtable.*;

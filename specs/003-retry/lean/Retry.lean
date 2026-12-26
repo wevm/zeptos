@@ -7,11 +7,12 @@ them for all, in core Lean with no library.
 and saturates where a server's Retry-After could overflow. `sat` stands at the same places, and
 `no_overflow` shows that no other operation passes 2^64 - 1. `Good` bounds the time waited by the
 waits made, so a call waits at most 1,140 s (`waits_bounded`), a bound that one run reaches
-(`worst_wait`). `tests/labs/retry_model_lab.zig` compares `step` here with the Zig code.
+(`worst_wait`). Waits for a network count apart and total at most an hour (`offline_bounded`).
+`tests/labs/retry_model_lab.zig` compares `step` here with the Zig code.
 -/
 
 inductive Kind where
-  | rejected | server | unavailable | throttled | stream_throttled | timeout
+  | rejected | server | unavailable | throttled | stream_throttled | timeout | offline
   deriving DecidableEq, Repr
 
 inductive Phase where
@@ -20,6 +21,7 @@ inductive Phase where
 
 inductive Reason where
   | none | rejected | attempts | wait_too_long | throttled_wait | patience | stalled_twice
+  | offline
   deriving DecidableEq, Repr
 
 structure Failure where
@@ -42,12 +44,16 @@ structure State where
   phase : Phase := .idle
   attempt : Nat := 0
   waited : Nat := 0
+  /-- The waits for a network, and their milliseconds in all. -/
+  offlineWaits : Nat := 0
+  offlineMs : Nat := 0
   stalled : Bool := false
   reason : Reason := .none
   deriving DecidableEq
 
 structure Wait where
   attempt : Nat
+  next : Nat
   max : Nat
   delay : Nat
   asked : Bool
@@ -123,17 +129,39 @@ def fail (c : Call) (s : State) (f : Failure) : State × Plan :=
     ({ marked with phase := .waiting, waited := sat (s.waited + delay c s f) },
       .wait {
         attempt := s.attempt
+        next := s.attempt + 1
         max := f.attempts c
         delay := delay c s f
         asked := f.retryAfter.isSome
         throttled := f.throttled c })
   else finish marked .failed (verdict c s f)
 
+/-- R13: the next wait for a network, which ends with the call's hour. -/
+def offlineDelay (c : Call) (s : State) : Nat :=
+  min (backoff c (s.offlineWaits + 1)) (3600000 - s.offlineMs)
+
+/-- R13: the request never left the machine, so its attempt goes back. -/
+def failOffline (c : Call) (s : State) : State × Plan :=
+  if s.offlineMs < 3600000 then
+    ({ s with
+        phase := .waiting
+        attempt := s.attempt - 1
+        offlineWaits := s.offlineWaits + 1
+        offlineMs := s.offlineMs + offlineDelay c s },
+      .wait {
+        attempt := s.attempt
+        next := s.attempt
+        max := limit c.toolsOff
+        delay := offlineDelay c s
+        asked := false
+        throttled := false })
+  else finish s .failed .offline
+
 def step (c : Call) (s : State) (e : Event) : State × Plan :=
   match s.phase, e with
   | .idle, .start => send s
   | .sending, .succeeded => finish s .completed .none
-  | .sending, .failed f => fail c s f
+  | .sending, .failed f => if f.kind = .offline then failOffline c s else fail c s f
   | .waiting, .timer => send s
   | .idle, .cancel | .sending, .cancel | .waiting, .cancel => finish s .cancelled .none
   | _, _ => (s, .none)
@@ -211,6 +239,22 @@ theorem jitter_never_ends (c : Call) (after j : Nat) (n : Nat) (fits : after ≤
   simp
   omega
 
+/-- R13: a wait for a network takes at least 32 s after the sixth, before its last one. -/
+theorem backoff_range (c : Call) (n : Nat) :
+    1 ≤ backoff c n ∧ backoff c n ≤ 40000 ∧ (7 ≤ n → 32000 ≤ backoff c n) := by
+  have j := jitter_range c n
+  have low : 1 ≤ 2 ^ (n - 1) := Nat.one_le_two_pow
+  have most : min (500 * 2 ^ (n - 1)) 32000 ≤ 32000 := Nat.min_le_right _ _
+  have least : 500 ≤ min (500 * 2 ^ (n - 1)) 32000 := by omega
+  unfold backoff
+  refine ⟨?_, ?_, fun late => ?_⟩
+  · have := Nat.mul_le_mul least j.1; omega
+  · have := Nat.mul_le_mul most j.2; omega
+  · have : 2 ^ 6 ≤ 2 ^ (n - 1) := Nat.pow_le_pow_right (by omega) (by omega)
+    have full : min (500 * 2 ^ (n - 1)) 32000 = 32000 := by omega
+    rw [full]
+    have := Nat.mul_le_mul_left 32000 j.1; omega
+
 /-! ## The invariant every reachable call keeps -/
 
 /-- The most that `w` waits add up to: the first may use the whole patience, and each one more
@@ -221,11 +265,14 @@ def budget : Nat → Nat
 
 structure Good (c : Call) (s : State) : Prop where
   idle : s.phase = .idle → s.attempt = 0 ∧ s.waited = 0
-  begun : s.phase ≠ .idle → s.phase ≠ .cancelled → 1 ≤ s.attempt
+  begun : s.phase = .sending → 1 ≤ s.attempt
   attempts : s.attempt ≤ limit c.toolsOff
   waiting : s.phase = .waiting → s.attempt < limit c.toolsOff ∧ s.waited ≤ budget s.attempt
   sending : s.phase = .sending → s.waited ≤ budget (s.attempt - 1)
   total : s.waited ≤ budget (limit c.toolsOff - 1)
+  hour : s.offlineMs ≤ 3600000
+  tries : s.offlineWaits ≤ 119 ∧
+    (s.offlineMs < 3600000 → 32000 * s.offlineWaits ≤ s.offlineMs + 192000)
 
 theorem good_init (c : Call) : Good c {} := by
   constructor <;> simp
@@ -258,8 +305,30 @@ theorem wait_fits (c : Call) (s : State) (f : Failure) (none : verdict c s f = .
     | omega
     | (next few => exact fun t => by have := few t; omega)
 
+/-- R13: a wait for a network keeps the bounds on the attempts, the hour and the waits' count. -/
+theorem good_offline (c : Call) (s : State) (h : Good c s) (p : s.phase = .sending) :
+    Good c (failOffline c s).1 := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  have range := limit_range c.toolsOff
+  have one := h2 p
+  have spent := h5 p
+  have back := backoff_range c (s.offlineWaits + 1)
+  unfold failOffline
+  split
+  · next left =>
+    have few := h9 left
+    refine ⟨by simp, by simp, by simp; omega, fun _ => ⟨by simp; omega, by simpa using spent⟩,
+      by simp, h6, by simp [offlineDelay]; omega, by simp; omega, ?_⟩
+    simp only [offlineDelay]
+    intro more
+    by_cases late : 7 ≤ s.offlineWaits + 1
+    · have := back.2.2 late; omega
+    · omega
+  · constructor <;> simp_all [finish] <;> omega
+
 theorem good_step (c : Call) (s : State) (e : Event) (h : Good c s) : Good c (step c s e).1 := by
-  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  have offline := good_offline c s h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
   have range := limit_range c.toolsOff
   unfold step
   split
@@ -268,13 +337,15 @@ theorem good_step (c : Call) (s : State) (e : Event) (h : Good c s) : Good c (st
     constructor <;> simp_all [send, budget] <;> omega
   · next p => constructor <;> simp_all [finish]
   · next f p =>
+    split
+    · exact offline p
     unfold fail
     simp only
     split
     · next none =>
       obtain ⟨_, more, patient, plain⟩ := wait_fits c s f none
       have allowed := attempts_limit c f
-      have one := h2 (by simp [p]) (by simp [p])
+      have one := h2 p
       have spent := h5 p
       have small : s.waited + delay c s f ≤ budget s.attempt := by
         obtain ⟨n, hn⟩ : ∃ n, s.attempt = n + 1 := ⟨s.attempt - 1, by omega⟩
@@ -285,7 +356,7 @@ theorem good_step (c : Call) (s : State) (e : Event) (h : Good c s) : Good c (st
         · have := patient q
           simp [budget]; omega
       have fits : sat (s.waited + delay c s f) ≤ budget s.attempt := by unfold sat; omega
-      refine ⟨by simp, by simp; omega, by simp; omega, ?_, by simp, ?_⟩
+      refine ⟨by simp, by simp, by simp; omega, ?_, by simp, ?_, h7, h8, h9⟩
       · intro _; exact ⟨by simp; omega, fits⟩
       · exact Nat.le_trans fits (budget_mono (by omega))
     · constructor <;> simp_all [finish]
@@ -293,7 +364,7 @@ theorem good_step (c : Call) (s : State) (e : Event) (h : Good c s) : Good c (st
     have := h4 p
     constructor <;> simp_all [send] <;> omega
   all_goals first
-    | exact ⟨h1, h2, h3, h4, h5, h6⟩
+    | exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
     | (constructor <;> simp_all [finish])
 
 theorem good_run (c : Call) (es : List Event) (s : State) (h : Good c s) :
@@ -313,6 +384,37 @@ theorem attempts_bounded (c : Call) (es : List Event) :
 theorem waits_bounded (c : Call) (es : List Event) : (run c {} es).waited ≤ 1140000 :=
   Nat.le_trans (good_run c es {} (good_init c)).total (budget_top c)
 
+/-- R13: the waits for a network total at most an hour, and at most 119 of them fit in it. -/
+theorem offline_bounded (c : Call) (es : List Event) :
+    (run c {} es).offlineMs ≤ 3600000 ∧ (run c {} es).offlineWaits ≤ 119 :=
+  let good := good_run c es {} (good_init c)
+  ⟨good.hour, good.tries.1⟩
+
+/-- R13: a request that cannot leave the machine is not an attempt. The call waits at most 40 s
+and sends the same attempt again, and nothing that bounds the other failures changed. -/
+theorem offline_is_no_attempt (c : Call) (s : State) (h : Good c s) (p : s.phase = .sending)
+    (f : Failure) (k : f.kind = .offline) (left : s.offlineMs < 3600000) :
+    let next := (step c s (.failed f)).1
+    (∃ w, (step c s (.failed f)).2 = .wait w ∧ 1 ≤ w.delay ∧ w.delay ≤ 40000 ∧
+      w.next = s.attempt ∧ next.offlineMs = s.offlineMs + w.delay) ∧
+      next.waited = s.waited ∧ next.stalled = s.stalled ∧
+      (step c next .timer).2 = .send s.attempt := by
+  have one := h.begun p
+  have back := backoff_range c (s.offlineWaits + 1)
+  simp only [step, p, k, ite_true, failOffline, left, send]
+  refine ⟨⟨_, rfl, ?_, ?_, rfl, rfl⟩, trivial, trivial, ?_⟩
+  · simp only [offlineDelay]; omega
+  · simp only [offlineDelay]; omega
+  · congr 1; omega
+
+/-- R13: a call fails for want of a network only once its waits took the whole hour. -/
+theorem offline_ends (c : Call) (s : State) (h : Good c s) (p : s.phase = .sending)
+    (f : Failure) (k : f.kind = .offline) :
+    (step c s (.failed f)).2 = .ended .failed .offline ↔ s.offlineMs = 3600000 := by
+  have := h.hour
+  simp only [step, p, k, ite_true, failOffline]
+  split <;> simp [finish] <;> omega
+
 /-- A run that waits exactly 1,140 s: a 503 whose Retry-After uses up the patience, then nine
 failures that each ask for 60 s. Seed 9 makes the first jitter 100. -/
 theorem worst_wait :
@@ -331,9 +433,10 @@ theorem rejected_ends (c : Call) (s : State) (f : Failure) (h : s.phase = .sendi
 /-- R3, R4, R6: the wait after a failure. The plan announces it, it is no shorter than the server
 asked, and it fits the budget of its kind. -/
 theorem wait_laws (c : Call) (s : State) (h : Good c s) (e : Event) (w : Wait)
+    (network : ∀ f, e = .failed f → f.kind ≠ .offline)
     (waits : (step c s e).2 = .wait w) :
     ∃ f, e = .failed f ∧ s.phase = .sending ∧ f.kind ≠ .rejected ∧
-      w = ⟨s.attempt, f.attempts c, delay c s f, f.retryAfter.isSome, f.throttled c⟩ ∧
+      w = ⟨s.attempt, s.attempt + 1, f.attempts c, delay c s f, f.retryAfter.isSome, f.throttled c⟩ ∧
       (step c s e).1.phase = .waiting ∧ (step c s e).1.waited = s.waited + w.delay ∧
       (∀ after, f.retryAfter = some after → after ≤ top → after ≤ w.delay) ∧
       (f.patient c = true → s.waited + w.delay ≤ 600000) ∧
@@ -343,6 +446,7 @@ theorem wait_laws (c : Call) (s : State) (h : Good c s) (e : Event) (w : Wait)
   unfold step
   split <;> try (simp [send, finish]; done)
   next f p =>
+    rw [ite_eq_right (network f rfl)]
     unfold fail
     simp only
     split
@@ -365,7 +469,7 @@ theorem wait_laws (c : Call) (s : State) (h : Good c s) (e : Event) (w : Wait)
 theorem ended_is_quiet (c : Call) (es : List Event) (s : State) (h : s.phase.terminal = true) :
     run c s es = s ∧ ∀ e, step c s e = (s, .none) := by
   have one : ∀ e, step c s e = (s, .none) := by
-    obtain ⟨phase, attempt, waited, stalled, reason⟩ := s
+    obtain ⟨phase, attempt, waited, offlineWaits, offlineMs, stalled, reason⟩ := s
     intro e
     cases phase <;> simp [Phase.terminal] at h <;> cases e <;> simp [step]
   refine ⟨?_, one⟩
@@ -376,7 +480,7 @@ theorem ended_is_quiet (c : Call) (es : List Event) (s : State) (h : s.phase.ter
 /-- R5: a cancel ends any call that runs, a wait included. -/
 theorem cancel_ends (c : Call) (s : State) (h : s.phase.terminal = false) :
     (step c s .cancel).1.phase = .cancelled := by
-  obtain ⟨phase, attempt, waited, stalled, reason⟩ := s
+  obtain ⟨phase, attempt, waited, offlineWaits, offlineMs, stalled, reason⟩ := s
   cases phase <;> simp [Phase.terminal] at h <;> simp [step, finish]
 
 theorem timeout_is_impatient (c : Call) (f : Failure) (t : f.kind = .timeout) :
@@ -391,14 +495,16 @@ theorem second_timeout_ends (c : Call) (s : State) (f : Failure) (h : s.phase = 
 
 theorem stall_stays (c : Call) (s : State) (e : Event) (h : s.stalled = true) :
     (step c s e).1.stalled = true := by
-  unfold step fail send finish
+  unfold step failOffline fail send finish
   repeat' split
   all_goals simp_all
 
 theorem timeout_marks (c : Call) (s : State) (f : Failure) (h : s.phase = .sending)
     (t : f.kind = .timeout) : (step c s (.failed f)).1.stalled = true := by
   simp only [step, h, fail]
-  split <;> simp [finish, t]
+  split
+  · simp_all
+  · split <;> simp [finish, t]
 
 /-- The timeouts among the failures that a call takes. -/
 def timeouts (c : Call) (s : State) : List Event → Nat
@@ -438,7 +544,9 @@ theorem timeouts_bounded (c : Call) (es : List Event) (s : State) :
           have final : (step c s (.failed f)).1.phase.terminal = true := by
             revert ends
             simp only [step, p, fail]
-            split <;> simp [finish, Phase.terminal]
+            split
+            · simp_all
+            · split <;> simp [finish, Phase.terminal]
           simp [ended_times_out_no_more c es _ final]
       · cases b : s.stalled
         · simp at rest ⊢; split at rest <;> omega
@@ -452,28 +560,35 @@ theorem timeouts_bounded (c : Call) (es : List Event) (s : State) :
 
 def rank (c : Call) (s : State) : Nat :=
   match s.phase with
-  | .idle => 2 * limit c.toolsOff
-  | .sending => 2 * (limit c.toolsOff - s.attempt) + 1
-  | .waiting => 2 * (limit c.toolsOff - s.attempt)
+  | .idle => 2 * limit c.toolsOff + 2 * (119 - s.offlineWaits)
+  | .sending => 2 * (limit c.toolsOff - s.attempt) + 1 + 2 * (119 - s.offlineWaits)
+  | .waiting => 2 * (limit c.toolsOff - s.attempt) + 2 * (119 - s.offlineWaits)
   | _ => 0
 
 /-- R9: an event that changes the call lowers the rank. -/
 theorem step_lowers_rank (c : Call) (s : State) (e : Event) (h : Good c s)
     (changed : (step c s e).1 ≠ s) : rank c (step c s e).1 < rank c s := by
   have range := limit_range c.toolsOff
-  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
-  revert changed
+  have kept := (good_step c s e h).tries.1
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  revert changed kept
   unfold step
-  split <;> intro changed
+  split <;> intro changed kept
   · next p => have := h1 p; simp_all [rank, send]; omega
-  · next p => simp_all [rank, finish]
+  · next p => simp_all [rank, finish]; omega
   · next f p =>
-    unfold fail
-    simp only
-    split <;> simp_all [rank, finish]
+    have one := h2 p
+    have most := h3
+    revert kept
+    split
+    · unfold failOffline
+      split <;> simp [rank, finish, p] <;> omega
+    · unfold fail
+      simp only
+      split <;> simp_all [rank, finish] <;> omega
   · next p => have := h4 p; simp_all [rank, send]; omega
   · next p => simp_all [rank, finish]; omega
-  · next p => simp_all [rank, finish]
+  · next p => simp_all [rank, finish]; omega
   · next p => have := h4 p; simp_all [rank, finish]; omega
   · exact absurd rfl changed
 
@@ -493,8 +608,9 @@ theorem accepted_le_rank (c : Call) (es : List Event) (s : State) (h : Good c s)
     · next same => rw [same] at rest ⊢; omega
     · next changed => have := step_lowers_rank c s e h changed; omega
 
-/-- R9: a call accepts at most 22 events, two for each attempt, and then has ended. -/
-theorem accepted_bounded (c : Call) (es : List Event) : accepted c {} es ≤ 22 := by
+/-- R9: a call accepts at most 260 events, two for each attempt and each wait for a network, and
+then has ended. -/
+theorem accepted_bounded (c : Call) (es : List Event) : accepted c {} es ≤ 260 := by
   have := accepted_le_rank c es {} (good_init c)
   have := limit_range c.toolsOff
   simp only [rank] at *
@@ -510,7 +626,10 @@ theorem answer_moves (c : Call) (s : State) :
     have := congrArg State.phase same
     revert this
     simp only [step, p]
-    first | (simp [send, finish]; done) | (unfold fail; simp only; split <;> simp [finish])
+    first
+      | (simp [send, finish]; done)
+      | (unfold failOffline fail; simp only; repeat' split
+         all_goals simp [finish])
 
 /-! ## No operation overflows -/
 
@@ -537,6 +656,20 @@ theorem no_overflow (c : Call) (s : State) (h : Good c s) (active : s.phase = .s
     unfold top; omega
   · have := Nat.mul_le_mul part j.2
     unfold top; omega
+
+/-- R13: the same for the waits for a network, whose count fits in a `u8`. -/
+theorem no_overflow_offline (c : Call) (s : State) (h : Good c s) (left : s.offlineMs < 3600000)
+    (seed : c.seed < 2 ^ 32) (index : c.index < 2 ^ 32) :
+    s.offlineWaits + 1 < 2 ^ 8 ∧
+      c.seed + c.index * 31 + (s.offlineWaits + 1) * 17 ≤ top ∧
+      500 * 2 ^ min s.offlineWaits 31 ≤ top ∧
+      32000 * jitter c (s.offlineWaits + 1) ≤ top ∧
+      s.offlineMs + offlineDelay c s < 2 ^ 32 := by
+  have few := h.tries.2 left
+  have j := jitter_range c (s.offlineWaits + 1)
+  have power : 2 ^ min s.offlineWaits 31 ≤ 2 ^ 31 := Nat.pow_le_pow_right (by omega) (by omega)
+  unfold top offlineDelay
+  refine ⟨by omega, by omega, by omega, by omega, by omega⟩
 
 /-! ## Which failures are transient
 
@@ -688,6 +821,7 @@ def parseKind : String → Option Kind
   | "throttled" => some .throttled
   | "stream_throttled" => some .stream_throttled
   | "timeout" => some .timeout
+  | "offline" => some .offline
   | _ => .none
 
 /-- A failure is `kind:retry-after:opened`, with `-` for no Retry-After. -/
@@ -711,9 +845,11 @@ def render (s : State) (p : Plan) : String :=
   let plan := match p with
     | .none => "none"
     | .send n => s!"send:{n}"
-    | .wait w => s!"wait:{w.attempt}:{w.max}:{w.delay}:{bit w.asked}:{bit w.throttled}"
+    | .wait w => s!"wait:{w.attempt}:{w.next}:{w.max}:{w.delay}:{bit w.asked}:{bit w.throttled}"
     | .ended phase reason => s!"end:{name (reprStr phase)}:{name (reprStr reason)}"
-  s!"{name (reprStr s.phase)},{s.attempt},{s.waited},{bit s.stalled},{name (reprStr s.reason)},{plan}"
+  let away := s!"{s.offlineWaits},{s.offlineMs}"
+  s!"{name (reprStr s.phase)},{s.attempt},{s.waited},{away},{bit s.stalled}," ++
+    s!"{name (reprStr s.reason)},{plan}"
 
 def renderFailure (f : Failure) : String :=
   let after := match f.retryAfter with

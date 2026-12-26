@@ -143,7 +143,8 @@ pub const Tokens = struct { input_tokens: u64 = 0, cache_creation_input_tokens: 
     cache_read_input_tokens: u64 = 0, output_tokens: u64 = 0 };
 
 /// The `model.attempt.retrying` event: a failed attempt of a model call is sent again after
-/// `delay_ns`. `message` is the failure's text, written as `error`.
+/// `delay_ns`. `next_attempt` is `attempt` when the machine had no network, since the request
+/// never left it. `message` is the failure's text, written as `error`.
 pub const Retrying = struct {
     model_call_index: u32,
     error_class: []const u8,
@@ -249,7 +250,8 @@ pub fn write(out: *json.Out, request_id: []const u8, seq: u64, payload: Payload)
             try out.byte('}');
         },
         .model_attempt_retrying => |p| {
-            std.debug.assert(p.next_attempt == p.attempt + 1);
+            // A request that never left the machine is no attempt, so its number goes again.
+            std.debug.assert(p.next_attempt - p.attempt <= 1);
             std.debug.assert(p.attempt >= 1);
             std.debug.assert(p.next_attempt <= p.max_attempts);
             try out.key("model_call_index");

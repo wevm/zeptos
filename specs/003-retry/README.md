@@ -24,7 +24,7 @@ An **attempt** is one request and its reply. A **call** is the series of attempt
 question of the [turn](../001-turn/README.md). The turn observes only the call's end.
 
 The [core](../../src/core/retry.zig) keeps the attempt number $n$, the time $W$ waited so far and
-whether an attempt has timed out. The engine classifies a failure into one of six kinds, and the
+whether an attempt has timed out. The engine classifies a failure into one of seven kinds, and the
 core decides from the kind.
 
 | Kind | Cause, for the Messages protocol | Attempts |
@@ -35,6 +35,7 @@ core decides from the kind.
 | `throttled` | HTTP 429, 529 | 10 |
 | `stream_throttled` | A `rate_limit_error` or `overloaded_error` event after the stream opened | 10 |
 | `timeout` | A missed head, stall or attempt deadline | 11, and the second one ends the call |
+| `offline` | The machine has no network, so the request never left it | None used, for an hour of waits |
 
 `unavailable` and `throttled` are **patient**: the server refused the work before it began, so a
 longer wait is likely to help. `throttled` and `stream_throttled` are the throttled kinds.
@@ -110,6 +111,32 @@ wait       .7  1.3  2.9  5.4  9.9  22.5  40.1  68.5  138.0  177.2 s
 total      .7  1.9  4.9 10.3 20.1  42.6  82.7 151.2  289.2  466.4 s
 ```
 
+### A machine without a network
+
+A laptop that sleeps or loses its connection fails every request at once. Those failures cost the
+provider nothing and end when the network returns, so they use up no attempt. The call sends the
+same attempt again after a wait of its own, until its **offline waits** total one hour.
+
+The $m$-th offline wait of a call is $b_m\thinspace j_m / 100$, at most 40 s, and the last one is
+cut to end with the hour. The core counts these waits in $W_{\text{off}}$, apart from $W$, and they
+change no other budget. About 106 waits fill an hour. They apply with tools off too.
+
+The host decides that a request never left the machine:
+
+| Host | Offline |
+| --- | --- |
+| Zig | The name server did not answer. A name did not resolve, or the network or the host was unreachable, and the machine has no route to the internet. |
+| Node, Bun | The same codes, and no interface has an address other than loopback and link-local IPv6 |
+| Browsers | `navigator.onLine` is false |
+| Swift | The connection has no path, or a custom `fetch` throws `notConnectedToInternet` |
+
+macOS reports a wrong name and a missing network with the same error, so the host looks for a route.
+A refused connection, a wrong name on a connected machine and a provider that is down keep the
+limits above. Deno names no cause, so a call there keeps them as well.
+
+A machine that never has a network, such as a sealed build container, fails after an hour rather
+than after eleven attempts.
+
 ### Limits on the wait
 
 The call ends with the last failure's text when one of these holds:
@@ -134,8 +161,9 @@ $$
 W_{\max} = 600 + 9 \cdot 60 = 1{,}140 \text{ s} = 19 \text{ min} .
 $$
 
-Only a server's Retry-After can stretch the waits that far. Ten waits of plain backoff
-take at most $1.25 \sum_{n=1}^{10} b_n = 1.25 \cdot 159.5 \approx 199$ s.
+The offline waits add at most 3,600 s to it. Only a server's Retry-After can stretch the waits that
+far. Ten waits of plain backoff take at most
+$1.25 \sum_{n=1}^{10} b_n = 1.25 \cdot 159.5 \approx 199$ s.
 
 Without a Retry-After, a call that fails only with one patient kind waits its share each time. Let
 $j$ be the jitter of the attempt with $k = A - n$ retries left. Each wait removes the fraction
@@ -169,16 +197,18 @@ status decides there. The cut body names no quota and no payment problem.
 No attempt outlasts its deadline $D$, so the attempts and waits of a call end within
 
 $$
-T \le 11 D + W_{\max} = 11 \cdot 1{,}800 + 1{,}140 = 20{,}940 \text{ s} .
+T \le 11 D + W_{\max} + 3{,}600 = 11 \cdot 1{,}800 + 1{,}140 + 3{,}600 = 24{,}540 \text{ s} .
 $$
 
-That is 5.8 hours, for attempts that each fail another way moments before the deadline. In the
+That is 6.8 hours, for attempts that each fail another way moments before the deadline, and an hour
+without a network. The requests that fail offline end at once and add nothing. In the
 native host, a limiter's hold falls outside $D$, and a login refresh after a 401 starts a new $D$.
 
 ### Announcements, output and cancel
 
 Before each wait the engine emits `model.attempt.retrying`. The event carries the attempt, the next
-attempt, $A$, the delay, whether the server asked for it and the error's text. The engine then asks
+attempt, $A$, the delay, whether the server asked for it and the error's text. After an offline
+failure the next attempt has the same number, and the error class is `offline`. The engine then asks
 the host for a `wait` operation, and the host's answer starts the next attempt.
 
 Every attempt sends the same bytes. After a cut stream the next attempt streams a whole reply again,
@@ -203,13 +233,13 @@ and Swift the hold counts toward the attempt deadline.
 ### Restart
 
 The [journal](../006-journal/README.md) records a call and not its attempts. After a crash, a call
-without a stored reply starts again at attempt 1, with $W = 0$ and a new seed. The bounds hold for
-each process that runs the call.
+without a stored reply starts again at attempt 1, with $W = W_{\text{off}} = 0$ and a new seed. The
+bounds hold for each process that runs the call.
 
 ## Laws and invariants
 
-`R` names the laws of **retries**. R1 to R7, R11 and R12 are state invariants. R5 and R7 read history variables.
-R8 constrains transitions. R9 and R10 promise progress.
+`R` names the laws of **retries**. R1 to R7 and R11 to R13 are state invariants. R5 and R7 read
+history variables. R8 constrains transitions. R9 and R10 promise progress.
 
 - **R1. A call makes at most 11 attempts, 3 with tools off.** Inv `AttemptsBounded`. Mutation `spec:off_by_one_attempts`, `code:off_by_one_attempts`. Test `scenario:retry-attempts`.
 - **R2. Only a transient failure waits for another attempt, and any other failure ends the call at once.** Inv `OnlyTransientRetries`. Mutation `spec:retry_rejected`, `code:retry_rejected`. Test `scenario:invalid`.
@@ -223,8 +253,10 @@ R8 constrains transitions. R9 and R10 promise progress.
 - **R10. An attempt ends by the host's attempt deadline however often its stream sends bytes, and a missed deadline counts as a timeout, before the head as after it.** Property `CallEnds`. Mutation `spec:deadline_resets`, `code:head_timeout_uncounted`. Test `scenario:retry-deadline`.
 - **R11. The provider's protocol decides which HTTP errors are transient: the Messages and Responses lanes obey `x-should-retry` first, Chat Completions never reads it, and Responses and Chat Completions end the call on a used-up quota.** Inv `LaneDecides`. Mutation `spec:chat_reads_header`, `spec:retry_quota`, `code:server_verdict_ignored`, `code:responses_quota_retries`, `code:chat_quota_retries`, `code:chat_retries_conflict`. Test `scenario:retry-server-decides`, `scenario:codex-quota`, `scenario:generic-quota`, `scenario:generic-conflict`.
 - **R12. A deadline missed inside an error body keeps the kind of its HTTP status and counts as no timeout.** Inv `LateBodyKeepsKind`. Mutation `spec:late_body_stalls`, `code:late_body_stalls`. Test `scenario:retry-error-body-stall`.
+- **R13. A request that cannot leave the machine is not an attempt. The call tries again after its jittered backoff, at most 40 s each time, until its offline waits total one hour, and then it fails.** Inv `OfflineWaits`. Mutation `spec:offline_counts`, `spec:offline_forever`, `code:offline_counts`, `code:offline_limit`. Test `scenario:retry-offline`, `sim:retry`.
 
-In R4, each total is the call's whole waiting time $W$ when the wait starts.
+In R4, each total is the call's whole waiting time $W$ when the wait starts. The waits of R13 are
+not in $W$, and R3 and R4 speak of the others.
 
 R9 and R10 assume weak fairness of the host's timers alone: a wait's timer fires, and the attempt
 deadline passes. The provider may stay silent or send pings forever.
@@ -243,7 +275,14 @@ waits with the model.
 timeout already cost minutes, and an unrelated failure between two is no sign of recovery.
 
 **Retry without end.** A session would outlast any outage. It would also hide a fault that needs the
-user. jxom kept the limits.
+user. jxom kept the limits, and the one exception is a machine without a network, for an hour.
+
+**Wait for the system to report a network.** The call would go again the moment the network returns,
+rather than up to 40 s later. Each system reports it another way, and a browser's or a container's
+report can be wrong. A timer works the same in every host.
+
+**Count every failed connection as offline.** A call would then outlast a wrong base URL or a local
+server that is not running by an hour, and hide it from the user.
 
 **Hedge with a second request.** It shortens the slowest replies, adds load when the provider has
 the least room and can pay for two replies.
@@ -266,11 +305,12 @@ values, since every distinct sum of waits is a new state.
 
 | Config | Bounds | Result |
 | --- | --- | --- |
-| `retry` | All kinds, no Retry-After, index 0, seed 0 | 4,388,560 states, no violation |
+| `retry` | All kinds but `offline`, no Retry-After, index 0, seed 0 | 4,388,560 states, no violation |
 | `retry-hint` | No throttled kind, Retry-After 0 or 90 s, index 1, seed 13 | 1,141,604 states, no violation |
 | `retry-throttled` | `rejected`, `server` and both throttled kinds, Retry-After 0 or 90 s, index 2, seed 0 | 2,814,160 states, no violation |
 | `retry-throttled-lab` | The two throttled kinds, otherwise the same | 545,216 states, no violation |
 | `retry-lab` | `retry` without the throttled kinds | 106,000 states, no violation |
+| `retry-offline` | `server`, `timeout` and `offline` | 65,110 states, no violation |
 | `retry-tools-off` | 3 attempts, all kinds, Retry-After 0 or 90 s | 320 states, no violation |
 | `retry-lane-messages` | 3 attempts, one lane's 54 HTTP errors, late error bodies | 2,888 states, no violation |
 | `retry-lane-responses` | The same for Responses | 2,696 states, no violation |
@@ -279,30 +319,33 @@ values, since every distinct sum of waits is a new state.
 An HTTP error is one of nine statuses, an absent, `true` or `false` `x-should-retry`, and a body
 that names a used-up quota or none.
 
-A Retry-After of 90 s ends a call that is not patient and lets a patient one wait. Three witnesses
-show that the graph reaches the eleventh attempt, a patient wait above 60 s and a retry after a late
-body.
+A Retry-After of 90 s ends a call that is not patient and lets a patient one wait. Four witnesses
+show that the graph reaches the eleventh attempt, a patient wait above 60 s, a retry after a late
+body and a whole hour offline.
 
-Thirteen planted faults in the model each violate their law. The [lab](../../tests/labs/retry_lab.zig)
-walks the core along every edge of `retry-throttled-lab`, `retry-lab`, `retry-tools-off` and `retry-hint`. It compares each wait
-to the millisecond.
+Fifteen planted faults in the model each violate their law. The
+[lab](../../tests/labs/retry_lab.zig) walks the core along every edge of `retry-throttled-lab`,
+`retry-lab`, `retry-tools-off`, `retry-hint` and `retry-offline`. It compares each wait to the
+millisecond.
 
-[Retry.lean](lean/Retry.lean) proves R1 to R5 and R7 to R9 for every seed, call index, failure and
-Retry-After that fits a `u64`. It also proves what the model only checks at its bounds:
+[Retry.lean](lean/Retry.lean) proves R1 to R5, R7 to R9 and R13 for every seed, call index, failure
+and Retry-After that fits a `u64`. It also proves what the model only checks at its bounds:
 
 - A call waits at most 1,140 s in total, and one sequence of failures reaches exactly that wait.
-- A call takes at most 22 events that change it, so it ends once its timers fire and its attempts end.
+- A call takes at most 260 events that change it, so it ends once its timers fire and its attempts end.
+- At most 119 waits for a network fit in the hour, and none of them changes the attempts left.
 - No sum or product in the core overflows a `u64`.
 - Two seeds that differ modulo 26 separate at every attempt.
 - A status that no lane retries ends the call, and the lanes agree on every status but five.
 
 The proof speaks about a Lean copy of `step` and `classify`. The
-[differential lab](../../tests/labs/retry_model_lab.zig) gives 259,345 cases to the copy and to the
-core, and requires equal plans, states and classes. Fifteen planted faults in the copy each break a
+[differential lab](../../tests/labs/retry_model_lab.zig) gives 267,769 cases to the copy and to the
+core, and requires equal plans, states and classes. Eighteen planted faults in the copy each break a
 proof.
 
-Fifteen planted faults in the core fail a lab or, for R8, a unit test over every event. Thirteen also
-fail the scenario or simulation in their row. A sixteenth sits in the engine and fails its scenario.
+Seventeen planted faults in the core fail a lab or, for R8, a unit test over every event. Fifteen
+also fail the scenario or simulation in their row. An eighteenth sits in the engine and fails its
+scenario.
 
 No host reaches those of R5 and R8, since the engine drops a stale timer first. A planted fault in
 that guard fails the engine simulation.
@@ -311,10 +354,13 @@ The [retry simulation](../../src/sim/retry.zig) refuses 32 engines with one 429 
 they ask for. It requires at least 8 distinct waits across a tenth of the shortest one. Its first 81
 seeds also answer one call with each of the 162 errors that R11 speaks about, on every lane, and
 compare the engine with a table written from the providers' rules. Four planted faults in the engine
-ignore its seed, a header or a body, and the simulation catches each.
+ignore its seed, a header or a body, and the simulation catches each. Each seed also runs one call
+that finds no network at most of its requests, and requires the hour and the eleven attempts.
 
 The scenarios drive every kind through the Zig, TypeScript and Swift hosts, and the three patient
-statuses on each lane that waits for them.
+statuses on each lane that waits for them. Their connects fail in process, since a test cannot take
+a machine's network away. By hand, the Zig host, Node and Bun waited out a missing network on Linux
+and macOS, and Swift on macOS.
 
 The differential case `throttle-hold` checks the limiter in TypeScript and Swift. A fuzz target
 compares the Retry-After parsers with the standard library's.
@@ -350,7 +396,7 @@ zig build mutate -Dpackets=sim-retry
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json), and [planted simulation bugs](dst/retry.mutations.json)
 
 jxom approved R1 to R9 on 2026-11-18, R10 and the changes to R3, R4, R7 and R9 on 2026-12-07,
-the jittered share on 2026-12-08, and R11 and R12 on 2026-12-25. A change to a law reopens its
+the jittered share on 2026-12-08, and R11 to R13 on 2026-12-25. A change to a law reopens its
 model, its code and its planted bugs.
 
 ### Prior art

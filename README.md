@@ -1083,7 +1083,7 @@ On Cloudflare Workers, `sandbox({ module })` takes Zembed's `zembed-core-py.wasm
 
 ### Retries
 
-The engine sends a failed model call again after a backoff when the error is transient, such as HTTP 429, 500, or a cut stream. `model.attempt.retrying` announces it. Deadlines bound each attempt, tool call, and permit, and `limits.modelCalls` bounds a turn:
+The engine sends a failed model call again after a backoff when the error is transient, such as HTTP 429, 500, or a cut stream. `model.attempt.retrying` announces it. Without a network the call waits for one, up to an hour, and those tries do not count as attempts. Deadlines bound each attempt, tool call, and permit, and `limits.modelCalls` bounds a turn:
 
 ```ts
 // Print each retry of a failed model call.
