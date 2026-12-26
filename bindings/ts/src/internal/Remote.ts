@@ -23,6 +23,7 @@ const encoder = new TextEncoder()
 type Exports = {
   memory: WebAssembly.Memory
   zr_add(device: number, ptr: number, len: number, ready: number): number
+  zr_again(device: number, ptr: number, len: number): number
   zr_allocate(len: number): number
   zr_close(device: number): void
   zr_copied(device: number, length: number): void
@@ -207,6 +208,12 @@ export function device(module: Module, options: { pending: number }) {
       if (row.kind === 3) return 'kept'
       return row.kind === 1 ? 'pending-full' : 'too-large'
     },
+    /** The row that marks or ends an input, after rows of another process took its place. */
+    again: (row: string) =>
+      withBytes(module, {
+        fn: (ptr, len) => plan(exports.zr_again(handle, ptr!, len!)),
+        texts: [row],
+      }),
     close: () => exports.zr_close(handle),
     copied: (length: number) => exports.zr_copied(handle, length),
     direct: (id: number) => plan(exports.zr_direct(handle, BigInt(id))),

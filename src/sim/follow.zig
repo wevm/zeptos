@@ -93,6 +93,7 @@ const Input = struct {
     drop: ?u64 = null,
     refuse: ?u64 = null,
     code: []const u8 = "",
+    empty: bool = false,
 
     fn withdrawn(input: Input) bool {
         return input.refuse != null and std.mem.eql(u8, input.code, "withdrawn");
@@ -1252,14 +1253,20 @@ fn checkDevice(w: *World, arena: std.mem.Allocator, d: *Device, turns: anytype) 
     for (copy, log[0..copy.len], 0..) |mine, row, i| if (!std.mem.eql(u8, mine, row))
         return w.fail("F6: row {d} of d{d}'s copy is {s}, not {s}", .{ i, d.number, mine, row });
     const kept = try inputs(arena, d);
-    var waiting: u32 = 0;
-    for (d.rows(pending_scope)) |bytes| {
+    var waiting: std.AutoArrayHashMapUnmanaged(u64, void) = .empty;
+    for (d.rows(pending_scope), 1..) |bytes, id| {
         const row = parse(Input, arena, bytes).?;
-        if (row.add != null) waiting += 1;
-        if (row.drop != null or row.refuse != null) waiting -= 1;
-        if (waiting > w.pending) return w.fail(
+        if (row.add != null) try waiting.put(arena, id, {});
+        if (row.drop orelse row.refuse) |gone| if (!waiting.orderedRemove(gone))
+            return w.fail("F7: d{d} ends input {d} twice", .{ d.number, gone });
+        // A later process reads the list from this row.
+        if (row.empty and waiting.count() > 0) return w.fail(
+            "F5: d{d} hides input {d} behind {s}",
+            .{ d.number, waiting.keys()[0], bytes },
+        );
+        if (waiting.count() > w.pending) return w.fail(
             "F8: d{d} keeps {d} inputs past its limit of {d}",
-            .{ d.number, waiting, w.pending },
+            .{ d.number, waiting.count(), w.pending },
         );
     }
     var last: usize = 0;
