@@ -142,12 +142,18 @@ pub const CellLimits = struct {
 };
 
 /// A host's view of the children's events: node `node`'s engine emitted `event`, which lives
-/// until the call returns.
+/// until the call returns. A host with a store appends it to the log of `session`, which holds
+/// `rows` rows, and returns false when the store refuses it.
 pub const Events = struct {
     ctx: ?*anyopaque = null,
     claim: ?*const fn (?*anyopaque, *const [32]u8) bool = null,
-    commit: ?*const fn (?*anyopaque, *const [32]u8, *u32, []const u8) bool = null,
-    call: *const fn (ctx: ?*anyopaque, node: Id, event: []const u8) void,
+    call: *const fn (
+        ctx: ?*anyopaque,
+        node: Id,
+        session: *const [32]u8,
+        rows: *u32,
+        event: []const u8,
+    ) bool,
 };
 
 /// This host's state for a node beside its record in the table.
@@ -1171,16 +1177,12 @@ const ChildHost = struct {
         std.debug.assert(event.len > 0);
         std.debug.assert(self.id != 0);
         if (self.tree.config.events) |events| {
-            if (events.commit) |commit| {
-                const session = &self.session;
-                if (self.tree.historyFailed()) return;
-                if (!commit(events.ctx, session, &self.rows, event)) {
-                    self.tree.history_failed.store(true, .release);
-                    self.tree.notify();
-                    return;
-                }
+            if (self.tree.historyFailed()) return;
+            if (!events.call(events.ctx, self.id, &self.session, &self.rows, event)) {
+                self.tree.history_failed.store(true, .release);
+                self.tree.notify();
+                return;
             }
-            events.call(events.ctx, self.id, event);
         }
         // Routed turns need the final assistant text, not the streamed tokens.
         const kind = eventTypeStart(event);

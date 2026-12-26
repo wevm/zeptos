@@ -567,7 +567,13 @@ const Host = struct {
 
     /// With `--json`, an agent's event goes out as the agent's engine publishes it, with the
     /// agent's id first, `{"agent":N,...}`. A line without `agent` is the session's own.
-    fn onChildEvent(ctx: ?*anyopaque, agent: u32, event: []const u8) void {
+    fn onChildEvent(
+        ctx: ?*anyopaque,
+        agent: u32,
+        _: *const [32]u8,
+        _: *u32,
+        event: []const u8,
+    ) bool {
         const self: *Host = @ptrCast(@alignCast(ctx.?));
         // An agent's engine in this process writes each event as one JSON object.
         std.debug.assert(event.len > 1);
@@ -585,6 +591,7 @@ const Host = struct {
             "zeptos: cannot fold agent {d}'s event into the trajectory: {s}\n",
             .{ agent, @errorName(err) },
         );
+        return true;
     }
 
     /// Folds an agent's event into its own trajectory, which the root's file embeds.

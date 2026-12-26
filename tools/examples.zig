@@ -160,6 +160,11 @@ const cases = [_]Case{
         .stdout = "input: {\"city\": \ninput: \"Paris\"}\ntext: It is sunny in Paris.\nlogged: 6\n",
     },
     .{
+        .example = "event_times",
+        .fixture = "anthropic/hello.json",
+        .stdout = "answered in under 1 s\n",
+    },
+    .{
         .example = "background",
         .fixture = "zeptos/bash-background-round.json",
         .stdout = "Bash completed\nBash completed\nDone.\n",

@@ -428,6 +428,11 @@ const examples: readonly {
     stdout: 'Hello from zeptos.\nlogged: 6\nHello again.\n',
   },
   {
+    file: 'examples/event-times.ts',
+    fixture: 'anthropic/hello.json',
+    stdout: 'answered in under 1 s\n',
+  },
+  {
     file: 'examples/stream.ts',
     fixture: 'anthropic/tool.json',
     stdout: 'input: {"city": \ninput: "Paris"}\ntext: It is sunny in Paris.\nlogged: 6\n',

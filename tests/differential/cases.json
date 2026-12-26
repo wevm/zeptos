@@ -400,6 +400,7 @@
     "name": "events-from-wire",
     "ops": [
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 1, "type": "assistant.delta", "payload": { "model_call_index": 0, "item_id": null, "phase": null, "text": "Hi" } } },
+      { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 2, "type": "queued", "payload": {}, "at": 1766620800123 } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 2, "type": "assistant.message", "payload": { "model_call_index": 1, "item_id": "i", "phase": "final", "text": "Hi" } } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 0, "type": "input.accepted", "payload": { "session_id": "s", "kind": "prompt", "input": "ping" } } },
       { "op": "fromWire", "wire": { "protocol_version": 1, "request_id": "r", "seq": 0, "type": "input.accepted", "payload": { "session_id": "s", "kind": "steer", "input": "ping", "request_id": "r0" } } },

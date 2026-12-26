@@ -17,6 +17,7 @@ Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by th
 | [rules.zig](./rules.zig) | A session that reads a repository's `AGENTS.md`, `CLAUDE.md`, and skills | [rules.ts](../bindings/ts/examples/rules.ts) |
 | [parallel.zig](./parallel.zig) | A reply's tool calls run together with `parallel_tools` | [parallel.ts](../bindings/ts/examples/parallel.ts) |
 | [cost.zig](./cost.zig) | What a request cost at list price | [cost.ts](../bindings/ts/examples/cost.ts) |
+| [event_times.zig](./event_times.zig) | How long a turn took, from the time on its stored events | [event-times.ts](../bindings/ts/examples/event-times.ts) |
 | [retries.zig](./retries.zig) | A failed model call sent again after a wait | [retries.ts](../bindings/ts/examples/retries.ts) |
 | [attachments.zig](./attachments.zig) | A PNG or a PDF sent with a prompt, and its digest in `input.accepted` | [attachments.ts](../bindings/ts/examples/attachments.ts) |
 | [queue.zig](./queue.zig) | A prompt queued behind the running request, or steered into it | [queue.ts](../bindings/ts/examples/queue.ts) |

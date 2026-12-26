@@ -1,3 +1,5 @@
+import Foundation
+
 /// An event the engine published, read from its wire format (`Event.Wire` in TypeScript): the
 /// request it belongs to, its place in the session's log, and its typed payload.
 public struct Event: Sendable, Equatable, Codable {
@@ -5,6 +7,9 @@ public struct Event: Sendable, Equatable, Codable {
   public var requestId: String { wire.requestId ?? "" }
   /// The event's position in the session's log. Live deltas carry 0.
   public var seq: Int { wire.seq ?? 0 }
+  /// When the session published the event, by the clock of the process that ran it. Nil for an event
+  /// stored before events carried a time, and for a live delta from another process.
+  public var at: Date? { wire.at.map { Date(timeIntervalSince1970: $0 / 1000) } }
   /// On `toolCall` and `toolResult`, the `exec` call whose cell made the call (the session's
   /// `nestedEvents`), or nil for a call the model made itself. TypeScript and Zig hold it in the payload, where a new value would break each
   /// pattern that matches the case.
@@ -164,9 +169,10 @@ public struct Event: Sendable, Equatable, Codable {
     let requestId: String?
     let seq: Int?
     let payload: JSON?
+    let at: Double?
 
     enum CodingKeys: String, CodingKey {
-      case protocolVersion = "protocol_version", type, requestId = "request_id", seq, payload
+      case protocolVersion = "protocol_version", type, requestId = "request_id", seq, payload, at
     }
   }
 
@@ -174,14 +180,15 @@ public struct Event: Sendable, Equatable, Codable {
   public func encode(to encoder: Encoder) throws { try wire.encode(to: encoder) }
   public static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.requestId == rhs.requestId && lhs.seq == rhs.seq && lhs.wire.type == rhs.wire.type
-      && lhs.payload == rhs.payload
+      && lhs.payload == rhs.payload && lhs.wire.at == rhs.wire.at
   }
 
   /// The event of a wire event the engine wrote, as `Event.fromWire` reads it.
   public static func fromWire(_ wire: JSON) -> Event {
     Event(Wire(
       protocolVersion: wire["protocol_version"]?.int, type: wire["type"]?.string ?? "",
-      requestId: wire["request_id"]?.string, seq: wire["seq"]?.int, payload: wire["payload"]))
+      requestId: wire["request_id"]?.string, seq: wire["seq"]?.int, payload: wire["payload"],
+      at: wire["at"]?.number))
   }
 
   private init(_ wire: Wire) {

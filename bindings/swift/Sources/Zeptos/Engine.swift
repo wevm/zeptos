@@ -200,10 +200,11 @@ import Foundation
       emit: { ctx, event, len in
         guard let ctx else { return }
         let context = Unmanaged<Context>.fromOpaque(ctx).takeUnretainedValue()
-        let text =
-          len == 0 || event == nil
-          ? "" : String(decoding: UnsafeBufferPointer(start: event, count: len), as: UTF8.self)
-        context.events.append(text)
+        guard let event, len > 0 else { return }
+        let text = String(decoding: UnsafeBufferPointer(start: event, count: len - 1), as: UTF8.self)
+        // The engine reads no clock, so the host adds the time as the event's last field.
+        let at = Int64(Date().timeIntervalSince1970 * 1000)
+        context.events.append("\(text),\"at\":\(at)}")
       })
     guard let opened = zeptos_open(&limits, &callbacks) else {
       throw BaseError("The engine could not open.")

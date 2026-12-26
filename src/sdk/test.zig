@@ -5320,12 +5320,22 @@ fn checkChildRoute(session: *zeptos.Session, arena: std.mem.Allocator, id: u32) 
         .request_id = "route",
         .completion = .{ .many = &.{ .host, .parent, .{ .node = receiver.id } } },
     };
+    const began = std.Io.Clock.real.now(io).toMilliseconds();
     _ = try child.send(input);
-    while (try session.next()) |_| {}
+    var last: ?i64 = null;
+    while (try session.next()) |event| if (event.agent == 0) {
+        last = event.at;
+    };
     const root = try session.history(arena, .{});
     const other = try child.history(arena, .{ .id = receiver.id });
     try testing.expect(root.events.len > 0);
     try testing.expect(other.events.len > 0);
+    // An event keeps the time at which its session published it, for the root and for an agent.
+    try testing.expectEqual(last.?, root.events[root.events.len - 1].at.?);
+    for ([_][]const zeptos.Event{ root.events, other.events }) |events| for (events) |event| {
+        try testing.expect(event.at.? >= began);
+        try testing.expect(event.at.? <= std.Io.Clock.real.now(io).toMilliseconds());
+    };
     session.close();
 
     const resumed = try session.client.session(.{ .id = session.id, .max_depth = 1 });
@@ -5337,6 +5347,7 @@ fn checkChildRoute(session: *zeptos.Session, arena: std.mem.Allocator, id: u32) 
     try testing.expectEqual(root.next, (try resumed.history(arena, .{})).next);
     const replay = try resumed.child().history(arena, .{ .id = receiver.id });
     try testing.expectEqual(other.next, replay.next);
+    try testing.expectEqual(other.events[0].at.?, replay.events[0].at.?);
 }
 
 test "child create keys survive restart, belong to one parent and respect tree limits" {

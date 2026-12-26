@@ -15,6 +15,10 @@ pub const Event = struct {
     request_id: []const u8,
     /// The event's position in the session's log, from 0, and 0 for a live delta.
     seq: u64,
+    /// When the session published the event, in milliseconds since the Unix epoch by the clock of
+    /// the process that ran it. Null for an event stored before events carried a time, and for a
+    /// live delta from another process.
+    at: ?i64 = null,
     /// A delta the `stream` plugin delivers live, which takes no seq. TypeScript sends these to
     /// the session's `live` listeners instead.
     live: bool = false,
@@ -179,6 +183,17 @@ pub const Usage = struct {
 
 pub const Status = enum { completed, cancelled, failed };
 
+/// The engine's event `wire` with its last field `at`, the time now. The engine reads no clock, so
+/// the host adds it. The caller frees the result.
+pub fn stamp(gpa: std.mem.Allocator, io: std.Io, wire: []const u8) error{OutOfMemory}![]u8 {
+    std.debug.assert(wire.len > 1);
+    std.debug.assert(wire[wire.len - 1] == '}');
+    const now = std.Io.Clock.real.now(io).toMilliseconds();
+    var buffer: [32]u8 = undefined;
+    const at = std.fmt.bufPrint(&buffer, ",\"at\":{d}}}", .{now}) catch unreachable;
+    return std.mem.concat(gpa, u8, &.{ wire[0 .. wire.len - 1], at });
+}
+
 /// Reads one event of the engine's wire format. Every slice is allocated in `arena`.
 pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, InvalidEvent }!Event {
     const Wire = struct {
@@ -212,7 +227,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
     };
     // `error` is an object in `run.failed` and a string in `model.attempt.retrying` and
     // `model.compaction.failed`, so the type decides the shape the payload is read as.
-    const head = try read(struct { type: []const u8 }, arena, bytes);
+    const head = try read(struct { type: []const u8, at: ?i64 = null }, arena, bytes);
     const Type = enum {
         @"input.accepted",
         @"input.blocked",
@@ -245,6 +260,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
             return .{
                 .request_id = c.request_id,
                 .seq = c.seq,
+                .at = head.at,
                 .payload = .{ .model_compaction_started = c.payload },
             };
         },
@@ -257,6 +273,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
             return .{
                 .request_id = c.request_id,
                 .seq = c.seq,
+                .at = head.at,
                 .payload = .{ .model_compaction_completed = c.payload },
             };
         },
@@ -270,6 +287,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
             return .{
                 .request_id = c.request_id,
                 .seq = c.seq,
+                .at = head.at,
                 .payload = .{
                     .model_compaction_failed = .{
                         .after_model_call_index = c.payload.after_model_call_index,
@@ -301,17 +319,22 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
         };
         const r = try read(R, arena, bytes);
         const q = r.payload;
-        return .{ .request_id = r.request_id, .seq = r.seq, .payload = .{ .model_attempt_retrying = .{
-            .model_call_index = q.model_call_index,
-            .error_class = q.error_class,
-            .attempt = q.attempt,
-            .next_attempt = q.next_attempt,
-            .max_attempts = q.max_attempts,
-            .delay_ns = q.delay_ns,
-            .server_requested_delay = q.server_requested_delay,
-            .throttled = q.throttled,
-            .message = q.@"error",
-        } } };
+        return .{
+            .request_id = r.request_id,
+            .seq = r.seq,
+            .at = head.at,
+            .payload = .{ .model_attempt_retrying = .{
+                .model_call_index = q.model_call_index,
+                .error_class = q.error_class,
+                .attempt = q.attempt,
+                .next_attempt = q.next_attempt,
+                .max_attempts = q.max_attempts,
+                .delay_ns = q.delay_ns,
+                .server_requested_delay = q.server_requested_delay,
+                .throttled = q.throttled,
+                .message = q.@"error",
+            } },
+        };
     }
     const wire = try read(Wire, arena, bytes);
     const p = wire.payload;
@@ -390,7 +413,7 @@ pub fn parse(arena: std.mem.Allocator, bytes: []const u8) error{ OutOfMemory, In
         },
         .@"run.yielded" => .{ .run_yielded = .{ .model_call_index = p.model_call_index } },
     };
-    return .{ .request_id = wire.request_id, .seq = wire.seq, .payload = payload };
+    return .{ .request_id = wire.request_id, .seq = wire.seq, .at = head.at, .payload = payload };
 }
 
 /// The bytes of `payload.output` as the engine wrote them, or null when the payload has none.
