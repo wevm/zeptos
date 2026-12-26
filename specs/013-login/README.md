@@ -274,7 +274,7 @@ while a holder sleeps, and the login must stay gone. In another tenth the user s
 holder sleeps inside its save, and the new login must reach the file and stay there. In some seeds a
 holder sleeps inside its release and wakes beside the lock's next owner. At the end of a run without
 a crash, the last sync of the home must hold the login file as it is. A full run takes 4,000 seeds
-and the gate 700. It catches [24 planted bugs](dst/login.mutations.json).
+and the gate 700. It catches [25 planted bugs](dst/login.mutations.json).
 
 These parts have no check, or only a weaker one:
 
