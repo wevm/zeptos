@@ -61,9 +61,9 @@ import Testing
   static let background: [Case] = [
     // `sleep 1; echo bg; exit 3` ends during the foreground `sleep 3; echo fg`, whose file goes.
     ("bash-background-round", ["bg\n\n[exited with code 3]\n"]),
-    // `echo start; sleep 2; echo end` moves after 1 s, and the hold waits for its end.
+    // `echo start; sleep 5; echo end` moves after 1 s, and the hold waits for its end.
     ("bash-moved", ["start\nend\n\n[exited with code 0]\n"]),
-    // TaskStop of `sleep 20` (b11111111), then `sleep 1` (b22222222), which the hold waits for.
+    // TaskStop of `sleep 20` (b11111111), then `sleep 4` (b22222222), which the hold waits for.
     ("task-stop", ["\n[killed]\n", "\n[exited with code 0]\n"]),
   ].map { id, tasks in
     Case(

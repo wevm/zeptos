@@ -877,7 +877,7 @@ test "completion notices match the goldens" {
         .id = "<task>",
         .call_id = "toolu_01Move",
         .output = "<tasks>/<task>.output",
-        .label = "eval 'echo start; sleep 2; echo end' < /dev/null 2>&1 && pwd -P >| '/m/cwd'",
+        .label = "eval 'echo start; sleep 5; echo end' < /dev/null 2>&1 && pwd -P >| '/m/cwd'",
     };
     const moved_file = try taskFile(arena, "start\nend\n", .{ .exited = 0 });
     try testing.expectEqualStrings(
@@ -936,7 +936,7 @@ test "completion notices match the goldens" {
         .id = "b22222222",
         .call_id = "toolu_06Bg",
         .output = "<tasks>/b22222222.output",
-        .label = "sleep 1",
+        .label = "sleep 4",
     };
     const quiet_file = try taskFile(arena, "", .{ .exited = 0 });
     try testing.expectEqualStrings(

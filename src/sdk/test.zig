@@ -2116,7 +2116,7 @@ test "a command moved to the background holds the request until its notice reach
     const tasks_dir = try arena.print("/tmp/zeptos/{s}", .{session_id});
     defer std.Io.Dir.cwd().deleteTree(io, tasks_dir) catch {};
 
-    // `echo start; sleep 2; echo end` with a 1,000 ms timeout moves to the background, the model
+    // `echo start; sleep 5; echo end` with a 1,000 ms timeout moves to the background, the model
     // answers `Waiting.`, and the hold waits for the end, whose notice continues the turn.
     var mock: Mock = try .start("zeptos/bash-moved.json", record);
     {

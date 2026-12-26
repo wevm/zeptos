@@ -123,7 +123,7 @@
      {
       "id": "toolu_06Bg",
       "input": {
-       "command": "sleep 1",
+       "command": "sleep 4",
        "run_in_background": true
       },
       "name": "Bash",

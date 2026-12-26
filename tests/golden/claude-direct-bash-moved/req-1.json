@@ -52,7 +52,7 @@
      {
       "id": "toolu_01Move",
       "input": {
-       "command": "echo start; sleep 2; echo end",
+       "command": "echo start; sleep 5; echo end",
        "timeout": 1000
       },
       "name": "Bash",

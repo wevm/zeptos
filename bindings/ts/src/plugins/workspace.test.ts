@@ -155,13 +155,13 @@ const background: readonly Case[] = [
     tasks: ['bg\n\n[exited with code 3]\n'],
   },
   {
-    // `echo start; sleep 2; echo end` moves after 1 s, and the hold waits for its end.
+    // `echo start; sleep 5; echo end` moves after 1 s, and the hold waits for its end.
     fixture: 'bash-moved.json',
     id: 'bash-moved',
     tasks: ['start\nend\n\n[exited with code 0]\n'],
   },
   {
-    // TaskStop of `sleep 20` (b11111111), then `sleep 1` (b22222222), which the hold waits for.
+    // TaskStop of `sleep 20` (b11111111), then `sleep 4` (b22222222), which the hold waits for.
     fixture: 'task-stop.json',
     id: 'task-stop',
     tasks: ['\n[killed]\n', '\n[exited with code 0]\n'],
