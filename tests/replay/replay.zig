@@ -5453,7 +5453,7 @@ fn jsonAgentEvents(
 }
 
 /// `agents-drives-bound.json` twice: the root starts agents 1 and 2 in one reply, agent 1 holds
-/// the file `a-busy` for 2 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else
+/// the file `a-busy` for 5 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else
 /// `SER1IAL`.
 /// With one drive agent 2 starts after agent 1 ends, so the root answers `Serial.` last. With the
 /// default both run at once and the root answers `Parallel.`, which shows the case can fail.
@@ -5523,7 +5523,7 @@ fn maxDrives(
 }
 
 /// `cell-agents-drives-bound.json` on `zeptos hand --stdio`: the two agents' cells run Bash, agent 1
-/// holding `a-busy` for 2 s and agent 2 checking for it 0.5 s in. The hand runs one call at a
+/// holding `a-busy` for 5 s and agent 2 checking for it 0.5 s in. The hand runs one call at a
 /// time, so agent 2's check waits for agent 1 and the root answers `Serial.` (expected from the
 /// fixture). The frames hold the two Bash calls and no cell. The completions arrive in either
 /// order, so the lines compare sorted.

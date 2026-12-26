@@ -124,7 +124,7 @@
      {
       "id": "toolu_03Pause",
       "input": {
-       "command": "sleep 3",
+       "command": "sleep 6",
        "description": "Pause"
       },
       "name": "Bash",

@@ -185,7 +185,7 @@ import Testing
       name: "SQLiteStore", args: [":memory:"], fixture: "anthropic/two-turns.json",
       stdout: "Hello from zeptos.\nlogged: 6\nHello again.\n"),
     Row(
-      name: "YieldSession", fixture: "zeptos/bash-slow.json",
+      name: "YieldSession", fixture: "zeptos/cell-bash-slow.json",
       stdout: "yielded with job running\njob completed: Done.\n"),
   ]
 
