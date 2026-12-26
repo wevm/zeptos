@@ -2399,7 +2399,7 @@ test "a foreground Bash command past its timeout moves to the background" {
     const moved = try runBash(
         &f.ws,
         arena,
-        "{\"command\":\"echo start; sleep 2; echo end\",\"timeout\":1000}",
+        "{\"command\":\"echo start; sleep 5; echo end\",\"timeout\":1000}",
         "toolu_01Move",
     );
     const id = startedId(moved);
@@ -2527,7 +2527,7 @@ test "a Bash call from a Code Mode cell runs unwrapped in the workspace root and
     const moved = try runBash(
         &f.ws,
         arena,
-        "{\"command\":\"sleep 2; echo end\",\"timeout\":1000}",
+        "{\"command\":\"sleep 5; echo end\",\"timeout\":1000}",
         "toolu_01Cell/code-2",
     );
     const id = startedId(moved);
@@ -2645,7 +2645,7 @@ test "TaskStop stops a running background task by task_id or shell_id with no no
     _ = try runBash(
         &f.ws,
         arena,
-        "{\"command\": \"sleep 1\", \"run_in_background\": true}",
+        "{\"command\": \"sleep 4\", \"run_in_background\": true}",
         "toolu_06Bg",
     );
     try testing.expect(f.ws.waitForNotice(.none));

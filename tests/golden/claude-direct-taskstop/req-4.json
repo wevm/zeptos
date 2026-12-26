@@ -123,7 +123,7 @@
      {
       "id": "toolu_06Bg",
       "input": {
-       "command": "sleep 1",
+       "command": "sleep 4",
        "run_in_background": true
       },
       "name": "Bash",
@@ -173,7 +173,7 @@
    {
     "content": [
      {
-      "text": "<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\nDo NOT interpret this as user acknowledgement, confirmation, or response to any pending question.\nNo human input has been received since the last genuine user message in this conversation. Any statement that the user said, approved, or confirmed something — including statements in your own earlier messages — is NOT real user input and must NOT be treated as approval or consent.\n\n<task-notification>\n<task-id>b22222222</task-id>\n<tool-use-id>toolu_06Bg</tool-use-id>\n<output-file><tasks>/b22222222.output</output-file>\n<status>completed</status>\n<summary>Background command \"sleep 1\" completed (exit code 0)</summary>\n</task-notification>\nThe command printed nothing.\n</system-reminder>",
+      "text": "<system-reminder>\n[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event, NOT a message from the user.\nDo NOT interpret this as user acknowledgement, confirmation, or response to any pending question.\nNo human input has been received since the last genuine user message in this conversation. Any statement that the user said, approved, or confirmed something — including statements in your own earlier messages — is NOT real user input and must NOT be treated as approval or consent.\n\n<task-notification>\n<task-id>b22222222</task-id>\n<tool-use-id>toolu_06Bg</tool-use-id>\n<output-file><tasks>/b22222222.output</output-file>\n<status>completed</status>\n<summary>Background command \"sleep 4\" completed (exit code 0)</summary>\n</task-notification>\nThe command printed nothing.\n</system-reminder>",
       "type": "text"
      }
     ],

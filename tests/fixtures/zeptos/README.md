@@ -18,7 +18,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `bash-echo.json`: a Bash `echo hi` tool call, then the text `Done.` twice (the second is a spare reply).
 - `bash-slow.json`: `bash-echo.json` with the command `sleep 1; echo hi`, so a session can yield while the turn runs. Built with a string replace of `bash-echo.json`.
 - `bash-count.json`: `bash-echo.json` with the command `echo ran >> runs; cat runs`, whose result counts its runs, twice, then the text `Done.`, as a script. Built with a string replace of `bash-echo.json` and a copy of its first exchange. `when` and `unless` pick the text once the call has a result.
-- `bash-moved.json`: a foreground Bash `echo start; sleep 2; echo end` with a `timeout` of 1000 ms, which zeptos moves to the background, then `Waiting.`, `Done.`, and `Done.`.
+- `bash-moved.json`: a foreground Bash `echo start; sleep 5; echo end` with a `timeout` of 1000 ms, which zeptos moves to the background, then `Waiting.`, `Done.`, and `Done.`.
 - `write-after-restart.json`: a script. Bash runs `cat a.txt`. After the prompt `Overwrite it.`, a Write of `a.txt`, a Read of it, and the same Write again. Built with a Python script from `bash-count.json`.
 - `write-after-hand-restart.json`: `write-after-restart.json` with a turn before `Overwrite it.`: after the prompt `Wait for it.`, Bash waits until the process whose id is in `../cloud/starts` ends. Built with a Python script.
 - `serve-crash.json`: the first and the last exchange of `claude-cell.json` with a cell that runs the Bash calls `echo one >> runs; sleep 0.05` and `echo two >> runs; sleep 0.05` in turn, each exchange with `repeat`. A request without a `tool_result` gets the cell, and any other gets the text, so one mock serves every session and restart of the crash check. Built with a Python script.
@@ -51,7 +51,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `retry-overloaded.json`: a stream with the text `Partial reply` and then an `overloaded_error` event, then `Partial reply again.` and `Done.`.
 - `retry-cut.json`: the same partial stream cut off by zeptos-mock `cut` before the last chunk, then `Done.` twice.
 - `retry-incomplete.json`: the same partial stream as a complete response with no `message_stop`, then `Done.` twice.
-- `task-stop.json`: a background `sleep 20` with a `timeout` of 9000000 ms, a `TaskStop` of `b11111111`, then one reply with `TaskStop` by `shell_id`, of `bnotthere`, and with no id, and a background `sleep 1`, then `Waiting.` and `Done.` twice. The ids assume the `zeptos-counted` that replay builds.
+- `task-stop.json`: a background `sleep 20` with a `timeout` of 9000000 ms, a `TaskStop` of `b11111111`, then one reply with `TaskStop` by `shell_id`, of `bnotthere`, and with no id, and a background `sleep 4`, then `Waiting.` and `Done.` twice. The ids assume the `zeptos-counted` that replay builds.
 - `queue-closing.json`: `queue-steer.json` with `Done.` before its Bash call, whose sleep lasts 1 s, for `queue-closing`. Built in Python from that fixture.
 - `queue-steer.json`: a Bash `sleep 3; echo slept` with the description `Sleep`, then `Done.` twice. A steer typed during the sleep reaches the second call.
 - `queue-follow.json`: the same Bash call, then `First done.`, then `Second done.` for a prompt queued during the sleep.
