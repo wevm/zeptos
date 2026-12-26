@@ -1553,7 +1553,7 @@
          "id": "toolu_02Nap",
          "name": "Bash",
          "input": {
-          "command": "sleep 2",
+          "command": "sleep 5",
           "description": "Nap"
          }
         }
@@ -2335,7 +2335,7 @@
          "id": "toolu_02Nap",
          "name": "Bash",
          "input": {
-          "command": "sleep 2",
+          "command": "sleep 5",
           "description": "Nap"
          }
         }
@@ -9143,7 +9143,7 @@
     "fields": [
      "tool_use",
      " ",
-     "{\"type\":\"tool_use\",\"id\":\"toolu_02Nap\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 2\",\"description\":\"Nap\"}"
+     "{\"type\":\"tool_use\",\"id\":\"toolu_02Nap\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 5\",\"description\":\"Nap\"}"
     ]
    },
    {
@@ -9437,7 +9437,7 @@
      "call_id": "toolu_02Nap",
      "tool": "Bash",
      "arguments": {
-      "command": "sleep 2",
+      "command": "sleep 5",
       "description": "Nap"
      },
      "model_call_index": 1
