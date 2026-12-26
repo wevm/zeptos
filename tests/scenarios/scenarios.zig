@@ -1450,8 +1450,9 @@ const Run = struct {
             _ = try session.compact();
         } else if (s.settings) |settings| {
             try session.settings(.{ .model = settings.model });
-            // The journal records no model, so a session opened again names this one.
-            if (self.probe != null) self.options.model = settings.model;
+            // Only a session with a lease keeps its model, so without one the next session names it.
+            if (self.probe != null and self.options.inbox == false)
+                self.options.model = settings.model;
         } else if (s.until) |u| {
             while ((self.seen.get(u.event) orelse 0) < u.count) {
                 _ = try session.next() orelse return error.UntilNeverHappened;
