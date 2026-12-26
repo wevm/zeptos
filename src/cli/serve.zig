@@ -123,6 +123,11 @@ const Host = struct {
     }
 };
 
+/// Names a file of the store whose rows went bad. Its scope answers no request.
+fn damaged(file: []const u8, at: u64) void {
+    std.debug.print("zeptos: store/{s} is damaged at byte {d}\n", .{ file, at });
+}
+
 /// Serves until the process ends. False after printing why it cannot. `home` is the directory
 /// that holds the store and the logins.
 pub fn run(
@@ -154,6 +159,7 @@ pub fn run(
         error.Unavailable => refuse("cannot open {s}", .{path}),
     };
     defer files.deinit();
+    files.report = damaged;
     const provider = brainProvider(init.environ_map, options, .{ .io = io, .home = home });
     if (options.brain and provider == null) std.debug.print(
         "zeptos: no API key or login, so sessions run only on devices that have one\n",
