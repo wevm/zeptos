@@ -143,6 +143,7 @@ enum Differential {
       }
     }()
     return .object([
+      ("at", event.at.map { .number(($0.timeIntervalSince1970 * 1000).rounded()) }),
       ("payload", payload), ("requestId", .string(event.requestId)), ("seq", int(event.seq)),
       ("type", .string(event.type)),
     ])

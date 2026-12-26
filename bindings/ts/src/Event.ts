@@ -10,6 +10,12 @@
 /** One event the session published, discriminated by `type`. */
 export type Event = {
   [type in keyof Payloads]: {
+    /**
+     * When the session published the event, in milliseconds since the Unix epoch by the clock of
+     * the process that ran it. Absent for an event stored before events carried a time, and for a
+     * live delta from another process.
+     */
+    at?: number | undefined
     /** The event's fields, which depend on `type`. */
     payload: Payloads[type]
     /** The request the event belongs to. */
@@ -225,6 +231,8 @@ export type Wire = {
   type: Event['type']
   /** The event's fields, in snake_case. */
   payload: Readonly<Record<string, unknown>>
+  /** When the host published the event, in milliseconds. The engine reads no clock. */
+  at?: number | undefined
 }
 
 /** The payload keys the engine writes. */
@@ -279,7 +287,11 @@ type WireKey =
 export function fromWire(wire: Wire): Event {
   // Each read takes the type of the field it fills, which the engine's writer guarantees.
   const payload = wire.payload as Record<WireKey, never>
-  const base = { requestId: wire.request_id, seq: wire.seq }
+  const base = {
+    ...(wire.at === undefined ? {} : { at: wire.at }),
+    requestId: wire.request_id,
+    seq: wire.seq,
+  }
 
   switch (wire.type) {
     case 'assistant.delta':

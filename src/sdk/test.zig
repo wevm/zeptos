@@ -5320,12 +5320,22 @@ fn checkChildRoute(session: *zeptos.Session, arena: std.mem.Allocator, id: u32) 
         .request_id = "route",
         .completion = .{ .many = &.{ .host, .parent, .{ .node = receiver.id } } },
     };
+    const began = std.Io.Clock.real.now(io).toMilliseconds();
     _ = try child.send(input);
-    while (try session.next()) |_| {}
+    var last: ?i64 = null;
+    while (try session.next()) |event| if (event.agent == 0) {
+        last = event.at;
+    };
     const root = try session.history(arena, .{});
     const other = try child.history(arena, .{ .id = receiver.id });
     try testing.expect(root.events.len > 0);
     try testing.expect(other.events.len > 0);
+    // An event keeps the time at which its session published it, for the root and for an agent.
+    try testing.expectEqual(last.?, root.events[root.events.len - 1].at.?);
+    for ([_][]const zeptos.Event{ root.events, other.events }) |events| for (events) |event| {
+        try testing.expect(event.at.? >= began);
+        try testing.expect(event.at.? <= std.Io.Clock.real.now(io).toMilliseconds());
+    };
     session.close();
 
     const resumed = try session.client.session(.{ .id = session.id, .max_depth = 1 });
@@ -5337,6 +5347,7 @@ fn checkChildRoute(session: *zeptos.Session, arena: std.mem.Allocator, id: u32) 
     try testing.expectEqual(root.next, (try resumed.history(arena, .{})).next);
     const replay = try resumed.child().history(arena, .{ .id = receiver.id });
     try testing.expectEqual(other.next, replay.next);
+    try testing.expectEqual(other.events[0].at.?, replay.events[0].at.?);
 }
 
 test "child create keys survive restart, belong to one parent and respect tree limits" {
@@ -5568,6 +5579,102 @@ test "child create retains the child when the model tries to close it" {
         return;
     }
     return error.MissingClose;
+}
+
+/// A store and the allocator beside it. The allocation `after` others fails once, counted from the
+/// row that starts an agent's log, on whichever thread asks for it.
+const FailsInAgent = struct {
+    memory: zeptos.store.Memory,
+    after: i64,
+    left: std.atomic.Value(i64) = .init(std.math.maxInt(i64)),
+
+    fn allocator(self: *FailsInAgent) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{
+            .alloc = alloc,
+            .resize = std.mem.Allocator.noResize,
+            .remap = std.mem.Allocator.noRemap,
+            .free = free,
+        } };
+    }
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *FailsInAgent = @ptrCast(@alignCast(ctx));
+        if (self.left.fetchSub(1, .monotonic) == 0) return null;
+        return testing.allocator.rawAlloc(len, alignment, ra);
+    }
+
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        testing.allocator.rawFree(memory, alignment, ra);
+    }
+
+    fn store(self: *FailsInAgent) zeptos.Store {
+        return .{ .ctx = self, .append = append, .read = read };
+    }
+
+    fn append(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        expected: u32,
+        rows: []const []const u8,
+    ) zeptos.Store.Error!void {
+        const self: *FailsInAgent = @ptrCast(@alignCast(ctx.?));
+        const inner = self.memory.store();
+        try inner.append(inner.ctx, scope, expected, rows);
+        // An agent's session id has 32 characters.
+        const agent = std.mem.startsWith(u8, scope, "log/") and scope.len == 36;
+        if (agent and expected == 0) self.left.store(self.after, .monotonic);
+    }
+
+    fn read(
+        ctx: ?*anyopaque,
+        scope: []const u8,
+        from: u32,
+        limit: u32,
+        arena: std.mem.Allocator,
+    ) zeptos.Store.Error![]const []const u8 {
+        const self: *FailsInAgent = @ptrCast(@alignCast(ctx.?));
+        const inner = self.memory.store();
+        return inner.read(inner.ctx, scope, from, limit, arena);
+    }
+};
+
+test "an agent's log has no gap when one allocation of its turn fails" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    var mock: Mock = try .startIn("script", "anthropic/hello.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var cut: u32 = 0;
+    // The next event takes the second allocation. A later one belongs to the agent's operations,
+    // where the host stops the process.
+    for (0..2) |after| {
+        _ = scratch.reset(.retain_capacity);
+        const arena = scratch.allocator();
+        var disk: FailsInAgent = .{ .memory = .init(testing.allocator), .after = @intCast(after) };
+        defer disk.memory.deinit();
+        var client: zeptos.Client = try .init(disk.allocator(), io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .store = disk.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{ .id = "main", .max_depth = 1 });
+        defer session.deinit();
+        const node = try session.child().create(arena, .{ .mode = .foreground });
+        _ = session.child().send(.{ .id = node.id, .prompt = "ping" }) catch {};
+        while (session.next() catch null) |_| {}
+        session.close();
+
+        const scope = try arena.print("log/{s}", .{node.session_id});
+        const rows = try disk.memory.store().read(&disk.memory, scope, 0, 100, arena);
+        try testing.expect(rows.len > 0);
+        for (rows, 0..) |row, seq| {
+            const event = try std.json.parseFromSliceLeaky(std.json.Value, arena, row, .{});
+            try testing.expectEqual(@as(i64, @intCast(seq)), event.object.get("seq").?.integer);
+        }
+        const last = try std.json.parseFromSliceLeaky(std.json.Value, arena, rows[rows.len - 1], .{});
+        if (!std.mem.startsWith(u8, last.object.get("type").?.string, "run.")) cut += 1;
+    }
+    // A failure stopped the log before the turn's end, so it reached an event.
+    try testing.expect(cut > 0);
 }
 
 const HistoryNotices = struct {

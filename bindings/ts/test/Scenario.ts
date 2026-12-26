@@ -559,7 +559,10 @@ export async function run(scenario: Scenario): Promise<unknown> {
       .map(async (scope) => {
         const own = /\/([0-9a-f]{32})$/.exec(scope)?.[1]
         const all = (await memory.read(scope, 0, Number.MAX_SAFE_INTEGER))
-          .map((row) => (scope.startsWith('journal/') ? journalRow(row) : JSON.parse(row)))
+          .map((row) => {
+            if (scope.startsWith('journal/')) return journalRow(row)
+            return scope.startsWith('log/') ? eventRow(row) : JSON.parse(row)
+          })
           // An agent's own rows can name its random session id, as codex item ids do.
           .map((row) => (own ? JSON.parse(JSON.stringify(row).replaceAll(own, '<hex>')) : row))
         // Agents change their nodes at once, so the order of a tree's rows varies, and its last row
@@ -690,6 +693,14 @@ function outcome(request: Session.Request) {
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true })
+
+/** A log row as `eventRow` in `tests/scenarios/scenarios.zig` reads it. */
+function eventRow(row: string) {
+  const { at, ...event } = JSON.parse(row) as Event.Wire
+  const age = Date.now() - (at ?? 0)
+  if (age < 0 || age > 600_000) throw new Error(`The event was published ${age} ms ago: ${row}`)
+  return event
+}
 
 /** A journal row as `journalRow` in `tests/scenarios/scenarios.zig` reads it. */
 function journalRow(row: string) {

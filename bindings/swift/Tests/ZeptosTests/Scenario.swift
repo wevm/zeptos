@@ -552,7 +552,8 @@ enum Scenario {
         String(scope[$0].dropFirst())
       }
       let all = try await recording.memory.read(scope, 0, Int.max).map { row in
-        scope.hasPrefix("journal/") ? journalRow(row) : ((try? JSON.parse(row)) ?? .null)
+        if scope.hasPrefix("journal/") { return journalRow(row) }
+        return scope.hasPrefix("log/") ? try eventRow(row) : ((try? JSON.parse(row)) ?? .null)
       }.map { row in
         own.flatMap { try? JSON.parse(row.text.replacingOccurrences(of: $0, with: "<hex>")) } ?? row
       }
@@ -706,6 +707,15 @@ enum Scenario {
       ("error", request.result?.error.map { .string($0) }),
       ("steered", request.result?.steered == true ? .bool(true) : nil),
     ])
+  }
+
+  /// A log row as `eventRow` in `tests/scenarios/scenarios.zig` reads it.
+  static func eventRow(_ row: String) throws -> JSON {
+    let event = try JSON.parse(row)
+    let age = Date().timeIntervalSince1970 * 1000 - (event["at"]?.number ?? 0)
+    // The time holds whole milliseconds.
+    guard age > -1, age < 600_000 else { throw BaseError("The event's time is off: \(row)") }
+    return .object((event.entries ?? []).filter { $0.0 != "at" })
   }
 
   /// A journal row as `journalRow` in `tests/scenarios/scenarios.zig` reads it.

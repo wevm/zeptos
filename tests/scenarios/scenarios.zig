@@ -9,7 +9,8 @@
 //! A transcript holds what a binding does that the other can observe: every request the mock
 //! received, in order, with its method, path, and parsed body, the outcome of each `wait` step,
 //! and every row of every scope of the store, a journal row as its record and payload text
-//! (`journalRow`) and an event as its parsed JSON.
+//! (`journalRow`) and an event as its parsed JSON, without its time, which each runner checks
+//! against its own clock (`eventRow`).
 //! The bindings run a scenario in `/tmp/zeptos-scenarios-zig/<name>` and
 //! `/tmp/zeptos-scenarios-wsm/<name>`,
 //! paths of one length, so both suites run at once and a journal row that names its directory
@@ -1186,10 +1187,12 @@ fn run(
         var rows: std.json.Array = .init(arena);
         const journal = std.mem.startsWith(u8, entry.key_ptr.*, "journal/");
         for (entry.value_ptr.items) |row| try rows.append(
-            if (journal) try journalRow(
-                arena,
-                row,
-            ) else try std.json.parseFromSliceLeaky(std.json.Value, arena, row, .{}),
+            if (journal)
+                try journalRow(arena, row)
+            else if (std.mem.startsWith(u8, entry.key_ptr.*, "log/"))
+                try eventRow(arena, io, row)
+            else
+                try std.json.parseFromSliceLeaky(std.json.Value, arena, row, .{}),
         );
         // Agents change their nodes at once, so the order of a tree's rows varies, and its
         // last row for each node does not.
@@ -1681,6 +1684,16 @@ fn today(io: std.Io, buffer: *[10]u8) []const u8 {
         "{d:0>4}-{d:0>2}-{d:0>2}",
         .{ year_day.year, month_day.month.numeric(), month_day.day_index + 1 },
     ) catch unreachable;
+}
+
+/// A log row without `at`, once that is a time of the last ten minutes.
+fn eventRow(arena: std.mem.Allocator, io: std.Io, row: []const u8) !std.json.Value {
+    var event = try std.json.parseFromSliceLeaky(std.json.Value, arena, row, .{});
+    const at = event.object.get("at") orelse return error.EventWithoutTime;
+    const age = std.Io.Clock.real.now(io).toMilliseconds() - at.integer;
+    if (age < 0 or age > 600_000) return error.EventTimeOff;
+    _ = event.object.orderedRemove("at");
+    return event;
 }
 
 /// A journal row, base64 of a 16-byte record and its payload (`encodeRecord` in

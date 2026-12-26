@@ -923,7 +923,9 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
 
   const imports: Imports = {
     emit(ptr, len) {
-      events.push(decoder.decode(new Uint8Array(exports.memory.buffer, ptr >>> 0, len)))
+      // The engine reads no clock, so the host adds the time as the event's last field.
+      const json = decoder.decode(new Uint8Array(exports.memory.buffer, ptr >>> 0, len - 1))
+      events.push(`${json},"at":${Date.now()}}`)
     },
     op(at, payload, len) {
       const view = new DataView(exports.memory.buffer, at >>> 0, header.size)

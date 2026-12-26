@@ -775,7 +775,27 @@ It needs Claude Code 2.1.302 or later, and Node in TypeScript. In Zig, `provider
 
 ### Events
 
-`session.events(request)` yields one request's events from the store, then each new one, and ends after `run.completed` or `run.failed`. The types are `input.accepted`, `input.blocked`, `run.started`, `assistant.delta`, `assistant.message`, `model.attempt.retrying`, `tool.call`, `tool.result`, `run.completed`, and `run.failed`. The store keeps each in the wire format, and `Event.fromWire` converts one.
+`session.events(request)` yields one request's events from the store, then each new one, and ends after `run.completed` or `run.failed`. The types are `input.accepted`, `input.blocked`, `run.started`, `assistant.delta`, `assistant.message`, `model.attempt.retrying`, `tool.call`, `tool.result`, `run.completed`, and `run.failed`. Each has `at`, the Unix time in milliseconds at which the session published it. The store keeps each in the wire format, and `Event.fromWire` converts one.
+
+```ts
+import { Client, Store } from 'zeptos'
+import { anthropic } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+  store: Store.memory(),
+})
+const session = await client.session.create({ id: 'main' })
+await session.wait(await session.send({ prompt: 'ping' }))
+
+// The store keeps the time of each event, so a later process reads the same ones.
+const { events } = await Store.history(client.store, { sessionId: 'main' })
+const [first, last] = [events[0]?.at, events.at(-1)?.at]
+if (first === undefined || last === undefined) throw new Error('An event has no time.')
+process.stdout.write(`answered in under ${Math.floor((last - first) / 1000) + 1} s\n`)
+```
+
+Examples: [`event-times.ts`](./bindings/ts/examples/event-times.ts) and [`event_times.zig`](./examples/event_times.zig).
 
 A listener that throws stops neither the session nor the other listeners: the session emits `error` with the throw and the event's name.
 

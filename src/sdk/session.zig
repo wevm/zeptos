@@ -971,7 +971,6 @@ pub const Session = struct {
             .events = .{
                 .ctx = self,
                 .claim = if (self.store != null) claimChild else null,
-                .commit = if (self.store != null) commitChild else null,
                 .call = onChildEvent,
             },
             .store = if (self.store != null) self.locked.journal() else null,
@@ -3454,9 +3453,8 @@ pub const Session = struct {
         return std.mem.eql(u8, owner_id, self.id);
     }
 
-    fn commitChild(ctx: ?*anyopaque, id: *const [32]u8, rows: *u32, bytes: []const u8) bool {
-        const self: *Session = @ptrCast(@alignCast(ctx.?));
-        if (self.client.stream != null and isDelta(bytes)) return true;
+    /// Appends an agent's event to the log of its session `id`. False when the store refuses it.
+    fn commitChild(self: *Session, id: *const [32]u8, rows: *u32, bytes: []const u8) bool {
         if (rows.* == std.math.maxInt(u32)) return false;
         const store = self.store.?;
         const scope = "log/".* ++ id.*;
@@ -3466,25 +3464,43 @@ pub const Session = struct {
     }
 
     /// An agent's engine published `bytes`, on that agent's thread. The first event since `next`
-    /// last took them wakes the session if it waits on the tree.
-    fn onChildEvent(ctx: ?*anyopaque, agent: u32, bytes: []const u8) void {
+    /// last took them wakes the session if it waits on the tree. False when the store refuses it.
+    fn onChildEvent(
+        ctx: ?*anyopaque,
+        agent: u32,
+        id: *const [32]u8,
+        rows: *u32,
+        bytes: []const u8,
+    ) bool {
         const self: *Session = @ptrCast(@alignCast(ctx.?));
-        if (!self.publish_children and (self.on_history == null or self.client.stream != null) and
-            isDelta(bytes)) return;
-        const copy = self.gpa.dupe(u8, bytes) catch {
+        const stored = self.store != null and !(self.client.stream != null and isDelta(bytes));
+        const published = self.publish_children or !isDelta(bytes) or
+            (self.on_history != null and self.client.stream == null);
+        if (!stored and !published) return true;
+        const copy = event_mod.stamp(self.gpa, self.io, bytes) catch {
             self.child_lost.store(true, .release);
-            return;
+            // A later event must not follow a gap in the stored log.
+            return !stored;
         };
+        if (stored and !self.commitChild(id, rows, copy)) {
+            self.gpa.free(copy);
+            return false;
+        }
+        if (!published) {
+            self.gpa.free(copy);
+            return true;
+        }
         self.child_mutex.lockUncancelable(self.io);
         const first = self.child_events.items.len == 0;
         self.child_events.append(self.gpa, .{ .agent = agent, .bytes = copy }) catch {
             self.child_mutex.unlock(self.io);
             self.gpa.free(copy);
             self.child_lost.store(true, .release);
-            return;
+            return true;
         };
         self.child_mutex.unlock(self.io);
         if (first) self.agents.?.notify();
+        return true;
     }
 
     fn onEmit(ctx: ?*anyopaque, bytes: []const u8) void {
@@ -3494,7 +3510,7 @@ pub const Session = struct {
             self.lost = true;
             return;
         };
-        const copy = self.gpa.dupe(u8, bytes) catch {
+        const copy = event_mod.stamp(self.gpa, self.io, bytes) catch {
             self.lost = true;
             return;
         };
