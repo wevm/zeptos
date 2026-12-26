@@ -500,6 +500,8 @@ export async function create<
   restoreResults(state, opened.log)
 
   const session = assemble(client as unknown as Client.Client, { emitter, id, state })
+  // A resumed turn emits events before this function returns.
+  shared.opening?.(session)
 
   const configured = await Plugin.configure(shared.plugins, { session }, shared.defaults).catch(
     async (error: unknown) => {
@@ -1829,7 +1831,8 @@ function serveInbox(
  * @internal Serves the session until nothing waits and no turn is open, then releases its lease
  * and disposes it (`specs/009-follow` F9). Returns early once the session closes on its own.
  */
-export async function retire(session: Session): Promise<void> {
+export async function retire(session: Session, options: retire.Options = {}): Promise<void> {
+  const { idleMs = 1000 } = options
   const state = session[internal]
   const closed = new AbortController()
   session.on('status', (status) => status === 'closed' && closed.abort())
@@ -1837,7 +1840,7 @@ export async function retire(session: Session): Promise<void> {
     for (;;) {
       await settle(session)
       // A device often sends its next input once a turn ends.
-      await Rows.pause(lingerMs, closed.signal)
+      await Rows.pause(idleMs, closed.signal)
       if (state.status === 'closed') break
       if (await state.inbox?.quit()) break
     }
@@ -1848,8 +1851,14 @@ export async function retire(session: Session): Promise<void> {
   }
 }
 
-/** How long a fallback brain waits for another input before it releases the lease. */
-const lingerMs = 1000
+/** Types of {@link retire}. */
+export declare namespace retire {
+  /** Options of {@link retire}. */
+  type Options = {
+    /** How long the session waits for another input before it releases the lease. @default 1000 */
+    idleMs?: number | undefined
+  }
+}
 
 /** Runs one message's command on the session and returns its answer. */
 async function answerFor(

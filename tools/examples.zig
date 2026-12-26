@@ -298,6 +298,11 @@ const cases = [_]Case{
             "laptop: Hello from zeptos.\nphone: 0 unconfirmed\n",
     },
     .{
+        .example = "mount",
+        .fixture = "anthropic/hello.json",
+        .stdout = "ana: ping\nHello from zeptos.\n{\"turns\":1}\n",
+    },
+    .{
         .example = "take_back",
         // Nothing listens on port 9, so the device stays offline.
         .args = &.{"http://127.0.0.1:9"},

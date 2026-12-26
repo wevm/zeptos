@@ -228,6 +228,11 @@ const examples: readonly {
     within: 4_000,
   },
   {
+    file: 'examples/mount.ts',
+    fixture: 'anthropic/hello.json',
+    stdout: 'ana: ping\nHello from zeptos.\n{"turns":1}\n',
+  },
+  {
     // Nothing listens on port 9, so the device stays offline.
     args: ['http://127.0.0.1:9'],
     file: 'examples/take-back.ts',

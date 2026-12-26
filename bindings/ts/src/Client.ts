@@ -111,6 +111,8 @@ type Internal = {
   defaults: readonly Plugin.Plugin[]
   /** The limiter of each provider that has none of its own, shared by the client's sessions. */
   limiters: Map<Provider.Provider, Provider.Limiter>
+  /** Runs with each session before it emits an event. */
+  opening?: ((session: Session.Session) => void) | undefined
   options: create.Options
   plugins: readonly Plugin.Plugin[]
   store: Store.Store
@@ -528,9 +530,14 @@ function remoteOf(client: Client): Store.Store {
  */
 export function fork(
   client: Client,
-  options: { channel?: Channel.Channel | undefined; store: Store.Store },
+  options: {
+    channel?: Channel.Channel | undefined
+    /** Runs with each session before it emits an event. */
+    opening?: ((session: Session.Session) => void) | undefined
+    store: Store.Store
+  },
 ): Client {
-  const { channel, store } = options
+  const { channel, opening, store } = options
   const state = client[internal]
   const sessions = new Map<string, Session.Session>()
   const streams = [...state.defaults, ...state.plugins].some((plugin) => plugin.id === 'stream')
@@ -548,6 +555,7 @@ export function fork(
         })
       },
       endings: new Set(),
+      opening,
       options: {
         ...state.options,
         channel,

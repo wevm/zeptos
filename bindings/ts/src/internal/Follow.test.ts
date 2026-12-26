@@ -58,7 +58,7 @@ async function cloud(
           return { caller, namespace: 'viem' }
         },
         brain,
-        session: () => ({ leaseMs }),
+        host: { open: () => ({ leaseMs }) },
       }),
     ],
     providers,

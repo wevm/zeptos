@@ -161,6 +161,27 @@ pub const Session = struct {
     deadline_ms: ?i64 = null,
     mailbox: ?*inbox.Mailbox = null,
     yield_sent: bool = false,
+    /// What a server's host reads of the session while `next` runs, also while a call lasts.
+    pulse: ?Pulse = null,
+
+    /// `next` runs `call` on its thread once `every_ms` passed since the last time. Needs `inbox`,
+    /// whose waits end every 100 ms.
+    pub const Pulse = struct {
+        ctx: *anyopaque,
+        call: *const fn (ctx: *anyopaque) void,
+        every_ms: u32,
+        at: std.Io.Clock.Timestamp,
+
+        /// Runs `call` now, and next `every_ms` from now.
+        pub fn beat(p: *Pulse, io: std.Io) void {
+            p.at = .fromNow(io, .{ .raw = .fromMilliseconds(p.every_ms), .clock = .awake });
+            p.call(p.ctx);
+        }
+
+        fn due(p: *const Pulse, io: std.Io) bool {
+            return std.Io.Clock.Timestamp.now(io, .awake).compare(.gte, p.at);
+        }
+    };
 
     const Op = host.drive.Queue.Pending;
     const ChildEvent = struct { agent: u32, bytes: []u8 };
@@ -2114,6 +2135,10 @@ pub const Session = struct {
                 self.io.recancel();
                 return error.Closed;
             };
+            if (self.pulse) |*pulse| if (pulse.due(self.io)) {
+                pulse.beat(self.io);
+                if (self.status == .closed) return error.Closed;
+            };
             try self.checkLost();
             try self.checkDeadline();
             self.boundStore();
@@ -2202,7 +2227,12 @@ pub const Session = struct {
                     continue;
                 }
                 if (self.timers.len > 0) {
-                    try self.timers.sleep(self.io);
+                    // A retry can wait for minutes, longer than a pulse may.
+                    if (self.pulse == null) try self.timers.sleep(self.io) else {
+                        const until = host.drive.callDeadline(self.io, &self.timers, true).?;
+                        self.io.sleep(until.durationFromNow(self.io).raw, .awake) catch
+                            self.io.recancel();
+                    }
                     continue;
                 }
                 // While an agent runs, its completion may start another turn, as `zeptos exec`

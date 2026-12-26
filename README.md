@@ -448,6 +448,48 @@ process.stdout.write(`${ended.status}, ${session.pending().length} unsent\n`)
 
 Examples: [`take-back.ts`](./bindings/ts/examples/take-back.ts) and [`take_back.zig`](./examples/take_back.zig).
 
+A program with routes of its own mounts the server beside them. Its `host` names the client and the options of each session, and hears each event:
+
+```ts
+// server.ts: serve sessions beside the program's own routes.
+import { Client, Store } from 'zeptos'
+import { server } from 'zeptos/plugins'
+import { anthropic } from 'zeptos/providers'
+
+// Each project has its own key, plugins, and hooks.
+const project = Client.create({
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+})
+let turns = 0
+
+const client = Client.create({
+  plugins: [
+    server({
+      // Check the app's own login here. The server writes the author to each prompt.
+      authorize: () => ({ author: 'ana', caller: 'phone' }),
+      host: {
+        event({ event }) {
+          if (event.type === 'run.started') turns++
+        },
+        open: () => ({ client: project, model: 'claude-opus-5-5' }),
+      },
+      path: '/sync',
+    }),
+  ],
+  providers: [],
+  store: Store.memory(),
+})
+
+const app = {
+  async fetch(request: Request) {
+    if (new URL(request.url).pathname === '/turns') return Response.json({ turns })
+    return client.server.fetch(request)
+  },
+}
+```
+
+`author` becomes the prompt's `meta.by`, over what the device sent. Without a `namespace`, the caller reaches the whole store. When `open` returns `undefined`, the session waits for its next message or for `client.server.run({ sessionId })`. In Zig, `Server.handle` answers one request of a connection that the program accepted. Examples: [`mount.ts`](./bindings/ts/examples/mount.ts) and [`mount.zig`](./examples/mount.zig).
+
 `client.server.connect(socket)` carries every request of a device over one WebSocket, with the `socket()` transport on the device. `client.server.close({ caller })` ends a revoked caller's streams.
 
 `send({ meta })` attaches a JSON object, such as the author, that `input.accepted` returns and the model never reads. Each model call of a shared session leaves while its journal record is still being saved, which `eagerCalls: false` turns off.

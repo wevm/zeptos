@@ -9,6 +9,7 @@
  */
 import * as Channel from '../Channel.js'
 import * as Client from '../Client.js'
+import type * as Event from '../Event.js'
 import type { server } from '../plugins/server.js'
 import * as Session from '../Session.js'
 import * as Store from '../Store.js'
@@ -66,9 +67,11 @@ export declare namespace create {
     brain: boolean
     /** Runs once nothing needs the space. */
     done: () => void
+    host: server.Host | undefined
+    idleMs: number | undefined
     module: Remote.Module
-    namespace: string
-    session: server.Options['session']
+    /** `undefined` for the whole store. */
+    namespace: string | undefined
   }
 }
 
@@ -85,10 +88,12 @@ const maxInboxes = 256
 const expiredMs = 250
 /** How long a session waits after its brain failed, and a namespace after its recall did. */
 const retryMs = 2000
+/** The most milliseconds between two calls of a host's `rest`. */
+const restMs = 1000
 
 /** Creates the space of one namespace of `client`'s store. */
 export function create(client: Client.Client, options: create.Options): Space {
-  const { brain, module, namespace } = options
+  const { brain, host, idleMs, module, namespace } = options
   const internal = client[Client.internal]
   const channel = Channel.memory()
   /** When each lease ends, for the sessions whose holder this server heard from. */
@@ -101,7 +106,8 @@ export function create(client: Client.Client, options: create.Options): Space {
   let holds = 0
   /** The next recall, after one that failed. */
   let recalling: { release: () => void; timer: ReturnType<typeof setTimeout> } | undefined
-  let runner: Client.Client | undefined
+  /** The clients of the open sessions, each on this space's store. */
+  const runners = new Set<Client.Client>()
 
   function hold() {
     holds++
@@ -126,7 +132,8 @@ export function create(client: Client.Client, options: create.Options): Space {
       if (inbox?.inbox.length() === at) for (const row of rows) inbox.inbox.ingest(row)
       heard(sessionId, rows)
     },
-    place: (scope) => Remote.place(module, { namespace, scope }),
+    place: (scope) =>
+      namespace === undefined ? scope : Remote.place(module, { namespace, scope }),
   })
 
   /** The server's view of a session's inbox, read from its last lease on. */
@@ -359,8 +366,17 @@ export function create(client: Client.Client, options: create.Options): Space {
 
   /** Runs one session until nothing is left of it. */
   async function serve(sessionId: string) {
-    runner ??= Client.fork(client, { channel, store })
-    const settings = await options.session?.({ namespace, sessionId })
+    const run = { namespace, sessionId }
+    const opened = host ? await host.open(run) : {}
+    if (!opened) return
+    const { client: named = client, ...settings } = opened
+    const runner = Client.fork(named, {
+      channel,
+      opening: (session) => hear({ run, session }),
+      store,
+    })
+    runners.add(runner)
+    let resting: ReturnType<typeof setInterval> | undefined
     try {
       const session = await Session.create(runner, { ...settings, id: sessionId, inbox: true })
       if (ended) return await session.dispose()
@@ -368,13 +384,50 @@ export function create(client: Client.Client, options: create.Options): Space {
       const publisher = Live.publisher({ channel, from: crypto.randomUUID(), topic })
       session.on('live', publisher.publish)
       session.on('request', (request) => publisher.finish(request.requestId))
-      await Session.retire(session)
+      if (host?.rest) {
+        const rest = () => guard(() => host.rest?.({ ...run, session }))
+        session.on('events', rest)
+        session.on('child', rest)
+        rest()
+        resting = setInterval(rest, restMs)
+      }
+      await Session.retire(session, { idleMs })
     } catch (error) {
       if (!(error instanceof Session.LeaseHeldError)) throw error
       // Another process runs the session, until its lease ends. This server heard no row of a
       // holder that appends elsewhere, or that took the lease before this server started.
       if (!leases.has(sessionId)) watch(sessionId, await held(sessionId))
+    } finally {
+      clearInterval(resting)
+      await Client.dispose(runner)
+      runners.delete(runner)
+      guard(() => host?.close?.(run))
     }
+  }
+
+  /** Runs a callback of the host, whose error must not end the session. */
+  function guard(fn: () => void) {
+    try {
+      fn()
+    } catch (error) {
+      internal.fail(error)
+    }
+  }
+
+  /** Passes a session's events and its agents' to the host. */
+  function hear(options: { run: server.Run; session: Session.Session }) {
+    const { run, session } = options
+    if (!host?.event) return
+    const pass = (events: readonly Event.Event[], agent: number) => {
+      for (const event of events) {
+        // The space's clients stream each session, so no log holds a delta.
+        const live = event.type === 'assistant.delta' || event.type === 'tool.input.delta'
+        guard(() => host.event?.({ ...run, agent, event, live, session }))
+      }
+    }
+    session.on('events', (events) => pass(events, 0))
+    session.on('child', ({ events, id }) => pass(events, id))
+    session.on('live', (events) => pass(events, 0))
   }
 
   return {
@@ -388,7 +441,7 @@ export function create(client: Client.Client, options: create.Options): Space {
         forget(sessionId)
       }
       const works = [...running.values()].map((run) => run.work)
-      if (runner) await Client.dispose(runner)
+      await Promise.all([...runners].map((runner) => Client.dispose(runner)))
       await Promise.all(works)
     },
     hold,

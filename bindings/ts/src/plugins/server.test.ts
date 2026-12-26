@@ -4,8 +4,11 @@
  * streams.
  * @module
  */
+import * as Fs from 'node:fs/promises'
+import * as Os from 'node:os'
+import * as Path from 'node:path'
 import { Client, Store } from 'zeptos'
-import { server } from 'zeptos/plugins'
+import { server, workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 import { loopback } from 'zeptos/transports'
 import * as Http from '../../test/Http.js'
@@ -487,5 +490,216 @@ describe('server', () => {
     })
     await expect.poll(() => completed(store), { timeout: 10_000 }).toBe(true)
     await after.dispose()
+  })
+
+  test('mounts beside a program, whose host names the client of each session', async () => {
+    const [one, two] = await Promise.all([
+      Replay.start({ fixture: 'anthropic/hello.json' }),
+      Replay.start({ fixture: 'anthropic/hello.json' }),
+    ])
+    const store = Store.memory()
+    const project = (url: string) =>
+      Client.create({ defaults: [], providers: [anthropic({ apiKey: 'fixture', baseUrl: url })] })
+    const projects = { locked: project(two.url), others: project(one.url) }
+    const asked: string[] = []
+    const closed: string[] = []
+    const heard: { live: boolean; sessionId: string; type: string }[] = []
+    const rested = new Set<string>()
+    let unlocked = false
+    // The server's client has no provider, and no namespace, so its rows keep their places.
+    const brain = serve({
+      authorize: (request, { session }) => {
+        const author = request.headers.get('authorization') ?? ''
+        return session === 'secret' ? { notFound: true } : { author, caller: 'phone' }
+      },
+      host: {
+        close: ({ sessionId }) => void closed.push(sessionId),
+        event: ({ event, live, sessionId }) =>
+          void heard.push({ live, sessionId, type: event.type }),
+        async open({ namespace, sessionId }) {
+          asked.push(`${namespace}/${sessionId}`)
+          if (sessionId === 'locked' && !unlocked) return undefined
+          return { client: sessionId === 'locked' ? projects.locked : projects.others }
+        },
+        rest: ({ sessionId }) => void rested.add(sessionId),
+      },
+      idleMs: 0,
+      path: '/sync',
+      store,
+    })
+    const phone = Store.remote({
+      headers: { authorization: 'ana' },
+      transport: loopback(brain),
+      url: 'http://brain.local/sync',
+    })
+    const prompt = { meta: { by: 'eve', n: 1 }, request_id: 'r1', text: 'ping', type: 'send' }
+    await phone.send('s1', JSON.stringify(prompt))
+    await expect.poll(() => closed, { timeout: 10_000 }).toStrictEqual(['s1'])
+    const { events } = await Store.history(store, { sessionId: 's1' })
+    // The server wrote who sent the prompt, and kept the rest of the device's data.
+    expect(events[0]).toMatchObject({ payload: { meta: { by: 'ana', n: 1 } } })
+    expect(heard.filter((event) => !event.live).map((event) => event.type)).toStrictEqual([
+      'input.accepted',
+      'run.started',
+      'assistant.message',
+      'run.completed',
+    ])
+    expect(heard.some((event) => event.live && event.type === 'assistant.delta')).toBe(true)
+
+    // The host has no key for this one yet. The prompt waits until the program asks.
+    await phone.send('locked', JSON.stringify(prompt))
+    await expect.poll(() => asked).toStrictEqual(['undefined/s1', 'undefined/locked'])
+    expect(closed).toStrictEqual(['s1'])
+    unlocked = true
+    brain.server.run({ sessionId: 'locked' })
+    await expect.poll(() => closed, { timeout: 10_000 }).toStrictEqual(['s1', 'locked'])
+    expect(asked).toHaveLength(3)
+    const locked = await Store.history(store, { sessionId: 'locked' })
+    expect(locked.events.at(-1)?.type).toBe('run.completed')
+
+    // A session without work opens, reads its state once, and closes.
+    brain.server.run({ sessionId: 'empty' })
+    await expect.poll(() => closed).toContain('empty')
+    expect([...rested]).toStrictEqual(['s1', 'locked', 'empty'])
+
+    await expect(phone.send('secret', JSON.stringify(prompt))).rejects.toMatchObject({
+      code: 'not-found',
+    })
+    await Promise.all([brain, ...Object.values(projects)].map((client) => client.dispose()))
+  })
+
+  test('writes the author of each person who prompts one session, and shows both to both', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/two-turns.json' })
+    const people: Record<string, string> = { 'token-1': 'ana', 'token-2': 'ben' }
+    const brain = serve({
+      authorize: (request) => {
+        const author = people[request.headers.get('authorization') ?? '']
+        return author === undefined ? undefined : { author, caller: author }
+      },
+      host: { open: () => ({}) },
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+    })
+    const join = (authorization: string) =>
+      Client.create({
+        providers: [],
+        remote: Store.remote({
+          headers: { authorization },
+          transport: loopback(brain),
+          url: 'http://brain.local',
+        }),
+        store: Store.memory(),
+      })
+    const devices = [join('token-1'), join('token-2')]
+    const [ana, ben] = await Promise.all(
+      devices.map((device) => device.session.create({ id: 'room' })),
+    )
+    const seen = [ana!, ben!].map((session) => {
+      const lines: string[] = []
+      session.on('events', (events) => {
+        for (const event of events)
+          if (event.type === 'input.accepted')
+            lines.push(`${event.payload.meta?.by}: ${event.payload.input}`)
+          else if (event.type === 'assistant.message') lines.push(event.payload.text)
+      })
+      return lines
+    })
+    await ana!.wait(await ana!.send({ prompt: 'ping' }))
+    // A device cannot send as another person.
+    await ben!.wait(await ben!.send({ meta: { by: 'ana' }, prompt: 'pong' }))
+    const lines = ['ana: ping', 'Hello from zeptos.', 'ben: pong', 'Hello again.']
+    await expect.poll(() => seen).toStrictEqual([lines, lines])
+    await Promise.all([...devices, brain].map((client) => client.dispose()))
+  })
+
+  test('lets its host hear a turn that it resumes, and end it', async () => {
+    const stalled = await Replay.start({ fixture: 'anthropic/stall.json' })
+    const mock = await Replay.start({ fixture: 'anthropic/hello.json' })
+    const store = Store.memory()
+    const before = Client.create({
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: stalled.url })],
+      store,
+    })
+    const session = await before.session.create({ id: 's1', inbox: true })
+    await session.send({ prompt: 'ping', requestId: 'r1' })
+    await expect.poll(async () => (await store.read('journal/s1', 0, 9)).length).not.toBe(0)
+    await before.dispose()
+    // A server lists each session that starts through it, and this one started without one.
+    await store.append('sessions', 0, ['{"session":"s1"}'])
+    const { next } = await Store.history(store, { sessionId: 's1' })
+
+    const heard: number[] = []
+    let rested = 0
+    const after = serve({
+      host: {
+        event({ event, live }) {
+          if (!live) heard.push(event.seq)
+          // A host's error reaches the client, and the session runs on.
+          throw refusal
+        },
+        open: () => ({}),
+        rest: () => void rested++,
+      },
+      namespaces: [undefined],
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+      store,
+    })
+    const last = async () => (await store.read('log/s1', 0, 100)).at(-1)
+    await expect.poll(last, { timeout: 10_000 }).toContain('"run.completed"')
+    const { events } = await Store.history(store, { sessionId: 's1' })
+    expect(heard).toStrictEqual(events.map((event) => event.seq).slice(next))
+    expect(rested).toBeGreaterThan(0)
+    await after.dispose()
+  })
+
+  test("lets its host read an agent's close from the session's tree", async () => {
+    const mock = await Replay.start({ fixture: 'zeptos/agents-subtree.json', mode: 'script' })
+    const work = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-host-'))
+    const store = Store.memory()
+    let agent: string | undefined
+    const heard = new Set<number>()
+    const brain = Client.create({
+      plugins: [
+        workspace({ root: work }),
+        server({
+          authorize,
+          host: {
+            event: ({ agent }) => void heard.add(agent),
+            open: () => ({ maxDepth: 2, model: 'custom-claude', orchestration: 'direct' }),
+            rest: ({ session }) => void (agent = session.tree().nodes[1]?.status),
+          },
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+      store,
+    })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    await expect.poll(() => agent, { timeout: 20_000 }).toBe('closed')
+    expect(heard.has(1)).toBe(true)
+    await brain.dispose()
+  }, 30_000)
+
+  test('lets its host read the session during a model call that says nothing', async () => {
+    const mock = await Replay.start({ fixture: 'anthropic/stall.json' })
+    let started = false
+    /** The calls of `rest` since the last event. */
+    let quiet = 0
+    const brain = serve({
+      host: {
+        event({ event }) {
+          if (event.type === 'run.started') started = true
+          quiet = 0
+        },
+        open: () => ({}),
+        rest: () => void quiet++,
+      },
+      providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })],
+    })
+    const headers = { authorization: 'ana/viem' }
+    const remote = Store.remote({ headers, transport: loopback(brain), url: 'http://brain.local' })
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    await expect.poll(() => started && quiet, { timeout: 10_000 }).toBe(3)
+    await brain.dispose()
   })
 })
