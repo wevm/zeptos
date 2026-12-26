@@ -9538,6 +9538,245 @@ test "a shared session cancels a turn that another process runs" {
     try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
 }
 
+/// A host whose sessions may start agents, and which names each session's first agent.
+const Agents = struct {
+    mutex: std.Io.Mutex = .init,
+    model: []const u8 = "custom-claude",
+    max_depth: u8 = 2,
+    agent: [36]u8 = undefined,
+    agent_len: usize = 0,
+    /// The agent of the last command that `authorize` saw.
+    asked: std.atomic.Value(u32) = .init(0),
+    /// The sessions that opened and did not close.
+    running: u32 = 0,
+
+    fn host(self: *Agents) zeptos.server.Host {
+        return .{ .ctx = self, .open = open, .rest = rest, .close = close };
+    }
+
+    fn use(self: *Agents, model: []const u8) void {
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.model = model;
+    }
+
+    /// Waits until no session runs, so the next one opens on `model`.
+    fn untilRest(self: *Agents) !void {
+        for (0..1000) |_| {
+            self.mutex.lockUncancelable(io);
+            const running = self.running;
+            self.mutex.unlock(io);
+            if (running == 0) return;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+
+    fn open(
+        ctx: ?*anyopaque,
+        _: zeptos.server.Run,
+        _: std.mem.Allocator,
+    ) ?zeptos.server.Host.Opened {
+        const self: *Agents = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.running += 1;
+        return .{ .options = .{
+            .max_depth = self.max_depth,
+            .model = self.model,
+            .orchestration = if (self.max_depth > 0) .direct else null,
+        } };
+    }
+
+    fn rest(ctx: ?*anyopaque, _: zeptos.server.Run, session: *zeptos.Session) void {
+        const self: *Agents = @ptrCast(@alignCast(ctx.?));
+        const id = session.child().sessionId(1) catch return;
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.agent_len = id.len;
+        @memcpy(self.agent[0..id.len], id);
+    }
+
+    fn close(ctx: ?*anyopaque, _: zeptos.server.Run) void {
+        const self: *Agents = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        self.running -= 1;
+    }
+
+    fn admit(
+        ctx: ?*anyopaque,
+        _: []const std.http.Header,
+        touched: zeptos.server.Touched,
+        _: std.mem.Allocator,
+    ) zeptos.server.Grant {
+        const self: *Agents = @ptrCast(@alignCast(ctx.?));
+        if (touched.command) |command| if (command.type == .agent)
+            self.asked.store(command.agent.?, .release);
+        return .{ .allowed = .{ .caller = "phone" } };
+    }
+
+    fn name(self: *Agents, buffer: *[36]u8) ![]const u8 {
+        for (0..1000) |_| {
+            {
+                self.mutex.lockUncancelable(io);
+                defer self.mutex.unlock(io);
+                if (self.agent_len > 0) {
+                    @memcpy(buffer[0..self.agent_len], self.agent[0..self.agent_len]);
+                    return buffer[0..self.agent_len];
+                }
+            }
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+};
+
+test "a shared session prompts an agent from a device, which follows its turn as a session" {
+    keepCancels();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(root);
+    var mock: Mock = try .startIn("script", "zeptos/agents-host-message.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    var agents: Agents = .{};
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{
+        .authorize = .{ .ctx = &agents, .call = Agents.admit },
+        .host = agents.host(),
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
+    });
+    defer brain.stop();
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    var phone: Device = undefined;
+    try phone.start(brain.url, local.store(), .{});
+    defer phone.stop();
+    const session = try phone.client.share(.{ .id = "s1" });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    _ = try session.wait("r1");
+
+    var buffer: [36]u8 = undefined;
+    const agent = try phone.client.share(.{ .id = try agents.name(&buffer), .inbox = false });
+    defer agent.deinit();
+    // The log, the inbox, and the channel of each, since a channel keeps no message.
+    try brain.untilStreams(6);
+    const prompt: zeptos.Shared.Children.SendOptions = .{
+        .id = 1,
+        .prompt = "Now say bye.",
+        .request_id = "bye",
+    };
+    const sent = try session.child().send(prompt);
+    try testing.expectEqual(.queued, sent.status);
+    try testing.expectEqualStrings("bye", sent.id);
+    try testing.expectEqual(1, agents.asked.load(.acquire));
+    var live: std.ArrayList(u8) = .empty;
+    defer live.deinit(testing.allocator);
+    while (true) {
+        const event = try agent.listen();
+        if (!std.mem.eql(u8, event.request_id, "bye")) continue;
+        try testing.expectEqual(0, event.agent);
+        if (event.payload == .assistant_delta) {
+            try testing.expect(event.live);
+            try live.appendSlice(testing.allocator, event.payload.assistant_delta.text);
+        }
+        if (event.payload == .run_completed) break;
+    }
+    try testing.expectEqualStrings("Said bye.", agent.get("bye").?.result.?.ok.message);
+    // The log can overtake the last deltas, which travel on another connection.
+    try testing.expect(live.items.len > 0);
+    try testing.expectStringStartsWith("Said bye.", live.items);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const page = try agent.history(arena.allocator(), .{});
+    try testing.expectEqualStrings("bye", page.events[page.events.len - 1].request_id);
+    // The lead's device hears nothing of the agent.
+    while (try session.next()) |event| try testing.expect(!std.mem.eql(u8, event.request_id, "bye"));
+
+    // The same prompt again runs nothing, and another one under its id is refused.
+    try testing.expectEqualStrings("bye", (try session.child().send(prompt)).id);
+    try testing.expectError(error.Conflict, session.child().send(.{
+        .id = 1,
+        .prompt = "Stay.",
+        .request_id = "bye",
+    }));
+    try testing.expectError(error.UnknownChild, session.child().send(.{ .id = 9, .prompt = "?" }));
+    try testing.expectError(error.InvalidCommand, session.send(.{
+        .prompt = "x",
+        .request_id = "host-message-id-x",
+    }));
+}
+
+test "a shared session keeps the model that a device switched to, until its host names another" {
+    keepCancels();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(record);
+    var mock: Mock = try .start("anthropic/two-turns.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    var agents: Agents = .{ .max_depth = 0, .model = "claude-opus-5-5" };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{ .host = agents.host(), .idle_ms = 1 });
+    defer brain.stop();
+    var local: zeptos.store.Memory = .init(testing.allocator);
+    defer local.deinit();
+    var phone: Device = undefined;
+    try phone.start(brain.url, local.store(), .{});
+    defer phone.stop();
+    const session = try phone.client.share(.{ .id = "s1" });
+    defer session.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    try session.settings(.{ .model = "claude-sonnet-5-5" });
+    // The session went to rest, so its next prompt opens it again.
+    try agents.untilRest();
+    _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    const first = try recorded(a, record, 0);
+    try testing.expectEqualStrings("claude-sonnet-5-5", first.object.get("model").?.string);
+
+    agents.use("claude-haiku-5-5");
+    try agents.untilRest();
+    _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+    const second = try recorded(a, record, 1);
+    try testing.expectEqualStrings("claude-haiku-5-5", second.object.get("model").?.string);
+    try testing.expectError(error.InvalidCommand, session.settings(.{ .model = "" }));
+
+    // The host's first model again does not bring the old switch back.
+    agents.use("claude-opus-5-5");
+    try agents.untilRest();
+    try session.settings(.{ .model = "claude-opus-5-5" });
+    const inner = memory.store();
+    const rows = try inner.read(inner.ctx, "model/viem/s1", 0, 9, a);
+    try testing.expectEqual(3, rows.len);
+    try testing.expectEqualStrings(
+        "{\"model\":\"claude-sonnet-5-5\",\"over\":\"claude-opus-5-5\"}",
+        rows[0],
+    );
+    try testing.expectEqualStrings(
+        "{\"model\":\"claude-haiku-5-5\",\"over\":\"claude-haiku-5-5\"}",
+        rows[1],
+    );
+    try testing.expectEqualStrings(
+        "{\"model\":\"claude-opus-5-5\",\"over\":\"claude-opus-5-5\"}",
+        rows[2],
+    );
+}
+
 test "a shared session's two processes on one device run each prompt once" {
     keepCancels();
     var mock: Mock = try .start("anthropic/two-turns.json", null);

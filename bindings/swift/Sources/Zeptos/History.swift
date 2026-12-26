@@ -28,7 +28,8 @@ extension Session {
   }
 
   func page(_ id: String, _ after: Int, _ limit: Int, child: ChildLog?) async throws -> History {
-    try await store.page(id, after, limit, child: child != nil,
+    // A shared session may be an agent's, whose prompts keep the ids that `sendChild` gave.
+    try await store.page(id, after, limit, child: child != nil || shared != nil,
       partial: child?.partial ?? false)
   }
 

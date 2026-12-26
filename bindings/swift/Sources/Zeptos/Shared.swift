@@ -85,7 +85,7 @@ extension Session {
         session.namespaces[plugin.id] = actions(Plugin.Context(session: session))
       }
     }
-    let live = Relay(channel: client.options.channel, topic: "sessions/\(id)/live")
+    let live = Relay(channel: client.options.channel, topic: Live.topic(id))
     var lead: (@ZeptosActor (Store) async throws -> Follow.Brain?)?
     if options.inbox != false && !client.providers.isEmpty {
       lead = { [weak session] store in
@@ -139,12 +139,8 @@ extension Session {
 
     /// Reports what the brain on this device publishes besides its log, here and on the channel.
     func pipe(_ brain: Session, to session: Session) {
-      let publisher = channel.map { Live.Publisher(channel: $0, from: from, topic: topic) }
-      brain.on(.live) { [weak session] events in
-        session?.emit(.live, events)
-        publisher?.publish(events)
-      }
-      brain.on(.request) { publisher?.finish($0.requestId) }
+      brain.on(.live) { [weak session] in session?.emit(.live, $0) }
+      if let channel { Live.pipe(brain, to: channel, from: from) }
       brain.on(.child) { [weak session] in session?.emit(.child, $0) }
       brain.on(.error) { [weak session] in session?.emit(.error, $0) }
     }
@@ -183,7 +179,8 @@ extension Session {
 
   /// Reads rows of the log's copy, whose first stands at `at`.
   private func read(_ rows: [String], _ at: Int) {
-    let events = rows.map { Event.fromWire((try? JSON.parse($0)) ?? .object([])) }
+    // The session may be an agent's, whose prompts the device names as `sendChild` did.
+    let events = rows.map { ChildLog.event((try? JSON.parse($0)) ?? .object([])) }
     let before = pending().count
     let finished = events.compactMap(track)
     emit(.events, events)
@@ -258,6 +255,8 @@ extension Session {
       }
       return requests[requestId] ?? sent
     }
+    // The prefix marks the prompts of agents, whose names a device reads without it.
+    if ChildLog.caller(requestId) != nil { throw CommandError(code: "invalid-command") }
     // The command names each file by its digest, and the bytes go up ahead of it.
     let files = try await files.keep(options.attachments)
     let command = JSON.object([
@@ -271,17 +270,35 @@ extension Session {
   }
 
   /// Sends a command to the process that runs a shared session, and returns its answer.
-  func ask(_ type: String, _ requestId: String, _ fields: [(String, JSON?)] = []) async throws
+  func ask(_ type: String, _ requestId: String?, _ fields: [(String, JSON?)] = []) async throws
     -> String
   {
     guard let follow = try active().shared?.follow else { throw ClosedError() }
     let command = JSON.object(
-      [("type", .string(type)), ("request_id", .string(requestId))] + fields)
+      [("type", .string(type)), ("request_id", requestId.map { .string($0) })] + fields)
     guard let answer = try await follow.command(command) else {
       throw Store.RemoteError(code: "unavailable")
     }
     if answer == "invalid-command" { throw CommandError(code: answer) }
     return answer
+  }
+
+  /// Sends a prompt to an agent through the process that runs a shared session.
+  func askChild(
+    _ id: Int, _ prompt: String, _ requestId: String, _ steer: Bool, _ completion: JSON
+  ) async throws -> Request {
+    if completion != .string("host") { throw CommandError(code: "unsupported") }
+    _ = try AgentTree.check(prompt, requestId)
+    let answer = try await ask(
+      "agent", requestId,
+      [("agent", .number(Double(id))), ("steer", .bool(steer)), ("text", .string(prompt))])
+    switch answer {
+    case "sent": return Request(requestId: requestId, status: .queued)
+    case "conflict": throw CommandError(code: answer)
+    case "unknown-agent": throw UnknownChildError(id: id)
+    case "closing", "refused", "unread-full": throw ChildRefusedError(id: id, reason: answer)
+    default: throw Store.RemoteError(code: "unavailable")
+    }
   }
 
   /// Cancels an open request of a shared session. A pending one that this device never tried to

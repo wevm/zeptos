@@ -496,6 +496,16 @@
      }
     }
    }
+  ],
+  "model/s": [
+   {
+    "model": "acme-chat",
+    "over": "acme-priced"
+   },
+   {
+    "model": "acme-priced",
+    "over": "acme-priced"
+   }
   ]
  }
 }

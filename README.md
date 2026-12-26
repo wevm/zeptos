@@ -525,6 +525,68 @@ const app = {
 
 `author` becomes the prompt's `meta.by`, over what the device sent. Without a `namespace`, the caller reaches the whole store. When `open` returns `undefined`, the session waits for its next message or for `client.server.run({ sessionId })`. In Zig, `Server.handle` answers one request of a connection that the program accepted. Examples: [`mount.ts`](./bindings/ts/examples/mount.ts) and [`mount.zig`](./examples/mount.zig).
 
+Any device can switch the model of a session that another process runs, and prompt its agents. To follow an agent, a device opens the agent's session id with `inbox: false`, which streams its text and copies its log. The program names those ids, here on a route of its own:
+
+```ts
+import { loopback } from 'zeptos/transports'
+import { Client, Store } from 'zeptos'
+import { server } from 'zeptos/plugins'
+import { anthropic } from 'zeptos/providers'
+
+// server.ts: run each session with agents, and list them on a route.
+let agents: readonly { id: number; sessionId: string }[] = []
+const brain = Client.create({
+  plugins: [
+    server({
+      authorize: () => ({ caller: 'phone' }),
+      host: {
+        open: () => ({ maxDepth: 1, model: 'claude-opus-5-5', orchestration: 'direct' }),
+        // An agent starts, ends and closes without an event of the session.
+        rest: ({ session }) => void (agents = session.child.list()),
+      },
+      path: '/sync',
+    }),
+  ],
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+  store: Store.memory(),
+})
+const app = {
+  async fetch(request: Request) {
+    if (new URL(request.url).pathname !== '/agents') return brain.server.fetch(request)
+    return Response.json(agents.map(({ id, sessionId }) => ({ id, sessionId })))
+  },
+}
+
+// Switch the model from a device, then prompt an agent and follow its turn.
+const device = Client.create({
+  providers: [],
+  remote: Store.remote({
+    transport: loopback({ server: app }),
+    url: 'https://app.example.com/sync',
+  }),
+  store: Store.memory(),
+})
+const session = await device.session.create({ id: 'main' })
+await session.settings({ model: 'claude-sonnet-5-5' })
+
+const first = await session.wait(await session.send({ prompt: 'Have a helper say hello' }))
+process.stdout.write(`${first.result?.ok?.model}: ${first.result?.ok?.message}\n`)
+
+const listed = await app.fetch(new Request('https://app.example.com/agents'))
+const [helper] = (await listed.json()) as { id: number; sessionId: string }[]
+const agent = await device.session.create({ id: helper!.sessionId, inbox: false })
+
+const ended = new Promise<string>((resolve) => {
+  agent.on('request', ({ requestId, result }) => {
+    if (requestId === 'bye' && result?.ok) resolve(result.ok.message)
+  })
+})
+await session.child.send({ id: helper!.id, prompt: 'Now say bye.', requestId: 'bye' })
+process.stdout.write(`agent ${helper!.id}: ${await ended}\n`)
+```
+
+A session keeps the model it switched to until its host names another one. Both calls need a network, and `authorize` sees the agent or the model that each names. Examples: [`shared-agents.ts`](./bindings/ts/examples/shared-agents.ts) and [`shared_agents.zig`](./examples/shared_agents.zig).
+
 `client.server.connect(socket)` carries every request of a device over one WebSocket, with the `socket()` transport on the device. `client.server.close({ caller })` ends a revoked caller's streams.
 
 `send({ meta })` attaches a JSON object, such as the author, that `input.accepted` returns and the model never reads. Each model call of a shared session leaves while its journal record is still being saved, which `eagerCalls: false` turns off.
@@ -591,7 +653,7 @@ process.stdout.write(`${await shown.promise} is typing\n`)
 
 ### Model switching
 
-`settings` sets the model for the requests that start after it. A running request keeps its model:
+`settings` sets the model for the requests that start after it. A running request keeps its model. A session with a store opens again on the model it switched to, until its `model` option changes:
 
 ```ts
 // Run the second request on another model, with the whole conversation.

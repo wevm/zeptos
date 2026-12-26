@@ -628,6 +628,12 @@
      }
     }
    }
+  ],
+  "model/s": [
+   {
+    "model": "other-chat",
+    "over": "custom-chat"
+   }
   ]
  }
 }

@@ -40,6 +40,7 @@ pub const Answer = enum {
     cancelled,
     replaced,
     moved,
+    switched,
     existing,
     sent,
     queue_full,

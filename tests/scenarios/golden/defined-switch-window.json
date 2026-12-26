@@ -1291,6 +1291,12 @@
      }
     }
    }
+  ],
+  "model/s": [
+   {
+    "model": "acme-chat",
+    "over": "acme-long"
+   }
   ]
  }
 }

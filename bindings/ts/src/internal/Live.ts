@@ -10,6 +10,7 @@
  */
 import type * as Channel from '../Channel.js'
 import * as Event from '../Event.js'
+import type * as Session from '../Session.js'
 
 /** A delta event of a session. */
 export type Delta = Extract<Event.Event, { type: 'assistant.delta' | 'tool.input.delta' }>
@@ -82,6 +83,41 @@ export function publisher(options: { channel: Channel.Channel; from: string; top
       void flush()
     },
   }
+}
+
+/** Whether an event is a piece of text or tool input, which no log of a streamed session holds. */
+export function isDelta(event: Event.Event): event is Delta {
+  return event.type === 'assistant.delta' || event.type === 'tool.input.delta'
+}
+
+/** Publishes the deltas of a session and of its agents, each on the topic of its own session. */
+export function pipe(
+  session: Session.Session,
+  options: { channel: Channel.Channel; from: string },
+): void {
+  const { channel, from } = options
+  const publishers = new Map<string, ReturnType<typeof publisher>>()
+  const of = (sessionId: string) => {
+    const known = publishers.get(sessionId)
+    if (known) return known
+    const made = publisher({ channel, from, topic: topicOf(sessionId) })
+    publishers.set(sessionId, made)
+    return made
+  }
+  session.on('live', (events) => of(session.id).publish(events))
+  session.on('request', (request) => of(session.id).finish(request.requestId))
+  session.on('child', ({ events, sessionId }) => {
+    const deltas = events.filter(isDelta)
+    if (deltas.length > 0) of(sessionId).publish(deltas)
+    for (const event of events)
+      if (event.type === 'run.completed' || event.type === 'run.failed')
+        of(sessionId).finish(event.requestId)
+  })
+}
+
+/** The topic of a session's deltas. */
+export function topicOf(sessionId: string): string {
+  return `sessions/${sessionId}/live`
 }
 
 /** Calls `heard` with each delta that continues its text, until the returned function runs. */

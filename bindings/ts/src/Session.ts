@@ -55,9 +55,10 @@ export type Status = 'closed' | 'open'
 export type EventMap = {
   /**
    * Events an agent's engine published, in its own seq order, as it publishes them: what the
-   * session's `events` are for the session, for agent `id`. With `maxDepth` only.
+   * session's `events` are for the session, for agent `id`. With `maxDepth` only. A device that
+   * shares the session opens `sessionId` to follow the agent.
    */
-  child: { events: readonly Event.Event[]; id: number }
+  child: { events: readonly Event.Event[]; id: number; sessionId: string }
   /** Whether the remote store answers, on a client with `remote`. */
   connection: 'offline' | 'online'
   /**
@@ -305,6 +306,8 @@ type Internal = {
   status: Status
   /** Every durable write outside the inbox uses the root's lease. */
   store: Store.Store
+  /** With a lease, the last row of `model/<id>`, and how many rows the scope holds. */
+  switches: (Switch & { count: number }) | undefined
   /** The list price of a model on the session's provider, or undefined when it is unknown. */
   priceOf: Provider.Provider['price']
   /** The agent tree, with `maxDepth` above 0. */
@@ -425,6 +428,7 @@ export async function create<
       option: 'leaseMs',
       reason: 'needs to be a whole number of at least 3',
     })
+  const model = options.model ?? 'claude-opus-5-5'
   // X1: the lease first, so only its holder resumes and appends to the journal.
   const owner = leased
     ? await Inbox.acquire({
@@ -442,9 +446,12 @@ export async function create<
       throw new CommandError({ code: 'invalid-command' })
     // A session that exists in the store continues its log and its journal.
     const recovery = store.recovery?.(id)
-    const journal = await readAll(store, `journal/${id}`, recovery?.journalFrom)
+    const [journal, switches] = await Promise.all([
+      readAll(store, `journal/${id}`, recovery?.journalFrom),
+      owner ? restoreModel(store, { id, over: model }) : undefined,
+    ])
     const log = recovery?.request ? [] : await readAll(store, `log/${id}`)
-    return { emit, emitter, journal, log, recovery }
+    return { emit, emitter, journal, log, recovery, switches }
   })().catch(async (error: unknown) => {
     // A turn of an earlier process may be open, so a session that does not open releases nothing (B2).
     await owner?.release({ cut: true })
@@ -479,7 +486,7 @@ export async function create<
     inbox: undefined,
     known,
     messages: new Map(),
-    model: options.model ?? 'claude-opus-5-5',
+    model: opened.switches?.model ?? model,
     models: new Map(),
     priceOf: chosen.price,
     prior: written ? opened.recovery?.request : undefined,
@@ -490,6 +497,7 @@ export async function create<
     starts: new Map(),
     status: 'open',
     store,
+    switches: opened.switches,
     timer: undefined,
     tree: undefined,
     writing: Promise.resolve(),
@@ -704,7 +712,6 @@ export async function create<
     chosen.limiter ??
     shared.limiters.get(chosen) ??
     shared.limiters.set(chosen, Provider.limiter()).get(chosen)!
-  const model = options.model ?? 'claude-opus-5-5'
   const maxDepth = options.maxDepth ?? 0
   const maxDrives = options.maxDrives ?? 64
   const hand = configured.workspace?.hand
@@ -1033,7 +1040,7 @@ export async function create<
               if (outcome || event.type === 'assistant.message') record.ending = state.writing
             }
             state.tree?.emit(child.id, json)
-            emit('child', { events: [event], id: child.id })
+            emit('child', { events: [event], id: child.id, sessionId: child.session })
           },
           fail,
           permit: async (call) =>
@@ -1316,6 +1323,7 @@ export async function create<
   const window = state.windowOf?.(state.model) ?? 0
   const status = state.engine.command({
     ...opening,
+    ...(state.model === model ? {} : { model: state.model }),
     // Each agent takes the window and the price of its own model.
     ...(window > 0 ? { context_window_tokens: window } : {}),
     price: state.priceOf?.(state.model),
@@ -1447,6 +1455,7 @@ async function share(
     starts: new Map(),
     status: 'open',
     store: shared.store,
+    switches: undefined,
     timer: undefined,
     tree: undefined,
     writing: Promise.resolve(),
@@ -1464,7 +1473,6 @@ async function share(
 
   const { channel } = shared.options
   const from = crypto.randomUUID()
-  const topic = `sessions/${id}/live`
   let brain: Session | undefined
   const follow = await Follow.create({
     host: {
@@ -1477,7 +1485,7 @@ async function share(
               const opened = await lead(client, { ...options, store })
               if (!opened) return undefined
               brain = opened.session
-              pipe(opened.session, { channel, emit, from, topic })
+              pipe(opened.session, { channel, emit, from })
               void opened.closed.then(() => {
                 if (brain === opened.session) brain = undefined
               })
@@ -1511,7 +1519,7 @@ async function share(
             modelCallIndex < (state.written?.get(event.requestId) ?? 0)
           )
         },
-        topic,
+        topic: Live.topicOf(id),
       })
     : () => {}
   state.follow = {
@@ -1607,16 +1615,11 @@ function pipe(
     channel: Channel.Channel | undefined
     emit: Internal['emit']
     from: string
-    topic: string
   },
 ) {
-  const { channel, emit, from, topic } = options
-  const publisher = channel && Live.publisher({ channel, from, topic })
-  brain.on('live', (events) => {
-    emit('live', events)
-    publisher?.publish(events)
-  })
-  brain.on('request', (request) => publisher?.finish(request.requestId))
+  const { channel, emit, from } = options
+  brain.on('live', (events) => emit('live', events))
+  if (channel) Live.pipe(brain, { channel, from })
   brain.on('child', (events) => emit('child', events))
   brain.on('error', (error) => emit('error', error))
 }
@@ -1658,7 +1661,8 @@ function view(session: Session, waiting: Map<number, Pending>): Follow.View {
 
   return {
     log(rows, at) {
-      const events = rows.map((row) => Event.fromWire(JSON.parse(row) as Event.Wire))
+      // The session may be an agent's, whose prompts the device names as `sendChild` did.
+      const events = rows.map(Pages.childEvent)
       const before = pendingOf(state, waiting).length
       const finished = events.map(track).filter((request) => request !== undefined)
       state.emit('events', events)
@@ -1744,6 +1748,8 @@ async function keep(session: Session, options: send.Options): Promise<Request> {
     if (options.steer && sent.status === 'queued') await steer(session, { requestId })
     return state.requests.get(requestId) ?? sent
   }
+  // The prefix marks the prompts of agents, whose names a device reads without it.
+  if (requestId.startsWith(childPrefix)) throw new CommandError({ code: 'invalid-command' })
   // The command names each file by its digest, and the bytes go up ahead of it.
   const attachments = options.attachments?.length
     ? await Files.keep(await place(session), options.attachments)
@@ -1899,6 +1905,7 @@ async function answerFor(
         attachments?: readonly Files.Attachment[]
         hand?: string
         meta?: Readonly<Record<string, unknown>>
+        model?: unknown
         request_id?: unknown
         steer?: unknown
         text?: unknown
@@ -1916,6 +1923,7 @@ async function answerFor(
       kind !== 'cancel' &&
       kind !== 'replace' &&
       kind !== 'move' &&
+      kind !== 'switch' &&
       kind !== 'agent')
   )
     return 'invalid-command'
@@ -1939,6 +1947,12 @@ async function answerFor(
           : 'refused'
       throw error
     }
+  }
+  if (kind === 'switch') {
+    owner.existing(false)
+    if (typeof head.model !== 'string' || head.model === '') return 'invalid-command'
+    await settings(session, { model: head.model })
+    return 'switched'
   }
   const requestId = typeof head.request_id === 'string' ? head.request_id : undefined
   // X6: a send that names a request the session holds is answered with it.
@@ -2690,7 +2704,9 @@ export async function* events(
       for (let from = start; ; from += page) {
         const rows = await store.read(`log/${session.id}`, from, page)
         for (const row of rows) {
-          const event = Event.fromWire(JSON.parse(row) as Event.Wire)
+          const event = state.follow
+            ? Pages.childEvent(row)
+            : Event.fromWire(JSON.parse(row) as Event.Wire)
           if (event.requestId === requestId) queue.push(event)
         }
         if (rows.length < page) break
@@ -2950,6 +2966,10 @@ export declare namespace compact {
  * `claude` harness, the next prompt carries the environment message again, naming the new model.
  * Throws {@link CommandError} with `invalid-command` for an empty model.
  *
+ * On a client with `remote`, any device may switch the model while it is online. A session that
+ * holds a lease keeps the model in its store, and reopens on it while its `model` option stays the
+ * same. Another `model` option starts over.
+ *
  * @example
  * ```ts
  * import { Session } from 'zeptos'
@@ -2958,8 +2978,15 @@ export declare namespace compact {
  * ```
  */
 export async function settings(session: Session, options: settings.Options): Promise<void> {
-  const state = active(leading(session))
   if (options.model === undefined) return
+  const { follow } = active(session)
+  if (follow && !follow.brain()) {
+    const answer = await ask(session, { model: options.model, type: 'switch' })
+    if (answer !== 'switched') throw new Store.RemoteError({ code: 'unavailable' })
+    return
+  }
+  const target = leading(session)
+  const state = active(target)
   const status = state.engine.command({
     type: 'switch',
     context_window_tokens: state.windowOf?.(options.model),
@@ -2967,7 +2994,50 @@ export async function settings(session: Session, options: settings.Options): Pro
     price: state.priceOf?.(options.model),
   })
   if (status !== 'ok') throw new CommandError({ code: status })
+  await keepModel(target, options.model)
 }
+
+/** Keeps the model that a session with a lease switched to, for the process that opens it next. */
+async function keepModel(session: Session, model: string) {
+  const state = active(session)
+  const { switches } = state
+  // A host may set its model again and again.
+  if (!switches || switches.model === model) return
+  switches.model = model
+  const row = JSON.stringify({ model, over: switches.over } satisfies Switch)
+  const kept = state.saving.then(() =>
+    state.store.append(`model/${session.id}`, switches.count++, [row]),
+  )
+  state.saving = kept.catch(() => {})
+  try {
+    await kept
+  } catch (error) {
+    state.emit('error', { error, event: undefined })
+    void dispose(session)
+    throw new ClosedError()
+  }
+}
+
+/**
+ * Reads the model that an earlier process switched to. A host that names another one since starts
+ * over, which a row records, so the old switch stays gone when the host names its first model again.
+ */
+async function restoreModel(
+  store: Store.Store,
+  options: { id: string; over: string },
+): Promise<Switch & { count: number }> {
+  const { id, over } = options
+  const rows = await readAll(store, `model/${id}`)
+  const first = { count: rows.length, model: over, over }
+  if (rows.length === 0) return first
+  const last = JSON.parse(rows.at(-1)!) as Switch
+  if (last.over === over) return { ...last, count: rows.length }
+  await store.append(`model/${id}`, rows.length, [JSON.stringify({ model: over, over })])
+  return { ...first, count: rows.length + 1 }
+}
+
+/** A row of `model/<id>`: the model that the session switched to, `over` the one it opened on. */
+type Switch = { model: string; over: string }
 
 /** Types of {@link settings}. */
 export declare namespace settings {
@@ -3156,7 +3226,7 @@ function readHistory(
   const { after, child, limit } = options
   return Pages.page(session.client.store, {
     after,
-    child: !!child,
+    child: !!child || !!session[internal].follow,
     limit,
     partial: child?.load ? undefined : (child?.partial ?? false),
     sessionId: child?.sessionId ?? session.id,
@@ -3461,6 +3531,10 @@ function childCompletion(value: Tree.Completion, hostOnly: boolean): Tree.Comple
 /**
  * Persists a host prompt before dispatch. A retry must match its prompt, steer and completion.
  * A steer joins the active turn without changing where that turn reports.
+ *
+ * On a client with `remote`, the process that runs the session takes the prompt, so the device needs
+ * a network, and `completion` stays `host`. Open the agent's `sessionId` as a session to follow its
+ * turn.
  * @example
  * ```ts
  * import { Session } from 'zeptos'
@@ -3468,7 +3542,8 @@ function childCompletion(value: Tree.Completion, hostOnly: boolean): Tree.Comple
  * ```
  */
 export async function sendChild(session: Session, options: sendChild.Options): Promise<Request> {
-  if (session[internal].follow) return sendChild(leading(session), options)
+  const { follow } = active(session)
+  if (follow?.brain()) return sendChild(leading(session), options)
   const {
     completion: route = 'host',
     id,
@@ -3493,6 +3568,23 @@ export async function sendChild(session: Session, options: sendChild.Options): P
       .some((byte, index) => index >= 96 || byte < 32 || byte === 127)
   )
     throw new CommandError({ code: 'invalid-command' })
+  if (follow) {
+    if (completion !== 'host') throw new CommandError({ code: 'unsupported' })
+    const command = {
+      agent: id,
+      request_id: requestId,
+      steer,
+      text: prompt,
+      type: 'agent',
+    } as const
+    const answer = await ask(session, command)
+    if (answer === 'sent') return { requestId, result: undefined, status: 'queued' }
+    if (answer === 'conflict') throw new CommandError({ code: answer })
+    if (answer === 'unknown-agent') throw new UnknownChildError({ id })
+    if (answer === 'closing' || answer === 'refused' || answer === 'unread-full')
+      throw new ChildRefusedError({ id, reason: answer })
+    throw new Store.RemoteError({ code: 'unavailable' })
+  }
   return serializeChild(session, async () => {
     const child = await childOf(session, id)
     const held = child.admissions.get(requestId)

@@ -399,6 +399,109 @@ import Zeptos
     await mac.dispose()
   }
 
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func promptsAnAgentFromAnotherDeviceAndFollowsItsTurn() async throws {
+    let mock = try Scenario.Mock(
+      fixture: "zeptos/agents-host-message.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let server = try Server(provider: nil)
+    defer { server.close() }
+    let mac = try Self.device(
+      server, plugins: [try workspace(.init(root: server.directory.path))],
+      providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))])
+    var live = ""
+    var joined = false
+    let phone = try Self.device(server, tap: { data in
+      guard let deltas = (try? JSON.parse(data))?["deltas"]?.array else { return }
+      joined = joined || deltas.isEmpty
+      for event in deltas.compactMap({ $0["event"] }) where event["request_id"]?.string == "bye" {
+        live += event["payload"]?["text"]?.string ?? ""
+      }
+    })
+    var agents: Set<String> = []
+    let brain = try await mac.session.create(
+      .init(id: "s1", maxDepth: 2, model: "custom-claude", orchestration: "direct"))
+    brain.on(.child) { agents.insert($0.sessionId) }
+    let session = try await phone.session.create(.init(id: "s1"))
+    let first = try await session.send(.init(prompt: "ping"))
+    #expect(try await session.wait(requestId: first.requestId).status == .completed)
+
+    let id = try #require(agents.first)
+    let agent = try await phone.session.create(.init(id: id, inbox: false))
+    let ended = Self.until(agent, .request) { $0.requestId == "bye" }
+    // A channel loses what no one subscribed to yet, so messages without a delta find out when.
+    let probe = relay(Network().options(server))
+    for _ in 0..<1000 where !joined {
+      try await probe.publish("sessions/\(id)/live", #"{"deltas":[],"from":"probe"}"#)
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    let sent = try await session.child.send(id: 1, prompt: "Now say bye.", requestId: "bye")
+    #expect(sent.requestId == "bye" && sent.status == .queued)
+    #expect(await ended.value)
+    #expect(agent.get(requestId: "bye")?.result?.ok?.message == "Said bye.")
+    // The log can overtake the last deltas, which travel on another connection.
+    for _ in 0..<1000 where live != "Said bye." { try await Task.sleep(nanoseconds: 10_000_000) }
+    #expect(live == "Said bye.")
+    #expect(try await agent.history().events.last?.requestId == "bye")
+
+    // The same prompt again runs nothing, and another one under its id is refused.
+    #expect(
+      try await session.child.send(id: 1, prompt: "Now say bye.", requestId: "bye").requestId
+        == "bye")
+    await #expect(throws: Session.CommandError.self) {
+      _ = try await session.child.send(id: 1, prompt: "Stay.", requestId: "bye")
+    }
+    await #expect(throws: Session.UnknownChildError.self) {
+      _ = try await session.child.send(id: 9, prompt: "Hello?")
+    }
+    await #expect(throws: Session.CommandError.self) {
+      _ = try await session.send(.init(prompt: "x", requestId: "host-message-id-x"))
+    }
+    await phone.dispose()
+    await mac.dispose()
+    #expect(mock.refused.isEmpty)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func keepsTheModelThatAnotherDeviceSwitchedToUntilItsHostNamesAnother()
+    async throws
+  {
+    let mock = try Scenario.Mock(fixture: "anthropic/two-turns.json", mode: "replay", record: nil)
+    defer { mock.close() }
+    let server = try Server(provider: nil)
+    defer { server.close() }
+    let phone = try Self.device(server)
+    let session = try await phone.session.create(.init(id: "s1"))
+    /// The model that the session runs on, once a new process opened it on `model`.
+    func turn(_ model: String, _ switched: String? = nil) async throws -> String? {
+      let mac = try Self.device(
+        server, providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))])
+      _ = try await mac.session.create(.init(id: "s1", model: model))
+      if let switched {
+        try await session.settings(.init(model: switched))
+        await mac.dispose()
+        return nil
+      }
+      let request = try await session.send(.init(prompt: "ping"))
+      let ended = try await session.wait(requestId: request.requestId)
+      await mac.dispose()
+      return ended.result?.ok?.model
+    }
+    _ = try await turn("claude-opus-5-5", "claude-sonnet-5-5")
+    #expect(try await turn("claude-opus-5-5") == "claude-sonnet-5-5")
+    #expect(try await turn("claude-haiku-5-5") == "claude-haiku-5-5")
+    // The host's first model again does not bring the old switch back.
+    _ = try await turn("claude-opus-5-5", "claude-opus-5-5")
+    let remote = Store.remote(Network().options(server))
+    #expect(
+      try await remote.read("model/s1", 0, 9) == [
+        #"{"model":"claude-sonnet-5-5","over":"claude-opus-5-5"}"#,
+        #"{"model":"claude-haiku-5-5","over":"claude-haiku-5-5"}"#,
+        #"{"model":"claude-opus-5-5","over":"claude-opus-5-5"}"#,
+      ])
+    await phone.dispose()
+  }
+
   /// Appends `row` where `scope` ends, and returns its position plus one.
   @ZeptosActor private static func append(_ store: Store, _ scope: String, _ row: String)
     async throws -> Int
@@ -445,12 +548,12 @@ import Zeptos
     let mac = try Self.device(
       server, providers: [anthropic(.init(apiKey: "fixture", baseUrl: mock.url))], store: local)
     let session = try await mac.session.create(.init(id: "s1"))
-    // Only the process that runs the session takes a change of its settings.
+    // Only the process that runs the session closes its agents.
     for _ in 0..<1000 {
-      do { try await session.settings(.init()) } catch is Session.CommandError {
+      do { try session.child.close(id: 9) } catch is Session.CommandError {
         try await Task.sleep(nanoseconds: 10_000_000)
         continue
-      }
+      } catch is Session.UnknownChildError {}
       break
     }
     armed = true

@@ -2025,7 +2025,45 @@
   },
   {
     "name": "resume-model",
-    "note": "The history names the model that answered it. A session that opens again on another model names that one with its first prompt, since the journal records no model.",
+    "note": "The history names the model that answered it. A session that opens again on another model names that one with its first prompt, since the journal records no model. A session without a lease keeps no switch.",
+    "fixture": "anthropic/two-turns.json",
+    "session": {
+      "id": "s",
+      "inbox": false,
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "settings": {
+          "model": "claude-sonnet-5-5"
+        }
+      },
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "switch-reopen",
+    "note": "A session keeps the model that it switched to, also for the process that opens it next on the same `model` option.",
     "fixture": "anthropic/two-turns.json",
     "session": {
       "id": "s",
@@ -4277,7 +4315,7 @@
   },
   {
     "name": "store-fails-log-lost-cap",
-    "note": "The event log store refuses the last row of a turn that reached its model call limit with a reply that lacks the structured output. A session created on the same store, with another model, reports the turn as failed at its limit, and names the model that ran it (specs/006-journal J15).",
+    "note": "The event log store refuses the last row of a turn that reached its model call limit with a reply that lacks the structured output. A session without a lease, created on the same store with another model, reports the turn as failed at its limit, and names the model that ran it (specs/006-journal J15).",
     "storeFails": {
       "prefix": "log/",
       "after": 4,
@@ -4288,6 +4326,7 @@
     "modelCalls": 1,
     "session": {
       "id": "s",
+      "inbox": false,
       "model": "claude-opus-5-5",
       "outputSchema": {
         "type": "object",
@@ -7653,11 +7692,12 @@
   },
   {
     "name": "codex-switch-compaction",
-    "note": "A remote block written by gpt-5.5 survives a reopen, and a switch to gpt-6.1-sol, whose compaction hash differs, compacts by gpt-5.5 before the turn's first call (C18). The session reopens on gpt-5.5, which compacts by gpt-6.1-sol, the model that owns the new block.",
+    "note": "A remote block written by gpt-5.5 survives a reopen, and a switch to gpt-6.1-sol, whose compaction hash differs, compacts by gpt-5.5 before the turn's first call (C18). The session has no lease, so it reopens on gpt-5.5, which compacts by gpt-6.1-sol, the model that owns the new block.",
     "fixture": "zeptos/codex-switch-compaction.json",
     "provider": "openai",
     "session": {
       "id": "s",
+      "inbox": false,
       "model": "gpt-5.5",
       "harness": "codex"
     },
@@ -13634,11 +13674,12 @@
   },
   {
     "name": "codex-switch-restart",
-    "note": "A switch to gpt-6.1-sol compacts by gpt-5.5 before the turn's first call, and the journal store refuses the append after that summary. The session reopens on gpt-5.5, which reads the old block. It takes the logged summary all the same, and the turn goes on (C18).",
+    "note": "A switch to gpt-6.1-sol compacts by gpt-5.5 before the turn's first call, and the journal store refuses the append after that summary. The session has no lease, so it reopens on gpt-5.5, which reads the old block. It takes the logged summary all the same, and the turn goes on (C18).",
     "fixture": "zeptos/codex-switch-compaction.json",
     "provider": "openai",
     "session": {
       "id": "s",
+      "inbox": false,
       "model": "gpt-5.5",
       "harness": "codex"
     },

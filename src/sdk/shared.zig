@@ -24,6 +24,7 @@ const files = @import("files.zig");
 const follow = @import("follow.zig");
 const inbox = @import("inbox.zig");
 const live = @import("live.zig");
+const pages = @import("history.zig");
 const uuid = @import("session.zig").uuid;
 
 const assert = std.debug.assert;
@@ -42,8 +43,9 @@ pub const Shared = struct {
     gpa: Allocator,
     io: std.Io,
     client: *const Client,
-    /// The session's id, and the topic of its live deltas.
+    /// The session's id. It may name an agent, whose prompts keep the ids that `child().send` gave.
     id: []const u8,
+    /// The topic of its live deltas.
     topic: []const u8,
     /// Ids, messages, and results. Grows by one entry for each request.
     data: std.heap.ArenaAllocator,
@@ -130,7 +132,13 @@ pub const Shared = struct {
         /// An attachment is not base64.
         InvalidCommand,
         RequestNotFound,
-        /// No brain answered in time.
+        /// The session has no such agent.
+        UnknownChild,
+        /// The agent takes no more prompts.
+        ChildRefused,
+        /// The agent has another prompt under the same `request_id`.
+        Conflict,
+        /// No brain answered in time, or the server refused the command.
         RemoteUnavailable,
         Canceled,
     };
@@ -167,12 +175,12 @@ pub const Shared = struct {
             const id = uuid(client.io);
             break :id try data.dupe(u8, &id);
         };
-        s.topic = try data.print("sessions/{s}/live", .{s.id});
+        s.topic = try live.topicOf(data, s.id);
         if (shared.session) |scope| s.remote = scope(shared.ctx, s.id, data) catch
             return error.OutOfMemory;
         if (store.append_fenced == null or s.remote.append_fenced == null)
             return error.InvalidStore;
-        s.reader = try .init(gpa, client.io, s.settings(.{
+        s.reader = try .init(gpa, client.io, s.followOptions(.{
             .ctx = s,
             .log = readLog,
             .pending = readPending,
@@ -189,7 +197,7 @@ pub const Shared = struct {
             .close = closeBrain,
         };
         const view: follow.View = .{ .ctx = s, .log = stirLog, .pending = stirPending };
-        s.follower = try .init(gpa, client.io, s.settings(view, mine));
+        s.follower = try .init(gpa, client.io, s.followOptions(view, mine));
         errdefer s.follower.deinit();
         errdefer s.stop();
         try s.tasks.concurrent(s.io, sync, .{s});
@@ -201,7 +209,7 @@ pub const Shared = struct {
         return s;
     }
 
-    fn settings(s: *Shared, view: follow.View, brain: ?follow.Brain) follow.Options {
+    fn followOptions(s: *Shared, view: follow.View, brain: ?follow.Brain) follow.Options {
         return .{
             .id = s.id,
             .local = s.local.store(),
@@ -258,7 +266,11 @@ pub const Shared = struct {
     /// once. Sending an id the session has returns that request.
     pub fn send(s: *Shared, options: Session.SendOptions) Error!Request {
         try s.poll();
-        if (options.request_id) |id| if (s.requests.get(id)) |request| return request;
+        if (options.request_id) |id| {
+            if (s.requests.get(id)) |request| return request;
+            // The prefix marks the prompts of agents, whose names a device reads without it.
+            if (std.mem.startsWith(u8, id, pages.child_prefix)) return error.InvalidCommand;
+        }
         const data = s.data.allocator();
         const random = uuid(s.io);
         const id = try data.dupe(u8, options.request_id orelse &random);
@@ -309,9 +321,30 @@ pub const Shared = struct {
         return files.load(arena, local, s.id, sha256);
     }
 
+    /// Reads up to 500 events of this device's copy of the log into `arena`, from row `after`.
+    pub fn history(
+        s: *Shared,
+        arena: Allocator,
+        options: struct { after: u32 = 0, limit: u32 = 100 },
+    ) pages.Error!pages.History {
+        const page = try pages.page(s.local.store(), arena, .{
+            .session_id = s.id,
+            .after = options.after,
+            .limit = options.limit,
+        }, 0);
+        const events = try arena.dupe(Event, page.events);
+        for (events) |*event| pages.mapChild(event, 0);
+        return .{
+            .events = events,
+            .has_more = page.has_more,
+            .next = page.next,
+            .partial = page.partial,
+        };
+    }
+
     /// The next event of the log since `share`, or a live delta of the turn that runs, or null
-    /// while nothing is new. `Store.history` reads the events before. The event lives until the
-    /// next call.
+    /// while nothing is new. `history` reads the events before. The event lives until the next
+    /// call.
     pub fn next(s: *Shared) Error!?Event {
         _ = s.scratch.reset(.retain_capacity);
         while (true) {
@@ -325,6 +358,7 @@ pub const Shared = struct {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.InvalidEvent => return error.InvalidEvent,
             };
+            pages.mapChild(&event, 0);
             event.live = item.live;
             return event;
         }
@@ -423,8 +457,65 @@ pub const Shared = struct {
         };
     }
 
-    /// Sends a command on a request to the process that runs the session. Null once it ended.
-    fn ask(s: *Shared, request_id: []const u8, command: anytype) Error!?inbox.Answer {
+    /// Switches the model for the requests that start after this call, whichever process runs the
+    /// session. The device needs a network.
+    pub fn settings(s: *Shared, options: struct { model: []const u8 }) Error!void {
+        const command = .{ .type = "switch", .model = options.model };
+        const answer = try s.ask(null, command) orelse unreachable;
+        return switch (answer) {
+            .switched => {},
+            .invalid_command => error.InvalidCommand,
+            else => error.RemoteUnavailable,
+        };
+    }
+
+    /// The session's agents, by their ids in its tree.
+    pub fn child(s: *Shared) Children {
+        return .{ .shared = s };
+    }
+
+    pub const Children = struct {
+        shared: *Shared,
+
+        pub const SendOptions = struct {
+            id: u32,
+            prompt: []const u8,
+            /// Null generates a UUID. Reuse an id to retry the same request.
+            request_id: ?[]const u8 = null,
+            /// A steer joins the agent's current turn.
+            steer: bool = false,
+        };
+
+        /// Sends a prompt to an agent, whichever process runs the session, and returns it as
+        /// `queued`. The device needs a network. `Client.share` with the agent's session id and
+        /// `inbox` false follows the turn.
+        pub fn send(self: Children, options: SendOptions) Error!Request {
+            const s = self.shared;
+            const data = s.data.allocator();
+            const id = try data.dupe(u8, options.request_id orelse &uuid(s.io));
+            if (!Session.validChildId(id) or options.prompt.len == 0 or
+                !std.unicode.utf8ValidateSlice(options.prompt)) return error.InvalidCommand;
+            const answer = try s.ask(null, .{
+                .type = "agent",
+                .agent = options.id,
+                .request_id = id,
+                .steer = options.steer,
+                .text = options.prompt,
+            }) orelse unreachable;
+            return switch (answer) {
+                .sent => .{ .id = id, .status = .queued },
+                .conflict => error.Conflict,
+                .unknown_agent => error.UnknownChild,
+                .closing, .refused, .unread_full => error.ChildRefused,
+                .invalid_command => error.InvalidCommand,
+                else => error.RemoteUnavailable,
+            };
+        }
+    };
+
+    /// Sends a command to the process that runs the session. Null once `request_id`, the request it
+    /// names, ended.
+    fn ask(s: *Shared, request_id: ?[]const u8, command: anytype) Error!?inbox.Answer {
         var bytes: std.Io.Writer.Allocating = .init(s.gpa);
         defer bytes.deinit();
         std.json.Stringify.value(
@@ -435,19 +526,25 @@ pub const Shared = struct {
         const until = boot(s.io) + answer_ms;
         while (boot(s.io) < until) {
             try s.poll();
-            const request = s.requests.get(request_id) orelse return error.RequestNotFound;
-            if (request.result != null) return null;
-            // A command names a request the brain holds, so a pending one goes there first.
-            if (request.status != .pending) {
-                const answer = inbox.deliver(s.gpa, s.io, s.remote, .{
-                    .session_id = s.id,
-                    .limit = 64,
-                    .command = bytes.written(),
-                }) catch |err| switch (err) {
-                    error.StoreUnavailable => .unowned,
-                    error.Canceled => return error.Canceled,
-                    error.OutOfMemory => return error.OutOfMemory,
-                };
+            const ready = if (request_id) |id| ready: {
+                const request = s.requests.get(id) orelse return error.RequestNotFound;
+                if (request.result != null) return null;
+                // The brain knows no pending request, so its input goes there first.
+                break :ready request.status != .pending;
+            } else true;
+            if (ready) {
+                const answer = if (s.remote.send != null)
+                    try s.tell(bytes.written(), until)
+                else
+                    inbox.deliver(s.gpa, s.io, s.remote, .{
+                        .session_id = s.id,
+                        .limit = 64,
+                        .command = bytes.written(),
+                    }) catch |err| switch (err) {
+                        error.StoreUnavailable => .unowned,
+                        error.Canceled => return error.Canceled,
+                        error.OutOfMemory => return error.OutOfMemory,
+                    };
                 switch (answer) {
                     // No process runs the session, so the server is asked for a brain.
                     .unowned, .withdrawn, .lost, .inbox_full, .busy => if (s.remote.wake) |wake|
@@ -458,6 +555,41 @@ pub const Shared = struct {
             try s.pause(s.seen, 200);
         }
         return error.RemoteUnavailable;
+    }
+
+    /// Queues a command through the server, which starts a brain for it, and reads the inbox until
+    /// its answer. `unowned` when a call failed on the way, since each command may go out again.
+    fn tell(s: *Shared, command: []const u8, until: u64) Error!inbox.Answer {
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const remote = s.remote;
+        const sent = remote.send.?(remote.ctx, s.id, command, 0, a) catch |err|
+            return if (err == error.OutOfMemory) error.OutOfMemory else .unowned;
+        // The answer names the message by the count of rows up to it.
+        const seq = switch (sent) {
+            .queued => |position| position + 1,
+            .full => return .inbox_full,
+            .refused => return error.RemoteUnavailable,
+        };
+        const scope = try a.print("inbox/{s}", .{s.id});
+        const Row = struct { answer: ?u32 = null, text: []const u8 = "" };
+        var from = seq;
+        var wait_ms: u32 = 1;
+        while (boot(s.io) < until) {
+            const rows = remote.read(remote.ctx, scope, from, 256, a) catch |err|
+                return if (err == error.OutOfMemory) error.OutOfMemory else .unowned;
+            from += @intCast(rows.len);
+            for (rows) |text| {
+                const row = std.json.parseFromSliceLeaky(Row, a, text, .{
+                    .ignore_unknown_fields = true,
+                }) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory else continue;
+                if (row.answer == seq) return inbox.Answer.parse(row.text);
+            }
+            try s.io.sleep(.fromMilliseconds(wait_ms), .awake);
+            wait_ms = @min(wait_ms * 2, 100);
+        }
+        return .unowned;
     }
 
     /// Reads what the sync or another process of the device wrote since the last call.
@@ -517,7 +649,11 @@ pub const Shared = struct {
     fn keepRow(s: *Shared, row: []const u8) error{OutOfMemory}!void {
         var arena: std.heap.ArenaAllocator = .init(s.gpa);
         defer arena.deinit();
-        if (event_mod.parse(arena.allocator(), row)) |event| try s.track(event) else |err| {
+        if (event_mod.parse(arena.allocator(), row)) |stored| {
+            var event = stored;
+            pages.mapChild(&event, 0);
+            try s.track(event);
+        } else |err| {
             // `next` reports the row.
             if (err == error.OutOfMemory) return error.OutOfMemory;
         }
@@ -857,6 +993,8 @@ const Brain = struct {
         settings.id = s.id;
         settings.inbox = true;
         settings.mailbox = &b.mailbox;
+        // An agent's text goes to the devices that follow its session.
+        if (s.channel != null) settings.child_events = true;
         b.session = try b.client.session(settings);
         errdefer b.session.deinit();
         b.task = try s.io.concurrent(run, .{b});
@@ -895,12 +1033,17 @@ const Brain = struct {
         const message = try b.publisher.message(event) orelse return;
         const s = b.shared;
         defer s.gpa.free(message);
-        {
+        if (event.agent == 0) {
             s.mutex.lockUncancelable(s.io);
             defer s.mutex.unlock(s.io);
             s.keepLiveLocked(message);
         }
-        if (s.channel) |channel| channel.publish(channel.ctx, s.topic, message);
+        const channel = s.channel orelse return;
+        if (event.agent == 0) return channel.publish(channel.ctx, s.topic, message);
+        var arena: std.heap.ArenaAllocator = .init(s.gpa);
+        defer arena.deinit();
+        const agent = b.session.child().sessionId(event.agent) catch return;
+        channel.publish(channel.ctx, try live.topicOf(arena.allocator(), agent), message);
     }
 };
 

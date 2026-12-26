@@ -316,6 +316,8 @@ import Foundation
   var requests = Requests()
   var running: String?
   var saving = Future<Void>(value: ())
+  /// With a lease, what `model/<id>` holds.
+  var switches: Switches?
   var starts: [String: Int] = [:]
   let store: Store
   var storeFailure: Error?
@@ -407,14 +409,17 @@ import Foundation
     if leased && owner == nil { throw LeaseHeldError(sessionId: id) }
     let scoped = base.scoped(owner?.fence)
     let store = owner?.bounded(scoped) ?? scoped
+    let model = options.model ?? "claude-opus-5-5"
     let journal: [String]
     let log: [String]
+    var switches: Switches?
     do {
       guard try await store.read("owner/\(id)", 0, 1).isEmpty else {
         throw CommandError(code: "invalid-command")
       }
       // A session that exists in the store continues its log and its journal.
       journal = try await readAll(store, "journal/\(id)")
+      if owner != nil { switches = try await restoreModel(store, id, over: model) }
       log = try await readAll(store, "log/\(id)")
     } catch {
       // A turn of an earlier process may be open, so a session that does not open releases
@@ -424,8 +429,9 @@ import Foundation
     }
 
     let session = Session(
-      id: id, client: client, model: options.model ?? "claude-opus-5-5",
+      id: id, client: client, model: switches?.model ?? model,
       resourceId: options.resourceId, store: store)
+    session.switches = switches
     session.priceOf = chosen.price
     let state = OpenState(journaled: journal.count, written: log.count)
     if let own = chosen.route, let route,
@@ -804,7 +810,8 @@ import Foundation
               }
             }
             session.agents?.emit(node, json, type: event.type)
-            session.emit(.child, ChildEvent(events: [event], id: Int(node)))
+            session.emit(
+              .child, ChildEvent(events: [event], id: Int(node), sessionId: sessionId))
           } else {
             session.storeFailed(BaseError("The child emitted an invalid event."))
           }
@@ -903,7 +910,8 @@ import Foundation
     let window = session.windowOf?(session.model) ?? 0
     let first = session.engine.command(
       .object(
-        opening + [
+        opening.filter { $0.0 != "model" || session.model == model } + [
+          ("model", session.model == model ? nil : .string(session.model)),
           // Each agent takes the window and the price of its own model.
           ("context_window_tokens", window > 0 ? .number(Double(window)) : nil),
           ("price", session.priceOf?(session.model).map { .string($0) }),
@@ -1176,8 +1184,14 @@ import Foundation
     async throws -> String
   {
     guard let head = try? JSON.parse(command), let kind = head["type"]?.string,
-      ["send", "steer", "cancel", "replace", "move", "agent"].contains(kind)
+      ["send", "steer", "cancel", "replace", "move", "agent", "switch"].contains(kind)
     else { return "invalid-command" }
+    if kind == "switch" {
+      _ = owner.existing(false)
+      do { try await session.settings(.init(model: head["model"]?.string ?? "")) }
+      catch is CommandError { return "invalid-command" }
+      return "switched"
+    }
     if kind == "agent" {
       _ = owner.existing(false)
       guard let number = head["agent"]?.number, let id = Int(exactly: number),
@@ -1482,7 +1496,8 @@ import Foundation
             while true {
               let rows = try await session.client.store.read("log/\(session.id)", from, page)
               for row in rows {
-                let event = Event.fromWire((try? JSON.parse(row)) ?? .object([]))
+                let wire = (try? JSON.parse(row)) ?? .object([])
+                let event = session.shared == nil ? Event.fromWire(wire) : ChildLog.event(wire)
                 if event.requestId == requestId { queue.append(event) }
               }
               if rows.count < page { break }
@@ -1607,9 +1622,18 @@ import Foundation
   }
 
   /// Changes settings for later requests.
+  ///
+  /// On a client with `remote`, any device may switch the model while it is online. A session that
+  /// holds a lease keeps the model in its store, and reopens on it while its `model` option stays
+  /// the same. Another `model` option starts over.
   public static func settings(_ session: Session, _ options: SettingsOptions) async throws {
-    let state = try session.leading()
     guard let model = options.model else { return }
+    if try session.active().shared != nil, session.brain == nil {
+      let answer = try await session.ask("switch", nil, [("model", .string(model))])
+      if answer != "switched" { throw Store.RemoteError(code: "unavailable") }
+      return
+    }
+    let state = try session.leading()
     let window = state.windowOf?(model)
     let status = state.engine.command(
       .object(
@@ -1618,6 +1642,62 @@ import Foundation
           ("model", .string(model)), ("price", state.priceOf?(model).map { .string($0) }),
         ].compactMap { name, value in value.map { (name, $0) } }))
     if status != "ok" { throw CommandError(code: status) }
+    try await state.keepModel(model)
+  }
+
+  /// What `model/<id>` holds: how many rows, and the last one, which names the model that the
+  /// session switched to and the one that its host opened it on.
+  struct Switches {
+    var count: Int
+    var model: String
+    let over: String
+
+    var row: String {
+      JSON.object([("model", .string(model)), ("over", .string(over))]).text
+    }
+  }
+
+  /// Reads the model that an earlier process switched to. A host that names another one since
+  /// starts over, which a row records, so the old switch stays gone when the host names its first
+  /// model again.
+  private static func restoreModel(_ store: Store, _ id: String, over: String) async throws
+    -> Switches
+  {
+    let rows = try await readAll(store, "model/\(id)")
+    var switches = Switches(count: rows.count, model: over, over: over)
+    guard let row = rows.last else { return switches }
+    let last = try JSON.parse(row)
+    if last["over"]?.string == over, let model = last["model"]?.string {
+      switches.model = model
+      return switches
+    }
+    try await store.append("model/\(id)", rows.count, [switches.row])
+    switches.count += 1
+    return switches
+  }
+
+  /// Keeps the model that a session with a lease switched to, for the process that opens it next.
+  private func keepModel(_ model: String) async throws {
+    // A host may set its model again and again.
+    guard var next = switches, next.model != model else { return }
+    let at = next.count
+    next.model = model
+    next.count += 1
+    switches = next
+    let row = next.row
+    let previous = saving
+    let kept = Future<Error?>()
+    saving = Future.run {
+      await previous.value
+      do {
+        try await self.store.append("model/\(self.id)", at, [row])
+        kept.resolve(nil)
+      } catch { kept.resolve(error) }
+    }
+    if let error = await kept.value {
+      storeFailed(error)
+      throw ClosedError()
+    }
   }
 
   /// Resolves once no request runs and the store holds every event.

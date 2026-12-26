@@ -132,7 +132,7 @@ fn decode(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const
     return std.Uri.percentDecodeInPlace(buffer);
 }
 
-const Kind = enum { app, child, file, inbox, journal, log, owner, partial, sessions, tree };
+const Kind = enum { app, child, file, inbox, journal, log, model, owner, partial, sessions, tree };
 
 /// The kind of `scope`, or null for one the server does not serve.
 fn kindOf(scope: []const u8) ?Kind {

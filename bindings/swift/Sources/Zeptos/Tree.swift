@@ -95,6 +95,8 @@ extension Session {
   public struct ChildEvent: Sendable {
     public let events: [Event]
     public let id: Int
+    /// The agent's session, which a device that shares the parent opens to follow the agent.
+    public let sessionId: String
   }
 
   /// No child has this id.
@@ -201,10 +203,18 @@ extension Session {
 
   /// Sends once per child and request id, which defaults to a random UUID. A steer joins a
   /// running turn and accepts only host completion.
+  ///
+  /// On a client with `remote`, the process that runs the session takes the prompt, so the device
+  /// needs a network, and `completion` stays `host`. Open the agent's `sessionId` as a session to
+  /// follow its turn.
   public static func sendChild(
     _ session: Session, id: Int, prompt: String, requestId: String? = nil, steer: Bool = false,
     completion: ChildCompletion = .host
   ) async throws -> Request {
+    if try session.active().shared != nil, session.brain == nil {
+      return try await session.askChild(
+        id, prompt, requestId ?? randomUUID(), steer, completion.wire(hostOnly: steer))
+    }
     let (tree, node) = try target(session, id)
     return try await tree.submit(node, prompt, requestId ?? randomUUID(), steer,
       completion: completion.wire(hostOnly: steer))

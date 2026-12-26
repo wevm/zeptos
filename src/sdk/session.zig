@@ -123,6 +123,12 @@ pub const Session = struct {
     log_rows: u32 = 0,
     /// The store refused a log row, so later events go unwritten.
     log_failed: bool = false,
+    /// With a lease, the model the session opened on, the one it runs, and how many rows
+    /// `model/<id>` holds. Its last row names the model that a switch chose, for the process that
+    /// opens the session next.
+    opened_model: []const u8 = "",
+    kept_model: []const u8 = "",
+    model_rows: u32 = 0,
     /// The agent tree, with `max_depth` above 0. Its children run on threads of their own.
     agents: ?*host.tree.Tree = null,
     /// The hand the calls run on, with the hand plugin, and what each call tells it.
@@ -946,6 +952,7 @@ pub const Session = struct {
             if (self.status == .open) o.release(io, .{ .cut = true });
             o.deinit(gpa);
         };
+        if (leased) try self.restoreModel(options.model orelse engine.default_model);
         // A tree's rows from an earlier process, owned by `gpa`.
         var tree_rows: std.ArrayList([]u8) = .empty;
         defer {
@@ -1060,6 +1067,64 @@ pub const Session = struct {
             try rows.appendSlice(arena, page);
             if (page.len < 256) return rows.items;
         }
+    }
+
+    /// A row of `model/<id>`: the model that the session switched to, `over` the one it opened on.
+    const Switch = struct { model: []const u8, over: []const u8 };
+
+    /// Takes back the model that an earlier process switched to, unless the caller names another
+    /// one since.
+    fn restoreModel(self: *Session, over: []const u8) OpenError!void {
+        std.debug.assert(self.owner != null);
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        self.opened_model = try self.data.allocator().dupe(u8, over);
+        self.kept_model = self.opened_model;
+        const rows = try readAll(self.store.?, try a.print("model/{s}", .{self.id}), a);
+        self.model_rows = std.math.cast(u32, rows.len) orelse return error.StoreUnavailable;
+        if (rows.len == 0) return;
+        const row = std.json.parseFromSliceLeaky(Switch, a, rows[rows.len - 1], .{
+            .ignore_unknown_fields = true,
+        }) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.StoreUnavailable,
+        };
+        if (!std.mem.eql(u8, row.over, over)) return self.writeModel(over) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.StoreUnavailable,
+        };
+        self.switchModel(row.model) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            // A provider that no longer serves the model leaves the session on the caller's.
+            error.HarnessUnavailable => {},
+            else => error.StoreUnavailable,
+        };
+        self.kept_model = try self.data.allocator().dupe(u8, row.model);
+    }
+
+    /// Keeps the model that a session with a lease switched to. A store that refuses the row closes
+    /// the session, as a refused append of its log does.
+    fn keepModel(self: *Session, model: []const u8) Error!void {
+        // A host may set its model again and again.
+        if (self.owner == null or std.mem.eql(u8, model, self.kept_model)) return;
+        try self.writeModel(model);
+        self.kept_model = try self.data.allocator().dupe(u8, model);
+    }
+
+    fn writeModel(self: *Session, model: []const u8) Error!void {
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const kept: Switch = .{ .model = model, .over = self.opened_model };
+        const row = try std.json.Stringify.valueAlloc(a, kept, .{});
+        const store = self.store.?;
+        const scope = try a.print("model/{s}", .{self.id});
+        store.append(store.ctx, scope, self.model_rows, &.{row}) catch {
+            self.close();
+            return error.Closed;
+        };
+        self.model_rows += 1;
     }
 
     /// Takes back the requests the log ended, so a send of one of their ids returns it and
@@ -1391,7 +1456,7 @@ pub const Session = struct {
 
     const child_prefix = pages.child_prefix;
 
-    fn validChildId(id: []const u8) bool {
+    pub fn validChildId(id: []const u8) bool {
         if (id.len == 0 or id.len > 96 or !std.unicode.utf8ValidateSlice(id)) return false;
         if (std.mem.startsWith(u8, id, "agent-")) return false;
         if (std.mem.startsWith(u8, id, "host-message-")) return false;
@@ -1755,6 +1820,13 @@ pub const Session = struct {
             std.debug.assert(nodes.len == 1);
             std.debug.assert(nodes[0].id == id);
             return nodes[0];
+        }
+
+        /// The session id of agent `id`, under which a device that shares the store follows it, or
+        /// this session's own for 0. It lives as long as the session.
+        pub fn sessionId(self: Children, id: u32) Error![]const u8 {
+            if (id == 0) return self.session.id;
+            return (try self.lookup(id)).session_id;
         }
 
         fn lookup(self: Children, id: u32) Error!*ChildState {
@@ -2410,6 +2482,9 @@ pub const Session = struct {
     /// `error.Conflict`. A session with hands, agents, hooks, structured output, or Code Mode
     /// switches only to a harness that offers them. TypeScript's `session.settings` takes the
     /// model only.
+    ///
+    /// A session that holds a lease keeps the model of a switch without `harness` in its store. It
+    /// reopens on that model while its `model` option stays the same.
     pub const SettingsError = Error || error{
         /// `provider` names no provider of the client.
         UnknownProvider,
@@ -2424,15 +2499,8 @@ pub const Session = struct {
         const harness = options.harness orelse {
             if (options.provider != null) return error.InvalidCommand;
             const model = options.model orelse return;
-            const provider = &self.client.options.providers[self.provider_at];
-            // The session stays on its base URL, so the model must be one that harness serves.
-            const target = try self.targetOf(provider, model, self.harness);
-            return self.command(.{
-                .type = "switch",
-                .model = model,
-                .context_window_tokens = self.windowOf(target),
-                .price = provider.price(model),
-            });
+            try self.switchModel(model);
+            return self.keepModel(model);
         };
         const model = options.model orelse return error.InvalidCommand;
         const hands = self.hand != null or self.default_hand != null;
@@ -2493,6 +2561,18 @@ pub const Session = struct {
         if (hands) self.hand_context.harness = @tagName(harness);
         self.harness = harness;
         self.provider_at = @intCast(at);
+    }
+
+    fn switchModel(self: *Session, model: []const u8) SettingsError!void {
+        const provider = &self.client.options.providers[self.provider_at];
+        // The session stays on its base URL, so the model must be one that harness serves.
+        const target = try self.targetOf(provider, model, self.harness);
+        return self.command(.{
+            .type = "switch",
+            .model = model,
+            .context_window_tokens = self.windowOf(target),
+            .price = provider.price(model),
+        });
     }
 
     /// Where `model` runs on `provider`, for a switch.
@@ -2824,15 +2904,24 @@ pub const Session = struct {
         defer arena.deinit();
         const Head = struct { type: []const u8, request_id: ?[]const u8 = null, agent: ?u32 =
             null,
-            text: []const u8 = "", steer: bool = false };
+            text: []const u8 = "", steer: bool = false, model: []const u8 = "" };
         const head = std.json.parseFromSliceLeaky(
             Head,
             arena.allocator(),
             command_bytes,
             .{ .ignore_unknown_fields = true },
         ) catch return .invalid_command;
-        const Type = enum { send, steer, cancel, replace, move, agent };
+        const Type = enum { send, steer, cancel, replace, move, agent, @"switch" };
         const kind = std.meta.stringToEnum(Type, head.type) orelse return .invalid_command;
+        if (kind == .@"switch") {
+            if (claimed) _ = self.owner.?.existing(false);
+            self.settings(.{ .model = head.model }) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Closed => error.Closed,
+                else => .invalid_command,
+            };
+            return .switched;
+        }
         if (kind == .agent) {
             if (claimed) _ = self.owner.?.existing(false);
             const agent = head.agent orelse return .invalid_command;
@@ -2903,7 +2992,7 @@ pub const Session = struct {
             .cancel => .cancelled,
             .replace => .replaced,
             .move => .moved,
-            .agent => unreachable,
+            .agent, .@"switch" => unreachable,
         };
     }
 
