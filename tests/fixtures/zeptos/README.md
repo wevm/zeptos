@@ -99,7 +99,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 
   In `agents-close.json`, `agents-interrupt.json`, and `agents-subtree.json` the sleeper touches `sleeper-up` and then runs `sleep 30`. The close or interrupt cuts the sleep short, and the root waits for the file.
 
-  `agents-nested.json` has no golden: the child spawns its own child, reads that completion as a turn, and submits from it (D-3). Its root touches `root-read` when it reads the lead's first completion. The greeter waits for that file before it submits, so the lead's two revisions reach the root as two turns. The lead's first text waits 1 s, so its first completion comes after the root's turn ended.
+  `agents-nested.json` has no golden: the child spawns its own child, reads that completion as a turn, and submits from it (D-3). Its root touches `root-read` when it reads the lead's first completion. The greeter waits for that file, at most 10 s, before it submits, so the lead's two revisions reach the root as two turns. A crash can cut the root's `touch`, which never runs again. The lead's first text waits 1 s, so its first completion comes after the root's turn ended.
 
   `agents-restart.json` is the resumed run after `agents-wait.json` in a saved session. `agents-crash.json` runs a three-level tree that `tests/replay/replay.zig` kills during the worker's Bash call and the lead's Bash nap. `agents-crash-resume.json` answers the resumed run, where the lead naps again for 5 s and submits from the worker's steered completion.
 

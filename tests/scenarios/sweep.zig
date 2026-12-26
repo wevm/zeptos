@@ -33,7 +33,9 @@
 //!   says in a request that holds one, since a call that did not run changes what later calls see
 //!   and which hooks run. The prompts in it are still counted.
 //! - A scenario with steers, cancels, compactions, agents or background commands races, so only its
-//!   commands, its prompts, and that each request ends are compared.
+//!   commands, its prompts, its tool results, and that each request ends are compared. The model
+//!   reads one result for each call. It is the one without the crash, except where tools report
+//!   agents or the starts of a hand.
 //! - A hook that is asked again, since the record of its answer was lost, answers as the first time.
 //! - An interrupted result can be too short to start the compaction that the whole result starts, so
 //!   in a session that compacts by itself the comparison of requests ends there.
@@ -85,6 +87,8 @@ pub const Probe = struct {
     prompts: []const []const u8 = &.{},
     /// Steers or agents make the order of requests a race, so a crash may change it.
     raced: bool = false,
+    /// Tools report agents that a crash cut or the starts of a hand, which a restart changes.
+    live: bool = false,
     /// The session compacts by itself once its history is long enough.
     compacts: bool = false,
     requests: []const Value = &.{},
@@ -224,7 +228,7 @@ pub fn differs(arena: std.mem.Allocator, whole: *const Probe, cut: *const Probe)
         );
         if (once > 0 and most == 0) return try arena.print("no request holds {s}", .{clip(prompt)});
     }
-    if (whole.raced) return null;
+    if (whole.raced) return changedResult(arena, whole, cut);
     var next: u32 = 0;
     for (cut.requests, 0..) |request, i| {
         next = whole.pastRepeats(next, request);
@@ -252,6 +256,58 @@ pub fn differs(arena: std.mem.Allocator, whole: *const Probe, cut: *const Probe)
         .{ next, whole.requests.len },
     );
     return null;
+}
+
+/// The texts that a run's requests give as the result of each tool call, by the call's id.
+const Told = std.StringArrayHashMapUnmanaged(std.StringArrayHashMapUnmanaged(void));
+
+/// What the model reads wrong of a call in a scenario whose requests race, or null. It reads one
+/// result for a call, the same in each later request. Unless tools report live state, that is the
+/// result without the crash, or the text of an interrupted call.
+fn changedResult(arena: std.mem.Allocator, whole: *const Probe, cut: *const Probe) !?[]const u8 {
+    const before = try told(arena, whole.requests);
+    const now = try told(arena, cut.requests);
+    for (now.keys(), now.values()) |id, texts| {
+        const known = before.get(id) orelse continue;
+        std.debug.assert(texts.count() > 0);
+        // Two sessions of one scenario may use one id.
+        if (texts.count() > known.count()) return try arena.print(
+            "call {s} has {d} results, {d} without the crash: {s} | {s}",
+            .{ id, texts.count(), known.count(), clip(texts.keys()[0]), clip(texts.keys()[1]) },
+        );
+        if (whole.live) continue;
+        for (texts.keys()) |t| {
+            if (isInterrupted(.{ .string = t })) continue;
+            for (known.keys()) |k| {
+                if (sameText(k, t)) break;
+            } else return try arena.print(
+                "call {s} returned {s}, {s} without the crash",
+                .{ id, clip(t), clip(known.keys()[0]) },
+            );
+        }
+    }
+    return null;
+}
+
+/// The results in `requests`, in any protocol.
+fn told(arena: std.mem.Allocator, requests: []const Value) !Told {
+    var out: Told = .empty;
+    var stack: std.ArrayList(Value) = .empty;
+    try stack.appendSlice(arena, requests);
+    while (stack.pop()) |value| switch (value) {
+        .array => |items| try stack.appendSlice(arena, items.items),
+        .object => |o| {
+            try stack.appendSlice(arena, o.values());
+            const result = o.get("content") orelse o.get("output") orelse continue;
+            const id = for ([_][]const u8{ "tool_use_id", "call_id", "tool_call_id" }) |key| {
+                if (o.get(key)) |id| if (id == .string) break id.string;
+            } else continue;
+            const slot = try out.getOrPutValue(arena, id, .empty);
+            try slot.value_ptr.put(arena, try text(arena, result), {});
+        },
+        else => {},
+    };
+    return out;
 }
 
 /// The results to compare. A queue that was full may have room in the next process. In a race only
