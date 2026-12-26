@@ -9177,6 +9177,15 @@ test "a shared session sends a prompt's file ahead of it, and another device rea
     std.crypto.hash.sha2.Sha256.hash("other", &digest, .{});
     const other = try arena.print("file/viem/s1/{s}", .{std.fmt.bytesToHex(digest, .lower)});
     try server.append(server.ctx, other, 0, &.{"AAAAAAAA"});
+    // A client of another make claims a smaller size than its file has.
+    std.crypto.hash.sha2.Sha256.hash("small", &digest, .{});
+    const small = std.fmt.bytesToHex(digest, .lower);
+    try server.append(server.ctx, try arena.print("file/viem/s1/{s}", .{small}), 0, &.{"c21hbGw="});
+    try server.append(server.ctx, "inbox/viem/s1", 0, &.{try arena.print(
+        "{{\"msg\":{{\"type\":\"send\",\"request_id\":\"r0\",\"steer\":false,\"text\":\"ping\"," ++
+            "\"attachments\":[{{\"media_type\":\"image/png\",\"sha256\":\"{s}\",\"bytes\":4}}]}}}}",
+        .{small},
+    )});
 
     _ = try phone.send(.{
         .prompt = "ping",
@@ -9199,6 +9208,9 @@ test "a shared session sends a prompt's file ahead of it, and another device rea
     try testing.expectEqual(3, rows.len);
     const inbox = try server.read(server.ctx, "inbox/viem/s1", 0, 256, arena);
     for (inbox) |row| try testing.expect(row.len < 512);
+    for (inbox) |row| {
+        if (std.mem.eql(u8, row, "{\"answer\":1,\"text\":\"invalid-command\"}")) break;
+    } else return error.TestExpectedAnswer;
 
     const named = while (true) {
         const event = try web.listen();

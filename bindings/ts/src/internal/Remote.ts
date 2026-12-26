@@ -261,6 +261,12 @@ export function file(module: Module, data: string): { bytes: number; sha256: str
   return kind === 0 ? { bytes: value, sha256: text } : undefined
 }
 
+/** The bytes that valid base64 decodes to. */
+export function sizeOf(data: string): number {
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+  return (data.length / 4) * 3 - padding
+}
+
 /** Whether a reader of a pending list may start at `row`. */
 export function isPendingBase(module: Module, row: string): boolean {
   return withBytes(module, {

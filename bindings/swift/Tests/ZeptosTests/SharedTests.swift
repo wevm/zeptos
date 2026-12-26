@@ -342,6 +342,22 @@ import Zeptos
     let small = try await session.send(
       .init(attachments: [.init(data: Self.file(30), mediaType: "image/png")], prompt: "ping"))
     #expect(try await session.wait(requestId: small.requestId).status == .completed)
+    // A client of another make claims a smaller size than its file has.
+    var sha256 = ""
+    for event in try await session.history().events {
+      if case .inputAccepted(let input) = event.payload { sha256 = input.attachments[0].sha256 }
+    }
+    let remote = Store.remote(Network().options(server))
+    let file = #"{"bytes":29,"media_type":"image/png","sha256":"\#(sha256)"}"#
+    let command = #"{"attachments":[\#(file)],"request_id":"r0","text":"ping","type":"send"}"#
+    let seq = try #require(try await remote.send?("s1", command, nil))
+    let refused = #"{"answer":\#(seq),"text":"invalid-command"}"#
+    var rows: [String] = []
+    for _ in 0..<1000 where !rows.contains(refused) {
+      rows = try await remote.read("inbox/s1", 0, 256)
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(rows.contains(refused))
     await mac.dispose()
     #expect(mock.refused.isEmpty)
   }

@@ -654,6 +654,16 @@ describe('file', () => {
       error: 'invalid-command',
       status: 'failed',
     })
+    // A client of another make claims a smaller size than its file has.
+    const small = await fileOf(31)
+    await at.store.append(`file/viem/s1/${small.sha256}`, 0, [small.data])
+    const remote = Store.remote({ headers: { authorization: 'phone' }, url: at.http.url })
+    const file = { bytes: 30, media_type: 'image/png', sha256: small.sha256 }
+    const command = { attachments: [file], request_id: 'r0', text: 'ping', type: 'send' }
+    const seq = await remote.send('s1', JSON.stringify(command))
+    await expect
+      .poll(() => at.store.read('inbox/viem/s1', 0, 256))
+      .toContain(JSON.stringify({ answer: seq, text: 'invalid-command' }))
     for (const [text, code] of [
       ['iVBORw', 'invalid-command'],
       ['A'.repeat(31 << 20), 'too-large'],

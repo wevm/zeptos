@@ -135,8 +135,8 @@ pub const Filled = union(enum) {
 };
 
 /// Joins the files that a `send` command names, from session `id`'s scopes in `store`. Refuses a
-/// file that is missing or that does not match its digest, and a prompt past what one request or
-/// one row of `store` holds.
+/// file that is missing or that does not match its digest or its size, and a prompt past what one
+/// request or one row of `store` holds.
 pub fn fill(
     arena: Allocator,
     store: Store,
@@ -161,6 +161,9 @@ pub fn fill(
         const digest = item.object.get("sha256") orelse return invalid;
         if (digest != .string) return invalid;
         const data = try load(arena, store, id, digest.string) orelse return invalid;
+        // The checks above counted the size that the command claims.
+        const bytes = item.object.get("bytes") orelse return invalid;
+        if (bytes != .integer or bytes.integer != core.attachments.decodedLen(data)) return invalid;
         try item.object.put(arena, "data", .{ .string = data });
     }
     return .{ .command = try std.json.Stringify.valueAlloc(arena, value, .{}) };

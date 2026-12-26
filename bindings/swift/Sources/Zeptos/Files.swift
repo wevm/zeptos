@@ -114,8 +114,8 @@ import CZeptos
   }
 
   /// The files of a command with their data, as `send` takes them. Throws `CommandError` for a file
-  /// that is missing or that does not match its digest, and for a prompt past what one request or
-  /// one row of the store holds.
+  /// that is missing or that does not match its digest or its size, and for a prompt past what one
+  /// request or one row of the store holds.
   func fill(_ command: JSON) async throws -> [Session.Attachment] {
     let list = command["attachments"]?.array ?? []
     let total = list.reduce(0) { $0 + ($1["data"] == nil ? $1["bytes"]?.int ?? 0 : 0) }
@@ -129,7 +129,13 @@ import CZeptos
     var filled: [Session.Attachment] = []
     for file in list {
       var data = file["data"]?.string
-      if data == nil { data = try await load(file["sha256"]?.string ?? "") }
+      if data == nil {
+        data = try await load(file["sha256"]?.string ?? "")
+        // The checks above counted the size that the command claims.
+        let padding = data?.suffix(2).filter { $0 == "=" }.count ?? 0
+        let bytes = data.map { $0.utf8.count / 4 * 3 - padding }
+        if bytes != file["bytes"]?.int { data = nil }
+      }
       guard let data else { throw Session.CommandError(code: "invalid-command") }
       // The files go on as sent, and the engine refuses any that are not valid.
       filled.append(

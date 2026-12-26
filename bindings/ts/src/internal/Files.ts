@@ -129,7 +129,7 @@ export async function fetch(
 
 /**
  * The files of a command with their data, as the engine reads them. Refuses a file that is missing
- * or that does not match its digest, and a prompt past what one request or one row of the store
+ * or that does not match its digest or its size, and a prompt past what one request or one row of the store
  * holds.
  */
 export async function fill(
@@ -153,6 +153,8 @@ export async function fill(
   for (const file of list) {
     const data = file.data ?? (await load(place, file.sha256 ?? ''))
     if (data === undefined) return 'invalid-command'
+    // The checks above counted the size that the command claims.
+    if (file.data === undefined && Remote.sizeOf(data) !== file.bytes) return 'invalid-command'
     filled.push({ ...file, data })
   }
   return filled
