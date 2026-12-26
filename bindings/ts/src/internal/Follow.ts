@@ -502,6 +502,8 @@ function sync(
         try {
           if (!(await brain.admit(JSON.parse(plan.text) as Command, after))) return false
         } catch (error) {
+          // The files did not arrive from the server, which says nothing about the input.
+          if (error instanceof Store.RemoteError && !error.final) return false
           const code = (error as { code?: unknown }).code
           if (typeof code !== 'string') return false
           if (!(await deny(plan.id, code))) return false

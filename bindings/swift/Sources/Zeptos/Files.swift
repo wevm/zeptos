@@ -13,6 +13,8 @@ import CZeptos
   private static let maxRows = ((maxBytes + 2) / 3 * 4 + pieceLength - 1) / pieceLength
   /// Rows read at a time.
   private static let page = 8
+  /// The most a journal record holds besides its prompt and its files, `framing`.
+  private static let framing = 4096
 
   /// The session whose files these are.
   let id: String
@@ -112,13 +114,17 @@ import CZeptos
   }
 
   /// The files of a command with their data, as `send` takes them. Throws `CommandError` for a file
-  /// that is missing or that does not match its digest, and for files past what one request or one
-  /// row of the store holds.
-  func fill(_ list: [JSON]) async throws -> [Session.Attachment] {
+  /// that is missing or that does not match its digest, and for a prompt past what one request or
+  /// one row of the store holds.
+  func fill(_ command: JSON) async throws -> [Session.Attachment] {
+    let list = command["attachments"]?.array ?? []
     let total = list.reduce(0) { $0 + ($1["data"] == nil ? $1["bytes"]?.int ?? 0 : 0) }
-    // A journal record holds the files in base64, and a store keeps the record in base64 too.
-    if total > Self.maxBytes || store.maxRowBytes.map({ total * 16 / 9 > $0 }) == true {
-      throw Session.CommandError(code: "too-large")
+    if total > Self.maxBytes { throw Session.CommandError(code: "too-large") }
+    if let most = store.maxRowBytes {
+      // A journal record holds the prompt and the files in base64, and a store keeps the record in
+      // base64 too. A prompt's text in JSON is never shorter than in the record.
+      let record = command.text.utf8.count + total * 4 / 3 + Self.framing
+      if record * 4 / 3 > most { throw Session.CommandError(code: "too-large") }
     }
     var filled: [Session.Attachment] = []
     for file in list {

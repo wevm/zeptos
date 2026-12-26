@@ -9311,6 +9311,16 @@ test "a shared session runs on a device with a provider, and the others follow i
     try testing.expectEqual(1, weather.calls);
     try testing.expectEqual(.completed, runs.get("r1").?.status);
     try expectSameLog(stores[0].store(), "log/s1", stores[1].store(), "log/s1");
+
+    // The server takes no journal row as long as this prompt and its file together.
+    const long = try testing.allocator.alloc(u8, 11 << 20);
+    defer testing.allocator.free(long);
+    @memset(long, 'A');
+    const large = try runs.send(.{
+        .prompt = long[0 .. 5 << 20],
+        .attachments = &.{.{ .media_type = "image/png", .data = long }},
+    });
+    try testing.expectEqualStrings("too-large", (try runs.wait(large.id)).result.?.err);
 }
 
 /// The weather tool of a process that stops in the middle of a call.

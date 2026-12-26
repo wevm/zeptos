@@ -125,6 +125,9 @@ pub fn copy(gpa: Allocator, from: Store, to: Store, id: []const u8, sha256: []co
     }
 }
 
+/// The most a journal record holds besides its prompt and its files.
+const framing = 4096;
+
 /// `command` with the data of the files it names, in `arena`, as the engine reads it.
 pub const Filled = union(enum) {
     command: []const u8,
@@ -132,8 +135,8 @@ pub const Filled = union(enum) {
 };
 
 /// Joins the files that a `send` command names, from session `id`'s scopes in `store`. Refuses a
-/// file that is missing or that does not match its digest, and files past what one request or one
-/// row of `store` holds.
+/// file that is missing or that does not match its digest, and a prompt past what one request or
+/// one row of `store` holds.
 pub fn fill(
     arena: Allocator,
     store: Store,
@@ -142,11 +145,13 @@ pub fn fill(
 ) Store.Error!Filled {
     var total: u64 = 0;
     const list = try files.named(arena, command);
-    if (list.len == 0) return .{ .command = command };
     for (list) |file| total += file.bytes;
-    // A journal record holds the files in base64, and a store keeps the record in base64 too.
-    if (total > files.max_bytes or total * 16 / 9 > store.max_row_bytes)
+    // A journal record holds the prompt and the files in base64, and a store keeps the record in
+    // base64 too. A prompt's text in JSON is never shorter than in the record.
+    const record = command.len + total * 4 / 3 + framing;
+    if (total > files.max_bytes or record * 4 / 3 > store.max_row_bytes)
         return .{ .refused = .too_large };
+    if (list.len == 0) return .{ .command = command };
     const invalid: Filled = .{ .refused = .invalid_command };
     var value = std.json.parseFromSliceLeaky(std.json.Value, arena, command, .{}) catch |err|
         return if (err == error.OutOfMemory) error.OutOfMemory else invalid;

@@ -169,7 +169,7 @@ extension Session {
     return Follow.Brain(
       session: brain,
       admit: { command, after in
-        let attachments = try await self.files.fill(command["attachments"]?.array ?? [])
+        let attachments = try await self.files.fill(command)
         // Nothing runs between this check and the engine's command, so no claim comes between.
         if (brain.inbox?.claimed() ?? 0) > UInt64(after) { return false }
         _ = try await brain.send(

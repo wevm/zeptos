@@ -691,11 +691,25 @@ describe('file', () => {
       prompt: 'ping',
     })
     expect((await session.wait(refused)).result?.error).toBe('too-large')
+    // The journal holds the prompt and its file in one row.
+    const both = await session.send({
+      attachments: [{ data: (await fileOf(8 << 20)).data, mediaType: 'image/png' }],
+      prompt: 'a'.repeat(5 << 20),
+    })
+    expect((await session.wait(both)).result?.error).toBe('too-large')
+
+    // The brain cannot read the file for longer than one call tries.
+    let dropped = 0
+    at.http.fault = (request) => {
+      if (!request.url.includes('file%2F') || !request.url.includes('limit=8')) return undefined
+      return dropped++ < 7 ? 'before' : undefined
+    }
     const request = await session.send({
       attachments: [{ data: small.data, mediaType: 'image/png' }],
       prompt: 'ping',
     })
     expect((await session.wait(request)).status).toBe('completed')
+    expect(dropped).toBeGreaterThan(7)
     expect(await at.store.read(`file/viem/s1/${small.sha256}`, 0, 9)).toStrictEqual([small.data])
   })
 })

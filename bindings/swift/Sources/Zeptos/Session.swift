@@ -1129,7 +1129,7 @@ import Foundation
             loop.landed = false
             var claim = loop.stopped ? nil : try await owner.poll(fresh)
             while let current = claim {
-              let answer = await answerFor(session, current.command, owner)
+              let answer = try await answerFor(session, current.command, owner)
               guard await session.engine?.committed() == true else { throw ClosedError() }
               try await owner.answer(current, answer)
               claim = try await owner.poll(true)
@@ -1173,7 +1173,7 @@ import Foundation
 
   /// Runs one message's command on the session and returns its answer.
   private static func answerFor(_ session: Session, _ command: String, _ owner: InboxCore.Owner)
-    async -> String
+    async throws -> String
   {
     guard let head = try? JSON.parse(command), let kind = head["type"]?.string,
       ["send", "steer", "cancel", "replace", "move", "agent"].contains(kind)
@@ -1207,15 +1207,24 @@ import Foundation
     let known = kind == "send" && requestId != nil && session.known!.requests.contains(requestId!)
     if owner.existing(known) { return "existing" }
     // A send goes through `send`, so the session tracks the request as one it sent.
-    let status: String = await {
+    let status: String = try await {
       guard kind == "send", let requestId, let text = head["text"]?.string else {
         // The inbox stops before the engine is released, so a released engine is a closed one.
         return session.engine?.command(head) ?? "closed"
       }
+      let attachments: [Attachment]
+      do { attachments = try await session.files.fill(head) } catch let error as CommandError {
+        return error.code
+      } catch {
+        // The store does not answer. The next process that opens the session reads the claimed
+        // message again.
+        Task { @ZeptosActor in await session.dispose() }
+        throw error
+      }
       do {
         _ = try await session.send(
           SendOptions(
-            attachments: try await session.files.fill(head["attachments"]?.array ?? []),
+            attachments: attachments,
             hand: head["hand"]?.string, meta: head["meta"], prompt: text, requestId: requestId,
             steer: head["steer"]?.bool == true))
         return "ok"

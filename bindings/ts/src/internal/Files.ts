@@ -21,6 +21,9 @@ const maxRows = Math.ceil((4 * Math.ceil(maxBytes / 3)) / pieceLength)
 /** Rows read at a time. */
 const page = 8
 
+/** The most a journal record holds besides its prompt and its files, `framing`. */
+const framing = 4096
+
 /** A file as a command names it, or with its data, as `client.inbox.send` sends it. */
 export type Attachment = {
   bytes?: number | undefined
@@ -126,19 +129,26 @@ export async function fetch(
 
 /**
  * The files of a command with their data, as the engine reads them. Refuses a file that is missing
- * or that does not match its digest, and files past what one request or one row of the store holds.
+ * or that does not match its digest, and a prompt past what one request or one row of the store
+ * holds.
  */
 export async function fill(
   place: Place,
-  list: readonly Attachment[],
+  command: { attachments?: readonly Attachment[] | undefined },
 ): Promise<readonly (Attachment & { data: string })[] | 'invalid-command' | 'too-large'> {
+  const list = command.attachments ?? []
   const total = list.reduce(
     (sum, file) => sum + (file.data === undefined ? (file.bytes ?? 0) : 0),
     0,
   )
-  // A journal record holds the files in base64, and a store keeps the record in base64 too.
-  if (total > maxBytes || (total * 16) / 9 > (place.store.maxRowBytes ?? Infinity))
-    return 'too-large'
+  if (total > maxBytes) return 'too-large'
+  const { maxRowBytes } = place.store
+  if (maxRowBytes !== undefined) {
+    // A journal record holds the prompt and the files in base64, and a store keeps the record in
+    // base64 too. A prompt's text in JSON is never shorter than in the record.
+    const { length } = new TextEncoder().encode(JSON.stringify(command))
+    if (((length + (total * 4) / 3 + framing) * 4) / 3 > maxRowBytes) return 'too-large'
+  }
   const filled: (Attachment & { data: string })[] = []
   for (const file of list) {
     const data = file.data ?? (await load(place, file.sha256 ?? ''))

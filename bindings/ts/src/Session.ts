@@ -1548,7 +1548,7 @@ async function lead(
     })
     return {
       async admit(command, after) {
-        const attachments = await filled(session, command.attachments)
+        const attachments = await filled(session, command)
         if (typeof attachments === 'string') throw new CommandError({ code: attachments })
         // Nothing runs between this check and the engine's command, so no claim comes between.
         if ((session[internal].inbox?.claimed() ?? 0) > after) return false
@@ -1579,10 +1579,13 @@ async function lead(
 }
 
 /** The files of a command with their data, as {@link send} takes them, or why they do not go on. */
-async function filled(session: Session, list: readonly Files.Attachment[] | undefined) {
-  if (!list) return undefined
-  const files = await Files.fill(await place(session), list)
+async function filled(
+  session: Session,
+  command: { attachments?: readonly Files.Attachment[] | undefined },
+) {
+  const files = await Files.fill(await place(session), command)
   if (typeof files === 'string') return files
+  if (!command.attachments) return undefined
   // The files go on as sent, and the engine refuses any that are not valid.
   return files.map((file) => ({
     data: file.data,
@@ -1950,7 +1953,12 @@ async function answerFor(
     if (kind !== 'send' || requestId === undefined || typeof head.text !== 'string')
       return state.engine.command(head as Engine.Command)
     try {
-      const attachments = await filled(session, head.attachments)
+      const attachments = await filled(session, head).catch((error: unknown) => {
+        // The store does not answer. The next process that opens the session reads the claimed
+        // message again.
+        void dispose(session)
+        throw error
+      })
       if (typeof attachments === 'string') return attachments
       await send(session, {
         attachments,

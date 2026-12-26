@@ -42,7 +42,7 @@
       "id": "row_unanswered",
       "breaks": "F10, a row without an answer counts as one the server holds",
       "find": "                error.Unavailable => return false,\n                // Another process of the device sent the row.",
-      "replace": "                error.Unavailable => .{ .queued = at },\n                // Another process of the device sent the row."
+      "replace": "                error.Unavailable => @as(Store.Sent, .{ .queued = at }),\n                // Another process of the device sent the row."
     },
     {
       "id": "last_row_left",
