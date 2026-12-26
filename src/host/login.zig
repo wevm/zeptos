@@ -1411,11 +1411,12 @@ pub fn signOut(
         // A refresh that slept past its lease then has nothing to save. The next owner may be about
         // to save one, which would undo a sign-out that lost the lock itself.
         if (!deleteOthers(io, lock, source.name, "")) return error.LockTimeout;
+        // Another process may have deleted the login without a sync, so this one always syncs.
+        defer settle(io, dir, ".");
         dir.deleteFile(
             io,
             source.name,
         ) catch |err| break :blk .{ record, err != error.FileNotFound };
-        settle(io, dir, ".");
         break :blk .{ record, true };
     };
     if (record) |r| if (r.refresh_token.len != 0 and source.issuer.kind == .claude) {

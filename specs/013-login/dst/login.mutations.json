@@ -143,8 +143,14 @@
     {
       "id": "sign_out_unsynced",
       "breaks": "G4, a power loss brings the login back after a sign-out",
-      "find": "        settle(io, dir, \".\");\n        break :blk .{ record, true };",
-      "replace": "        break :blk .{ record, true };"
+      "find": "        defer settle(io, dir, \".\");\n        dir.deleteFile(",
+      "replace": "        dir.deleteFile("
+    },
+    {
+      "id": "absent_unsynced",
+      "breaks": "G4, a power loss brings back a login that another process deleted before the sign-out",
+      "find": "        defer settle(io, dir, \".\");\n        dir.deleteFile(\n            io,\n            source.name,\n        ) catch |err| break :blk .{ record, err != error.FileNotFound };\n",
+      "replace": "        dir.deleteFile(\n            io,\n            source.name,\n        ) catch |err| break :blk .{ record, err != error.FileNotFound };\n        settle(io, dir, \".\");\n"
     }
   ]
 }

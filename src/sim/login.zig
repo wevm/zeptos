@@ -49,7 +49,8 @@
 //! - **One process at the issuer (G6).** No refresh reaches the issuer while another one of a
 //!   live process is there, unless one of the two was paused since it checked its lock.
 //! - **Durable (G4).** The home was synced after the last save or sign-out, so a power loss brings
-//!   back no older login. The sim checks it at the end of a run without a crash.
+//!   back no older login. The sim checks it at the end of a run without a crash. A user also signs
+//!   out there when a refusal already deleted the login.
 //! - **Every process settles (G5).** Every process that was not killed ends within 10 minutes of
 //!   virtual time. A request fails only after a refused refresh, an issuer fault, a resend whose
 //!   token expired meanwhile, or a lock wait past `lock_wait_ms` behind an issuer fault or a
@@ -472,8 +473,12 @@ fn read(w: *World) void {
 
 /// A user who signs out, once a holder sleeps, on a process that can break its lock.
 fn leave(w: *World) void {
+    while (w.pauses == 0) sleepMs(w.sim.io(), 100);
+    signOut(w);
+}
+
+fn signOut(w: *World) void {
     const io = w.sim.io();
-    while (w.pauses == 0) sleepMs(io, 100);
     var heap: std.heap.ArenaAllocator = .init(w.arena);
     var client: std.http.Client = .{ .allocator = heap.allocator(), .io = io };
     var issuer = login.claude;
@@ -965,12 +970,15 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
     for (procs) |*p| if (!p.killed) {
         if (Sim.finished(p.future.?)) p.future.?.await(io) else sim.killProcess(p.id);
     };
+    // A user signs out of a login that a process deleted, since the issuer refused it.
+    const signed_out = w.crashes == 0 and !w.leaves and !w.joins and try readLogin(&w) == null;
+    if (signed_out and w.failure == null) signOut(&w);
     sim.killProcess(issuer_process);
     sim.killProcess(reader_process);
     if (w.leaves or w.joins) sim.killProcess(user_process);
 
     // A user who did not finish may stand between a rename and its sync, as a killed process may.
-    if (w.failure == null and w.crashes == 0 and w.leaves == w.left and w.joins == w.joined) {
+    if (w.failure == null and w.crashes == 0 and (!w.leaves or w.left) and w.joins == w.joined) {
         // A login that the issuer refused may come back, since it is refused again.
         if (try readLogin(&w)) |saved| {
             if (!std.mem.eql(u8, saved, w.durable orelse "nothing")) w.fail(
