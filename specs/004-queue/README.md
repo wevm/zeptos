@@ -99,8 +99,8 @@ A steer that joined a turn has left the queue. The engine answers its resend fro
 the sender again receives `steered`.
 
 At a turn's end the engine counts the ended requests that precede every one in use. Once 2,048
-exist, it forgets all but the newest 1,024 of them. An older ID then counts as new. This **request
-window** is pending jxom approval.
+exist, it forgets all but the newest 1,024 of them. An older ID then counts as new. This is the
+**request window**.
 
 ### Bounds
 
@@ -127,7 +127,7 @@ prompt and starts the next request.
 
 The queue survives a restart through the [journal](../006-journal/README.md). The engine stores a
 record at each send, and a host accepts the send only once the record is durable. A move or an edit
-stores the waiting requests again in their new order. That order is pending jxom approval.
+stores the waiting requests again in their new order.
 
 A restarted turn puts its unread steers back and counts from them. It can therefore take more than 64
 steers across several processes, and at most 64 in each.
@@ -252,8 +252,9 @@ zig build sim -Dsim=engine
 - [Turns](../001-turn/README.md), [journal](../006-journal/README.md) and [session inbox](../008-inbox/README.md)
 - [Model verdicts](tla/check.tsv), planted bugs [in the core](tla/mutations.json) and [in the proof](lean/mutations.json)
 
-jxom approved the laws on 2026-11-18, and Q9 with the slotless steer of Q7 on 2026-12-07. A change to
-a law reopens its model, its code and its planted bugs.
+jxom approved the laws on 2026-11-18, and Q9 with the slotless steer of Q7 on 2026-12-07. He approved
+the request window and the stored order on 2026-12-26. A change to a law reopens its model, its code
+and its planted bugs.
 
 ### Prior art
 

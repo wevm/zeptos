@@ -252,7 +252,7 @@ delivery. A repeat with different input returns `conflict`. Mail without an id i
 
 The answer confirms admission only. After a crash the SDK reports an uncertain outcome until the
 engine confirms the request, and never dispatches from an admission alone. This extension of X6 is
-outside the model, and its status is pending jxom approval.
+outside the model.
 
 ## Laws and invariants
 
@@ -263,7 +263,7 @@ promises progress, and its second half is an invariant on `lost`.
 - **X2. Each message has at most one answer: one owner claims it or its sender withdraws it, never both.** Inv `TakenOnce`. Mutation `spec:withdraw_claimed`, `code:withdraw_claimed`. Test `sim:inbox`.
 - **X3. Owners claim messages in the order senders queued them.** Inv `ClaimsInOrder`. Mutation `spec:newest_first`, `code:newest_first`. Test `sim:inbox`.
 - **X4. An owner releases the lease only with no claimed message unanswered and no queued message unclaimed.** Inv `QuietRelease`. Mutation `spec:release_busy`, `code:release_busy`. Test `lab:inbox`.
-- **X5. Every message ends: answered by an owner, served by its own sender after a withdrawal, or `lost` because the owner that claimed it crashed or lost its lease before answering. No message waits for an owner to release the lease.** Property `EveryMessageEnds` under weak fairness of taking a free lease, claiming, and answering, and Inv `LostOnlyByStop`. Mutation `spec:wait_out_owner`, `spec:never_acquire`, `code:wait_out_owner`, `code:never_acquire`. Test `sim:inbox`, `lab:inbox`. Status: pending jxom approval.
+- **X5. Every message ends: answered by an owner, served by its own sender after a withdrawal, or `lost` because the owner that claimed it crashed or lost its lease before answering. No message waits for an owner to release the lease.** Property `EveryMessageEnds` under weak fairness of taking a free lease, claiming, and answering, and Inv `LostOnlyByStop`. Mutation `spec:wait_out_owner`, `spec:never_acquire`, `code:wait_out_owner`, `code:never_acquire`. Test `sim:inbox`, `lab:inbox`.
 - **X6. The engine admits a `send` resent after `lost` under the same request id only once, even when the old holder's append lands after the takeover.** The journal holds the request's id, so a resend finds it ([`specs/004-queue`](../004-queue/README.md) Q3), and the store's compare-and-set refuses an append made on a journal that changed since its holder read it. Inv `AdmittedOnce`. Mutation `spec:admit_again`, `code:admit_again`. Test `scenario:inbox-existing`.
 - **X7. The inbox holds at most `limits.inbox` unclaimed messages, and a send past it fails with `inbox-full`.** Inv `InboxBounded`. Mutation `spec:no_cap`, `code:no_cap`. Test `sim:inbox`.
 
@@ -393,8 +393,8 @@ zig build mutate -Dpackets=sim-inbox,sim-inbox_log,sim-files -Dtla2tools="$TLA2T
 - [Model verdicts](tla/check.tsv), planted bugs in the [core](tla/mutations.json), the [files](dst/inbox.mutations.json), the [log](dst/inbox_log.mutations.json), the [owner](dst/inbox_log_owner.mutations.json) and the [store server's files](dst/files.mutations.json)
 
 jxom approved X1 to X7 on 2026-11-19. The expiry, the takeover and the fenced append changed X1, X5
-and X6, and jxom approved them on 2026-12-07. A change to a law reopens its model, its code and its
-planted bugs.
+and X6, and jxom approved them on 2026-12-07. He approved the present X5 and the agent mail on
+2026-12-26. A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art
 
