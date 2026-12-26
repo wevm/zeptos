@@ -409,6 +409,8 @@ fn sweepScenario(
     // dies with its process, so its notice never comes.
     whole.raced = scenario.concurrent or std.mem.eql(u8, scenario.name, "bash-moved") or
         (scenario.hand != null and scenario.hand.?.lazy != null);
+    whole.live = scenario.session.maxDepth > 0 or
+        (scenario.hand != null and scenario.hand.?.lazy != null);
     for (scenario.steps) |step| {
         if (step.steer != null or step.compact != null or step.cancel != null) whole.raced = true;
         // Its sender runs beside the session.

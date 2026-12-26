@@ -3640,7 +3640,7 @@
          "id": "toolu_03Wait",
          "name": "Bash",
          "input": {
-          "command": "until [ -f root-read ]; do sleep 0.1; done",
+          "command": "for i in $(seq 100); do [ -f root-read ] && break; sleep 0.1; done",
           "description": "Wait"
          }
         }
@@ -4352,7 +4352,7 @@
          "id": "toolu_03Wait",
          "name": "Bash",
          "input": {
-          "command": "until [ -f root-read ]; do sleep 0.1; done",
+          "command": "for i in $(seq 100); do [ -f root-read ] && break; sleep 0.1; done",
           "description": "Wait"
          }
         }
@@ -8775,7 +8775,7 @@
     "fields": [
      "tool_use",
      " ",
-     "{\"type\":\"tool_use\",\"id\":\"toolu_03Wait\",\"name\":\"Bash\",\"input\":{\"command\":\"until [ -f root-read ]; do sleep 0.1; done\",\"description\":\"Wait\"}"
+     "{\"type\":\"tool_use\",\"id\":\"toolu_03Wait\",\"name\":\"Bash\",\"input\":{\"command\":\"for i in $(seq 100); do [ -f root-read ] && break; sleep 0.1; done\",\"description\":\"Wait\"}"
     ]
    },
    {
@@ -9129,7 +9129,7 @@
      "call_id": "toolu_03Wait",
      "tool": "Bash",
      "arguments": {
-      "command": "until [ -f root-read ]; do sleep 0.1; done",
+      "command": "for i in $(seq 100); do [ -f root-read ] && break; sleep 0.1; done",
       "description": "Wait"
      },
      "model_call_index": 0
