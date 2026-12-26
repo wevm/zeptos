@@ -1,8 +1,9 @@
 import Foundation
 
 /// The store that a server serves over HTTP, as `Store.remote` in TypeScript: `zeptos serve`, the Zig
-/// SDK's `Server`, or a TypeScript client with the `server()` plugin. A stream and each request
-/// take a connection of their own, since the package has no WebSocket transport for it.
+/// SDK's `Server`, or a TypeScript client with the `server()` plugin. Each stream takes a connection
+/// of its own, since the package has no WebSocket transport for it, and the other requests take
+/// turns on those that `http()` keeps.
 extension Store {
   /// The options of `remote` and `relay`.
   public struct RemoteOptions: Sendable {
