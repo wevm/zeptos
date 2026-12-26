@@ -9632,6 +9632,25 @@ const Agents = struct {
     }
 };
 
+/// Counts the messages on an agent's live topic with text of its prompt `bye`.
+const AgentTopic = struct {
+    channel: zeptos.Channel,
+    id: []const u8,
+    deltas: std.atomic.Value(u32) = .init(0),
+
+    fn subscribe(t: *AgentTopic) void {
+        var buffer: [64]u8 = undefined;
+        const name = std.fmt.bufPrint(&buffer, "sessions/{s}/live", .{t.id}) catch unreachable;
+        t.channel.subscribe(t.channel.ctx, name, .{ .ctx = t, .heard = heard }) catch {};
+    }
+
+    fn heard(ctx: ?*anyopaque, data: []const u8) void {
+        const t: *AgentTopic = @ptrCast(@alignCast(ctx.?));
+        if (std.mem.indexOf(u8, data, "\"request_id\":\"bye\"") == null) return;
+        _ = t.deltas.fetchAdd(1, .acq_rel);
+    }
+};
+
 test "a shared session prompts an agent from a device, which follows its turn as a session" {
     keepCancels();
     var tmp = testing.tmpDir(.{});
@@ -9666,8 +9685,11 @@ test "a shared session prompts an agent from a device, which follows its turn as
     var buffer: [36]u8 = undefined;
     const agent = try phone.client.share(.{ .id = try agents.name(&buffer), .inbox = false });
     defer agent.deinit();
-    // The log, the inbox, and the channel of each, since a channel keeps no message.
-    try brain.untilStreams(6);
+    var topic: AgentTopic = .{ .channel = phone.remote.channel(), .id = agent.id };
+    var reader = try io.concurrent(AgentTopic.subscribe, .{&topic});
+    defer reader.cancel(io);
+    // The log, the inbox, and the channel of each, and `topic`, since a channel keeps no message.
+    try brain.untilStreams(7);
     const prompt: zeptos.Shared.Children.SendOptions = .{
         .id = 1,
         .prompt = "Now say bye.",
@@ -9690,8 +9712,8 @@ test "a shared session prompts an agent from a device, which follows its turn as
         if (event.payload == .run_completed) break;
     }
     try testing.expectEqualStrings("Said bye.", agent.get("bye").?.result.?.ok.message);
-    // The log can overtake the last deltas, which travel on another connection.
-    try testing.expect(live.items.len > 0);
+    // The log can overtake the deltas, which travel on another connection.
+    try Watched.until(&topic.deltas, 1);
     try testing.expectStringStartsWith("Said bye.", live.items);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
