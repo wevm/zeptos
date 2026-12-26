@@ -102,6 +102,8 @@ pub const Event = union(enum) {
     /// The server refused the append of input `id`'s message for good, or this device, as the
     /// brain, refused to admit the input.
     denied: Id,
+    /// The user takes input `id` back.
+    withdraw: Id,
     /// How message `seq` stands. `ended`: the term of the holder that claimed it ended.
     message: struct { seq: Seq, status: Status, ended: bool },
     /// The device's copy names input `id`.
@@ -185,6 +187,14 @@ pub fn step(state: *State, event: Event) Plan {
             // F7: an input that was sent before may be in the journal already.
             if (!state.entries[i].fresh) return .none;
             assert(state.entries[i].sent == null);
+            return .{ .refuse = remove(state, i) };
+        },
+        .withdraw => |id| {
+            const i = find(state, id) orelse return .none;
+            const entry = state.entries[i];
+            // F7: an attempt without an answer may still run the input.
+            if (!entry.fresh or entry.sending or entry.admitting) return .none;
+            assert(entry.sent == null);
             return .{ .refuse = remove(state, i) };
         },
         .message => |message| return heard(state, message),

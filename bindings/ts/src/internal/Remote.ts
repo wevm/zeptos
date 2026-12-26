@@ -68,6 +68,7 @@ type Exports = {
   zr_start(device: number): void
   zr_show(device: number, ptr: number, len: number): number
   zr_unclaimed(device: number): number
+  zr_withdraw(device: number, ptr: number, len: number): number
 }
 
 /** The module's instance. */
@@ -185,15 +186,17 @@ export function device(module: Module, options: { pending: number }) {
 
   return {
     /**
-     * The pending row that adds `command`, or `undefined` when the list is full (F8). With `ready`
-     * the caller sends it at once.
+     * The pending row that adds `command`, or why the list does not take it: it is full (F8), or the
+     * command is longer than a server takes. With `ready` the caller sends it at once.
      */
-    add(command: string, ready: boolean): string | undefined {
+    add(command: string, ready: boolean): { row: string } | 'kept' | 'pending-full' | 'too-large' {
       const row = withBytes(module, {
         fn: (ptr, len) => take(module, exports.zr_add(handle, ptr!, len!, ready ? 1 : 0)),
         texts: [command],
       })
-      return row.kind === 0 ? row.text : undefined
+      if (row.kind === 0) return { row: row.text }
+      if (row.kind === 3) return 'kept'
+      return row.kind === 1 ? 'pending-full' : 'too-large'
     },
     close: () => exports.zr_close(handle),
     copied: (length: number) => exports.zr_copied(handle, length),
@@ -228,6 +231,12 @@ export function device(module: Module, options: { pending: number }) {
       withBytes(module, {
         fn: (ptr, len) => plan(exports.zr_show(handle, ptr!, len!)),
         texts: [row],
+      }),
+    /** The row that takes back the input of `requestId`, or no step once an attempt began. */
+    withdraw: (requestId: string) =>
+      withBytes(module, {
+        fn: (ptr, len) => plan(exports.zr_withdraw(handle, ptr!, len!)),
+        texts: [requestId],
       }),
   }
 }

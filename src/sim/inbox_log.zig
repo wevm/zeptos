@@ -383,7 +383,7 @@ fn serve(w: *World, p: *Proc, store: Store) void {
     defer p.holding = false;
     // The session reads its journal when it opens, after it took the lease.
     var past: []const u8 = "";
-    var known = journalLength(w, store, gpa, &past) orelse {
+    var known = journalLength(store, gpa, &past) orelse {
         p.stalled = true;
         return owner.release(io, .{});
     };
@@ -454,8 +454,9 @@ fn serve(w: *World, p: *Proc, store: Store) void {
 /// The journal's length, which a session reads when it opens, or null when the store is down.
 /// `past` takes the bytes of its rows. A request is `r` and one digit, so its id is in them only
 /// when an intent names it.
-fn journalLength(w: *World, store: Store, gpa: std.mem.Allocator, past: *[]const u8) ?u32 {
-    var arena: std.heap.ArenaAllocator = .init(w.gpa);
+fn journalLength(store: Store, gpa: std.mem.Allocator, past: *[]const u8) ?u32 {
+    // A process that dies in a read runs no `defer`, so its rows sit in its own heap.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var length: u32 = 0;
     while (true) {

@@ -228,6 +228,13 @@ const examples: readonly {
     within: 4_000,
   },
   {
+    // Nothing listens on port 9, so the device stays offline.
+    args: ['http://127.0.0.1:9'],
+    file: 'examples/take-back.ts',
+    fixture: 'anthropic/hello.json',
+    stdout: 'pending, 1 unsent\ncancelled, 0 unsent\n',
+  },
+  {
     file: 'examples/structured-output.ts',
     fixture: 'anthropic/structured-output.json',
     stdout: '{"city":"Paris","population":2100000}\n',

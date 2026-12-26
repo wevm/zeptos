@@ -34,6 +34,7 @@ inductive Event where
   | sent (id seq : Nat)
   | direct (id : Nat)
   | denied (id : Nat)
+  | withdraw (id : Nat)
   | message (seq : Nat) (status : Status) (ended : Bool)
   | shown (id : Nat)
   | dropped (id : Nat)
@@ -128,6 +129,11 @@ def step (s : State) : Event → State × Plan
     match s.find id with
     | none => (s, .none)
     | some e => if !e.fresh then (s, .none) else (s.remove id, .refuse id)
+  | .withdraw id =>
+    match s.find id with
+    | none => (s, .none)
+    | some e =>
+      if !(e.fresh && !e.sending && !e.admitting) then (s, .none) else (s.remove id, .refuse id)
   | .message seq status ended => heard s seq status ended
   | .shown id =>
     match s.find id with
@@ -366,7 +372,7 @@ theorem leaves_done_or_refused (s : State) (e : Event) (id : Nat)
         · exact absurd m out
       · exact absurd_update m out (fun _ => rfl)
       · left; rw [mem_ids_remove s x.id id m out]
-  | denied n =>
+  | denied n | withdraw n =>
     simp only [step] at *
     split at out
     · exact absurd m out
@@ -396,11 +402,13 @@ theorem leaves_done_or_refused (s : State) (e : Event) (id : Nat)
 
 /-! ## F7: what a refusal needs -/
 
-/-- A device reports a refusal in two cases: no attempt of any of its processes can have worked,
-or the brain refused the message that is on its way now. -/
+/-- A device reports a refusal in three cases: no attempt of any of its processes can have worked,
+the user took the input back before any attempt began, or the brain refused the message that is on
+its way now. -/
 theorem refuses_with_cause (s : State) (e : Event) (id : Nat) (h : (step s e).2 = .refuse id) :
     ∃ x ∈ s.entries, x.id = id ∧
       ((e = .denied id ∧ x.fresh = true) ∨
+        (e = .withdraw id ∧ x.fresh = true ∧ x.sending = false ∧ x.admitting = false) ∨
         ∃ seq ended, e = .message seq .refused ended ∧ x.sent = some seq ∧ x.admitted = false) := by
   cases e with
   | next unclaimed limit live cut current =>
@@ -420,7 +428,7 @@ theorem refuses_with_cause (s : State) (e : Event) (id : Nat) (h : (step s e).2 
       · simp at h
       · simp at h
       · split at h <;> simp at h
-      · simp at h; exact ⟨x, mem, h, Or.inr ⟨seq, ended, rfl, facts⟩⟩
+      · simp at h; exact ⟨x, mem, h, Or.inr (Or.inr ⟨seq, ended, rfl, facts⟩)⟩
   | denied n =>
     simp only [step] at h
     split at h
@@ -430,6 +438,17 @@ theorem refuses_with_cause (s : State) (e : Event) (id : Nat) (h : (step s e).2 
       split at h
       · simp at h
       · next fresh => simp at h; subst h; exact ⟨x, mem, same, Or.inl ⟨rfl, by simpa using fresh⟩⟩
+  | withdraw n =>
+    simp only [step] at h
+    split at h
+    · simp at h
+    · next x found =>
+      obtain ⟨mem, same⟩ := find_id s n x found
+      split at h
+      · simp at h
+      · next idle =>
+        simp at h; subst h
+        exact ⟨x, mem, same, Or.inr (Or.inl ⟨rfl, by simpa [and_assoc] using idle⟩)⟩
   | _ => simp only [step] at h; (repeat' split at h) <;> simp_all
 
 /-- A device that looks for its next step while a message of its oldest input has no answer spends
@@ -620,6 +639,7 @@ def parseEvent (t : String) : Option Event := do
   | ["sent", id, seq] => return .sent (← id.toNat?) (← seq.toNat?)
   | ["direct", id] => return .direct (← id.toNat?)
   | ["denied", id] => return .denied (← id.toNat?)
+  | ["withdraw", id] => return .withdraw (← id.toNat?)
   | ["message", seq, status, ended] =>
     return .message (← seq.toNat?) (← Status.parse status) (ended = "1")
   | ["shown", id] => return .shown (← id.toNat?)

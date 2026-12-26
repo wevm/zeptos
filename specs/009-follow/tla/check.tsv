@@ -24,6 +24,7 @@ Follow	follow-mutation-copy-first	CopyIsPrefix
 Follow	follow-mutation-refuse-known	RefusedNeverRuns
 Follow	follow-mutation-trust-old	RefusedNeverRuns
 Follow	follow-mutation-deny-sent	RefusedNeverRuns
+Follow	follow-mutation-withdraw-sent	RefusedNeverRuns
 Follow	follow-mutation-no-cap	PendingBounded
 Follow	follow-witness-existing	WitnessExisting
 Follow	follow-witness-earlyrow	WitnessEarlyRow

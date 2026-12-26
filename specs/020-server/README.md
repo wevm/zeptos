@@ -235,8 +235,8 @@ cd bindings/ts && pnpm test --run src/plugins/server.test.ts
 - [Session inbox](../008-inbox/README.md) and [shared sessions](../009-follow/README.md), whose F9 rests on B4
 - [Model verdicts](tla/check.tsv)
 
-jxom approved B1 to B10 on 2026-12-25, and B11 is pending his approval. A change to a law reopens its
-model, its code and its planted bugs.
+jxom approved B1 to B10 on 2026-12-25, and B11 on 2026-12-26. A change to a law reopens its model,
+its code and its planted bugs.
 
 ### Prior art
 

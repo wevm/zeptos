@@ -425,6 +425,29 @@ process.stdout.write(`${request.status}: ${session.pending()[0]?.prompt}\n`)
 
 `session.pending()` lists the prompts the log lacks. The `connection` event reports `online` or `offline`. `client.session.list()` reads the user's sessions, and `client.follow({ scope: 'app/threads' })` syncs a log of the app's own.
 
+`session.cancel` takes back a prompt that this device never tried to send, also offline:
+
+```ts
+import { Client, Store } from 'zeptos'
+
+const client = Client.create({
+  providers: [],
+  remote: Store.remote({ url: process.argv[2] ?? 'https://brain.example.com' }),
+  store: Store.memory(),
+})
+const session = await client.session.create({ id: 'main' })
+
+// No server answers, so the prompt waits on this device.
+const request = await session.send({ prompt: 'wrong' })
+process.stdout.write(`${request.status}, ${session.pending().length} unsent\n`)
+
+await session.cancel(request)
+const ended = await session.wait(request)
+process.stdout.write(`${ended.status}, ${session.pending().length} unsent\n`)
+```
+
+Examples: [`take-back.ts`](./bindings/ts/examples/take-back.ts) and [`take_back.zig`](./examples/take_back.zig).
+
 `client.server.connect(socket)` carries every request of a device over one WebSocket, with the `socket()` transport on the device. `client.server.close({ caller })` ends a revoked caller's streams.
 
 `send({ meta })` attaches a JSON object, such as the author, that `input.accepted` returns and the model never reads. Each model call of a shared session leaves while its journal record is still being saved, which `eagerCalls: false` turns off.

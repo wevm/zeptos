@@ -154,19 +154,34 @@
     }
   }
 
-  /// Keeps an input. Returns false when the pending list is full (F8).
-  func keep(_ command: JSON) async throws -> Bool {
-    while true {
-      guard let row = try list.add(command.text, ready: sync?.ready ?? false) else { return false }
-      let at = list.pendingLength
-      do { try await options.local.append(pendingScope, at, [row]) } catch is Store.ConflictError {
-        try await readPending()
-        continue
-      }
-      try heardPending([row], at)
-      try sync?.added(row, at)
-      return true
+  /// Keeps an input. Throws `CommandError` when the pending list does not take it.
+  func keep(_ command: JSON) async throws {
+    // Without a row, another process of the device kept the request first.
+    while let row = try list.add(command.text, ready: sync?.ready ?? false) {
+      if try await write(row) { return }
     }
+  }
+
+  /// Takes back an input. Returns false once an attempt to send it began, since it may run.
+  func withdraw(_ requestId: String) async throws -> Bool {
+    while true {
+      let plan = try list.withdraw(requestId)
+      if plan.kind == .none { return false }
+      // The row of another process or of the sync came first, such as the mark of an attempt.
+      if try await write(plan.text) { return true }
+    }
+  }
+
+  /// Appends a row to the pending list, or reads the rows that came first and returns false.
+  private func write(_ row: String) async throws -> Bool {
+    let at = list.pendingLength
+    do { try await options.local.append(pendingScope, at, [row]) } catch is Store.ConflictError {
+      try await readPending()
+      return false
+    }
+    try heardPending([row], at)
+    try sync?.added(row, at)
+    return true
   }
 
   /// How long a device waits for the brain's answer to a command.
@@ -264,7 +279,7 @@
       let at = device.pendingLength
       do { try await local.append(follow.pendingScope, at, [plan.text]) }
       catch is Store.ConflictError {
-        // Another process of the device kept an input meanwhile.
+        // Another process of the device kept or took back an input meanwhile.
         try await Rows.readAll(local, scope: follow.pendingScope, from: at) {
           for row in $0 { try self.added(row, self.device.pendingLength) }
         }
