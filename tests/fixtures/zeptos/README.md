@@ -55,6 +55,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `queue-closing.json`: `queue-steer.json` with `Done.` before its Bash call, whose sleep lasts 1 s, for `queue-closing`. Built in Python from that fixture.
 - `queue-steer.json`: a Bash `sleep 3; echo slept` with the description `Sleep`, then `Done.` twice. A steer typed during the sleep reaches the second call.
 - `queue-follow.json`: the same Bash call, then `First done.`, then `Second done.` for a prompt queued during the sleep.
+- `claude-cell-queue-follow.json` and `claude-cell-queue-steer.json`: `queue-follow.json` and `queue-steer.json` with an `exec` whose cell awaits `tools.Bash` in place of the direct Bash call, for the `queue` and `switch` examples. Their sessions run Code Mode, which refuses a direct call, so the first request would end before the second is sent. Built in Python from those fixtures.
 - `bash-parallel.json`: one reply with two Bash calls, `sleep 0.5; echo one` and `sleep 0.5; echo two`, then `Done.` twice. With parallel tools they form one batch.
 - `bash-meet.json`: `bash-parallel.json` with commands that each create a file and wait up to 10 s for the other's. Each prints its own name only when it found the other's file, and `alone` otherwise. So the results show whether the two calls overlapped without a bound on time.
 - `bash-parallel-order.json`: one reply with `sleep 1; echo slow` and then `echo fast`, then `Done.` twice. The second call ends first.

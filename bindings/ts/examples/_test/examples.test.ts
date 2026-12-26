@@ -382,13 +382,13 @@ const examples: readonly {
   {
     args: ['follow'],
     file: 'examples/queue.ts',
-    fixture: 'zeptos/queue-follow.json',
+    fixture: 'zeptos/claude-cell-queue-follow.json',
     stdout: 'second: queued\nfirst: First done.\nsecond: Second done.\n',
   },
   {
     args: ['steer'],
     file: 'examples/queue.ts',
-    fixture: 'zeptos/queue-steer.json',
+    fixture: 'zeptos/claude-cell-queue-steer.json',
     stdout: 'second: queued\nfirst: Done.\nsecond: cancelled, steered\n',
   },
   {
@@ -466,7 +466,7 @@ const examples: readonly {
   },
   {
     file: 'examples/switch.ts',
-    fixture: 'zeptos/queue-follow.json',
+    fixture: 'zeptos/claude-cell-queue-follow.json',
     stdout: 'first: claude-opus-5-5: First done.\nsecond: claude-sonnet-5-5: Second done.\n',
   },
   {

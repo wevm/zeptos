@@ -187,13 +187,13 @@ const cases = [_]Case{
     .{
         .example = "queue",
         .args = &.{"follow"},
-        .fixture = "zeptos/queue-follow.json",
+        .fixture = "zeptos/claude-cell-queue-follow.json",
         .stdout = "second: queued\nfirst: First done.\nsecond: Second done.\nsecond: completed\n",
     },
     .{
         .example = "queue",
         .args = &.{"steer"},
-        .fixture = "zeptos/queue-steer.json",
+        .fixture = "zeptos/claude-cell-queue-steer.json",
         .stdout = "second: queued\nsecond steered into first\nfirst: Done.\nsecond: cancelled, " ++
             "steered\n",
     },
@@ -256,7 +256,7 @@ const cases = [_]Case{
     .{
         .example = "switch",
         .args = &.{"claude-sonnet-5-5"},
-        .fixture = "zeptos/queue-follow.json",
+        .fixture = "zeptos/claude-cell-queue-follow.json",
         .stdout = "first: claude-opus-5-5: First done.\nsecond: claude-sonnet-5-5: Second done.\n",
     },
     .{
