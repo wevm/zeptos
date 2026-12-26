@@ -16,7 +16,7 @@
           "description": "Do no work at startup that a command does not need, so `--version` exits at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 512000,
+          "value": 570000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -33,7 +33,7 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 3203000,
+          "value": 3623000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -50,7 +50,7 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 3578000,
+          "value": 4162000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -67,7 +67,7 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 150000,
+          "value": 219000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -84,7 +84,7 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 1007000,
+          "value": 1445000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -101,7 +101,7 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 2944000,
+          "value": 3462000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -118,7 +118,7 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2432000,
+          "value": 2559000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -145,7 +145,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 5545984,
+          "value": 5603328,
           "item": null,
           "score": 100,
           "target": 16000000,
@@ -162,7 +162,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 16676176,
+          "value": 16684368,
           "item": null,
           "score": 63,
           "target": 10000000,
@@ -206,7 +206,7 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 2297000,
+          "value": 2732000,
           "item": null,
           "score": 100,
           "target": 50000000,
@@ -353,7 +353,7 @@
       "title": "Scale",
       "subject": "zeptos",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 97,
+      "score": 96,
       "rounds": 5,
       "metrics": [
         {
@@ -362,9 +362,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 2948000,
+          "value": 3438000,
           "item": null,
-          "score": 99,
+          "score": 97,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -379,7 +379,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 7352320,
+          "value": 7426048,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -396,7 +396,7 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 2316000,
+          "value": 2445000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -413,7 +413,7 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 53572000,
+          "value": 53531000,
           "item": null,
           "score": 87,
           "target": 50000000,
@@ -430,7 +430,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 8724480,
+          "value": 8740864,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -447,7 +447,7 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 26167000,
+          "value": 30539000,
           "item": null,
           "score": 100,
           "target": 100000000,
@@ -464,7 +464,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 92590080,
+          "value": 92753920,
           "item": null,
           "score": 72,
           "target": 64000000,
@@ -481,7 +481,7 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 6277000,
+          "value": 7522000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -498,7 +498,7 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 4557000,
+          "value": 4809000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -515,7 +515,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 5816320,
+          "value": 5865472,
           "item": null,
           "score": 100,
           "target": 16000000,
@@ -532,7 +532,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 524000,
+          "value": 724000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -559,7 +559,7 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2004000,
+          "value": 2104000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -576,7 +576,7 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 2377000,
+          "value": 2580000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -593,7 +593,7 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 189000,
+          "value": 221000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -610,7 +610,7 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 669000,
+          "value": 759000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -627,7 +627,7 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 2337000,
+          "value": 2548000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -644,7 +644,7 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2635000,
+          "value": 2818000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -661,7 +661,7 @@
           "description": "Keep a later turn of an open session cheap. Reuse the session's state instead of rebuilding it.",
           "kind": "time",
           "unit": "ns",
-          "value": 562000,
+          "value": 665000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -688,7 +688,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 8417280,
+          "value": 8273920,
           "item": null,
           "score": 99,
           "target": 16000000,
@@ -705,7 +705,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 17429904,
+          "value": 17260432,
           "item": null,
           "score": 60,
           "target": 10000000,
@@ -749,7 +749,7 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 5193000,
+          "value": 5701000,
           "item": null,
           "score": 100,
           "target": 50000000,
@@ -896,7 +896,7 @@
       "title": "Scale",
       "subject": "zig-sdk",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 97,
+      "score": 96,
       "rounds": 5,
       "metrics": [
         {
@@ -905,7 +905,7 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 2501000,
+          "value": 2751000,
           "item": null,
           "score": 99,
           "target": 5000000,
@@ -922,7 +922,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 9396224,
+          "value": 9367552,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -939,9 +939,9 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 2391000,
+          "value": 2517000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -956,7 +956,7 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 57366000,
+          "value": 57799000,
           "item": null,
           "score": 84,
           "target": 50000000,
@@ -973,7 +973,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 11866112,
+          "value": 12107776,
           "item": null,
           "score": 99,
           "target": 24000000,
@@ -990,7 +990,7 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 24890000,
+          "value": 29096000,
           "item": null,
           "score": 100,
           "target": 100000000,
@@ -1007,7 +1007,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 93302784,
+          "value": 93118464,
           "item": null,
           "score": 72,
           "target": 64000000,
@@ -1024,7 +1024,7 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 3403000,
+          "value": 3802000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -1041,7 +1041,7 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 3160000,
+          "value": 3363000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -1058,7 +1058,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 8691712,
+          "value": 8495104,
           "item": null,
           "score": 99,
           "target": 16000000,
@@ -1075,7 +1075,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 250000,
+          "value": 315000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -1093,7 +1093,7 @@
       "title": "Speed",
       "subject": "zeptos-ts",
       "description": "Time the harness spends outside the model. zeptos-mock answers at once, so every millisecond is the harness's own.",
-      "score": 64,
+      "score": 56,
       "rounds": 5,
       "metrics": [
         {
@@ -1102,9 +1102,9 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 46706000,
+          "value": 55783000,
           "item": null,
-          "score": 38,
+          "score": 26,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1119,9 +1119,9 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 50341000,
+          "value": 61190000,
           "item": null,
-          "score": 62,
+          "score": 48,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -1136,9 +1136,9 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 3438000,
+          "value": 4351000,
           "item": null,
-          "score": 61,
+          "score": 43,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -1153,9 +1153,9 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 7619000,
+          "value": 8224000,
           "item": null,
-          "score": 96,
+          "score": 95,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -1170,9 +1170,9 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 9807000,
+          "value": 11718000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1187,9 +1187,9 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 97909000,
+          "value": 123416000,
           "item": null,
-          "score": 4,
+          "score": 1,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1204,9 +1204,9 @@
           "description": "Keep a later turn of an open session cheap. Reuse the session's state instead of rebuilding it.",
           "kind": "time",
           "unit": "ns",
-          "value": 2108000,
+          "value": 2652000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -1231,7 +1231,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 63422464,
+          "value": 63406080,
           "item": null,
           "score": 86,
           "target": 57000000,
@@ -1248,7 +1248,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 6326429,
+          "value": 6348267,
           "item": null,
           "score": 98,
           "target": 10000000,
@@ -1265,7 +1265,7 @@
           "description": "Keep the wasm a page loads small. Export only what `src/abi.zig` declares, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 404373,
+          "value": 402599,
           "item": null,
           "score": 84,
           "target": 350000,
@@ -1300,7 +1300,7 @@
       "title": "Durability",
       "subject": "zeptos-ts",
       "description": "A process killed with SIGKILL during a tool call resumes its session: how fast, and whether the cut call runs again.",
-      "score": 98,
+      "score": 95,
       "rounds": 5,
       "metrics": [
         {
@@ -1309,9 +1309,9 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 38692000,
+          "value": 49930000,
           "item": null,
-          "score": 96,
+          "score": 90,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -1456,7 +1456,7 @@
       "title": "Scale",
       "subject": "zeptos-ts",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 78,
+      "score": 74,
       "rounds": 5,
       "metrics": [
         {
@@ -1465,9 +1465,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 3995000,
+          "value": 4769000,
           "item": null,
-          "score": 95,
+          "score": 91,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -1482,9 +1482,9 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 76169216,
+          "value": 74539008,
           "item": null,
-          "score": 83,
+          "score": 84,
           "target": 65000000,
           "default": 24000000,
           "note": null,
@@ -1499,9 +1499,9 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 5851000,
+          "value": 7181000,
           "item": null,
-          "score": 83,
+          "score": 72,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -1516,9 +1516,9 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 86276000,
+          "value": 97658000,
           "item": null,
-          "score": 60,
+          "score": 51,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -1533,7 +1533,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 75673600,
+          "value": 74821632,
           "item": null,
           "score": 84,
           "target": 65000000,
@@ -1550,9 +1550,9 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 52856000,
+          "value": 69469000,
           "item": null,
-          "score": 99,
+          "score": 97,
           "target": 100000000,
           "default": 100000000,
           "note": null,
@@ -1567,7 +1567,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 625115136,
+          "value": 614244352,
           "item": null,
           "score": 2,
           "target": 105000000,
@@ -1584,9 +1584,9 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 15712000,
+          "value": 19632000,
           "item": null,
-          "score": 96,
+          "score": 90,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1601,9 +1601,9 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 28311000,
+          "value": 35369000,
           "item": null,
-          "score": 26,
+          "score": 14,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -1635,7 +1635,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 580000,
+          "value": 729000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -1662,7 +1662,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.8934426229508197,
+          "value": 0.8928571428571429,
           "item": null,
           "score": 89,
           "target": null,
@@ -1823,6 +1823,12 @@
               "note": "grammar could not parse the complete source"
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": false,
+              "target": null,
+              "note": "grammar could not parse source near line 80"
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": false,
               "target": null,
@@ -1856,7 +1862,7 @@
               "name": "bindings/swift/Sources/Zeptos/InboxCore.swift",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 120"
+              "note": "grammar could not parse source near line 121"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Login.swift",
@@ -1898,13 +1904,13 @@
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 301"
+              "note": "grammar could not parse source near line 293"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Store.swift",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 113"
+              "note": "grammar could not parse source near line 116"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Voice.swift",
@@ -1940,7 +1946,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/ExamplesTests.swift",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 29"
+              "note": "grammar could not parse source near line 6"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/HTTPTests.swift",
@@ -2000,7 +2006,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/SharedTests.swift",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 1"
+              "note": "grammar could not parse source near line 8"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/SqliteTests.swift",
@@ -2777,6 +2783,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -3108,6 +3120,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -3845,6 +3863,12 @@
               "note": null
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "examples/sqlite.zig",
               "value": true,
               "target": null,
@@ -4517,6 +4541,12 @@
               "note": null
             },
             {
+              "name": "src/remote/files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": true,
               "target": null,
@@ -4578,6 +4608,12 @@
             },
             {
               "name": "src/sdk/event.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -5340,7 +5376,7 @@
           "description": "Do not write a function that calls itself. Use a loop with a bound that a reader can check.",
           "kind": "check",
           "unit": null,
-          "value": 0.963302752293578,
+          "value": 0.9636363636363636,
           "item": null,
           "score": 96,
           "target": null,
@@ -5378,7 +5414,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 2246: move calls itself; line 2303: replace calls itself; line 2530: steer calls itself; line 2782: cancel calls itself; line 2840: compact calls itself (and 8 more)"
+              "note": "line 2273: move calls itself; line 2330: replace calls itself; line 2557: steer calls itself; line 2844: cancel calls itself; line 2902: compact calls itself (and 8 more)"
             },
             {
               "name": "bindings/ts/src/Voice.ts",
@@ -5438,7 +5474,7 @@
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "line 2734: put calls itself"
+              "note": "line 2735: put calls itself"
             },
             {
               "name": "src/tree/tree.zig",
@@ -6161,6 +6197,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -6474,6 +6516,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7211,6 +7259,12 @@
               "note": null
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "examples/sqlite.zig",
               "value": true,
               "target": null,
@@ -7847,6 +7901,12 @@
               "note": null
             },
             {
+              "name": "src/remote/files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": true,
               "target": null,
@@ -7902,6 +7962,12 @@
             },
             {
               "name": "src/sdk/event.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -8771,6 +8837,12 @@
               "note": "grammar could not parse the complete source"
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": null,
+              "target": null,
+              "note": "grammar could not parse source near line 80"
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": null,
               "target": null,
@@ -8804,7 +8876,7 @@
               "name": "bindings/swift/Sources/Zeptos/InboxCore.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 120"
+              "note": "grammar could not parse source near line 121"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Login.swift",
@@ -8846,13 +8918,13 @@
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 301"
+              "note": "grammar could not parse source near line 293"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Store.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 113"
+              "note": "grammar could not parse source near line 116"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Voice.swift",
@@ -8888,7 +8960,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/ExamplesTests.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 29"
+              "note": "grammar could not parse source near line 6"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/HTTPTests.swift",
@@ -8948,7 +9020,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/SharedTests.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1"
+              "note": "grammar could not parse source near line 8"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/SqliteTests.swift",
@@ -9018,7 +9090,7 @@
           "description": "Use explicitly sized integers in Rust and Zig, such as `u32`, not `usize`.",
           "kind": "check",
           "unit": null,
-          "value": 0.7038461538461539,
+          "value": 0.6996197718631179,
           "item": null,
           "score": 70,
           "target": null,
@@ -9086,7 +9158,7 @@
               "name": "src/core/attachments.zig",
               "value": false,
               "target": null,
-              "note": "line 64: usize; line 147: usize; line 148: usize; line 162: usize; line 163: usize (and 3 more)"
+              "note": "line 67: usize; line 101: usize; line 179: usize; line 180: usize; line 194: usize (and 4 more)"
             },
             {
               "name": "src/core/catalog.zig",
@@ -9161,6 +9233,12 @@
               "note": "line 665: usize"
             },
             {
+              "name": "src/remote/files.zig",
+              "value": false,
+              "target": null,
+              "note": "line 40: usize"
+            },
+            {
               "name": "src/reply.zig",
               "value": false,
               "target": null,
@@ -9179,10 +9257,16 @@
               "note": "line 1076: usize"
             },
             {
+              "name": "src/sdk/files.zig",
+              "value": false,
+              "target": null,
+              "note": "line 60: usize"
+            },
+            {
               "name": "src/sdk/follow.zig",
               "value": false,
               "target": null,
-              "note": "line 189: usize"
+              "note": "line 194: usize"
             },
             {
               "name": "src/sdk/sandbox.zig",
@@ -9212,7 +9296,7 @@
               "name": "src/sim/follow.zig",
               "value": false,
               "target": null,
-              "note": "line 1179: usize"
+              "note": "line 1265: usize"
             },
             {
               "name": "src/sim/login.zig",
@@ -9422,7 +9506,7 @@
               "name": "tools/examples.zig",
               "value": false,
               "target": null,
-              "note": "line 438: usize; line 441: usize"
+              "note": "line 443: usize; line 446: usize"
             },
             {
               "name": "tools/graph.zig",
@@ -9708,6 +9792,12 @@
             },
             {
               "name": "examples/shared.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/shared_files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -10796,7 +10886,7 @@
               "name": "bindings/swift/Sources/Zeptos/RemoteCore.swift",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 21 functions: init (0, line 27), close (0, line 37), with (0, line 39)"
+              "note": "0 assertions in 22 functions: init (0, line 29), close (0, line 39), with (0, line 41)"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Runtime.swift",
@@ -11078,7 +11168,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 171 functions: create (0, line 371), reuse (0, line 382), route (0, line 516)"
+              "note": "0 assertions in 175 functions: create (0, line 374), reuse (0, line 385), route (0, line 519)"
             },
             {
               "name": "bindings/ts/src/Transport.ts",
@@ -11147,10 +11237,16 @@
               "note": "0 assertions in 2 functions: gather (0, line 9), timezone (0, line 35)"
             },
             {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 7 functions: scopeOf (0, line 39), keep (0, line 42), append (0, line 65)"
+            },
+            {
               "name": "bindings/ts/src/internal/Follow.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 43 functions: create (0, line 119), pending (0, line 127), log (0, line 135)"
+              "note": "0 assertions in 45 functions: create (0, line 120), pending (0, line 128), log (0, line 136)"
             },
             {
               "name": "bindings/ts/src/internal/Hand.ts",
@@ -11180,7 +11276,7 @@
               "name": "bindings/ts/src/internal/Inbox.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 61 functions: compile (0, line 124), load (0, line 135), seek (0, line 149)"
+              "note": "0 assertions in 61 functions: compile (0, line 126), load (0, line 137), seek (0, line 151)"
             },
             {
               "name": "bindings/ts/src/internal/Live.ts",
@@ -11210,7 +11306,7 @@
               "name": "bindings/ts/src/internal/Remote.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 43 functions: compile (0, line 81), load (0, line 92), withBytes (0, line 101)"
+              "note": "0 assertions in 47 functions: compile (0, line 83), load (0, line 94), withBytes (0, line 103)"
             },
             {
               "name": "bindings/ts/src/internal/Rows.ts",
@@ -11306,7 +11402,7 @@
               "name": "bindings/ts/src/plugins/server.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 26 functions: server (0, line 129), clientActions (0, line 131), create (0, line 290)"
+              "note": "0 assertions in 26 functions: server (0, line 129), clientActions (0, line 131), create (0, line 291)"
             },
             {
               "name": "bindings/ts/src/plugins/stream.ts",
@@ -11621,6 +11717,12 @@
               "note": "0 assertions in 2 functions: authorize (0, line 15), main (0, line 26)"
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 2 functions: authorize (0, line 16), main (0, line 27)"
+            },
+            {
               "name": "examples/sqlite.zig",
               "value": 0,
               "target": null,
@@ -11870,7 +11972,7 @@
               "name": "tools/examples.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 2 functions: main (0, line 416), run (0, line 481)"
+              "note": "0 assertions in 2 functions: main (0, line 421), run (0, line 486)"
             },
             {
               "name": "tools/mock/claude.zig",
@@ -11922,15 +12024,15 @@
             },
             {
               "name": "src/sdk/shared.zig",
-              "value": 0.028985507246376812,
+              "value": 0.027777777777777776,
               "target": null,
-              "note": "2 assertions in 69 functions: open (0, line 137), settings (0, line 200), stop (0, line 221)"
+              "note": "2 assertions in 72 functions: open (0, line 141), settings (0, line 204), stop (0, line 225)"
             },
             {
               "name": "src/sim/follow.zig",
-              "value": 0.03529411764705882,
+              "value": 0.03409090909090909,
               "target": null,
-              "note": "3 assertions in 85 functions: withdrawn (0, line 93), rows (0, line 139), store (0, line 164)"
+              "note": "3 assertions in 88 functions: withdrawn (0, line 97), rows (0, line 143), store (0, line 168)"
             },
             {
               "name": "src/sim/inbox_log.zig",
@@ -11976,9 +12078,15 @@
             },
             {
               "name": "src/remote/wasm.zig",
+              "value": 0.07894736842105263,
+              "target": null,
+              "note": "3 assertions in 38 functions: bytesOf (0, line 62), planned (0, line 78), zr_free (0, line 89)"
+            },
+            {
+              "name": "src/sdk/remote.zig",
               "value": 0.08333333333333333,
               "target": null,
-              "note": "3 assertions in 36 functions: bytesOf (0, line 57), planned (0, line 73), zr_free (0, line 84)"
+              "note": "4 assertions in 48 functions: deinit (0, line 72), store (0, line 77), channel (0, line 93)"
             },
             {
               "name": "src/workspace/fs.zig",
@@ -11991,12 +12099,6 @@
               "value": 0.08823529411764706,
               "target": null,
               "note": "3 assertions in 34 functions: headerValue (0, line 84), queryValue (0, line 90), release (0, line 231)"
-            },
-            {
-              "name": "src/sdk/remote.zig",
-              "value": 0.08888888888888889,
-              "target": null,
-              "note": "4 assertions in 45 functions: deinit (0, line 69), store (0, line 74), channel (0, line 88)"
             },
             {
               "name": "tools/mcp_record.zig",
@@ -12047,10 +12149,16 @@
               "note": "1 assertions in 7 functions: over (0, line 24), abandon (0, line 33), offline (0, line 52)"
             },
             {
+              "name": "src/sdk/files.zig",
+              "value": 0.14285714285714285,
+              "target": null,
+              "note": "1 assertions in 7 functions: scopeOf (0, line 18), keep (0, line 34), write (0, line 58)"
+            },
+            {
               "name": "src/sdk/server.zig",
               "value": 0.15476190476190477,
               "target": null,
-              "note": "13 assertions in 84 functions: pulse (0, line 159), serve (0, line 306), start (0, line 336)"
+              "note": "13 assertions in 84 functions: pulse (0, line 160), serve (0, line 307), start (0, line 337)"
             },
             {
               "name": "build.zig",
@@ -12096,9 +12204,9 @@
             },
             {
               "name": "src/sdk/session.zig",
-              "value": 0.21666666666666667,
+              "value": 0.21311475409836064,
               "target": null,
-              "note": "26 assertions in 120 functions: beat (0, line 176), due (0, line 181), silent (0, line 211)"
+              "note": "26 assertions in 122 functions: beat (0, line 177), due (0, line 182), silent (0, line 212)"
             },
             {
               "name": "src/sdk/claude_code/bridge.zig",
@@ -12149,10 +12257,22 @@
               "note": "16 assertions in 65 functions: zw_allocate (0, line 262), zw_free (0, line 267), zw_close (0, line 286)"
             },
             {
+              "name": "src/remote/files.zig",
+              "value": 0.25,
+              "target": null,
+              "note": "1 assertions in 4 functions: rows (0, line 38), read (0, line 45), isDigest (0, line 75)"
+            },
+            {
               "name": "src/schema.zig",
               "value": 0.25,
               "target": null,
               "note": "10 assertions in 40 functions: parse (0, line 64), add (0, line 122), get (0, line 138)"
+            },
+            {
+              "name": "src/sdk/follow.zig",
+              "value": 0.25,
+              "target": null,
+              "note": "11 assertions in 44 functions: deinit (0, line 163), open (0, line 177), free (0, line 181)"
             },
             {
               "name": "src/workspace/media.zig",
@@ -12188,13 +12308,7 @@
               "name": "src/sdk/store.zig",
               "value": 0.26666666666666666,
               "target": null,
-              "note": "8 assertions in 30 functions: check (0, line 31), history (0, line 136), treeNode (0, line 146)"
-            },
-            {
-              "name": "src/sdk/follow.zig",
-              "value": 0.2682926829268293,
-              "target": null,
-              "note": "11 assertions in 41 functions: deinit (0, line 158), open (0, line 172), free (0, line 176)"
+              "note": "8 assertions in 30 functions: check (0, line 31), history (0, line 149), treeNode (0, line 159)"
             },
             {
               "name": "tools/providers/write.zig",
@@ -12206,7 +12320,7 @@
               "name": "src/sdk/inbox.zig",
               "value": 0.2926829268292683,
               "target": null,
-              "note": "12 assertions in 41 functions: parse (0, line 68), send (0, line 123), cancel (0, line 172)"
+              "note": "12 assertions in 41 functions: parse (0, line 70), send (0, line 125), cancel (0, line 174)"
             },
             {
               "name": "tools/graph.zig",
@@ -12323,6 +12437,12 @@
               "note": "8 assertions in 20 functions: quoted (0, line 94), read (0, line 105), advance (0, line 207)"
             },
             {
+              "name": "src/remote/rules.zig",
+              "value": 0.4,
+              "target": null,
+              "note": "4 assertions in 10 functions: parameters (0, line 107), decode (0, line 128), kindOf (0, line 138)"
+            },
+            {
               "name": "src/summary.zig",
               "value": 0.4,
               "target": null,
@@ -12341,28 +12461,22 @@
               "note": "11 assertions in 27 functions: headerValue (0, line 191), encodedText (0, line 205), readError (0, line 271)"
             },
             {
-              "name": "src/remote/device.zig",
-              "value": 0.41379310344827586,
-              "target": null,
-              "note": "12 assertions in 29 functions: isBase (0, line 64), deinit (0, line 102), freeInput (0, line 108)"
-            },
-            {
               "name": "src/sim/sandbox.zig",
               "value": 0.4166666666666667,
               "target": null,
               "note": "5 assertions in 12 functions: unknown (0, line 20), op (0, line 53), emit (0, line 58)"
             },
             {
+              "name": "src/remote/device.zig",
+              "value": 0.41935483870967744,
+              "target": null,
+              "note": "13 assertions in 31 functions: isBase (0, line 78), deinit (0, line 116), freeInput (0, line 122)"
+            },
+            {
               "name": "src/hand/wasm.zig",
               "value": 0.43333333333333335,
               "target": null,
               "note": "13 assertions in 30 functions: bytesOf (0, line 87), text (0, line 105), zh_free (0, line 134)"
-            },
-            {
-              "name": "src/remote/rules.zig",
-              "value": 0.4444444444444444,
-              "target": null,
-              "note": "4 assertions in 9 functions: parameters (0, line 106), decode (0, line 127), kindOf (0, line 137)"
             },
             {
               "name": "src/host/journal.zig",
@@ -12444,9 +12558,9 @@
             },
             {
               "name": "src/core/attachments.zig",
-              "value": 0.5333333333333333,
+              "value": 0.5294117647058824,
               "target": null,
-              "note": "8 assertions in 15 functions: mediaType (0, line 27), image (0, line 37), kindOf (0, line 42)"
+              "note": "9 assertions in 17 functions: mediaType (0, line 29), image (0, line 39), kindOf (0, line 44)"
             },
             {
               "name": "src/core/harness/claude.zig",
@@ -12725,6 +12839,12 @@
               "note": "55 assertions in 43 functions: deinit (0, line 113), rand (0, line 155), hooks (0, line 159)"
             },
             {
+              "name": "src/core/digest.zig",
+              "value": 1.2857142857142858,
+              "target": null,
+              "note": "9 assertions in 7 functions: sha256 (0, line 12), compress (0, line 80), round (0, line 183)"
+            },
+            {
               "name": "src/core/follow.zig",
               "value": 1.3,
               "target": null,
@@ -12753,12 +12873,6 @@
               "value": 1.75,
               "target": null,
               "note": "7 assertions in 4 functions: run (1, line 133), main (2, line 77), installNpm (2, line 99)"
-            },
-            {
-              "name": "src/core/digest.zig",
-              "value": 1.8,
-              "target": null,
-              "note": "9 assertions in 5 functions: compress (0, line 67), round (0, line 170), fuzzOne (0, line 181)"
             },
             {
               "name": "src/core/compaction.zig",
@@ -12828,7 +12942,7 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9588744588744589,
+          "value": 0.9593147751605996,
           "item": null,
           "score": 96,
           "target": null,
@@ -12902,7 +13016,7 @@
               "name": "src/remote/wasm.zig",
               "value": false,
               "target": null,
-              "note": "line 52: <file>: assert(@bitSizeOf(*u8) == 32 or !@import(\"builtin\").cpu.arch.isWasm())"
+              "note": "line 57: <file>: assert(@bitSizeOf(*u8) == 32 or !@import(\"builtin\").cpu.arch.isWasm())"
             },
             {
               "name": "src/sdk/claude_code/bridge.zig",
@@ -12914,13 +13028,13 @@
               "name": "src/sdk/server.zig",
               "value": false,
               "target": null,
-              "note": "line 1113: sessionOf: assert(at == 0 or key[0] == '=')"
+              "note": "line 1114: sessionOf: assert(at == 0 or key[0] == '=')"
             },
             {
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "line 2532: loadRules: std.debug.assert(!self.rules or self.workspace != null)"
+              "note": "line 2533: loadRules: std.debug.assert(!self.rules or self.workspace != null)"
             },
             {
               "name": "src/sdk/voice.zig",
@@ -13649,6 +13763,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -13926,6 +14046,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -14478,6 +14604,12 @@
             },
             {
               "name": "examples/shared.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/shared_files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -15095,6 +15227,12 @@
               "note": null
             },
             {
+              "name": "src/remote/files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": true,
               "target": null,
@@ -15144,6 +15282,12 @@
             },
             {
               "name": "src/sdk/event.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -15761,6 +15905,12 @@
               "note": "grammar could not parse the complete source"
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": null,
+              "target": null,
+              "note": "grammar could not parse source near line 80"
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": null,
               "target": null,
@@ -15794,7 +15944,7 @@
               "name": "bindings/swift/Sources/Zeptos/InboxCore.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 120"
+              "note": "grammar could not parse source near line 121"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Login.swift",
@@ -15836,13 +15986,13 @@
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 301"
+              "note": "grammar could not parse source near line 293"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Store.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 113"
+              "note": "grammar could not parse source near line 116"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Voice.swift",
@@ -16319,6 +16469,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -16662,6 +16818,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17358,7 +17520,7 @@
           "description": "Fix every report of the project's linter with its own configuration.",
           "kind": "check",
           "unit": null,
-          "value": 0.99581589958159,
+          "value": 0.995850622406639,
           "item": null,
           "score": 100,
           "target": null,
@@ -17771,6 +17933,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -18114,6 +18282,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -19223,6 +19397,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -19566,6 +19746,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -20525,6 +20711,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Follow.ts",
               "value": true,
               "target": null,
@@ -20998,7 +21190,7 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.7376146788990826,
+          "value": 0.7381818181818182,
           "item": null,
           "score": 74,
           "target": null,
@@ -21048,7 +21240,7 @@
               "name": "bindings/ts/examples/_test/examples.test.ts",
               "value": false,
               "target": null,
-              "note": "line 532: <anonymous> has 76 lines; line 533: <anonymous> has 74 lines"
+              "note": "line 546: <anonymous> has 76 lines; line 547: <anonymous> has 74 lines"
             },
             {
               "name": "bindings/ts/examples/playground/src/Chat.tsx",
@@ -21114,7 +21306,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 371: create has 987 lines; line 604: run has 84 lines; line 970: open has 111 lines; line 1160: emit has 104 lines; line 1410: share has 116 lines (and 2 more)"
+              "note": "line 374: create has 987 lines; line 607: run has 84 lines; line 973: open has 111 lines; line 1163: emit has 104 lines; line 1414: share has 116 lines (and 2 more)"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -21168,13 +21360,13 @@
               "name": "bindings/ts/src/internal/Follow.test.ts",
               "value": false,
               "target": null,
-              "note": "line 180: <anonymous> has 303 lines; line 484: <anonymous> has 75 lines; line 603: <anonymous> has 73 lines"
+              "note": "line 182: <anonymous> has 303 lines; line 486: <anonymous> has 75 lines; line 582: <anonymous> has 144 lines; line 758: <anonymous> has 73 lines"
             },
             {
               "name": "bindings/ts/src/internal/Follow.ts",
               "value": false,
               "target": null,
-              "note": "line 119: create has 109 lines; line 275: sync has 292 lines"
+              "note": "line 120: create has 109 lines; line 276: sync has 335 lines"
             },
             {
               "name": "bindings/ts/src/internal/Hand.ts",
@@ -21192,7 +21384,7 @@
               "name": "bindings/ts/src/internal/Inbox.ts",
               "value": false,
               "target": null,
-              "note": "line 191: open has 147 lines; line 510: acquire has 232 lines"
+              "note": "line 193: open has 147 lines; line 512: acquire has 232 lines"
             },
             {
               "name": "bindings/ts/src/internal/Mcp.ts",
@@ -21204,7 +21396,7 @@
               "name": "bindings/ts/src/internal/Remote.ts",
               "value": false,
               "target": null,
-              "note": "line 169: device has 74 lines"
+              "note": "line 178: device has 76 lines"
             },
             {
               "name": "bindings/ts/src/internal/Socket.ts",
@@ -21282,7 +21474,7 @@
               "name": "bindings/ts/src/plugins/server.ts",
               "value": false,
               "target": null,
-              "note": "line 290: create has 171 lines"
+              "note": "line 291: create has 171 lines"
             },
             {
               "name": "bindings/ts/src/plugins/tool.test.ts",
@@ -21373,6 +21565,12 @@
               "value": false,
               "target": null,
               "note": "line 26: main has 90 lines"
+            },
+            {
+              "name": "examples/shared_files.zig",
+              "value": false,
+              "target": null,
+              "note": "line 27: main has 88 lines"
             },
             {
               "name": "site/src/components/Agent.tsx",
@@ -21600,19 +21798,19 @@
               "name": "src/sdk/remote.zig",
               "value": false,
               "target": null,
-              "note": "line 370: session has 83 lines"
+              "note": "line 397: session has 100 lines"
             },
             {
               "name": "src/sdk/server.zig",
               "value": false,
               "target": null,
-              "note": "line 831: brain has 80 lines"
+              "note": "line 832: brain has 80 lines"
             },
             {
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "line 713: open has 327 lines; line 2124: nextEvent has 142 lines; line 2421: settings has 75 lines; line 2650: writeSettings has 80 lines; line 2821: answerFor has 77 lines (and 2 more)"
+              "note": "line 714: open has 327 lines; line 2125: nextEvent has 142 lines; line 2422: settings has 75 lines; line 2651: writeSettings has 80 lines; line 2822: answerFor has 87 lines (and 2 more)"
             },
             {
               "name": "src/sdk/test.zig",
@@ -21804,7 +22002,7 @@
               "name": "tools/examples.zig",
               "value": false,
               "target": null,
-              "note": "line 481: run has 148 lines"
+              "note": "line 486: run has 148 lines"
             },
             {
               "name": "tools/graph.zig",
@@ -22509,6 +22707,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -22756,6 +22960,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -23745,6 +23955,12 @@
               "note": null
             },
             {
+              "name": "src/remote/files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": true,
               "target": null,
@@ -23794,6 +24010,12 @@
             },
             {
               "name": "src/sdk/client.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -24429,6 +24651,12 @@
               "note": "grammar could not parse the complete source"
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": null,
+              "target": null,
+              "note": "grammar could not parse source near line 80"
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": null,
               "target": null,
@@ -24462,7 +24690,7 @@
               "name": "bindings/swift/Sources/Zeptos/InboxCore.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 120"
+              "note": "grammar could not parse source near line 121"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Login.swift",
@@ -24504,13 +24732,13 @@
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 301"
+              "note": "grammar could not parse source near line 293"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Store.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 113"
+              "note": "grammar could not parse source near line 116"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Voice.swift",
@@ -24546,7 +24774,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/ExamplesTests.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 29"
+              "note": "grammar could not parse source near line 6"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/HTTPTests.swift",
@@ -24606,7 +24834,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/SharedTests.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1"
+              "note": "grammar could not parse source near line 8"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/SqliteTests.swift",
@@ -24676,7 +24904,7 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.5409836065573771,
+          "value": 0.538961038961039,
           "item": null,
           "score": 54,
           "target": null,
@@ -24780,7 +25008,7 @@
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": false,
               "target": null,
-              "note": "line 371: 101 columns; line 372: 101 columns"
+              "note": "line 373: 101 columns; line 374: 101 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/HTTP.swift",
@@ -24822,7 +25050,7 @@
               "name": "bindings/swift/Sources/Zeptos/InboxCore.swift",
               "value": false,
               "target": null,
-              "note": "line 40: 102 columns; line 45: 105 columns; line 50: 103 columns; line 56: 109 columns; line 125: 103 columns"
+              "note": "line 41: 102 columns; line 46: 105 columns; line 51: 103 columns; line 57: 109 columns; line 126: 103 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/JSON.swift",
@@ -24870,7 +25098,7 @@
               "name": "bindings/swift/Sources/Zeptos/RemoteCore.swift",
               "value": false,
               "target": null,
-              "note": "line 61: 147 columns"
+              "note": "line 63: 147 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/RemoteStore.swift",
@@ -24882,19 +25110,19 @@
               "name": "bindings/swift/Sources/Zeptos/Session.swift",
               "value": false,
               "target": null,
-              "note": "line 380: 101 columns; line 400: 101 columns; line 516: 102 columns; line 608: 102 columns; line 664: 108 columns (and 12 more)"
+              "note": "line 380: 101 columns; line 400: 101 columns; line 516: 102 columns; line 608: 102 columns; line 664: 108 columns (and 11 more)"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
               "value": false,
               "target": null,
-              "note": "line 296: 101 columns"
+              "note": "line 288: 101 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Store.swift",
               "value": false,
               "target": null,
-              "note": "line 313: 104 columns"
+              "note": "line 316: 104 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Trajectory.swift",
@@ -24990,7 +25218,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/SharedTests.swift",
               "value": false,
               "target": null,
-              "note": "line 5: 101 columns"
+              "note": "line 5: 101 columns; line 340: 103 columns"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/SqliteTests.swift",
@@ -25015,6 +25243,12 @@
               "value": false,
               "target": null,
               "note": "line 315: 104 columns"
+            },
+            {
+              "name": "bindings/ts/examples/_test/examples.test.ts",
+              "value": false,
+              "target": null,
+              "note": "line 23: 101 columns"
             },
             {
               "name": "bindings/ts/examples/hand-connect.ts",
@@ -25134,7 +25368,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 446: 103 columns; line 1283: 101 columns; line 2170: 101 columns; line 2186: 112 columns; line 3328: 101 columns (and 1 more)"
+              "note": "line 449: 103 columns; line 1286: 101 columns; line 2197: 101 columns; line 2213: 112 columns; line 3390: 101 columns (and 1 more)"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -25146,7 +25380,7 @@
               "name": "bindings/ts/src/Store.ts",
               "value": false,
               "target": null,
-              "note": "line 219: 102 columns; line 848: 104 columns"
+              "note": "line 224: 102 columns; line 856: 104 columns"
             },
             {
               "name": "bindings/ts/src/Trajectory.ts",
@@ -25203,6 +25437,18 @@
               "note": "line 345: 107 columns; line 384: 104 columns"
             },
             {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": false,
+              "target": null,
+              "note": "line 132: 108 columns"
+            },
+            {
+              "name": "bindings/ts/src/internal/Follow.test.ts",
+              "value": false,
+              "target": null,
+              "note": "line 583: 101 columns; line 693: 104 columns"
+            },
+            {
               "name": "bindings/ts/src/internal/Hand.ts",
               "value": false,
               "target": null,
@@ -25212,7 +25458,7 @@
               "name": "bindings/ts/src/internal/Inbox.ts",
               "value": false,
               "target": null,
-              "note": "line 483: 123 columns; line 642: 101 columns"
+              "note": "line 485: 123 columns; line 644: 101 columns"
             },
             {
               "name": "bindings/ts/src/internal/Mcp.ts",
@@ -25224,7 +25470,7 @@
               "name": "bindings/ts/src/internal/Remote.ts",
               "value": false,
               "target": null,
-              "note": "line 189: 101 columns"
+              "note": "line 198: 101 columns"
             },
             {
               "name": "bindings/ts/src/internal/Tree.ts",
@@ -25485,6 +25731,12 @@
               "note": "line 9: 107 columns"
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": false,
+              "target": null,
+              "note": "line 1: 102 columns; line 2: 101 columns; line 13: 111 columns; line 89: 102 columns"
+            },
+            {
               "name": "examples/take_back.zig",
               "value": false,
               "target": null,
@@ -25560,7 +25812,7 @@
               "name": "src/core/attachments.zig",
               "value": false,
               "target": null,
-              "note": "line 90: 102 columns; line 207: 103 columns"
+              "note": "line 122: 102 columns; line 239: 103 columns"
             },
             {
               "name": "src/core/cells.zig",
@@ -25836,7 +26088,7 @@
               "name": "src/remote/wasm.zig",
               "value": false,
               "target": null,
-              "note": "line 14: 103 columns"
+              "note": "line 15: 103 columns"
             },
             {
               "name": "src/reply.zig",
@@ -25866,7 +26118,7 @@
               "name": "src/sdk/inbox.zig",
               "value": false,
               "target": null,
-              "note": "line 9: 102 columns; line 62: 101 columns; line 210: 107 columns; line 541: 101 columns; line 684: 102 columns"
+              "note": "line 9: 102 columns; line 64: 101 columns; line 212: 107 columns; line 543: 101 columns; line 686: 102 columns"
             },
             {
               "name": "src/sdk/plugin.zig",
@@ -25890,7 +26142,7 @@
               "name": "src/sdk/remote.zig",
               "value": false,
               "target": null,
-              "note": "line 1: 102 columns; line 518: 101 columns; line 610: 101 columns"
+              "note": "line 1: 102 columns; line 562: 101 columns; line 654: 101 columns"
             },
             {
               "name": "src/sdk/sandbox.zig",
@@ -25902,19 +26154,19 @@
               "name": "src/sdk/server.zig",
               "value": false,
               "target": null,
-              "note": "line 128: 101 columns; line 1528: 102 columns"
+              "note": "line 129: 101 columns; line 1529: 102 columns"
             },
             {
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "line 29: 102 columns; line 341: 107 columns; line 470: 102 columns; line 487: 102 columns; line 529: 106 columns (and 9 more)"
+              "note": "line 29: 102 columns; line 342: 107 columns; line 471: 102 columns; line 488: 102 columns; line 530: 106 columns (and 9 more)"
             },
             {
               "name": "src/sdk/store.zig",
               "value": false,
               "target": null,
-              "note": "line 341: 109 columns; line 393: 103 columns; line 752: 101 columns"
+              "note": "line 354: 109 columns; line 406: 103 columns; line 765: 101 columns"
             },
             {
               "name": "src/sdk/test.zig",
@@ -25956,7 +26208,7 @@
               "name": "src/sim/follow.zig",
               "value": false,
               "target": null,
-              "note": "line 37: 102 columns; line 1298: 101 columns"
+              "note": "line 1384: 101 columns"
             },
             {
               "name": "src/sim/hands.zig",
@@ -26268,7 +26520,7 @@
               "name": "tools/examples.zig",
               "value": false,
               "target": null,
-              "note": "line 3: 102 columns; line 17: 106 columns; line 23: 101 columns; line 331: 102 columns; line 344: 116 columns (and 2 more)"
+              "note": "line 3: 102 columns; line 17: 106 columns; line 23: 101 columns; line 336: 102 columns; line 349: 116 columns (and 2 more)"
             },
             {
               "name": "tools/lean.zig",
@@ -26637,6 +26889,12 @@
               "note": null
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/HandCodec.swift",
               "value": true,
               "target": null,
@@ -26722,12 +26980,6 @@
             },
             {
               "name": "bindings/swift/include/CZeptos/zeptos.h",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/ts/examples/_test/examples.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -27063,6 +27315,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -27262,12 +27520,6 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/ts/src/internal/Follow.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -28047,6 +28299,12 @@
               "note": null
             },
             {
+              "name": "src/remote/files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": true,
               "target": null,
@@ -28078,6 +28336,12 @@
             },
             {
               "name": "src/sdk/claude_code/wasm.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -28354,7 +28618,7 @@
           "description": "Write each comment as a sentence that starts with a capital letter and ends with a full stop or a colon.",
           "kind": "check",
           "unit": null,
-          "value": 0.9577981651376147,
+          "value": 0.9581818181818181,
           "item": null,
           "score": 96,
           "target": null,
@@ -28386,7 +28650,7 @@
               "name": "bindings/swift/include/CZeptos/zeptos.h",
               "value": false,
               "target": null,
-              "note": "line 49: src/inbox/wasm.zig: a session's inbox and lease ro; line 82: src/remote/wasm.zig: a device's side of a session ; line 113: src/mcp/wasm.zig: every MCP message and header, an; line 134: src/voice/wasm.zig: the voice's decisions. Swift r; line 146: src/workspace/wasm.zig: the harness's tools in one"
+              "note": "line 49: src/inbox/wasm.zig: a session's inbox and lease ro; line 82: src/remote/wasm.zig: a device's side of a session ; line 115: src/mcp/wasm.zig: every MCP message and header, an; line 136: src/voice/wasm.zig: the voice's decisions. Swift r; line 148: src/workspace/wasm.zig: the harness's tools in one"
             },
             {
               "name": "bindings/ts/examples/channels.ts",
@@ -29169,6 +29433,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/sqlite.ts",
               "value": true,
               "target": null,
@@ -29482,6 +29752,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -30201,6 +30477,12 @@
               "note": null
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "examples/sqlite.zig",
               "value": true,
               "target": null,
@@ -30843,6 +31125,12 @@
               "note": null
             },
             {
+              "name": "src/remote/files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": true,
               "target": null,
@@ -30904,6 +31192,12 @@
             },
             {
               "name": "src/sdk/event.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -31785,6 +32079,12 @@
               "note": "grammar could not parse the complete source"
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": null,
+              "target": null,
+              "note": "grammar could not parse source near line 80"
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": null,
               "target": null,
@@ -31818,7 +32118,7 @@
               "name": "bindings/swift/Sources/Zeptos/InboxCore.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 120"
+              "note": "grammar could not parse source near line 121"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Login.swift",
@@ -31860,13 +32160,13 @@
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 301"
+              "note": "grammar could not parse source near line 293"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Store.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 113"
+              "note": "grammar could not parse source near line 116"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Voice.swift",
@@ -31902,7 +32202,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/ExamplesTests.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 29"
+              "note": "grammar could not parse source near line 6"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/HTTPTests.swift",
@@ -31962,7 +32262,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/SharedTests.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1"
+              "note": "grammar could not parse source near line 8"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/SqliteTests.swift",
@@ -32493,6 +32793,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -32836,6 +33142,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -33532,7 +33844,7 @@
           "description": "Declare shapes with `type`, not `interface` (oxlint `typescript/consistent-type-definitions`).",
           "kind": "check",
           "unit": null,
-          "value": 0.99581589958159,
+          "value": 0.995850622406639,
           "item": null,
           "score": 100,
           "target": null,
@@ -33951,6 +34263,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -34294,6 +34612,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -34984,7 +35308,7 @@
           "description": "Annotate arrays as `readonly T[]`. Keep an array mutable only where code mutates the binding or a function's result.",
           "kind": "check",
           "unit": null,
-          "value": 0.9205020920502092,
+          "value": 0.921161825726141,
           "item": null,
           "score": 92,
           "target": null,
@@ -35016,13 +35340,13 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 154: Request[] (and 2 more)"
+              "note": "line 155: Request[] (and 2 more)"
             },
             {
               "name": "bindings/ts/src/Store.ts",
               "value": false,
               "target": null,
-              "note": "line 870: (number | string)[]"
+              "note": "line 878: (number | string)[]"
             },
             {
               "name": "bindings/ts/src/Tree.ts",
@@ -35052,13 +35376,13 @@
               "name": "bindings/ts/src/internal/Follow.test.ts",
               "value": false,
               "target": null,
-              "note": "line 222: string[] (and 1 more)"
+              "note": "line 224: string[] (and 1 more)"
             },
             {
               "name": "bindings/ts/src/internal/Remote.ts",
               "value": false,
               "target": null,
-              "note": "line 103: number[]"
+              "note": "line 105: number[]"
             },
             {
               "name": "bindings/ts/test/Differential.ts",
@@ -35499,6 +35823,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -35800,6 +36130,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -36849,6 +37185,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -37192,6 +37534,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -37888,7 +38236,7 @@
           "description": "Use `import type` and `export type` for type-only imports and exports.",
           "kind": "check",
           "unit": null,
-          "value": 0.9874476987447699,
+          "value": 0.9875518672199171,
           "item": null,
           "score": 99,
           "target": null,
@@ -38319,6 +38667,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -38656,6 +39010,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -39753,6 +40113,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -40096,6 +40462,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -40792,7 +41164,7 @@
           "description": "Default option bags in the signature (`options: fn.Options = {}`), not with `options?`.",
           "kind": "check",
           "unit": null,
-          "value": 0.99581589958159,
+          "value": 0.995850622406639,
           "item": null,
           "score": 100,
           "target": null,
@@ -41211,6 +41583,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -41554,6 +41932,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -42657,6 +43041,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -43000,6 +43390,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -43696,7 +44092,7 @@
           "description": "Give each function at most two positional parameters, a receiver and then an options bag (oxlint `eslint/max-params`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8661087866108786,
+          "value": 0.8672199170124482,
           "item": null,
           "score": 87,
           "target": null,
@@ -43752,7 +44148,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 2000: Function 'readAll' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
+              "note": "line 2027: Function 'readAll' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -43764,7 +44160,7 @@
               "name": "bindings/ts/src/Store.ts",
               "value": false,
               "target": null,
-              "note": "line 113: Arrow function has too many parameters (4). Maximum allowed is 2. (eslint(max-params)) (and 15 more)"
+              "note": "line 118: Arrow function has too many parameters (4). Maximum allowed is 2. (eslint(max-params)) (and 15 more)"
             },
             {
               "name": "bindings/ts/src/Tree.test.ts",
@@ -43794,19 +44190,19 @@
               "name": "bindings/ts/src/internal/Follow.test.ts",
               "value": false,
               "target": null,
-              "note": "line 111: Function 'until' has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
+              "note": "line 113: Function 'until' has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
             },
             {
               "name": "bindings/ts/src/internal/Follow.ts",
               "value": false,
               "target": null,
-              "note": "line 354: Arrow function has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
+              "note": "line 357: Arrow function has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
             },
             {
               "name": "bindings/ts/src/internal/Inbox.ts",
               "value": false,
               "target": null,
-              "note": "line 552: Arrow function has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
+              "note": "line 554: Arrow function has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
             },
             {
               "name": "bindings/ts/src/internal/Mcp.ts",
@@ -43818,7 +44214,7 @@
               "name": "bindings/ts/src/internal/Remote.ts",
               "value": false,
               "target": null,
-              "note": "line 182: Function has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
+              "note": "line 191: Function has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
             },
             {
               "name": "bindings/ts/src/internal/Space.ts",
@@ -43860,7 +44256,7 @@
               "name": "bindings/ts/src/plugins/server.ts",
               "value": false,
               "target": null,
-              "note": "line 488: Function 'refuse' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
+              "note": "line 489: Function 'refuse' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
             },
             {
               "name": "bindings/ts/src/providers/claudeCode.test.ts",
@@ -44295,6 +44691,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -44560,6 +44962,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -45148,7 +45556,7 @@
           "description": "Do not destructure parameters in the signature. Take each parameter whole and destructure it in the body.",
           "kind": "check",
           "unit": null,
-          "value": 0.9288702928870293,
+          "value": 0.9253112033195021,
           "item": null,
           "score": 93,
           "target": null,
@@ -45180,7 +45588,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 1674: function destructures a parameter"
+              "note": "line 1698: function destructures a parameter"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -45195,10 +45603,16 @@
               "note": "line 89: function destructures a parameter (and 4 more)"
             },
             {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": false,
+              "target": null,
+              "note": "line 61: function destructures a parameter"
+            },
+            {
               "name": "bindings/ts/src/internal/Follow.test.ts",
               "value": false,
               "target": null,
-              "note": "line 67: function destructures a parameter"
+              "note": "line 69: function destructures a parameter"
             },
             {
               "name": "bindings/ts/src/internal/Hand.ts",
@@ -45652,6 +46066,12 @@
             },
             {
               "name": "bindings/ts/examples/sandbox.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/shared-files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -46600,7 +47020,7 @@
           "description": "Avoid nested ternaries. Use an IIFE with early returns (oxlint `eslint/no-nested-ternary`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9916317991631799,
+          "value": 0.9875518672199171,
           "item": null,
           "score": 99,
           "target": null,
@@ -46621,6 +47041,12 @@
               "value": false,
               "target": null,
               "note": "line 569: Do not nest ternary expressions. (eslint(no-nested-ternary))"
+            },
+            {
+              "name": "bindings/ts/src/internal/Remote.ts",
+              "value": false,
+              "target": null,
+              "note": "line 266: Do not nest ternary expressions. (eslint(no-nested-ternary))"
             },
             {
               "name": "bench/frameworks/ai-sdk.ts",
@@ -47019,6 +47445,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -47361,6 +47793,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/src/internal/Follow.test.ts",
               "value": true,
               "target": null,
@@ -47422,12 +47860,6 @@
             },
             {
               "name": "bindings/ts/src/internal/Network.ts",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/ts/src/internal/Remote.ts",
               "value": true,
               "target": null,
               "note": null
@@ -48052,7 +48484,7 @@
           "description": "Do not annotate local variables with inline object types. Name the type above the use.",
           "kind": "check",
           "unit": null,
-          "value": 0.9916317991631799,
+          "value": 0.991701244813278,
           "item": null,
           "score": 99,
           "target": null,
@@ -48477,6 +48909,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -48820,6 +49258,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -49917,6 +50361,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -50260,6 +50710,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -51369,6 +51825,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -51712,6 +52174,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -52408,7 +52876,7 @@
           "description": "Derive a fallible value in an IIFE, not in a `let` assigned across `try` and `catch`.",
           "kind": "check",
           "unit": null,
-          "value": 1,
+          "value": 0.995850622406639,
           "item": null,
           "score": 100,
           "target": null,
@@ -52418,6 +52886,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bindings/ts/src/internal/Follow.ts",
+              "value": false,
+              "target": null,
+              "note": "line 298: let sending is assigned across try and catch"
+            },
             {
               "name": "bench/frameworks/ai-sdk.ts",
               "value": true,
@@ -52821,6 +53295,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -53169,13 +53649,13 @@
               "note": null
             },
             {
-              "name": "bindings/ts/src/internal/Follow.test.ts",
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
             },
             {
-              "name": "bindings/ts/src/internal/Follow.ts",
+              "name": "bindings/ts/src/internal/Follow.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -53860,7 +54340,7 @@
           "description": "Do not write section-divider comments, such as `// ----`.",
           "kind": "check",
           "unit": null,
-          "value": 0.99581589958159,
+          "value": 0.995850622406639,
           "item": null,
           "score": 100,
           "target": null,
@@ -54279,6 +54759,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -54622,6 +55108,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -55474,7 +55966,7 @@
               "name": "specs/009-follow/README.md",
               "value": false,
               "target": null,
-              "note": "line 67: 26 words (limit 25): \"That answer follows a journal append, not the end of a turn, so three inputs ta…\" (and 4 more)"
+              "note": "line 69: 26 words (limit 25): \"That answer follows a journal append, not the end of a turn, so three inputs ta…\" (and 7 more)"
             },
             {
               "name": "specs/009-follow/research/README.md",
@@ -55576,7 +56068,7 @@
               "name": "specs/020-server/README.md",
               "value": false,
               "target": null,
-              "note": "line 126: 27 words (limit 25): \"A reader of a topic that falls behind keeps the last 1,024 messages, and at mos…\" (and 3 more)"
+              "note": "line 128: 27 words (limit 25): \"A reader of a topic that falls behind keeps the last 1,024 messages, and at mos…\" (and 3 more)"
             },
             {
               "name": "specs/020-server/research/README.md",
@@ -56206,7 +56698,7 @@
               "name": "specs/009-follow/README.md",
               "value": false,
               "target": null,
-              "note": "line 8: 52 words (limit 50): \"A session opened on a laptop and a phone has two places that accept input and o…\" (and 8 more)"
+              "note": "line 8: 52 words (limit 50): \"A session opened on a laptop and a phone has two places that accept input and o…\" (and 11 more)"
             },
             {
               "name": "specs/009-follow/research/README.md",
@@ -56326,7 +56818,7 @@
               "name": "specs/020-server/README.md",
               "value": false,
               "target": null,
-              "note": "line 19: 61 words (limit 50): \"The server answers each route for one namespace, the part of the store that  … …\" (and 5 more)"
+              "note": "line 19: 61 words (limit 50): \"The server answers each route for one namespace, the part of the store that  … …\" (and 6 more)"
             },
             {
               "name": "specs/020-server/research/README.md",
@@ -56788,7 +57280,7 @@
               "name": "specs/020-server/README.md",
               "value": false,
               "target": null,
-              "note": "line 250: 8 sentences (limit 6): \"The crash sweep of the shared scenarios found  …  and  …  there.\""
+              "note": "line 252: 8 sentences (limit 6): \"The crash sweep of the shared scenarios found  …  and  …  there.\""
             },
             {
               "name": "tools/mock/README.md",
@@ -57598,7 +58090,7 @@
               "name": "specs/009-follow/README.md",
               "value": false,
               "target": null,
-              "note": "line 98: \"was taken\" may be passive voice (and 11 more)"
+              "note": "line 124: \"was taken\" may be passive voice (and 12 more)"
             },
             {
               "name": "specs/009-follow/research/README.md",
@@ -57724,7 +58216,7 @@
               "name": "specs/020-server/README.md",
               "value": false,
               "target": null,
-              "note": "line 150: \"is asked\" may be passive voice (and 6 more)"
+              "note": "line 152: \"is asked\" may be passive voice (and 6 more)"
             },
             {
               "name": "specs/020-server/research/README.md",
@@ -58192,7 +58684,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 685: \"It is\" is wordy or unneeded (and 3 more)"
+              "note": "line 720: \"It is\" is wordy or unneeded (and 3 more)"
             },
             {
               "name": "bench/results/2026-12-10-frameworks.md",
@@ -58336,7 +58828,7 @@
               "name": "specs/009-follow/README.md",
               "value": false,
               "target": null,
-              "note": "line 25: \"It is\" is wordy or unneeded (and 3 more)"
+              "note": "line 25: \"It is\" is wordy or unneeded (and 4 more)"
             },
             {
               "name": "specs/009-follow/research/README.md",
@@ -58906,7 +59398,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 525: \"many\" is a weasel word (and 1 more)"
+              "note": "line 560: \"many\" is a weasel word (and 1 more)"
             },
             {
               "name": "site/src/content/docs/tools/parallel-tools.md",
@@ -60430,7 +60922,7 @@
               "name": "specs/009-follow/README.md",
               "value": false,
               "target": null,
-              "note": "line 86: Conversational verb: \"sees\" (and 3 more)"
+              "note": "line 93: Conversational verb: \"gives\" (and 4 more)"
             },
             {
               "name": "specs/009-follow/research/README.md",
@@ -61150,7 +61642,7 @@
               "name": "specs/009-follow/README.md",
               "value": false,
               "target": null,
-              "note": "line 161: Possible perfect: \"has ended\" (and 1 more)"
+              "note": "line 187: Possible perfect: \"has ended\" (and 1 more)"
             },
             {
               "name": "specs/009-follow/research/README.md",
@@ -61246,7 +61738,7 @@
               "name": "specs/020-server/README.md",
               "value": false,
               "target": null,
-              "note": "line 116: Possible perfect: \"had run\""
+              "note": "line 118: Possible perfect: \"had run\""
             },
             {
               "name": "THIRD_PARTY_NOTICES.md",
@@ -65017,6 +65509,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -65360,6 +65858,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -66056,7 +66560,7 @@
           "description": "Document every export with TSDoc. Overloads share the comment on the first signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.9121338912133892,
+          "value": 0.9128630705394191,
           "item": null,
           "score": 91,
           "target": null,
@@ -66595,6 +67099,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared.ts",
               "value": true,
               "target": null,
@@ -66920,6 +67430,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -67508,7 +68024,7 @@
           "description": "Document every property of an exported type with TSDoc.",
           "kind": "check",
           "unit": null,
-          "value": 0.9748953974895398,
+          "value": 0.970954356846473,
           "item": null,
           "score": 97,
           "target": null,
@@ -67531,10 +68047,16 @@
               "note": "line 49: ListenerError.error (and 1 more)"
             },
             {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": false,
+              "target": null,
+              "note": "line 29: Attachment.bytes (and 7 more)"
+            },
+            {
               "name": "bindings/ts/src/internal/Follow.ts",
               "value": false,
               "target": null,
-              "note": "line 21: Command.attachments (and 15 more)"
+              "note": "line 22: Command.attachments (and 15 more)"
             },
             {
               "name": "bindings/ts/test/Differential.ts",
@@ -67946,6 +68468,12 @@
             },
             {
               "name": "bindings/ts/examples/sandbox.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/shared-files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -68970,7 +69498,7 @@
           "description": "Write no unit tests. Test through a host: a scenario, a replay case, a simulation, or `src/sdk/test.zig` (AGENTS.md, Testing).",
           "kind": "check",
           "unit": null,
-          "value": 0.7083333333333334,
+          "value": 0.7123287671232876,
           "item": null,
           "score": 71,
           "target": null,
@@ -69479,6 +70007,12 @@
               "note": null
             },
             {
+              "name": "src/remote/files.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": true,
               "target": null,
@@ -69534,6 +70068,12 @@
             },
             {
               "name": "src/sdk/event.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": true,
               "target": null,
               "note": null
@@ -69858,7 +70398,7 @@
           "description": "Land each user-facing feature in TypeScript and Zig together, with an example in `examples` and in `bindings/ts/examples` (AGENTS.md, Mirrored APIs).",
           "kind": "check",
           "unit": null,
-          "value": 0.8392857142857143,
+          "value": 0.8421052631578947,
           "item": null,
           "score": 84,
           "target": null,
@@ -70128,6 +70668,12 @@
             },
             {
               "name": "shared",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "shared-files",
               "value": true,
               "target": null,
               "note": null
@@ -70878,7 +71424,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 87,
+      "score": 88,
       "rounds": 1,
       "metrics": [
         {
@@ -70897,6 +71443,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "8174597",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "2fdb98b",
               "value": true,
@@ -71187,12 +71739,6 @@
             },
             {
               "name": "9ea56e0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "f48f785",
               "value": true,
               "target": null,
               "note": null
@@ -71216,6 +71762,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "8174597",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "2fdb98b",
               "value": true,
               "target": null,
@@ -71505,12 +72057,6 @@
             },
             {
               "name": "9ea56e0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "f48f785",
               "value": true,
               "target": null,
               "note": null
@@ -71534,6 +72080,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "8174597",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "2fdb98b",
               "value": true,
               "target": null,
@@ -71823,12 +72375,6 @@
             },
             {
               "name": "9ea56e0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "f48f785",
               "value": true,
               "target": null,
               "note": null
@@ -71852,6 +72398,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "8174597",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "2fdb98b",
               "value": true,
               "target": null,
@@ -72144,12 +72696,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "f48f785",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -72159,9 +72705,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.7,
+          "value": 0.72,
           "item": null,
-          "score": 70,
+          "score": 72,
           "target": null,
           "default": null,
           "note": null,
@@ -72254,10 +72800,10 @@
               "note": "body's lines must not be longer than 100 characters: fix(engine): withdraw an open permit when a cancel ends a replay (#169)"
             },
             {
-              "name": "f48f785",
-              "value": false,
+              "name": "8174597",
+              "value": true,
               "target": null,
-              "note": "body's lines must not be longer than 100 characters: fix(engine): start no trimmed summary request with a system message (#168)"
+              "note": null
             },
             {
               "name": "8fb4908",
@@ -72488,6 +73034,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "8174597",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "2fdb98b",
               "value": true,
               "target": null,
@@ -72777,12 +73329,6 @@
             },
             {
               "name": "9ea56e0",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "f48f785",
               "value": true,
               "target": null,
               "note": null
@@ -72806,6 +73352,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "8174597",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "2fdb98b",
               "value": true,
               "target": null,
@@ -73098,12 +73650,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "f48f785",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -73113,9 +73659,9 @@
           "description": "Add or edit a test source file in each `fix:` commit.",
           "kind": "check",
           "unit": null,
-          "value": 0.2727272727272727,
+          "value": 0.2857142857142857,
           "item": null,
-          "score": 27,
+          "score": 29,
           "target": null,
           "default": null,
           "note": null,
@@ -73212,12 +73758,6 @@
               "value": false,
               "target": null,
               "note": "changes no test: fix(engine): withdraw an open permit when a cancel ends a replay (#169)"
-            },
-            {
-              "name": "f48f785",
-              "value": false,
-              "target": null,
-              "note": "changes no test: fix(engine): start no trimmed summary request with a system message (#168)"
             },
             {
               "name": "f5bd623",
@@ -73485,7 +74025,7 @@
           "description": "Do not let sibling modules use each other in a circle.",
           "kind": "check",
           "unit": null,
-          "value": 0.8148148148148148,
+          "value": 0.8072916666666666,
           "item": null,
           "score": 81,
           "target": null,
@@ -73517,19 +74057,19 @@
               "name": "bindings/ts/src/Client.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/Inbox.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/Plugin.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/Provider.ts",
@@ -73541,37 +74081,43 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/Store.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": false,
+              "target": null,
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Follow.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/History.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Inbox.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Models.ts",
@@ -73583,7 +74129,7 @@
               "name": "bindings/ts/src/internal/Rows.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "bindings/ts/src/internal/Socket.ts",
@@ -73607,7 +74153,7 @@
               "name": "bindings/ts/src/plugins/stream.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 4 more use each other in a circle"
+              "note": "TypeScript source program: `bindings/ts/src/Client.ts`, `bindings/ts/src/Inbox.ts`, `bindings/ts/src/internal/Inbox.ts`, `bindings/ts/src/Store.ts`, `bindings/ts/src/internal/History.ts`, `bindings/ts/src/Session.ts`, `bindings/ts/src/internal/Environment.ts` and 5 more use each other in a circle"
             },
             {
               "name": "src/core/catalog.zig",
@@ -73643,37 +74189,43 @@
               "name": "src/sdk/client.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
+              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/files.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
+            },
+            {
+              "name": "src/sdk/files.zig",
+              "value": false,
+              "target": null,
+              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/files.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
             },
             {
               "name": "src/sdk/follow.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
+              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/files.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
             },
             {
               "name": "src/sdk/inbox.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
+              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/files.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
             },
             {
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
+              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/files.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
             },
             {
               "name": "src/sdk/shared.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
+              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/files.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
             },
             {
               "name": "src/sdk/voice.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
+              "note": "source scanner: `src/sdk/client.zig`, `src/sdk/session.zig`, `src/sdk/voice.zig`, `src/sdk/files.zig`, `src/sdk/inbox.zig`, `src/sdk/shared.zig`, `src/sdk/follow.zig` use each other in a circle"
             },
             {
               "name": "src/workspace/codex.zig",
@@ -74067,6 +74619,12 @@
             },
             {
               "name": "bindings/ts/examples/sandbox.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/examples/shared-files.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -74984,6 +75542,12 @@
               "note": "source scanner: bindings/swift/Tests/ZeptosTests/WorkspaceTests.swift: syntax error"
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": null,
+              "target": null,
+              "note": "source scanner: bindings/swift/Tests/ZeptosTests/WorkspaceTests.swift: syntax error"
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": null,
               "target": null,
@@ -75555,6 +76119,12 @@
             },
             {
               "name": "examples/shared.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
+            },
+            {
+              "name": "examples/shared_files.zig",
               "value": null,
               "target": null,
               "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
@@ -76148,6 +76718,12 @@
               "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
             },
             {
+              "name": "src/remote/files.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": null,
               "target": null,
@@ -76677,7 +77253,7 @@
           "description": "Do not let the types of two modules know each other in a circle. Keep each circle of types to seven types or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.9759615384615384,
+          "value": 0.9761904761904762,
           "item": null,
           "score": 98,
           "target": null,
@@ -77228,6 +77804,12 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -77714,6 +78296,12 @@
               "note": "source scanner"
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
               "name": "examples/sqlite.zig",
               "value": true,
               "target": null,
@@ -78150,6 +78738,12 @@
               "value": null,
               "target": null,
               "note": "source scanner: ambiguous type name Wire"
+            },
+            {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Files"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
@@ -78594,6 +79188,12 @@
               "value": null,
               "target": null,
               "note": "TypeScript source program: ambiguous type name Globals"
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Attachment"
             },
             {
               "name": "bindings/ts/src/internal/Follow.ts",
@@ -79352,6 +79952,12 @@
               "note": "source scanner: ambiguous type name Device"
             },
             {
+              "name": "src/remote/files.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Command"
+            },
+            {
               "name": "src/remote/rules.zig",
               "value": null,
               "target": null,
@@ -79410,6 +80016,12 @@
               "value": null,
               "target": null,
               "note": "source scanner: ambiguous type name Type"
+            },
+            {
+              "name": "src/sdk/files.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Named"
             },
             {
               "name": "src/sdk/follow.zig",
@@ -79869,7 +80481,7 @@
           "description": "Keep a type's fields private to its module. Code outside may read a value, but not write, index, or call a method on a field.",
           "kind": "check",
           "unit": null,
-          "value": 0.9575471698113207,
+          "value": 0.9579439252336449,
           "item": null,
           "score": 96,
           "target": null,
@@ -79919,7 +80531,7 @@
               "name": "src/host/net.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `Net.io` in src/host/net.zig accessed at `src/host/drive.zig:1177` | `Net.deadlines` in src/host/net.zig accessed at `src/sdk/session.zig:816` | `Net.limiter` in src/host/net.zig accessed at `src/sdk/session.zig:818`"
+              "note": "source scanner: `Net.io` in src/host/net.zig accessed at `src/host/drive.zig:1177` | `Net.deadlines` in src/host/net.zig accessed at `src/sdk/session.zig:817` | `Net.limiter` in src/host/net.zig accessed at `src/sdk/session.zig:819`"
             },
             {
               "name": "src/sdk/sandbox.zig",
@@ -80444,6 +81056,12 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -80930,6 +81548,12 @@
               "note": "source scanner"
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
               "name": "examples/sqlite.zig",
               "value": true,
               "target": null,
@@ -81368,6 +81992,12 @@
               "note": "source scanner: ambiguous type name Wire"
             },
             {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Files"
+            },
+            {
               "name": "bindings/swift/Sources/Zeptos/Follow.swift",
               "value": null,
               "target": null,
@@ -81395,7 +82025,7 @@
               "name": "bindings/swift/Sources/Zeptos/HandServerSession.swift",
               "value": null,
               "target": null,
-              "note": "source scanner: unresolved receiver of running at bindings/swift/Sources/Zeptos/Session.swift:1372"
+              "note": "source scanner: unresolved receiver of running at bindings/swift/Sources/Zeptos/Session.swift:1379"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/HandServerWire.swift",
@@ -81816,6 +82446,12 @@
               "value": null,
               "target": null,
               "note": "TypeScript source program: ambiguous type name Globals"
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
+              "value": null,
+              "target": null,
+              "note": "TypeScript source program: ambiguous type name Attachment"
             },
             {
               "name": "bindings/ts/src/internal/Follow.ts",
@@ -82550,6 +83186,12 @@
               "note": "source scanner: ambiguous type name Device"
             },
             {
+              "name": "src/remote/files.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Command"
+            },
+            {
               "name": "src/remote/rules.zig",
               "value": null,
               "target": null,
@@ -82608,6 +83250,12 @@
               "value": null,
               "target": null,
               "note": "source scanner: ambiguous type name Type"
+            },
+            {
+              "name": "src/sdk/files.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: ambiguous type name Named"
             },
             {
               "name": "src/sdk/follow.zig",
@@ -83061,7 +83709,7 @@
           "description": "Give each module a narrow interface. Show seven functions or fewer, or hide more than the module shows.",
           "kind": "check",
           "unit": null,
-          "value": 0.9225806451612903,
+          "value": 0.9235668789808917,
           "item": null,
           "score": 92,
           "target": null,
@@ -83081,7 +83729,7 @@
               "name": "bindings/ts/src/internal/Remote.ts",
               "value": false,
               "target": null,
-              "note": "TypeScript source program: shows 10 of its 15 functions: `compile`, `load`, `device`, `ingest`, `isPendingBase`, `add`, `place` and 3 more"
+              "note": "TypeScript source program: shows 12 of its 17 functions: `compile`, `load`, `file`, `sizeOf`, `device`, `ingest`, `isPendingBase` and 5 more"
             },
             {
               "name": "bindings/ts/src/internal/Rows.ts",
@@ -83099,7 +83747,7 @@
               "name": "src/remote/device.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: shows 16 of its 29 functions: `isBase`, `init`, `deinit`, `begin`, `start`, `add`, `pending` and 9 more"
+              "note": "source scanner: shows 17 of its 31 functions: `isBase`, `init`, `deinit`, `begin`, `start`, `add`, `pending` and 10 more"
             },
             {
               "name": "src/reply.zig",
@@ -83117,7 +83765,7 @@
               "name": "src/sdk/inbox.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: shows 31 of its 40 functions: `parse`, `text`, `send`, `cancel`, `steer`, `move`, `deliver` and 24 more"
+              "note": "source scanner: shows 32 of its 40 functions: `parse`, `text`, `send`, `cancel`, `steer`, `move`, `deliver` and 25 more"
             },
             {
               "name": "src/sdk/store.zig",
@@ -83474,6 +84122,12 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -83691,6 +84345,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -84357,6 +85017,12 @@
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Event.swift",
+              "value": null,
+              "target": null,
+              "note": "source scanner: bindings/swift/Tests/ZeptosTests/WorkspaceTests.swift: syntax error"
+            },
+            {
+              "name": "bindings/swift/Sources/Zeptos/Files.swift",
               "value": null,
               "target": null,
               "note": "source scanner: bindings/swift/Tests/ZeptosTests/WorkspaceTests.swift: syntax error"
@@ -85106,6 +85772,12 @@
               "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
             },
             {
+              "name": "examples/shared_files.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
+            },
+            {
               "name": "examples/sqlite.zig",
               "value": null,
               "target": null,
@@ -85700,6 +86372,12 @@
               "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
             },
             {
+              "name": "src/remote/files.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
+            },
+            {
               "name": "src/remote/remote.zig",
               "value": null,
               "target": null,
@@ -85749,6 +86427,12 @@
             },
             {
               "name": "src/sdk/event.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
+            },
+            {
+              "name": "src/sdk/files.zig",
               "value": null,
               "target": null,
               "note": "source scanner: tools/store_session.zig: build-defined Zig import zeptos-sqlite3"
@@ -86253,7 +86937,7 @@
           "description": "Avoid import cycles. No module may import itself through other modules (oxlint `import/no-cycle`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9874476987447699,
+          "value": 0.9875518672199171,
           "item": null,
           "score": 99,
           "target": null,
@@ -86684,6 +87368,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -87009,6 +87699,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -87705,7 +88401,7 @@
           "description": "Import module-shaped files, such as `./Store.js`, as namespaces (`import * as Store`). Types and components may use named imports.",
           "kind": "check",
           "unit": null,
-          "value": 0.9497907949790795,
+          "value": 0.950207468879668,
           "item": null,
           "score": 95,
           "target": null,
@@ -88190,6 +88886,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -88509,6 +89211,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -89157,7 +89865,7 @@
           "description": "Import Node built-ins as namespaces (`import * as fs from 'node:fs'`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9288702928870293,
+          "value": 0.9294605809128631,
           "item": null,
           "score": 93,
           "target": null,
@@ -89654,6 +90362,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -89949,6 +90663,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -90609,9 +91329,9 @@
           "description": "Re-export modules as namespaces (`export * as Store`). Do not flatten them into a barrel with `export *` or `export { … } from`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9748953974895398,
+          "value": 0.975103734439834,
           "item": null,
-          "score": 97,
+          "score": 98,
           "target": null,
           "default": null,
           "note": null,
@@ -91058,6 +91778,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -91389,6 +92115,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -92061,7 +92793,7 @@
           "description": "Use static imports. Use a dynamic import only at a real runtime or bundle boundary.",
           "kind": "check",
           "unit": null,
-          "value": 0.9665271966527197,
+          "value": 0.966804979253112,
           "item": null,
           "score": 97,
           "target": null,
@@ -92516,6 +93248,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -92835,6 +93573,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -93926,6 +94670,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -94269,6 +95019,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -95378,6 +96134,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -95721,6 +96483,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -96417,7 +97185,7 @@
           "description": "Set a namespaced `name` on each error class, such as `'Config.InvalidError'`.",
           "kind": "check",
           "unit": null,
-          "value": 0.99581589958159,
+          "value": 0.995850622406639,
           "item": null,
           "score": 100,
           "target": null,
@@ -96836,6 +97604,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -97173,6 +97947,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -97869,7 +98649,7 @@
           "description": "Use `this` only in classes. Make factories close over their state.",
           "kind": "check",
           "unit": null,
-          "value": 0.99581589958159,
+          "value": 0.995850622406639,
           "item": null,
           "score": 100,
           "target": null,
@@ -98288,6 +99068,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -98631,6 +99417,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -99321,7 +100113,7 @@
           "description": "Keep only constants at module scope. Do not use a module-scope `let` or an empty `Map` or `Set` cache.",
           "kind": "check",
           "unit": null,
-          "value": 0.9581589958158996,
+          "value": 0.9585062240663901,
           "item": null,
           "score": 96,
           "target": null,
@@ -99758,6 +100550,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/shared-files.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/shared-server.ts",
               "value": true,
               "target": null,
@@ -100089,6 +100887,12 @@
             },
             {
               "name": "bindings/ts/src/internal/Environment.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/src/internal/Files.ts",
               "value": true,
               "target": null,
               "note": null
@@ -100777,8 +101581,18 @@
       "metric": "install-size",
       "item": null,
       "items": 1,
-      "value": 17429904,
+      "value": 17260432,
       "target": 10000000,
+      "gain": 13
+    },
+    {
+      "category": "speed",
+      "subject": "zeptos-ts",
+      "metric": "request-out",
+      "item": null,
+      "items": 1,
+      "value": 55783000,
+      "target": 20000000,
       "gain": 13
     },
     {
@@ -100787,7 +101601,7 @@
       "metric": "install-size",
       "item": null,
       "items": 1,
-      "value": 16676176,
+      "value": 16684368,
       "target": 10000000,
       "gain": 12
     },
@@ -100796,7 +101610,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 355,
+      "items": 359,
       "value": 0,
       "target": 2,
       "gain": 11
@@ -100804,12 +101618,12 @@
     {
       "category": "speed",
       "subject": "zeptos-ts",
-      "metric": "request-out",
+      "metric": "first-token",
       "item": null,
       "items": 1,
-      "value": 46706000,
-      "target": 20000000,
-      "gain": 10
+      "value": 61190000,
+      "target": 30000000,
+      "gain": 11
     },
     {
       "category": "speed",
@@ -100817,19 +101631,9 @@
       "metric": "turn-cpu",
       "item": null,
       "items": 1,
-      "value": 97909000,
+      "value": 123416000,
       "target": 20000000,
       "gain": 9
-    },
-    {
-      "category": "speed",
-      "subject": "zeptos-ts",
-      "metric": "first-token",
-      "item": null,
-      "items": 1,
-      "value": 50341000,
-      "target": 30000000,
-      "gain": 7
     },
     {
       "category": "scale",
@@ -100837,9 +101641,19 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 625115136,
+      "value": 614244352,
       "target": 105000000,
       "gain": 6
+    },
+    {
+      "category": "scale",
+      "subject": "zeptos-ts",
+      "metric": "session-cpu",
+      "item": null,
+      "items": 1,
+      "value": 35369000,
+      "target": 10000000,
+      "gain": 5
     },
     {
       "category": "testing",
@@ -100852,13 +101666,13 @@
       "gain": 5
     },
     {
-      "category": "scale",
+      "category": "speed",
       "subject": "zeptos-ts",
-      "metric": "session-cpu",
+      "metric": "render",
       "item": null,
       "items": 1,
-      "value": 28311000,
-      "target": 10000000,
+      "value": 4351000,
+      "target": 2000000,
       "gain": 5
     },
     {
@@ -100866,7 +101680,7 @@
       "subject": null,
       "metric": "sized-integers",
       "item": null,
-      "items": 77,
+      "items": 79,
       "value": false,
       "target": true,
       "gain": 4
@@ -100876,7 +101690,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 15,
+      "items": 14,
       "value": false,
       "target": true,
       "gain": 4
@@ -100942,16 +101756,6 @@
       "gain": 3
     },
     {
-      "category": "speed",
-      "subject": "zeptos-ts",
-      "metric": "render",
-      "item": null,
-      "items": 1,
-      "value": 3438000,
-      "target": 2000000,
-      "gain": 3
-    },
-    {
       "category": "documentation",
       "subject": null,
       "metric": "paragraph-words",
@@ -100959,6 +101763,16 @@
       "items": 52,
       "value": false,
       "target": true,
+      "gain": 3
+    },
+    {
+      "category": "scale",
+      "subject": "zeptos-ts",
+      "metric": "batch-round-trip",
+      "item": null,
+      "items": 1,
+      "value": 97658000,
+      "target": 50000000,
       "gain": 3
     },
     {
@@ -101006,19 +101820,9 @@
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 280,
+      "items": 284,
       "value": false,
       "target": true,
-      "gain": 2
-    },
-    {
-      "category": "scale",
-      "subject": "zeptos-ts",
-      "metric": "batch-round-trip",
-      "item": null,
-      "items": 1,
-      "value": 86276000,
-      "target": 50000000,
       "gain": 2
     },
     {
@@ -101057,7 +101861,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 404373,
+      "value": 402599,
       "target": 350000,
       "gain": 2
     },
@@ -101067,7 +101871,7 @@
       "metric": "turn-rss",
       "item": null,
       "items": 1,
-      "value": 63422464,
+      "value": 63406080,
       "target": 57000000,
       "gain": 2
     },
@@ -101076,7 +101880,7 @@
       "subject": null,
       "metric": "module-cycle",
       "item": null,
-      "items": 35,
+      "items": 37,
       "value": false,
       "target": true,
       "gain": 1
@@ -101086,19 +101890,9 @@
       "subject": null,
       "metric": "function-length",
       "item": null,
-      "items": 143,
+      "items": 144,
       "value": false,
       "target": true,
-      "gain": 1
-    },
-    {
-      "category": "scale",
-      "subject": "zig-sdk",
-      "metric": "big-rss",
-      "item": null,
-      "items": 1,
-      "value": 93302784,
-      "target": 64000000,
       "gain": 1
     },
     {
@@ -101107,8 +101901,28 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 92590080,
+      "value": 92753920,
       "target": 64000000,
+      "gain": 1
+    },
+    {
+      "category": "scale",
+      "subject": "zig-sdk",
+      "metric": "big-rss",
+      "item": null,
+      "items": 1,
+      "value": 93118464,
+      "target": 64000000,
+      "gain": 1
+    },
+    {
+      "category": "scale",
+      "subject": "zeptos-ts",
+      "metric": "long-cpu",
+      "item": null,
+      "items": 1,
+      "value": 7181000,
+      "target": 5000000,
       "gain": 1
     },
     {
@@ -101117,7 +101931,7 @@
       "metric": "long-rss",
       "item": null,
       "items": 1,
-      "value": 76169216,
+      "value": 74539008,
       "target": 65000000,
       "gain": 1
     },
@@ -101127,6 +101941,66 @@
       "metric": "positional-parameters",
       "item": null,
       "items": 32,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "shallow-module",
+      "item": null,
+      "items": 12,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "export-docs",
+      "item": null,
+      "items": 21,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "recursion",
+      "item": null,
+      "items": 20,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "compound-assertions",
+      "item": null,
+      "items": 19,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "testing",
+      "subject": null,
+      "metric": "sleeps",
+      "item": "bindings/ts/src/Session.test.ts",
+      "items": 1,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "testing",
+      "subject": null,
+      "metric": "sleeps",
+      "item": "bindings/ts/src/plugins/hand.test.ts",
+      "items": 1,
       "value": false,
       "target": true,
       "gain": 1
@@ -101282,86 +102156,6 @@
       "gain": 1
     },
     {
-      "category": "commits",
-      "subject": null,
-      "metric": "fix-tests",
-      "item": "f48f785",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "architecture",
-      "subject": null,
-      "metric": "shallow-module",
-      "item": null,
-      "items": 12,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "export-docs",
-      "item": null,
-      "items": 21,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "scale",
-      "subject": "zeptos-ts",
-      "metric": "long-cpu",
-      "item": null,
-      "items": 1,
-      "value": 5851000,
-      "target": 5000000,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "recursion",
-      "item": null,
-      "items": 20,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
-      "item": null,
-      "items": 19,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "testing",
-      "subject": null,
-      "metric": "sleeps",
-      "item": "bindings/ts/src/Session.test.ts",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "testing",
-      "subject": null,
-      "metric": "sleeps",
-      "item": "bindings/ts/src/plugins/hand.test.ts",
-      "items": 1,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
       "category": "architecture",
       "subject": null,
       "metric": "node-imports",
@@ -101380,7 +102174,7 @@
       "item": null,
       "change": "worse",
       "before": 2549840,
-      "after": 16676176
+      "after": 16684368
     },
     {
       "category": "footprint",
@@ -101389,7 +102183,7 @@
       "item": null,
       "change": "worse",
       "before": 2669968,
-      "after": 17429904
+      "after": 17260432
     },
     {
       "category": "footprint",
@@ -101398,7 +102192,7 @@
       "item": null,
       "change": "worse",
       "before": 4139696,
-      "after": 6326429
+      "after": 6348267
     },
     {
       "category": "footprint",
@@ -101407,7 +102201,7 @@
       "item": null,
       "change": "worse",
       "before": 257883,
-      "after": 404373
+      "after": 402599
     },
     {
       "category": "correctness",
@@ -101621,6 +102415,15 @@
       "subject": null,
       "metric": "source-coverage",
       "item": "bindings/swift/Sources/Zeptos/Engine.swift",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "source-coverage",
+      "item": "bindings/swift/Sources/Zeptos/Files.swift",
       "change": "worse",
       "before": true,
       "after": false
@@ -102440,6 +103243,15 @@
       "subject": null,
       "metric": "function-length",
       "item": "examples/shared.zig",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "function-length",
+      "item": "examples/shared_files.zig",
       "change": "worse",
       "before": true,
       "after": false
@@ -103438,6 +104250,15 @@
       "category": "style",
       "subject": null,
       "metric": "destructured-parameters",
+      "item": "bindings/ts/src/internal/Files.ts",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "destructured-parameters",
       "item": "bindings/ts/src/internal/Follow.test.ts",
       "change": "worse",
       "before": true,
@@ -103554,6 +104375,15 @@
     {
       "category": "style",
       "subject": null,
+      "metric": "nested-ternaries",
+      "item": "bindings/ts/src/internal/Remote.ts",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "style",
+      "subject": null,
       "metric": "inline-object-types",
       "item": "bindings/ts/src/plugins/hand.test.ts",
       "change": "worse",
@@ -103565,6 +104395,15 @@
       "subject": null,
       "metric": "inline-object-types",
       "item": "site/src/env.d.ts",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "let-across-try",
+      "item": "bindings/ts/src/internal/Follow.ts",
       "change": "worse",
       "before": true,
       "after": false
@@ -104411,6 +105250,15 @@
       "subject": null,
       "metric": "property-docs",
       "item": "bindings/ts/src/internal/Emitter.ts",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "property-docs",
+      "item": "bindings/ts/src/internal/Files.ts",
       "change": "worse",
       "before": true,
       "after": false
@@ -105454,6 +106302,15 @@
       "category": "correctness",
       "subject": null,
       "metric": "assertion-density",
+      "item": "bindings/ts/src/internal/Files.ts",
+      "change": "new",
+      "before": null,
+      "after": 0
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "assertion-density",
       "item": "bindings/ts/src/internal/Follow.ts",
       "change": "new",
       "before": null,
@@ -105814,6 +106671,15 @@
       "category": "correctness",
       "subject": null,
       "metric": "assertion-density",
+      "item": "examples/shared_files.zig",
+      "change": "new",
+      "before": null,
+      "after": 0
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "assertion-density",
       "item": "examples/structured_output.zig",
       "change": "new",
       "before": null,
@@ -106141,7 +107007,7 @@
       "item": "src/core/attachments.zig",
       "change": "new",
       "before": null,
-      "after": 0.5333333333333333
+      "after": 0.5294117647058824
     },
     {
       "category": "correctness",
@@ -106276,7 +107142,16 @@
       "item": "src/remote/device.zig",
       "change": "new",
       "before": null,
-      "after": 0.41379310344827586
+      "after": 0.41935483870967744
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "assertion-density",
+      "item": "src/remote/files.zig",
+      "change": "new",
+      "before": null,
+      "after": 0.25
     },
     {
       "category": "correctness",
@@ -106285,7 +107160,7 @@
       "item": "src/remote/rules.zig",
       "change": "new",
       "before": null,
-      "after": 0.4444444444444444
+      "after": 0.4
     },
     {
       "category": "correctness",
@@ -106294,7 +107169,7 @@
       "item": "src/remote/wasm.zig",
       "change": "new",
       "before": null,
-      "after": 0.08333333333333333
+      "after": 0.07894736842105263
     },
     {
       "category": "correctness",
@@ -106336,10 +107211,19 @@
       "category": "correctness",
       "subject": null,
       "metric": "assertion-density",
+      "item": "src/sdk/files.zig",
+      "change": "new",
+      "before": null,
+      "after": 0.14285714285714285
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "assertion-density",
       "item": "src/sdk/follow.zig",
       "change": "new",
       "before": null,
-      "after": 0.2682926829268293
+      "after": 0.25
     },
     {
       "category": "correctness",
@@ -106393,7 +107277,7 @@
       "item": "src/sdk/remote.zig",
       "change": "new",
       "before": null,
-      "after": 0.08888888888888889
+      "after": 0.08333333333333333
     },
     {
       "category": "correctness",
@@ -106420,7 +107304,7 @@
       "item": "src/sdk/shared.zig",
       "change": "new",
       "before": null,
-      "after": 0.028985507246376812
+      "after": 0.027777777777777776
     },
     {
       "category": "correctness",
@@ -106474,7 +107358,7 @@
       "item": "src/sim/follow.zig",
       "change": "new",
       "before": null,
-      "after": 0.03529411764705882
+      "after": 0.03409090909090909
     },
     {
       "category": "correctness",
@@ -106903,6 +107787,15 @@
       "category": "architecture",
       "subject": null,
       "metric": "module-cycle",
+      "item": "bindings/ts/examples/shared-files.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-cycle",
       "item": "bindings/ts/examples/shared-server.ts",
       "change": "new",
       "before": null,
@@ -107042,6 +107935,15 @@
       "change": "new",
       "before": null,
       "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-cycle",
+      "item": "bindings/ts/src/internal/Files.ts",
+      "change": "new",
+      "before": null,
+      "after": false
     },
     {
       "category": "architecture",
@@ -107372,6 +108274,15 @@
       "subject": null,
       "metric": "module-cycle",
       "item": "src/core/providers.zig",
+      "change": "new",
+      "before": null,
+      "after": false
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-cycle",
+      "item": "src/sdk/files.zig",
       "change": "new",
       "before": null,
       "after": false
@@ -107875,6 +108786,15 @@
       "category": "architecture",
       "subject": null,
       "metric": "tangle",
+      "item": "bindings/ts/examples/shared-files.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "tangle",
       "item": "bindings/ts/examples/shared-server.ts",
       "change": "new",
       "before": null,
@@ -108209,6 +109129,15 @@
       "subject": null,
       "metric": "tangle",
       "item": "examples/shared.zig",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "tangle",
+      "item": "examples/shared_files.zig",
       "change": "new",
       "before": null,
       "after": true
@@ -108865,6 +109794,15 @@
       "category": "architecture",
       "subject": null,
       "metric": "field-leak",
+      "item": "bindings/ts/examples/shared-files.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "field-leak",
       "item": "bindings/ts/examples/shared-server.ts",
       "change": "new",
       "before": null,
@@ -109199,6 +110137,15 @@
       "subject": null,
       "metric": "field-leak",
       "item": "examples/shared.zig",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "field-leak",
+      "item": "examples/shared_files.zig",
       "change": "new",
       "before": null,
       "after": true
@@ -109594,6 +110541,15 @@
       "category": "architecture",
       "subject": null,
       "metric": "shallow-module",
+      "item": "bindings/ts/examples/shared-files.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "shallow-module",
       "item": "bindings/ts/examples/shared-server.ts",
       "change": "new",
       "before": null,
@@ -109730,6 +110686,15 @@
       "subject": null,
       "metric": "shallow-module",
       "item": "bindings/ts/src/channels/relay.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "shallow-module",
+      "item": "bindings/ts/src/internal/Files.ts",
       "change": "new",
       "before": null,
       "after": true
@@ -110270,6 +111235,15 @@
       "subject": null,
       "metric": "recursion",
       "item": "bindings/swift/Sources/Zeptos/Engine.swift",
+      "change": "gone",
+      "before": true,
+      "after": null
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "recursion",
+      "item": "bindings/swift/Sources/Zeptos/Files.swift",
       "change": "gone",
       "before": true,
       "after": null
@@ -110863,6 +111837,15 @@
       "category": "correctness",
       "subject": null,
       "metric": "compound-assertions",
+      "item": "bindings/swift/Sources/Zeptos/Files.swift",
+      "change": "gone",
+      "before": true,
+      "after": null
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "compound-assertions",
       "item": "bindings/swift/Sources/Zeptos/Follow.swift",
       "change": "gone",
       "before": true,
@@ -111233,6 +112216,15 @@
       "subject": null,
       "metric": "function-length",
       "item": "bindings/swift/Sources/Zeptos/Engine.swift",
+      "change": "gone",
+      "before": true,
+      "after": null
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "function-length",
+      "item": "bindings/swift/Sources/Zeptos/Files.swift",
       "change": "gone",
       "before": true,
       "after": null
@@ -111791,6 +112783,15 @@
       "subject": null,
       "metric": "comment-sentences",
       "item": "bindings/swift/Sources/Zeptos/Engine.swift",
+      "change": "gone",
+      "before": true,
+      "after": null
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "comment-sentences",
+      "item": "bindings/swift/Sources/Zeptos/Files.swift",
       "change": "gone",
       "before": true,
       "after": null
@@ -113347,6 +114348,15 @@
       "category": "correctness",
       "subject": null,
       "metric": "sized-integers",
+      "item": "examples/shared_files.zig",
+      "change": "better",
+      "before": false,
+      "after": true
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "sized-integers",
       "item": "examples/structured_output.zig",
       "change": "better",
       "before": false,
@@ -114538,7 +115548,7 @@
       "item": "src/core/digest.zig",
       "change": "better",
       "before": 0,
-      "after": 1.8
+      "after": 1.2857142857142858
     },
     {
       "category": "correctness",
@@ -114943,7 +115953,7 @@
       "item": "src/sdk/session.zig",
       "change": "better",
       "before": 0,
-      "after": 0.21666666666666667
+      "after": 0.21311475409836064
     },
     {
       "category": "correctness",
@@ -115741,6 +116751,15 @@
       "category": "style",
       "subject": null,
       "metric": "line-length",
+      "item": "bindings/swift/Sources/Zeptos/Files.swift",
+      "change": "better",
+      "before": false,
+      "after": true
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "line-length",
       "item": "bindings/swift/Sources/Zeptos/HandCodec.swift",
       "change": "better",
       "before": false,
@@ -115868,15 +116887,6 @@
       "subject": null,
       "metric": "line-length",
       "item": "bindings/swift/include/CZeptos/zeptos.h",
-      "change": "better",
-      "before": false,
-      "after": true
-    },
-    {
-      "category": "style",
-      "subject": null,
-      "metric": "line-length",
-      "item": "bindings/ts/examples/_test/examples.test.ts",
       "change": "better",
       "before": false,
       "after": true
@@ -116137,6 +117147,15 @@
       "category": "style",
       "subject": null,
       "metric": "line-length",
+      "item": "bindings/ts/examples/shared-files.ts",
+      "change": "better",
+      "before": false,
+      "after": true
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "line-length",
       "item": "bindings/ts/examples/shared-server.ts",
       "change": "better",
       "before": false,
@@ -116309,15 +117328,6 @@
       "subject": null,
       "metric": "line-length",
       "item": "bindings/ts/src/channels/relay.ts",
-      "change": "better",
-      "before": false,
-      "after": true
-    },
-    {
-      "category": "style",
-      "subject": null,
-      "metric": "line-length",
-      "item": "bindings/ts/src/internal/Follow.test.ts",
       "change": "better",
       "before": false,
       "after": true
@@ -117226,6 +118236,15 @@
       "category": "style",
       "subject": null,
       "metric": "line-length",
+      "item": "src/remote/files.zig",
+      "change": "better",
+      "before": false,
+      "after": true
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "line-length",
       "item": "src/remote/remote.zig",
       "change": "better",
       "before": false,
@@ -117272,6 +118291,15 @@
       "subject": null,
       "metric": "line-length",
       "item": "src/sdk/claude_code/wasm.zig",
+      "change": "better",
+      "before": false,
+      "after": true
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "line-length",
+      "item": "src/sdk/files.zig",
       "change": "better",
       "before": false,
       "after": true
