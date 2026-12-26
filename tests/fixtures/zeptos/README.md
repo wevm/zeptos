@@ -223,6 +223,7 @@ The `generic-` scripts derive from the chunk shapes fx's `Reducer` reads (`src/g
 - `codex-compact-fallback.json`: the same call, then a message `I cannot compact.` with no `compaction` item, then a local summary, then `Done.` twice.
 - `codex-compact-manual.json`: `pong`, then a `compaction` item `gAAAAzc-manual`, then `Done.` twice.
 - `codex-rules-edit.json`: hand-written. An `exec_command` call that writes a new `AGENTS.md` and a second skill, a call that removes both, and `Done.` four times: after each call and for two more prompts. The `rules-codex-resume` scenario reopens its session between the prompts.
+- `agents-interrupt-idle.json`: `agents-spawn.json` with the `interrupt_agent` call of `agents-interrupt.json` between the agent's completion and the text `Done.`. Built with a Python script.
 - `agents-interrupt-ask.json`: hand-written from `agents-interrupt.json`. The root starts and interrupts an agent whose reply takes 5 s, then starts a second with another task and interrupts it 1.5 s later, while its Bash call waits for an answer on the terminal.
 - `codex-overflow.json` and `codex-overflow-twice.json`: `pong.` and 30 pangrams, long enough that the local summary is smaller than the turn it replaces (C19), then HTTP 400 with the Responses error code `context_length_exceeded`, then a local summary and `Done.`. The second sends an `exec_command` call after the summary, then the same 400 again.
 - `generic-cached.json`: a Chat Completions `shell` call `echo two` that reports 100,000 prompt tokens, 90,000 of them cached, then `Done.`.

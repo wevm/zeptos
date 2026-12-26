@@ -2054,7 +2054,13 @@ pub const Table = struct {
         ) orelse return .{ .answer = .{ .text = "interrupt_agent needs agent_id", .err = true } };
         switch (tree.step(&t.state, .{ .interrupt = .{ .caller = caller, .node = id } })) {
             .interrupt => {},
-            .refused => |r| return .{ .answer = .{ .text = try refusal(w, r, id), .err = true } },
+            .refused => |r| return .{
+                .answer = .{
+                    // The caller runs, since it called, so it is the target that is idle.
+                    .text = if (r == .not_running) "the agent is not in a turn" else try refusal(w, r, id),
+                    .err = true,
+                },
+            },
             else => unreachable,
         }
         // The core admits an interrupt only of a known node that runs.

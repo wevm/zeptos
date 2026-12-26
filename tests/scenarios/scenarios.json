@@ -3021,6 +3021,32 @@
     ]
   },
   {
+    "name": "agents-interrupt-idle",
+    "note": "The model reads that the agent it interrupts has no turn to stop, not that it has none itself.",
+    "fixture": "zeptos/agents-interrupt-idle.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "maxDepth": 2
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "agents-root-message",
     "fixture": "zeptos/agents-root-message.json",
     "mode": "script",

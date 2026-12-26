@@ -199,7 +199,7 @@ pub const Refusal = enum(u8) {
     unknown,
     /// The policy does not allow the caller to take the action on the target.
     unauthorized,
-    /// The caller is not in a turn.
+    /// The caller of an action, or the target of an interrupt, is not in a turn.
     not_running,
     /// The child would sit deeper than `limits.max_depth`.
     too_deep,
