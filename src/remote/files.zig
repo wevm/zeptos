@@ -58,7 +58,8 @@ pub fn named(arena: std.mem.Allocator, command: []const u8) error{OutOfMemory}![
         bytes: json.Uint(u32) = .{ .value = 0 },
     };
     const Command = struct { attachments: ?[]const Attachment = null };
-    const read_command = json.parse(Command, arena, command) catch return &.{};
+    const read_command = json.parse(Command, arena, command) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else &.{};
     var files: std.ArrayList(File) = .empty;
     for (read_command.attachments orelse &.{}) |a| {
         if (a.data != null or files.items.len == attachments.max_count) continue;
