@@ -4364,7 +4364,7 @@ test "an agent that ends its turn gives up its drive, so one drive runs the whol
 }
 
 test "max_drives 1 runs the second agent after the first, and the default runs both at once" {
-    // `agents-drives-bound.json`: agent 1 holds the file `a-busy` for 2 s, and agent 2 submits
+    // `agents-drives-bound.json`: agent 1 holds the file `a-busy` for 5 s, and agent 2 submits
     // `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The answers are zeptos's in replay.
     for ([_]struct { drives: u32, last: []const u8 }{ .{
         .drives = 1,
@@ -4881,7 +4881,7 @@ test "the hand plugin runs a tree's cells here and every agent's calls on the ha
 
 fn treeOnHand(named: bool) !void {
     // `cell-agents-drives-bound.json`: two agents' cells run Bash. Agent 1 holds the file `a-busy`
-    // for 2 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The hand
+    // for 5 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The hand
     // runs one call at a time, so agent 2's check waits for agent 1's sleep. The answers are zeptos's
     // in replay and TypeScript's in hand.test.ts.
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);

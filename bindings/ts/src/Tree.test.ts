@@ -308,7 +308,7 @@ describe('create', () => {
   })
 
   test('with maxDrives 1 runs the second agent after the first, as zeptos --max-drives 1 does', async () => {
-    // The `agents-drives-bound.json` fixture: agent 1 holds the file `a-busy` for 2 s, and agent
+    // The `agents-drives-bound.json` fixture: agent 1 holds the file `a-busy` for 5 s, and agent
     // 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The answers are zeptos's in
     // replay.
     const one = await host({ maxDrives: 1, script: 'agents-drives-bound.json' })

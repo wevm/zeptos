@@ -519,7 +519,7 @@ const examples: readonly {
   },
   {
     file: 'examples/yield.ts',
-    fixture: 'zeptos/bash-slow.json',
+    fixture: 'zeptos/cell-bash-slow.json',
     stdout: 'yielded with job running\njob completed: Done.\n',
   },
 ]

@@ -694,7 +694,7 @@ import Testing
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
   @ZeptosActor func runsATreesCellsHereAndCallsOnItsHand(named: Bool) async throws {
     // The `cell-agents-drives-bound.json` fixture: two agents' cells run Bash. Agent 1 holds the
-    // file `a-busy` for 2 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else
+    // file `a-busy` for 5 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else
     // `SER1IAL`. The hand runs the Claude tools one at a time, so agent 2's check waits for
     // agent 1's sleep.
     let work = try HandServers.temporary("zeptos-brain-")

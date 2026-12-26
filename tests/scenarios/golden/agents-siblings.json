@@ -3660,7 +3660,7 @@
          "id": "toolu_02Sleep",
          "name": "Bash",
          "input": {
-          "command": "sleep 4",
+          "command": "sleep 5",
           "description": "Sleep"
          }
         }
@@ -4372,7 +4372,7 @@
          "id": "toolu_02Sleep",
          "name": "Bash",
          "input": {
-          "command": "sleep 4",
+          "command": "sleep 5",
           "description": "Sleep"
          }
         }
@@ -5107,7 +5107,7 @@
          "id": "toolu_02Sleep",
          "name": "Bash",
          "input": {
-          "command": "sleep 4",
+          "command": "sleep 5",
           "description": "Sleep"
          }
         }
@@ -5860,7 +5860,7 @@
          "id": "toolu_02Sleep",
          "name": "Bash",
          "input": {
-          "command": "sleep 4",
+          "command": "sleep 5",
           "description": "Sleep"
          }
         }
@@ -10370,7 +10370,7 @@
          "id": "toolu_03Pause",
          "name": "Bash",
          "input": {
-          "command": "sleep 3",
+          "command": "sleep 6",
           "description": "Pause"
          }
         }
@@ -11131,7 +11131,7 @@
     "fields": [
      "tool_use",
      " ",
-     "{\"type\":\"tool_use\",\"id\":\"toolu_02Sleep\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 4\",\"description\":\"Sleep\"}"
+     "{\"type\":\"tool_use\",\"id\":\"toolu_02Sleep\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 5\",\"description\":\"Sleep\"}"
     ]
    },
    {
@@ -11319,7 +11319,7 @@
     "fields": [
      "tool_use",
      " ",
-     "{\"type\":\"tool_use\",\"id\":\"toolu_03Pause\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 3\",\"description\":\"Pause\"}"
+     "{\"type\":\"tool_use\",\"id\":\"toolu_03Pause\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 6\",\"description\":\"Pause\"}"
     ]
    },
    {
@@ -11527,7 +11527,7 @@
      "call_id": "toolu_02Sleep",
      "tool": "Bash",
      "arguments": {
-      "command": "sleep 4",
+      "command": "sleep 5",
       "description": "Sleep"
      },
      "model_call_index": 0
@@ -11892,7 +11892,7 @@
      "call_id": "toolu_03Pause",
      "tool": "Bash",
      "arguments": {
-      "command": "sleep 3",
+      "command": "sleep 6",
       "description": "Pause"
      },
      "model_call_index": 0

@@ -54,6 +54,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `task-stop.json`: a background `sleep 20` with a `timeout` of 9000000 ms, a `TaskStop` of `b11111111`, then one reply with `TaskStop` by `shell_id`, of `bnotthere`, and with no id, and a background `sleep 4`, then `Waiting.` and `Done.` twice. The ids assume the `zeptos-counted` that replay builds.
 - `queue-closing.json`: `queue-steer.json` with `Done.` before its Bash call, whose sleep lasts 1 s, for `queue-closing`. Built in Python from that fixture.
 - `queue-steer.json`: a Bash `sleep 3; echo slept` with the description `Sleep`, then `Done.` twice. A steer typed during the sleep reaches the second call.
+- `cell-bash-slow.json`: `bash-slow.json` with the Bash call in one `exec` cell that prints its `stdout`, for the `yield` example. Its session runs Code Mode, which refuses a direct call. Built with a Python script.
 - `queue-follow.json`: the same Bash call, then `First done.`, then `Second done.` for a prompt queued during the sleep.
 - `claude-cell-queue-follow.json` and `claude-cell-queue-steer.json`: `queue-follow.json` and `queue-steer.json` with an `exec` whose cell awaits `tools.Bash` in place of the direct Bash call, for the `queue` and `switch` examples. Their sessions run Code Mode, which refuses a direct call, so the first request would end before the second is sent. Built in Python from those fixtures.
 - `bash-parallel.json`: one reply with two Bash calls, `sleep 0.5; echo one` and `sleep 0.5; echo two`, then `Done.` twice. With parallel tools they form one batch.
@@ -92,7 +93,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 
   The first answer of the child in `agents-spawn.json`, `agents-fail.json`, and `agents-host-message.json` carries `delay_ms` 500, so the child finishes after the root's turn ends. Where a second completion must steer into a parent's turn, the parent's turn on the first runs Bash `sleep 2`. The child's next revision, two requests long, lands within it.
 
-  In `agents-siblings.json` agent 1 naps 2 s and agent 2 naps 4 s, and the root naps 3 s on agent 2's first completion. Agent 2's answer to its sibling's message carries `delay_ms` 1500, so each order holds through a stall of 1.5 s.
+  In `agents-siblings.json` agent 1 naps 2 s and agent 2 naps 5 s, and the root naps 6 s on agent 2's first completion. Agent 2's answer to its sibling's message carries `delay_ms` 3000, so each order holds through a stall of 3 s.
 
   Its first version naps 0.5 s and 1.5 s. Its root's reply raced agent 2's second revision by one request, which failed on loaded CI runners.
 
@@ -129,7 +130,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
   The greeter runs Bash `sleep 2`, so the root's first turn ends first. Then the greeter sends `hi root` to agent 0 with `send_agent_message`, runs Bash `sleep 2` (`Nap`), so the root's turn on the message ends before the completion lands, submits `hello`, and answers `Submitted.`. The root answers `Heard.` to a request that holds `Message body:\nhi root`, and `Done.` to the greeter's completion. Built from `agents-spawn.json` with `.amp/in/orb-backup/rootmsgfix.py`.
 - `agents-drives-bound.json`: for the drive bound, in replay's `--max-drives` check, the SDK and TypeScript tree tests, and the `drives` examples. Routed by body. The root starts agents 1 and 2 in one reply and answers `Waiting.`.
 
-  Agent 1 runs `touch a-busy; sleep 2; rm a-busy` and submits `a`. Agent 2 runs `sleep 0.5; test -f a-busy && echo PAR$((1))ALLEL || echo SER$((1))IAL` and submits what it prints, so its tool result, not its command, holds `SER1IAL` or `PAR1ALLEL`. The root answers `Got A.` to agent 1's completion, and `Serial.` or `Parallel.` to agent 2's.
+  Agent 1 runs `touch a-busy; sleep 5; rm a-busy` and submits `a`. Agent 2 runs `sleep 0.5; test -f a-busy && echo PAR$((1))ALLEL || echo SER$((1))IAL` and submits what it prints, so its tool result, not its command, holds `SER1IAL` or `PAR1ALLEL`. The root answers `Got A.` to agent 1's completion, and `Serial.` or `Parallel.` to agent 2's.
 - `login-rotate.json`: for replay's mid-turn login check, run with `zeptos-mock --issuer`. A Bash call redeems `refresh-1` at the URL in the workspace's `token-url` file and saves generation 2 to `claude.json`, as another process would, then `Done.` answers the next request.
 - `login-rotate-expired.json`: `login-rotate.json` with 1 as the saved login's `expires_at_ms`. Replay checks that zeptos redeems a login rotated mid-turn past its deadline instead of adopting it (G1 and G2 of `specs/013-login`). Built by replacing `9999999999999` with `1` in the Bash command.
 - `login-unauthorized.json`: two 401 replies with an `authentication_error` body, zeptos's own text. They serve replay's checks that a resend refused after a refresh fails the request and that an unreachable issuer keeps the login.
