@@ -5582,11 +5582,14 @@ test "child create retains the child when the model tries to close it" {
 }
 
 /// A store and the allocator beside it. The allocation `after` others fails once, counted from the
-/// row that starts an agent's log, on whichever thread asks for it.
+/// row that starts an agent's log. The test's own thread reads the session's events meanwhile, so
+/// its allocations, which land between the agent's in another order each run, do not count.
 const FailsInAgent = struct {
     memory: zeptos.store.Memory,
     after: i64,
     left: std.atomic.Value(i64) = .init(std.math.maxInt(i64)),
+    /// The thread of the test.
+    reader: std.Thread.Id,
 
     fn allocator(self: *FailsInAgent) std.mem.Allocator {
         return .{ .ptr = self, .vtable = &.{
@@ -5599,7 +5602,8 @@ const FailsInAgent = struct {
 
     fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
         const self: *FailsInAgent = @ptrCast(@alignCast(ctx));
-        if (self.left.fetchSub(1, .monotonic) == 0) return null;
+        const counts = std.Thread.getCurrentId() != self.reader;
+        if (counts and self.left.fetchSub(1, .monotonic) == 0) return null;
         return testing.allocator.rawAlloc(len, alignment, ra);
     }
 
@@ -5649,7 +5653,11 @@ test "an agent's log has no gap when one allocation of its turn fails" {
     for (0..2) |after| {
         _ = scratch.reset(.retain_capacity);
         const arena = scratch.allocator();
-        var disk: FailsInAgent = .{ .memory = .init(testing.allocator), .after = @intCast(after) };
+        var disk: FailsInAgent = .{
+            .memory = .init(testing.allocator),
+            .after = @intCast(after),
+            .reader = std.Thread.getCurrentId(),
+        };
         defer disk.memory.deinit();
         var client: zeptos.Client = try .init(disk.allocator(), io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
