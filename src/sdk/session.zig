@@ -3479,7 +3479,8 @@ pub const Session = struct {
         if (!stored and !published) return true;
         const copy = event_mod.stamp(self.gpa, self.io, bytes) catch {
             self.child_lost.store(true, .release);
-            return true;
+            // A later event must not follow a gap in the stored log.
+            return !stored;
         };
         if (stored and !self.commitChild(id, rows, copy)) {
             self.gpa.free(copy);
