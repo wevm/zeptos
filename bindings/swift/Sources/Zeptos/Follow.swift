@@ -275,9 +275,9 @@
   }
 
   /// Appends a row that marks or ends an input to the device's list.
-  private func settle(_ plan: RemoteDevice.Plan) async throws {
-    guard [.drop, .refuse, .mark].contains(plan.kind) else { return }
-    while true {
+  private func settle(_ first: RemoteDevice.Plan) async throws {
+    var plan = first
+    while [.drop, .refuse, .mark].contains(plan.kind) {
       let at = device.pendingLength
       do { try await local.append(follow.pendingScope, at, [plan.text]) }
       catch is Store.ConflictError {
@@ -285,6 +285,7 @@
         try await Rows.readAll(local, scope: follow.pendingScope, from: at) {
           for row in $0 { try self.added(row, self.device.pendingLength) }
         }
+        plan = try device.again(plan.text)
         continue
       }
       try follow.heardPending([plan.text], at)

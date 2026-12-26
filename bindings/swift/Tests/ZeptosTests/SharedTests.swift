@@ -464,6 +464,42 @@ import Zeptos
     await mac.dispose()
   }
 
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func keepsAnInputThatAnotherProcessAddsWhileTheLastOneEnds() async throws {
+    let mock = try Scenario.Mock(fixture: "anthropic/hello.json", mode: "replay", record: nil)
+    defer { mock.close() }
+    let server = try Server(provider: mock.url)
+    defer { server.close() }
+    let network = Network()
+    let memory = Store.memory()
+    let fenced = try #require(memory.appendFenced)
+    let add = #"{"add":{"type":"send","request_id":"r2","steer":false,"text":"next"}}"#
+    var added = false
+    let store = Store.from(
+      append: memory.append,
+      appendFenced: { scope, expected, rows, fence in
+        if !added && rows[0].hasPrefix(#"{"drop":"#) {
+          added = true
+          network.lose = { _ in true }
+          try await memory.append(scope, expected, [add])
+        }
+        try await fenced(scope, expected, rows, fence)
+      }, follow: memory.follow, read: memory.read)
+    let phone = try Self.device(server, network: network, store: store)
+    let session = try await phone.session.create(.init(id: "s1"))
+    _ = try await session.send(.init(prompt: "ping", requestId: "r1"))
+    let drop = #"{"drop":1}"#
+    for _ in 0..<1000 where !(try await memory.read("pending/s1", 0, 9).contains(drop)) {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    #expect(try await memory.read("pending/s1", 0, 9).contains(drop))
+    await phone.dispose()
+    let next = try Self.device(server, network: network, store: store)
+    let again = try await next.session.create(.init(id: "s1"))
+    #expect(again.pending().map(\.prompt) == ["next"])
+    await next.dispose()
+  }
+
   @Test @ZeptosActor func refusesAStoreThatCannotCheckALeaseAsItAppends() async throws {
     let fenced = Store.memory()
     let plain = Store.from(append: fenced.append, read: fenced.read)
