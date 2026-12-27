@@ -138,7 +138,8 @@ whose PostToolUse hooks had answered is asked about again only while no model ca
 
 No record can rule out that a hook runs twice. The process can end after the callback ran and before
 the store holds what its answer caused, and the resumed turn then asks again. A callback must
-therefore be safe to repeat. For the two tool events, `tool_use_id` names the call it already handled.
+therefore be safe to repeat. A prompt's hooks can run before the store holds the prompt. For the two
+tool events, `tool_use_id` names the call it already handled.
 
 A stored prompt holds the contexts of both turn hooks, so a resumed turn asks neither. The next new
 prompt asks `SessionStart` with the source `resume`. If the process ended before the first prompt was

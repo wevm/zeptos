@@ -137,6 +137,16 @@ pub const Specific = struct {
     updated_tool_output: ?[]const u8 = null,
 };
 
+/// Whether hook operation `payload` answers before a model reads a prompt: SessionStart and
+/// UserPromptSubmit. The engine writes the event's name first.
+pub fn beforePrompt(payload: []const u8) bool {
+    const head = "{\"hook_event_name\":\"";
+    std.debug.assert(std.mem.startsWith(u8, payload, head));
+    const name = payload[head.len..];
+    return std.mem.startsWith(u8, name, "SessionStart\"") or
+        std.mem.startsWith(u8, name, "UserPromptSubmit\"");
+}
+
 /// Runs every matching callback for the hook operation `payload` and returns their outputs as a
 /// JSON array in `arena`. A payload the session cannot read is answered with no outputs.
 pub fn run(

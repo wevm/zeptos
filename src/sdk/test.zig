@@ -7446,6 +7446,7 @@ const Brain = struct {
         cut_bytes: u32 = 0,
         max_connections: u32 = 1024,
         head_ms: u32 = 60_000,
+        hooks: zeptos.hooks.Hooks = .{},
         host: ?zeptos.server.Host = null,
         idle_ms: u32 = 1000,
         namespaces: []const ?[]const u8 = &.{},
@@ -7463,6 +7464,7 @@ const Brain = struct {
             .providers = providers,
             .plugins = o.plugins,
             .defaults = &.{},
+            .hooks = o.hooks,
             .store = store,
         });
         b.server = try .init(&b.client, .{
@@ -7702,7 +7704,9 @@ const Watched = struct {
     refuse: std.atomic.Value(u32) = .init(0),
     refuse_reads: []const u8 = "",
     refuse_writes: []const u8 = "",
+    /// The reads of the scopes with the prefix `count_reads`.
     reads: std.atomic.Value(u32) = .init(0),
+    count_reads: []const u8 = "app/",
     inside: std.atomic.Value(u32) = .init(0),
     most: std.atomic.Value(u32) = .init(0),
 
@@ -7766,6 +7770,7 @@ const Watched = struct {
         const w: *Watched = @ptrCast(@alignCast(ctx.?));
         if (w.refuse_writes.len > 0 and std.mem.startsWith(u8, scope, w.refuse_writes))
             try w.refused();
+        if (w.hold_before) try w.holds(rows);
         const inner = w.memory.store();
         return inner.append_fenced.?(inner.ctx, scope, expected, rows, fence);
     }
@@ -7778,7 +7783,7 @@ const Watched = struct {
         arena: std.mem.Allocator,
     ) zeptos.Store.Error![]const []const u8 {
         const w: *Watched = @ptrCast(@alignCast(ctx.?));
-        if (std.mem.startsWith(u8, scope, "app/")) _ = w.reads.fetchAdd(1, .acq_rel);
+        if (std.mem.startsWith(u8, scope, w.count_reads)) _ = w.reads.fetchAdd(1, .acq_rel);
         if (w.refuse_reads.len > 0 and std.mem.startsWith(u8, scope, w.refuse_reads)) try w.refused();
         const inner = w.memory.store();
         return inner.read(inner.ctx, scope, from, limit, arena);
@@ -8542,6 +8547,94 @@ test "a store server's fallback brain runs an input that no device runs, and fre
     const sessions = try ana.read(ana.ctx, "sessions", 0, 10, a);
     try testing.expectEqual(1, sessions.len);
     try testing.expect(std.mem.startsWith(u8, sessions[0], "{\"session\":\"s1\""));
+}
+
+test "a store server's brain calls the model before the store took the prompt's events" {
+    keepCancels();
+    try callsEarly(null);
+    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+        .hook_event_name = "UserPromptSubmit",
+        .additional_context = "The goal is green.",
+    } } };
+    try callsEarly(&hook);
+    try testing.expectEqual(1, hook.asked);
+}
+
+/// Sends a prompt whose events the store holds back until the model has the call. `hook` answers
+/// for the prompt first, and its context is in that call.
+fn callsEarly(hook: ?*Answering) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var mock: Mock = try .start(
+        "anthropic/hello.json",
+        try tmp.dir.realPathFileAlloc(io, ".", a),
+    );
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var watched: Watched = .init();
+    defer watched.memory.deinit();
+    watched.hold_before = true;
+    watched.hold = "\"type\":\"input.accepted\"";
+    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    const matchers = if (hook) |h| h.matchers(&callbacks) else undefined;
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(watched.store(), &providers, .{
+        .hooks = if (hook == null) .{} else .{ .user_prompt_submit = &matchers },
+    });
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    _ = try ana.send.?(ana.ctx, "s1", prompt, 0, a);
+    for (0..600) |_| {
+        const called = if (tmp.dir.access(io, "req-0.json", .{})) true else |_| false;
+        if (called and watched.held.load(.acquire)) break;
+        try io.sleep(.fromMilliseconds(5), .awake);
+    } else return error.TestTimeout;
+    const inner = watched.memory.store();
+    try testing.expectEqual(0, (try inner.read(inner.ctx, "log/viem/s1", 0, 1, a)).len);
+    try testing.expectEqual(0, (try inner.read(inner.ctx, "journal/viem/s1", 0, 1, a)).len);
+    watched.go.store(true, .release);
+    try untilRow(inner, "log/viem/s1", "run.completed");
+    const request = try tmp.dir.readFileAlloc(io, "req-0.json", a, .unlimited);
+    const told = std.mem.indexOf(u8, request, "The goal is green.") != null;
+    try testing.expectEqual(hook != null, told);
+}
+
+test "a store server reads a held session's inbox once for a prompt, however long it is" {
+    keepCancels();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var watched: Watched = .init();
+    defer watched.memory.deinit();
+    watched.count_reads = "inbox/";
+    const providers = [_]zeptos.providers.Provider{zeptos.providers.anthropic(.{ .api_key = "test" })};
+    var brain: Brain = undefined;
+    try brain.start(watched.store(), &providers, .{});
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    // A device holds the lease, so no brain reads the inbox.
+    const now: u64 = @intCast(std.Io.Clock.real.now(io).toMilliseconds());
+    const lease = try a.print("{{\"lease\":\"phone\",\"until\":{d},\"open\":[]}}", .{now + 60_000});
+    var rows: [700][]const u8 = @splat(lease);
+    try ana.append(ana.ctx, "inbox/s1", 0, &rows);
+    const before = watched.reads.load(.acquire);
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    _ = try ana.send.?(ana.ctx, "s1", prompt, rows.len + 1, a);
+    try testing.expectEqual(1, watched.reads.load(.acquire) - before);
+    const inner = watched.memory.store();
+    const sent = try inner.read(inner.ctx, "inbox/viem/s1", rows.len, 10, a);
+    try testing.expectEqual(1, sent.len);
+    try testing.expect(std.mem.startsWith(u8, sent[0], "{\"msg\":"));
 }
 
 /// A program with a client for each project and a route of its own, which mounts a `Server`.

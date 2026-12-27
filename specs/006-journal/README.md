@@ -263,6 +263,10 @@ A store across a network can take longer to answer than a disk. With `eager_call
 TypeScript and Swift) a model call goes out beside its intent. A crash may then send and bill
 that call twice. A tool call still waits.
 
+In the Zig host, a prompt's hooks also answer before the store holds the prompt, since the call waits
+for them. This applies to a session with a lease. The call and the append then cross the network at
+once. In TypeScript and Swift such a hook runs beside the append, and its answer waits for the store.
+
 The option is off by default and on for [shared sessions](../009-follow/README.md). The engine ignores it
 while a yield is pending.
 
@@ -274,7 +278,8 @@ the store refuses it if the count differs. That comparison is the fence between 
 
 The Zig host runs a cell to its next wait before it takes another operation. TypeScript and Swift answer
 operations concurrently, so they order them by the engine's sequence number. A cell, hook or tool then
-answers only after every earlier store lands.
+answers only after every earlier store lands. The Zig host makes one exception, for a prompt's hooks
+beside an [eager model call](#eager-model-calls).
 
 In every host a failed append stops the engine without a reported end. The next open resumes the turn.
 
