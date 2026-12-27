@@ -8607,6 +8607,59 @@ fn callsEarly(hook: ?*Answering) !void {
     try testing.expectEqual(hook != null, told);
 }
 
+test "a hook answers for a prompt sent during a turn once the store holds the round's results" {
+    keepCancels();
+    var mock: Mock = try .startIn("script", "zeptos/bash-echo.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const inner = memory.store();
+    var hook: Records = .{ .store = inner };
+    const matchers = [_]zeptos.hooks.Matcher{
+        .{ .hooks = &.{.{ .ctx = &hook, .run = Records.run }} },
+    };
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(inner, &providers, .{ .hooks = .{ .user_prompt_submit = &matchers } });
+    defer brain.stop();
+    // Both wait in the inbox before a brain reads it, so the second joins the first's turn.
+    try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{
+        "{\"msg\":{\"request_id\":\"r1\",\"text\":\"say hi\",\"type\":\"send\"}}",
+        "{\"msg\":{\"request_id\":\"r2\",\"text\":\"also this\",\"type\":\"send\",\"steer\":true}}",
+    });
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    ana.wake.?(ana.ctx, "s1");
+    try untilRow(inner, "log/viem/s1", "run.completed");
+    try testing.expectEqual(2, hook.asked);
+    try testing.expect(hook.held);
+}
+
+/// A hook that looks in the journal for the result of a tool call when a turn takes a steer.
+const Records = struct {
+    store: zeptos.Store,
+    asked: u32 = 0,
+    held: bool = false,
+
+    fn run(ctx: ?*anyopaque, input: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
+        const self: *Records = @ptrCast(@alignCast(ctx.?));
+        self.asked += 1;
+        if (!std.mem.eql(u8, input.prompt, "also this")) return .{};
+        const rows = try self.store.read(self.store.ctx, "journal/viem/s1", 0, 100, input.arena);
+        const decoder = std.base64.standard.Decoder;
+        for (rows) |row| {
+            const record = try input.arena.alloc(u8, try decoder.calcSizeForSlice(row));
+            try decoder.decode(record, row);
+            // The result of an external tool call (`encodeRecord` in `src/engine.zig`).
+            if (record[12] == 1 and record[13] == 1) self.held = true;
+        }
+        return .{};
+    }
+};
+
 test "a store server reads a held session's inbox once for a prompt, however long it is" {
     keepCancels();
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

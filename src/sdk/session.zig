@@ -22,7 +22,7 @@
 //!
 //! With the client's `store`, the engine journals the session and each `store` operation appends
 //! a row to `journal/<id>`: every `store` queued at once goes in one `append`, then each is
-//! answered in order. With `eager_calls` and an inbox, a prompt's hooks answer before that append,
+//! answered in order. With `eager_calls` and an inbox, a turn's first hooks answer before that append,
 //! where the TypeScript and Swift hosts run them beside it and hold the answer until it lands
 //! (`specs/006-journal/README.md`). Opening a session with the id of one in the store resumes it:
 //! `get` can inspect the restored queue before the first `next` or command drives replay.
@@ -3547,10 +3547,11 @@ pub const Session = struct {
         }
     }
 
-    /// With `eager_calls`, a shared session's prompt hooks answer before the append they wait
-    /// behind, so the model call after them departs beside it and one append takes every record. A
-    /// hook may run again after a crash (`specs/015-hooks`), and only a tool call or a turn's end
-    /// needs its records stored first. Without an owner, a slow hook would block `send`.
+    /// With `eager_calls`, the hooks that open a shared session's turn answer before the append they
+    /// wait behind, so the model call after them departs beside it and one append takes every
+    /// record. `Start` in `specs/006-journal/tla/Context.tla` waits for no record either. The hooks
+    /// of a prompt sent during a turn wait, since `specs/015-hooks` has the round's results stored
+    /// by then. Without an owner, a slow hook would block `send`.
     fn hookEarly(self: *Session) Error!void {
         if (!self.client.options.eager_calls or self.owner == null) return;
         // SessionStart, then UserPromptSubmit.
@@ -3562,6 +3563,7 @@ pub const Session = struct {
             } else return;
             const op = self.ops.items[at];
             if (op.header.kind != .hook or !hooks.beforePrompt(op.payload)) return;
+            if (self.engine.asked_len > 0) return;
             // The append refuses its records when another process took the lease.
             self.fence() catch return;
             _ = self.ops.orderedRemove(at);

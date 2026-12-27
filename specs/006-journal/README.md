@@ -263,9 +263,10 @@ A store across a network can take longer to answer than a disk. With `eager_call
 TypeScript and Swift) a model call goes out beside its intent. A crash may then send and bill
 that call twice. A tool call still waits.
 
-In the Zig host, a prompt's hooks also answer before the store holds the prompt, since the call waits
-for them. This applies to a session with a lease. The call and the append then cross the network at
-once. In TypeScript and Swift such a hook runs beside the append, and its answer waits for the store.
+In the Zig host, the hooks that open a turn also answer before the store holds the prompt, since the
+call waits for them. This applies to a session with a lease. The call and the append then cross the
+network at once. The hooks of a prompt sent during a turn still wait for the store. In TypeScript and
+Swift the opening hooks run beside the append, and their answer waits for the store.
 
 The option is off by default and on for [shared sessions](../009-follow/README.md). The engine ignores it
 while a yield is pending.
@@ -278,8 +279,8 @@ the store refuses it if the count differs. That comparison is the fence between 
 
 The Zig host runs a cell to its next wait before it takes another operation. TypeScript and Swift answer
 operations concurrently, so they order them by the engine's sequence number. A cell, hook or tool then
-answers only after every earlier store lands. The Zig host makes one exception, for a prompt's hooks
-beside an [eager model call](#eager-model-calls).
+answers only after every earlier store lands. The Zig host makes one exception, for the hooks
+that open a turn with an [eager model call](#eager-model-calls).
 
 In every host a failed append stops the engine without a reported end. The next open resumes the turn.
 
@@ -388,10 +389,11 @@ closing model call.
 | `journal-fail-cells` | A failure in each process, 1 nested call, 2 crashes | 133,103 |
 | `journal-yield` | 2 yields, 1 nested call, no crash | 1,743 |
 | `journal-eager` | 1 cancel, 1 yield, 2 crashes, eager calls | 26,134 |
+| `journal-eager-turns` | 3 turns, 2 crashes, eager calls | 71,164 |
 
 No config violates a law. `journal-eager` leaves out J11 to J13, and it has one turn and no cell.
 
-The verdict table has 79 rows: 15 of these configs, 26 planted faults and 15 witnesses, and 23
+The verdict table has 80 rows: 16 of these configs, 26 planted faults and 15 witnesses, and 23
 rows of the next two models. A witness is a state that TLC must reach, so a config cannot pass because nothing
 happens in it. `journal-cells-lab` has no row and serves only the lab.
 

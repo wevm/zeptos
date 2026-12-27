@@ -55,6 +55,7 @@ Journal	journal-mutation-next-turn-early	TurnsInOrder
 Journal	journal-mutation-forget-queued	QueuedRuns
 Journal	journal-witness-turns-after-crash	WitnessTurnsAfterCrash
 Journal	journal-eager	-
+Journal	journal-eager-turns	-
 Journal	journal-mutation-eager-tool	IntentBeforeEffect
 Journal	journal-witness-eager	WitnessEager
 Context	context	-
