@@ -3415,8 +3415,11 @@ pub const Session = struct {
         if (self.log_rows > std.math.maxInt(u32) - rows.len) return error.Closed;
         store.append(store.ctx, self.log_scope, self.log_rows, rows) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else error.Closed;
-        self.log_rows += @intCast(rows.len);
-        self.notifyHistory(0, self.id, self.log_rows);
+        // A listener hears each row.
+        for (rows) |_| {
+            self.log_rows += 1;
+            self.notifyHistory(0, self.id, self.log_rows);
+        }
     }
 
     /// Stores the journal records the engine asked to store before the session closes, and logs
@@ -3442,6 +3445,8 @@ pub const Session = struct {
     fn logEvents(self: *Session) error{ Closed, OutOfMemory }!void {
         std.debug.assert(self.event_logged <= self.events.items.len);
         self.event_logged = @max(self.event_logged, self.event_head);
+        // An event with no row stops the close drain too, even for want of memory.
+        errdefer self.log_failed = true;
         var rows: std.ArrayList([]const u8) = .empty;
         defer rows.deinit(self.gpa);
         for (self.events.items[self.event_logged..]) |bytes| {
