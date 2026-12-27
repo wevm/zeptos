@@ -22,7 +22,9 @@
 //!
 //! With the client's `store`, the engine journals the session and each `store` operation appends
 //! a row to `journal/<id>`: every `store` queued at once goes in one `append`, then each is
-//! answered in order. Opening a session with the id of one in the store resumes it:
+//! answered in order. With `eager_calls` and an inbox, a turn's first hooks answer before that append,
+//! where the TypeScript and Swift hosts run them beside it and hold the answer until it lands
+//! (`specs/006-journal/README.md`). Opening a session with the id of one in the store resumes it:
 //! `get` can inspect the restored queue before the first `next` or command drives replay.
 //!
 //! With `max_depth`, the host and the model start agents, served by the same
@@ -3401,14 +3403,23 @@ pub const Session = struct {
 
     /// Neither normal delivery nor the close drain can publish past a failed append.
     fn commitRoot(self: *Session, bytes: []const u8) error{ Closed, OutOfMemory }!void {
-        const store = self.store.?;
         if (self.client.stream != null and isDelta(bytes)) return;
+        return self.commitRows(&.{bytes});
+    }
+
+    /// Appends `rows` to the root's log in one `append`.
+    fn commitRows(self: *Session, rows: []const []const u8) error{ Closed, OutOfMemory }!void {
+        std.debug.assert(rows.len > 0);
+        const store = self.store.?;
         errdefer self.log_failed = true;
-        if (self.log_rows == std.math.maxInt(u32)) return error.Closed;
-        store.append(store.ctx, self.log_scope, self.log_rows, &.{bytes}) catch |err|
+        if (self.log_rows > std.math.maxInt(u32) - rows.len) return error.Closed;
+        store.append(store.ctx, self.log_scope, self.log_rows, rows) catch |err|
             return if (err == error.OutOfMemory) error.OutOfMemory else error.Closed;
-        self.log_rows += 1;
-        self.notifyHistory(0, self.id, self.log_rows);
+        // A listener hears each row.
+        for (rows) |_| {
+            self.log_rows += 1;
+            self.notifyHistory(0, self.id, self.log_rows);
+        }
     }
 
     /// Stores the journal records the engine asked to store before the session closes, and logs
@@ -3434,8 +3445,16 @@ pub const Session = struct {
     fn logEvents(self: *Session) error{ Closed, OutOfMemory }!void {
         std.debug.assert(self.event_logged <= self.events.items.len);
         self.event_logged = @max(self.event_logged, self.event_head);
-        while (self.event_logged < self.events.items.len) : (self.event_logged += 1)
-            try self.commitRoot(self.events.items[self.event_logged]);
+        // An event with no row stops the close drain too, even for want of memory.
+        errdefer self.log_failed = true;
+        var rows: std.ArrayList([]const u8) = .empty;
+        defer rows.deinit(self.gpa);
+        for (self.events.items[self.event_logged..]) |bytes| {
+            if (self.client.stream != null and isDelta(bytes)) continue;
+            try rows.append(self.gpa, bytes);
+        }
+        if (rows.items.len > 0) try self.commitRows(rows.items);
+        self.event_logged = @intCast(self.events.items.len);
     }
 
     fn flushStores(self: *Session) Error!bool {
@@ -3472,6 +3491,7 @@ pub const Session = struct {
             batch.deinit(self.gpa);
         }
         try batch.append(self.gpa, first);
+        try self.hookEarly();
         var i = self.op_head;
         while (i < self.ops.items.len) {
             if (self.ops.items[i].header.kind != .store) {
@@ -3500,8 +3520,9 @@ pub const Session = struct {
         // process took over makes its next append conflict.
         const failure: ?[]const u8 = failure: {
             self.fence() catch |err| break :failure @errorName(err);
-            self.logEvents() catch |err| break :failure @errorName(err);
+            // Before the log's append, which a call that waits for no record does not wait for.
             self.launch();
+            self.logEvents() catch |err| break :failure @errorName(err);
             store.append(
                 store.ctx,
                 self.scope,
@@ -3523,6 +3544,31 @@ pub const Session = struct {
         if (failure != null or lost) {
             self.stop(true);
             return error.Closed;
+        }
+    }
+
+    /// With `eager_calls`, the hooks that open a shared session's turn answer before the append they
+    /// wait behind, so the model call after them departs beside it and one append takes every
+    /// record. `Start` in `specs/006-journal/tla/Context.tla` waits for no record either. The hooks
+    /// of a prompt sent during a turn wait, since `specs/015-hooks` has the round's results stored
+    /// by then. Without an owner, a slow hook would block `send`.
+    fn hookEarly(self: *Session) Error!void {
+        if (!self.client.options.eager_calls or self.owner == null) return;
+        // SessionStart, then UserPromptSubmit.
+        for (0..2) |_| {
+            // A closing session starts nothing new.
+            if (self.status == .closed) return;
+            const at = for (self.ops.items[self.op_head..], self.op_head..) |op, i| {
+                if (op.header.kind != .store) break i;
+            } else return;
+            const op = self.ops.items[at];
+            if (op.header.kind != .hook or !hooks.beforePrompt(op.payload)) return;
+            if (self.engine.asked_len > 0) return;
+            // The append refuses its records when another process took the lease.
+            self.fence() catch return;
+            _ = self.ops.orderedRemove(at);
+            defer op.free(self.gpa);
+            try self.runHooks(op);
         }
     }
 

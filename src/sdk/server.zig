@@ -238,6 +238,8 @@ const Lease = struct {
     /// When it ends, or 0 once it was released.
     until: u64 = 0,
     count: u64 = 0,
+    /// The position of the last lease row that a read may start at (`inbox_log.isBase`).
+    base: ?u32 = null,
     /// The last message in the inbox.
     asked: u64 = 0,
     /// When a brain starts again after one that failed. It may have failed before its lease.
@@ -649,7 +651,12 @@ pub const Server = struct {
             var arena: std.heap.ArenaAllocator = .init(s.gpa);
             defer arena.deinit();
             const read = parse(struct { until: u64 }, arena.allocator(), row) orelse continue;
-            lease = .{ .until = read.until, .count = count };
+            const base = inbox_log.isBase(s.gpa, row);
+            lease = .{
+                .until = read.until,
+                .count = count,
+                .base = if (base) @intCast(count - 1) else null,
+            };
         }
         if (asked == null and lease == null) return false;
         const key = space.key(s.gpa, id) catch return asked != null;
@@ -666,6 +673,7 @@ pub const Server = struct {
         if (lease) |new| if (new.count > known.count) {
             known.until = new.until;
             known.count = new.count;
+            if (new.base) |base| known.base = base;
         };
         if (known.until > wall(s.io)) return false;
         const waits = known.asked > known.count;
@@ -1051,7 +1059,8 @@ const Space = struct {
             // The length comes first: an attempt that lands after the search for this request
             // makes the append conflict, and the next round finds it.
             try space.readInbox(&log, input.session);
-            if (input.request_id) |id| if (try space.sentAt(scope, input.after, id)) |at| return at;
+            if (input.request_id) |id| if (input.after < log.length)
+                if (try space.sentAt(scope, input.after, id)) |at| return at;
             if (log.unclaimed() >= inbox_limit) return null;
             const at = log.length;
             space.append(.{ .scope = scope, .expected = at, .rows = &.{row} }) catch |err|
@@ -1070,7 +1079,9 @@ const Space = struct {
         const scope = try gpa.print("inbox/{s}", .{id});
         defer gpa.free(scope);
         var view: View = .{ .space = space };
-        if (try inbox.seek(gpa, view.store(), scope, inbox_log.isBase)) |base| log.begin(base);
+        const base = try space.lastBase(id) orelse
+            try inbox.seek(gpa, view.store(), scope, inbox_log.isBase);
+        if (base) |at| log.begin(at);
         while (true) {
             var arena: std.heap.ArenaAllocator = .init(gpa);
             defer arena.deinit();
@@ -1079,6 +1090,17 @@ const Space = struct {
             for (page) |row| try log.ingest(row);
             if (page.len < 256) return;
         }
+    }
+
+    /// The position of a held session's last base, or null when this server heard none.
+    fn lastBase(space: Space, id: []const u8) error{OutOfMemory}!?u32 {
+        const s = space.server;
+        const name = try space.key(s.gpa, id);
+        defer s.gpa.free(name);
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        const known = s.leases.get(name) orelse return null;
+        return known.base;
     }
 
     /// The position of the first message at `from` or later that sends request `id`.
