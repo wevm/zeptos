@@ -2039,10 +2039,9 @@ ZEPTOS_ANTHROPIC_BASE_URL=http://127.0.0.1:N ZEPTOS_ANTHROPIC_API_KEY=local ./zi
 The TypeScript package and the Zig SDK, each with its examples against `zeptos-mock`:
 
 ```sh
-# Check and test the package on the wasm modules, then run the Zig examples and evals
+# Check and test the package on the wasm modules, then run the Zig examples
 cd bindings/ts && pnpm build:wasm && pnpm check && pnpm check:types && pnpm test --run && cd ../..
 zig build examples
-zig build eval
 ```
 
 The Swift package runs the shared scenarios, the differential corpus against the TypeScript package's results, and its example, on macOS:

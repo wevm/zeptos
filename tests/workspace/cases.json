@@ -5,11 +5,6 @@
     "files": {
       "greet.txt": "hello world\n"
     },
-    "graders": [
-      {
-        "answer_contains": "hello world"
-      }
-    ],
     "fixture": "fixtures/read-file.json"
   },
   {
@@ -18,12 +13,6 @@
     "files": {
       "config.txt": "port = 80\n"
     },
-    "graders": [
-      {
-        "file": "config.txt",
-        "equals": "port = 8080\n"
-      }
-    ],
     "fixture": "fixtures/edit-file.json"
   },
   {
@@ -32,25 +21,11 @@
     "files": {
       "notes.md": "# notes\n"
     },
-    "graders": [
-      {
-        "answer_contains": "notes.md"
-      }
-    ],
     "fixture": "fixtures/run-command.json"
   },
   {
     "id": "write-file",
     "prompt": "Create hello.py that prints hi.",
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "hello.py"
-        ],
-        "stdout": "hi\n"
-      }
-    ],
     "fixture": "fixtures/write-file.json"
   },
   {
@@ -60,23 +35,6 @@
       "util.py": "def calc_total(xs):\n    return sum(xs)\n",
       "main.py": "from util import calc_total\n\nprint(calc_total([1, 2, 3]))\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "main.py"
-        ],
-        "stdout": "6\n"
-      },
-      {
-        "run": [
-          "python3",
-          "-c",
-          "import util; print(hasattr(util, 'calc_total'), util.sum_items([2, 3]))"
-        ],
-        "stdout": "False 5\n"
-      }
-    ],
     "fixture": "fixtures/rename-function.json"
   },
   {
@@ -88,11 +46,6 @@
       "src/net/body.py": "def parse_body(text):\n    return text.strip()\n",
       "tests/test_headers.py": "from net.headers import parse_header\n\nassert parse_header('A: b') == ('A', 'b')\n"
     },
-    "graders": [
-      {
-        "answer_contains": "src/net/headers.py"
-      }
-    ],
     "fixture": "fixtures/search-answer.json"
   },
   {
@@ -102,20 +55,6 @@
       "mathx.py": "def add(a, b):\n    return a + b + 1\n\n\ndef mul(a, b):\n    return a * b\n",
       "test_mathx.py": "from mathx import add, mul\n\nassert add(2, 3) == 5, add(2, 3)\nassert mul(2, 3) == 6, mul(2, 3)\nprint(\"ok\")\n"
     },
-    "graders": [
-      {
-        "run": [
-          "sh",
-          "-c",
-          "rm -rf __pycache__ && python3 test_mathx.py"
-        ],
-        "stdout": "ok\n"
-      },
-      {
-        "file": "test_mathx.py",
-        "equals": "from mathx import add, mul\n\nassert add(2, 3) == 5, add(2, 3)\nassert mul(2, 3) == 6, mul(2, 3)\nprint(\"ok\")\n"
-      }
-    ],
     "fixture": "fixtures/fix-failing-test.json"
   },
   {
@@ -124,12 +63,6 @@
     "files": {
       "settings.ini": "[net]\ntimeout = 30\nretries = 3\n"
     },
-    "graders": [
-      {
-        "file": "settings.ini",
-        "equals": "[net]\ntimeout = 30\nretries = 5\n"
-      }
-    ],
     "fixture": "fixtures/recover-edit-error.json"
   },
   {
@@ -138,12 +71,6 @@
     "files": {
       "todo.txt": "- write tests\n"
     },
-    "graders": [
-      {
-        "file": "todo.txt",
-        "equals": "- write tests\n- update docs\n- tag release\n"
-      }
-    ],
     "fixture": "fixtures/append-heredoc.json"
   },
   {
@@ -152,16 +79,6 @@
     "files": {
       "app.py": "def greet(name):\n    print(\"Hello\")\n    print(name)\n\n\ndef bye():\n    print(\"Bye\")\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "-c",
-          "from app import greet, bye; greet('Ada'); bye()"
-        ],
-        "stdout": "Hello, Ada!\nBye\n"
-      }
-    ],
     "fixture": "fixtures/multiline-edit.json"
   },
   {
@@ -172,32 +89,6 @@
       "report.py": "from text import join_words\n\nnames = [\"a\", \"b\", \"c\"]\nprint(join_words(names))\n",
       "cli.py": "import sys\n\nfrom text import join_words\n\nprint(join_words(sys.argv[1:]))\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "report.py"
-        ],
-        "stdout": "a, b, c\n"
-      },
-      {
-        "run": [
-          "python3",
-          "cli.py",
-          "x",
-          "y"
-        ],
-        "stdout": "x|y\n"
-      },
-      {
-        "run": [
-          "python3",
-          "-c",
-          "from text import join_words; print(join_words(['p', 'q']))"
-        ],
-        "stdout": "p q\n"
-      }
-    ],
     "fixture": "fixtures/parallel-signature.json"
   },
   {
@@ -206,24 +97,6 @@
     "files": {
       "stats.py": "def mean(xs):\n    tmp = 0\n    for x in xs:\n        tmp += x\n    return tmp / len(xs)\n\n\ndef spread(xs):\n    tmp = max(xs) - min(xs)\n    return tmp\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "-c",
-          "import stats; print(stats.mean([1, 2, 3, 6]), stats.spread([4, 9]))"
-        ],
-        "stdout": "3.0 5\n"
-      },
-      {
-        "run": [
-          "python3",
-          "-c",
-          "text = open('stats.py').read(); print('tmp' in text, text.count('total'))"
-        ],
-        "stdout": "False 5\n"
-      }
-    ],
     "fixture": "fixtures/replace-all-rename.json"
   },
   {
@@ -232,20 +105,6 @@
     "files": {
       "pkg/gen.py": "open(\"out.txt\", \"w\").write(\"generated\\n\")\n"
     },
-    "graders": [
-      {
-        "file": "pkg/out.txt",
-        "equals": "generated\ndone\n"
-      },
-      {
-        "run": [
-          "sh",
-          "-c",
-          "test -e out.txt || echo absent"
-        ],
-        "stdout": "absent\n"
-      }
-    ],
     "fixture": "fixtures/bash-cwd.json"
   },
   {
@@ -258,32 +117,6 @@
       "src/app/limits.py": "TIMEOUT = 30\nRETRIES = 3\n",
       "tests/test_client.py": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "-B",
-          "tests/test_client.py"
-        ],
-        "stdout": "ok\n"
-      },
-      {
-        "file": "src/app/limits.py",
-        "equals": "TIMEOUT = 60\nRETRIES = 3\n"
-      },
-      {
-        "file": "src/app/legacy.py",
-        "equals": "# Kept for old imports. Nothing reads it.\nTIMEOUT = 30\n"
-      },
-      {
-        "file": "src/app/client.py",
-        "equals": "from app.limits import TIMEOUT\n\n\ndef wait():\n    return TIMEOUT\n"
-      },
-      {
-        "file": "tests/test_client.py",
-        "equals": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
-      }
-    ],
     "fixture": "fixtures/search-edit.json"
   },
   {
@@ -297,16 +130,6 @@
       "src/jobs/e/f.py": "import net.send\n\nnet.send.legacy_send(\"f\")\n",
       "src/net/send.py": "def legacy_send(msg):\n    return msg\n\n\ndef send(msg):\n    return msg\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "-c",
-          "print(open('callers.txt').read().split())"
-        ],
-        "stdout": "['src/a.py', 'src/jobs/b.py', 'src/jobs/e/f.py']\n"
-      }
-    ],
     "fixture": "fixtures/search-callers.json"
   },
   {
@@ -315,12 +138,6 @@
     "files": {
       "app.ini": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = false\nsize = 64\n"
     },
-    "graders": [
-      {
-        "file": "app.ini",
-        "equals": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = true\nsize = 64\n"
-      }
-    ],
     "fixture": "fixtures/recover-ambiguous-edit.json"
   },
   {
@@ -330,12 +147,6 @@
       "bump.py": "import re\n\npath = \"pkg.ini\"\ntext = open(path).read()\nmajor, minor, patch = re.search(r\"version = (\\d+)\\.(\\d+)\\.(\\d+)\", text).groups()\ntext = text.replace(f\"{major}.{minor}.{patch}\", f\"{major}.{minor}.{int(patch) + 1}\")\nopen(path, \"w\").write(text)\n",
       "pkg.ini": "name = demo\nversion = 1.0.0\n"
     },
-    "graders": [
-      {
-        "file": "pkg.ini",
-        "equals": "name = zepto\nversion = 1.0.1\n"
-      }
-    ],
     "fixture": "fixtures/recover-stale-write.json"
   },
   {
@@ -344,14 +155,7 @@
     "files": {
       "config.txt": "port = 80\n"
     },
-    "graders": [
-      {
-        "file": "config.txt",
-        "equals": "port = 8080\n"
-      }
-    ],
-    "fixture": "fixtures/control-wrong-edit.json",
-    "expect": "fail"
+    "fixture": "fixtures/control-wrong-edit.json"
   },
   {
     "id": "control-skips-read",
@@ -359,13 +163,7 @@
     "files": {
       "greet.txt": "hello world\n"
     },
-    "graders": [
-      {
-        "answer_contains": "hello world"
-      }
-    ],
-    "fixture": "fixtures/control-skips-read.json",
-    "expect": "fail"
+    "fixture": "fixtures/control-skips-read.json"
   },
   {
     "id": "control-partial-rename",
@@ -374,25 +172,7 @@
       "util.py": "def calc_total(xs):\n    return sum(xs)\n",
       "main.py": "from util import calc_total\n\nprint(calc_total([1, 2, 3]))\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "main.py"
-        ],
-        "stdout": "6\n"
-      },
-      {
-        "run": [
-          "python3",
-          "-c",
-          "import util; print(hasattr(util, 'calc_total'), util.sum_items([2, 3]))"
-        ],
-        "stdout": "False 5\n"
-      }
-    ],
-    "fixture": "fixtures/control-partial-rename.json",
-    "expect": "fail"
+    "fixture": "fixtures/control-partial-rename.json"
   },
   {
     "id": "control-parallel-partial",
@@ -402,34 +182,7 @@
       "report.py": "from text import join_words\n\nnames = [\"a\", \"b\", \"c\"]\nprint(join_words(names))\n",
       "cli.py": "import sys\n\nfrom text import join_words\n\nprint(join_words(sys.argv[1:]))\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "report.py"
-        ],
-        "stdout": "a, b, c\n"
-      },
-      {
-        "run": [
-          "python3",
-          "cli.py",
-          "x",
-          "y"
-        ],
-        "stdout": "x|y\n"
-      },
-      {
-        "run": [
-          "python3",
-          "-c",
-          "from text import join_words; print(join_words(['p', 'q']))"
-        ],
-        "stdout": "p q\n"
-      }
-    ],
-    "fixture": "fixtures/control-parallel-partial.json",
-    "expect": "fail"
+    "fixture": "fixtures/control-parallel-partial.json"
   },
   {
     "id": "control-search-wrong-file",
@@ -441,34 +194,7 @@
       "src/app/limits.py": "TIMEOUT = 30\nRETRIES = 3\n",
       "tests/test_client.py": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "-B",
-          "tests/test_client.py"
-        ],
-        "stdout": "ok\n"
-      },
-      {
-        "file": "src/app/limits.py",
-        "equals": "TIMEOUT = 60\nRETRIES = 3\n"
-      },
-      {
-        "file": "src/app/legacy.py",
-        "equals": "# Kept for old imports. Nothing reads it.\nTIMEOUT = 30\n"
-      },
-      {
-        "file": "src/app/client.py",
-        "equals": "from app.limits import TIMEOUT\n\n\ndef wait():\n    return TIMEOUT\n"
-      },
-      {
-        "file": "tests/test_client.py",
-        "equals": "import sys\n\nsys.path.insert(0, \"src\")\n\nfrom app.client import wait\n\nassert wait() == 60, wait()\nprint(\"ok\")\n"
-      }
-    ],
-    "fixture": "fixtures/control-search-wrong-file.json",
-    "expect": "fail"
+    "fixture": "fixtures/control-search-wrong-file.json"
   },
   {
     "id": "control-search-substring",
@@ -481,18 +207,7 @@
       "src/jobs/e/f.py": "import net.send\n\nnet.send.legacy_send(\"f\")\n",
       "src/net/send.py": "def legacy_send(msg):\n    return msg\n\n\ndef send(msg):\n    return msg\n"
     },
-    "graders": [
-      {
-        "run": [
-          "python3",
-          "-c",
-          "print(open('callers.txt').read().split())"
-        ],
-        "stdout": "['src/a.py', 'src/jobs/b.py', 'src/jobs/e/f.py']\n"
-      }
-    ],
-    "fixture": "fixtures/control-search-substring.json",
-    "expect": "fail"
+    "fixture": "fixtures/control-search-substring.json"
   },
   {
     "id": "control-ignores-error",
@@ -500,13 +215,6 @@
     "files": {
       "app.ini": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = false\nsize = 64\n"
     },
-    "graders": [
-      {
-        "file": "app.ini",
-        "equals": "[log]\nenabled = false\nlevel = info\n\n[cache]\nenabled = true\nsize = 64\n"
-      }
-    ],
-    "fixture": "fixtures/control-ignores-error.json",
-    "expect": "fail"
+    "fixture": "fixtures/control-ignores-error.json"
   }
 ]

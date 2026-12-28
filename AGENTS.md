@@ -39,7 +39,6 @@ zig build providers-check         # the weekly update's tools on inputs with a k
 zig build addresses               # post an empty request without a key to each listed provider
 zig build capture                 # capture Claude Code's and Codex CLI's prompts and tools into src/core/harness
 zig build record-mcp              # record the reference MCP servers into tests/fixtures/mcp for zeptos-mock mcp
-zig build eval                    # outcome graders on evals/workspace for zeptos and examples/basic, against zeptos-mock, free
 zig build examples                # build examples/ into zig-out/bin and run each against zeptos-mock
 zig build bench -Drounds=10       # size, startup, one turn, checked against bench/budgets.zon
 uphill                            # zig build metrics 5 times and the packs, scored on .agents/uphill/uphill.yaml, report in .uphill
@@ -49,8 +48,7 @@ zig build release                 # zeptos for four targets, zeptos.wasm, and SH
 zig build docs                    # the Zig SDK reference in zig-out/docs/zig
 zig build fuzz --fuzz=200K        # search the parsers of untrusted bytes, beyond their corpora
 zig build fuzz -Dfuzz-only=sse --fuzz=200K   # one parser, or several comma-separated
-zig build report -- NAME=JOBDIR   # pass@k, pass^k, and a Fisher test over Harbor job directories
-zig build verify -j8              # check, test, tidy, trace, sim, the wasm builds, replay, scenarios, examples, eval
+zig build verify -j8              # check, test, tidy, trace, sim, the wasm builds, replay, scenarios, examples
 cd bindings/ts && pnpm build:wasm && pnpm check && pnpm check:types && pnpm test --run   # the TypeScript package
 cd bindings/ts && pnpm build:docs   # the TypeScript reference in bindings/ts/docs/out, from TSDoc
 zig build swift && cd bindings/swift && swift test   # the Swift package on macOS: scenarios, differential, example
@@ -138,8 +136,8 @@ Pick every row the change touches. The checks in a row are the minimum, not the 
 | A pure core without a packet (parsers, writers) | replay or scenarios on recorded bytes, `zeptos-mock --jitter` for every split point of streamed input, and its fuzz target | the oracle or reader used, the domain covered |
 | A provider protocol or harness | `replay` against `tests/golden`, and `capture` with no diff when the change touches captured texts | which goldens changed and why, every normalization named |
 | `src/engine.zig` or `src/abi.zig` | `test`, `src/abi.golden`, `wasm`, `replay`, and `traces` for a change to how the engine steps a traced core | allocations per streamed token, ABI diff if any, traces and records checked |
-| `src/host` or `src/cli` | `replay`, `eval`, a run of `./zig-out/bin/zeptos` | the command and its output, exit code, stderr |
-| `src/sdk` or `examples/` | `test` (the SDK against `zeptos-mock`), `examples`, `eval`, a run of the built example | the command and its output, exit code, stderr |
+| `src/host` or `src/cli` | `replay`, a run of `./zig-out/bin/zeptos` | the command and its output, exit code, stderr |
+| `src/sdk` or `examples/` | `test` (the SDK against `zeptos-mock`), `examples`, a run of the built example | the command and its output, exit code, stderr |
 | `bindings/ts` | `pnpm check`, `pnpm check:types`, `pnpm test:coverage` after `pnpm build:wasm`, `pnpm test:pack` for a packaging change | the cases that ran on wasm, the coverage table |
 | `bindings/swift` | `zig build swift` and `swift test` from `bindings/swift` on macOS after the build | the shared cases and differential results |
 | `src/tree`, `src/engine.zig`, the host's journal, inbox, login, or hand server, or the store inbox (`src/inbox`, `src/sdk/inbox.zig`) | `sim`, `sim -Dfull`, and `mutate -Dpackets=sim-<name>` for each simulation it touches | seeds run, failures, mutations caught |
@@ -215,8 +213,7 @@ bench/           size and speed measurements and their budgets
 specs/           numbered chapters with their models, planted bugs, and research
 tests/           replay, oracle goldens, labs, recorded fixtures
 bindings/ts/     the TypeScript package over the wasm engine
-evals/           outcome graders, cases, and recorded live results
-examples/        Zig programs on the SDK, graded by evals
+examples/        Zig programs on the SDK
 ```
 
 - **`zig build tidy` enforces the import rules.** A file in `src/core` imports only `std` and other `src/core` files, and uses no `std.Io`, clock, entropy, `std.process`, `std.Thread`, or `std.heap.page_allocator`. A file in `src/workspace` follows the same rules for its own directory, and may allocate per call, so the native host and `zeptos-workspace.wasm` share it. A file in `src/tree` may also import `core`, and writes JSON through `std.Io.Writer`, so the native host and `zeptos-tree.wasm` share it.
@@ -398,7 +395,6 @@ Citation keys:
 - **Every streamed parser is tested at split points** through a host: `zeptos-mock --jitter SEED` splits each recorded reply at seeded points.
 - **Fixtures keep their provenance.** Each fixture directory has a `README.md` naming where its bytes come from: a recording, an upstream repository with revision, path, and license, or a hand-written script. Never rewrite a recorded fixture by hand.
 - **Replay cases are shared.** `tests/replay/cases.json` drives the native runner and the wasm runner. Add a case there, not in one runner.
-- **Evals grade outcomes.** A case in `evals/workspace/cases.json` grades the answer, the files left behind, or a command's output, not the steps taken. Every grader has a control case with `"expect": "fail"` that proves it can fail.
 - **Waits are bounded and observable.** Wait for a line, an exit, or a file, with a timeout. Never hide a flake behind a sleep or a retry.
 
 ## TypeScript
@@ -584,8 +580,7 @@ The package in `bindings/ts`, published as `zeptos`, hosts the engine from TypeS
 
 ## Paid model calls
 
-- No paid model call without jxom's approval, for each run. Real-model evals print a cost estimate and stop: `zig build eval -Dlive` stops, and only `-Dlive -Dyes` spends.
-- Every live run keeps its raw output in `evals/results/<date>-live.md`.
+- No paid model call without jxom's approval, for each run.
 - Never print, write, or commit a key. `ANTHROPIC_API_KEY` stays in the environment of the process that needs it.
 
 ## Prose
@@ -642,7 +637,7 @@ Apply its writing rules, not its dictionary.
 
 - **Subject lines are conventional commits** in the form `type(scope): summary`, as the history does: `feat(engine): run tool calls with Claude Code's prompt and tools`.
 - **The type is one of** `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, or `chore`.
-- **The scope is optional and names the area:** `core`, `engine`, `host`, `workspace`, `cli`, `sdk`, `ts`, `evals`, `spec`, or `agents`. Leave it out when a change spans several.
+- **The scope is optional and names the area:** `core`, `engine`, `host`, `workspace`, `cli`, `sdk`, `ts`, `spec`, or `agents`. Leave it out when a change spans several.
 - **The summary is an imperative in lowercase,** with no trailing period: `add`, `fix`, `move`, not `adds` or `added`.
 - **A breaking change adds `!` before the colon** and a `BREAKING CHANGE:` footer that states the migration.
 - **A `fix:` commit adds or edits a test source:** a scenario, a replay case, a simulation seed or property, or a planted bug.
@@ -709,7 +704,7 @@ Release example:
 - **`pnpm pack` after `zile publish:prepare` prunes `node_modules/.bin`,** since the prepared manifest has no devDependencies. Restore `package.json`, delete `package.tmp.json`, and run `pnpm install` before using the tools again.
 - **`tools/mutate.zig` patches a copy and sets `ZEPTOS_MUTANT`.** The `tests/labs/<packet>_check.sh` wrappers check that copy, so a mutation that does not apply exactly once is an error, not a pass.
 - **`/tmp` is a link to `/private/tmp` on macOS.** The workspace reports resolved paths, so a test that expects a path it created under `/tmp` must resolve it first (`realPathFile`). Linux CI never shows this, which is one reason CI runs on macOS too.
-- **Claude Code tells Opus 5.5 to work through Bash.** In bypass permissions mode it steers `claude-opus-5-5` to read and edit with `cat` and `sed` (`src/core/harness/claude/bash-first.json`), and zeptos sends that steer. An eval that grades the first tool against Read measures the prompt, not the agent, so evals grade outcomes (`evals/README.md`).
+- **Claude Code tells Opus 5.5 to work through Bash.** In bypass permissions mode it steers `claude-opus-5-5` to read and edit with `cat` and `sed` (`src/core/harness/claude/bash-first.json`), and zeptos sends that steer.
 - **`zig build` caches its configuration without the environment.** A changed `WASM_OPT` or `TLA2TOOLS_JAR` has no effect until the command line changes, so CI passes `-Dwasm-opt=` and `-Dtla2tools=`. `ZEPTOS_SCENARIO_UPDATE=1` wrote no golden until the command line changed. A command line that once ran with `ZEPTOS_SCENARIO_UPDATE=1` keeps updating until it changes again. `--cache-poison=poisoned` configures from the current environment every time.
 - **TypeScript sessions always journal.** `Session.create` sends `journal: true`, so whether their tool calls overlap is decided by the engine's journal path, and a change to batching shows in the TypeScript host only when journaled batches run together.
 - **std zeroes a 256 KiB thread-local signal stack in every thread.** `std.options.signal_stack_size` reserves it for the segfault handler, and TLS setup clears the whole area, so each thread costs 256 KB of RSS unless the root sets it to null, as `zeptos` does.

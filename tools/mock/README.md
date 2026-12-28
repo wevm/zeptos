@@ -1,6 +1,6 @@
 # zeptos-mock replays recorded provider exchanges and checks every request against the provider contract
 
-`zeptos-mock` is a zero-dependency Zig 0.17.1 HTTP server that stands in for model providers in tests, benchmarks, and eval smoke runs. Its contract rules are in `contract.zig`.
+`zeptos-mock` is a zero-dependency Zig 0.17.1 HTTP server that stands in for model providers in tests and benchmarks. Its contract rules are in `contract.zig`.
 
 ```sh
 # zig-out/bin/zeptos-mock and zig-out/bin/zeptos-sim, then the mock's tests, which build it as zeptos-sim
