@@ -1,11 +1,11 @@
 //! The Zig SDK through its public module, against `zeptos-mock` replaying the recorded
 //! exchanges in `tests/fixtures/anthropic`, the cases the TypeScript package's suites run
-//! (`bindings/ts/src/Session.test.ts` and `plugins/tool.test.ts`). The workspace plugin runs in
-//! `zig build eval`, through `examples/basic.zig`, and here for a background Bash command, on the
-//! scripted `tests/fixtures/zeptos/bash-moved.json`, and for a steer during a tool round on
-//! `tests/fixtures/zeptos/bash-echo.json`, and for a batch of Bash calls and a cancel during one on
-//! `tests/fixtures/zeptos/bash-parallel.json` and `bash-parallel-order.json`. The retry of a model
-//! call runs on `anthropic/server-error.json`, with its real 585 ms wait, and a compaction on
+//! (`bindings/ts/src/Session.test.ts` and `plugins/tool.test.ts`). The workspace plugin runs
+//! here for a background Bash command, on the scripted `tests/fixtures/zeptos/bash-moved.json`,
+//! and for a steer during a tool round on `tests/fixtures/zeptos/bash-echo.json`, and for a
+//! batch of Bash calls and a cancel during one on `tests/fixtures/zeptos/bash-parallel.json`
+//! and `bash-parallel-order.json`. The retry of a model call runs on
+//! `anthropic/server-error.json`, with its real 585 ms wait, and a compaction on
 //! `tests/fixtures/zeptos/compact-auto.json`, and the agent tree on
 //! `tests/fixtures/zeptos/agents-spawn.json`.
 const builtin = @import("builtin");

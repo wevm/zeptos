@@ -1,6 +1,6 @@
 //! A headless coding agent on the current directory, on the Zig SDK: one client with the
 //! workspace plugin, one session, one prompt. The answer streams to stdout, and each tool call
-//! writes `· <Tool>` to stderr, as `zeptos exec` does. `zig build eval` grades it beside `zeptos`.
+//! writes `· <Tool>` to stderr, as `zeptos exec` does.
 //!
 //! basic [-m MODEL] PROMPT
 //!
@@ -28,8 +28,7 @@ pub fn main(init: std.process.Init) !void {
         .environ_map = env,
     });
     defer client.deinit();
-    // The eval grades it beside `zeptos exec --orchestration direct`, on fixtures whose model calls
-    // each tool itself.
+    // The model calls each tool itself, not from Code Mode's cells.
     const session = try client.session(.{ .model = model, .orchestration = .direct });
     defer session.deinit();
 

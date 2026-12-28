@@ -215,8 +215,6 @@ correctness:
     bindings/ts/src/providers/openaiCompatible.ts: { baseline: 0 }
     bindings/ts/src/transports/http.ts: { baseline: 0 }
     build.zig: { baseline: 0 }
-    evals/report.zig: { baseline: 0 }
-    evals/run.zig: { baseline: 0 }
     examples/agents.zig: { baseline: 0 }
     examples/background.zig: { baseline: 0 }
     examples/basic.zig: { baseline: 0 }
@@ -406,7 +404,6 @@ style:
     bindings/ts/src/providers/openaiCompatible.test.ts: { baseline: fail }
     bindings/ts/test/Scenario.ts: { baseline: fail }
     build.zig: { baseline: fail }
-    evals/run.zig: { baseline: fail }
     src/cells/cells.zig: { baseline: fail }
     src/cli/main.zig: { baseline: fail }
     src/core/cells.zig: { baseline: fail }
@@ -580,7 +577,6 @@ style:
     bindings/ts/src/providers/ollama.test.ts: { baseline: fail }
     bindings/ts/src/providers/openai.test.ts: { baseline: fail }
     build.zig: { baseline: fail }
-    evals/report.zig: { baseline: fail }
     examples/basic.zig: { baseline: fail }
     examples/local.zig: { baseline: fail }
     examples/ping.zig: { baseline: fail }
@@ -724,15 +720,6 @@ style:
 documentation:
   sentence-words:
     "*": { baseline: fail }
-    evals/REPORT.md: { baseline: pass }
-    evals/results/2026-11-18-live-m3.md: { baseline: pass }
-    evals/results/2026-11-18-live.md: { baseline: pass }
-    evals/tasks/add-cli-flag/instruction.md: { baseline: pass }
-    evals/tasks/fix-failing-test/instruction.md: { baseline: pass }
-    evals/tasks/impossible-preimage/instruction.md: { baseline: pass }
-    evals/tasks/rename-function/instruction.md: { baseline: pass }
-    evals/tasks/three-modules/instruction.md: { baseline: pass }
-    evals/tasks/write-greeting/instruction.md: { baseline: pass }
     examples/README.md: { baseline: pass }
     src/core/harness/claude/README.md: { baseline: pass }
     src/core/harness/codex/README.md: { baseline: pass }
@@ -743,17 +730,6 @@ documentation:
     tests/replay/README.md: { baseline: pass }
   paragraph-words:
     "*": { baseline: fail }
-    evals/REPORT.md: { baseline: pass }
-    evals/harbor/fixtures/README.md: { baseline: pass }
-    evals/results/2026-11-18-live-m3.md: { baseline: pass }
-    evals/results/2026-11-18-live.md: { baseline: pass }
-    evals/results/2026-11-21-terminal-bench-sample.md: { baseline: pass }
-    evals/tasks/add-cli-flag/instruction.md: { baseline: pass }
-    evals/tasks/fix-failing-test/instruction.md: { baseline: pass }
-    evals/tasks/impossible-preimage/instruction.md: { baseline: pass }
-    evals/tasks/rename-function/instruction.md: { baseline: pass }
-    evals/tasks/three-modules/instruction.md: { baseline: pass }
-    evals/tasks/write-greeting/instruction.md: { baseline: pass }
     src/core/harness/codex/danger_full_access.md: { baseline: pass }
     src/core/harness/codex/never.md: { baseline: pass }
     tests/fixtures/openai-chat/README.md: { baseline: pass }
@@ -771,11 +747,6 @@ documentation:
   passive-voice:
     "*": { baseline: fail }
     bench/results/2026-11-21-metrics.md: { baseline: pass }
-    evals/REPORT.md: { baseline: pass }
-    evals/results/2026-11-18-live.md: { baseline: pass }
-    evals/tasks/add-cli-flag/instruction.md: { baseline: pass }
-    evals/tasks/fix-failing-test/instruction.md: { baseline: pass }
-    evals/tasks/write-greeting/instruction.md: { baseline: pass }
     examples/README.md: { baseline: pass }
     src/core/harness/claude/README.md: { baseline: pass }
     src/core/harness/claude/code_mode.md: { baseline: pass }
@@ -787,16 +758,6 @@ documentation:
   wordy-words:
     "*": { baseline: fail }
     bench/results/2026-11-21-metrics.md: { baseline: pass }
-    evals/REPORT.md: { baseline: pass }
-    evals/harbor/fixtures/README.md: { baseline: pass }
-    evals/results/2026-11-18-live-m3.md: { baseline: pass }
-    evals/results/2026-11-18-live.md: { baseline: pass }
-    evals/results/2026-11-18-ollama-ab.md: { baseline: pass }
-    evals/results/2026-11-21-terminal-bench-sample.md: { baseline: pass }
-    evals/tasks/fix-failing-test/instruction.md: { baseline: pass }
-    evals/tasks/impossible-preimage/instruction.md: { baseline: pass }
-    evals/tasks/three-modules/instruction.md: { baseline: pass }
-    evals/tasks/write-greeting/instruction.md: { baseline: pass }
     examples/README.md: { baseline: pass }
     src/core/harness/claude/README.md: { baseline: pass }
     src/core/harness/codex/README.md: { baseline: pass }
@@ -817,7 +778,6 @@ documentation:
     DECISIONS.md: { baseline: fail }
     README.md: { baseline: fail }
     bench/results/2026-11-21-metrics.md: { baseline: fail }
-    evals/results/2026-11-18-ollama-ab.md: { baseline: fail }
     src/core/harness/codex/codex-unknown-model.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-astra.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-luna.md: { baseline: fail }
@@ -830,7 +790,6 @@ documentation:
     "*": { baseline: pass }
     DECISIONS.md: { baseline: fail }
     README.md: { baseline: fail }
-    evals/results/2026-11-17-live.md: { baseline: fail }
     src/core/harness/claude/code_mode.md: { baseline: fail }
     src/core/harness/claude/compact.md: { baseline: fail }
     src/core/harness/codex/codex-unknown-model.md: { baseline: fail }
@@ -843,15 +802,6 @@ documentation:
   conversational-verbs:
     "*": { baseline: fail }
     bench/results/2026-11-21-metrics.md: { baseline: pass }
-    evals/harbor/fixtures/README.md: { baseline: pass }
-    evals/results/2026-11-18-live-m3.md: { baseline: pass }
-    evals/results/2026-11-18-ollama-ab.md: { baseline: pass }
-    evals/results/2026-11-21-terminal-bench-sample.md: { baseline: pass }
-    evals/tasks/add-cli-flag/instruction.md: { baseline: pass }
-    evals/tasks/fix-failing-test/instruction.md: { baseline: pass }
-    evals/tasks/rename-function/instruction.md: { baseline: pass }
-    evals/tasks/three-modules/instruction.md: { baseline: pass }
-    evals/tasks/write-greeting/instruction.md: { baseline: pass }
     src/core/harness/claude/README.md: { baseline: pass }
     src/core/harness/claude/compact.md: { baseline: pass }
     src/core/harness/codex/danger_full_access.md: { baseline: pass }
@@ -881,7 +831,6 @@ documentation:
     src/core/harness/codex/known-gpt-daybreak-blue-latest.md: { baseline: fail }
   semicolons:
     "*": { baseline: pass }
-    evals/tasks/three-modules/instruction.md: { baseline: fail }
     src/core/harness/codex/codex-unknown-model.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-astra.md: { baseline: fail }
     src/core/harness/codex/known-gpt-6-luna.md: { baseline: fail }

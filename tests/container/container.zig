@@ -1,8 +1,7 @@
 //! The brain on this machine and its hand in a container, killed mid-call (M7's end-to-end).
-//! `zeptos exec --hand` starts `zeptos hand --stdio` in a Debian container with `docker exec -i`, as
-//! `evals/harbor/zeptos_external.py` does, and `zeptos-mock` serves
-//! `tests/fixtures/zeptos/codex-exec-slow.json`, whose call counts its runs in `runs` and marks its
-//! start in `started`. The container runs as this user with the run's directory as its
+//! `zeptos exec --hand` starts `zeptos hand --stdio` in a Debian container with `docker exec -i`,
+//! and `zeptos-mock` serves `tests/fixtures/zeptos/codex-exec-slow.json`, whose call counts its
+//! runs in `runs` and marks its start in `started`. The container runs as this user with the run's directory as its
 //! `/work`, so the files and the hand's process are readable and killable from here.
 //!
 //! - **The hand dies mid-call.** The hand's process is killed with SIGKILL once the call started.

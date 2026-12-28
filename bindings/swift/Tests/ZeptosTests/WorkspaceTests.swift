@@ -5,7 +5,7 @@ import Testing
 
 /// The `workspace()` plugin against native `zeptos exec`, as
 /// `bindings/ts/src/plugins/workspace.test.ts` checks TypeScript's: every case in
-/// `evals/workspace/cases.json`, a Bash command whose output passes the stream cap, and three
+/// `tests/workspace/cases.json`, a Bash command whose output passes the stream cap, and three
 /// background Bash cases replay their recorded model answers twice, once through the Swift host
 /// and once through the native binary. Both must send the same requests and leave the same files
 /// behind, task files included. The background cases draw counted task ids on both hosts:
@@ -15,7 +15,7 @@ import Testing
   init() { Scenario.pin() }
 
   static let repository = HandServers.repository
-  static let casesPath = "\(repository)/evals/workspace/cases.json"
+  static let casesPath = "\(repository)/tests/workspace/cases.json"
 
   /// One case: its fixture, prompt, files, and the task files its requests name.
   struct Case: Sendable, CustomTestStringConvertible {
@@ -46,7 +46,7 @@ import Testing
       }
       return Case(
         id: entry["id"]?.string ?? "",
-        fixture: "../../evals/workspace/\(entry["fixture"]?.string ?? "")",
+        fixture: "../../tests/workspace/\(entry["fixture"]?.string ?? "")",
         prompt: entry["prompt"]?.string ?? "", files: files)
     }
   }()

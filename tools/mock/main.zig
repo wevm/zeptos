@@ -1,4 +1,4 @@
-//! zeptos-mock: a model provider stand-in for zeptos's tests, benchmarks, and eval smoke runs.
+//! zeptos-mock: a model provider stand-in for zeptos's tests and benchmarks.
 //!
 //! `zeptos-mock replay <fixture.json> [--port N] [--record DIR]` answers the Nth request with the Nth
 //! recorded exchange and refuses a request that does not match it. `zeptos-mock script <script.json>`

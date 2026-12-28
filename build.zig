@@ -444,12 +444,11 @@ pub fn build(b: *std.Build) void {
         check.dependOn(&exe.*.step);
         examples.dependOn(&b.addInstallArtifact(exe.*, .{}).step);
     }
-    const basic = example_exes[0];
     // `bindings/ts/src/Store.test.ts` runs this one on Postgres, which `zig build examples` lacks.
     for (example_names, example_exes) |name, exe|
         if (std.mem.eql(u8, name, "server")) b.installArtifact(exe);
 
-    // zeptos-mock: the model provider stand-in that tests, replay, bench, and eval run. zeptos-sim: the
+    // zeptos-mock: the model provider stand-in that tests, replay, and bench run. zeptos-sim: the
     // same source with forward mode and the queue, a local model provider for free runs.
     const mock = mockFor(b, "zeptos-mock", target, optimize, strip);
     b.installArtifact(mock);
@@ -1374,59 +1373,6 @@ pub fn build(b: *std.Build) void {
     check.dependOn(&b.addExecutable(.{ .name = "metrics-driver", .root_module = b.createModule(.{ .root_source_file = b.path("bench/metrics_driver.zig"), .target = b.graph.host, .optimize = optimize, .imports = &.{ .{ .name = "zeptos", .module = sdk }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } } }) }).step);
     test_step.dependOn(&b.addRunArtifact(toolTest(b, "bench/metrics.zig", optimize)).step);
 
-    // Evals: mock runs gate merges, live runs are opt in and stop before a paid call without --yes.
-    // A live run grades the shipped build. A mock run grades the `zeptos` and `zeptos-mock` that replay
-    // runs, in the command line's mode, so `verify` builds no ReleaseSafe `zeptos` for it.
-    const eval_exe = devTool(b, "eval", "evals/run.zig", &.{});
-    const eval_run = b.addRunArtifact(eval_exe);
-    const live = b.option(bool, "live", "Run evals against the real provider (paid)") orelse false;
-    eval_run.addArg("--zeptos");
-    eval_run.addArtifactArg(if (live) bench_zeptos else zeptos);
-    eval_run.addArg("--cases");
-    eval_run.addFileArg(b.path("evals/workspace/cases.json"));
-    // Code Mode, zeptos's default.
-    eval_run.addArgs(&.{ "--orchestration", "code-mode" });
-    if (live) {
-        eval_run.addArgs(&.{ "--live", "--trials", b.option([]const u8, "trials", "Eval trials per case (default 3)") orelse "3" });
-        if (b.option(bool, "yes", "Allow paid eval calls") orelse false) eval_run.addArg("--yes");
-    } else {
-        eval_run.addArg("--mock");
-        eval_run.addArtifactArg(mock);
-    }
-    // A live run waits for its terminal, and a mock run runs beside the other checks.
-    if (live) eval_run.has_side_effects = true else _ = parallel(eval_run);
-    const eval_step = b.step("eval", "Grade zeptos in Code Mode and with direct calls, and examples/basic, on evals/workspace, against zeptos-mock unless -Dlive");
-    eval_step.dependOn(&eval_run.step);
-    if (!live) {
-        // The example answers the same recorded cases, so a host built from the public modules
-        // passes or fails with zeptos.
-        const basic_eval = parallel(b.addRunArtifact(eval_exe));
-        basic_eval.addArg("--zeptos");
-        basic_eval.addArtifactArg(basic);
-        basic_eval.addArgs(&.{ "--agent", "example", "--cases" });
-        basic_eval.addFileArg(b.path("evals/workspace/cases.json"));
-        basic_eval.addArg("--mock");
-        basic_eval.addArtifactArg(mock);
-        eval_step.dependOn(&basic_eval.step);
-        // zeptos with direct calls, as the example makes them.
-        const direct_eval = parallel(b.addRunArtifact(eval_exe));
-        direct_eval.addArg("--zeptos");
-        direct_eval.addArtifactArg(zeptos);
-        direct_eval.addArgs(&.{ "--orchestration", "direct", "--cases" });
-        direct_eval.addFileArg(b.path("evals/workspace/cases.json"));
-        direct_eval.addArg("--mock");
-        direct_eval.addArtifactArg(mock);
-        eval_step.dependOn(&direct_eval.step);
-    }
-    test_step.dependOn(&b.addRunArtifact(toolTest(b, "evals/run.zig", optimize)).step);
-
-    const report_exe = devTool(b, "report", "evals/report.zig", &.{});
-    const report_run = b.addRunArtifact(report_exe);
-    report_run.addPassthruArgs();
-    report_run.has_side_effects = true;
-    b.step("report", "Summarize Harbor job directories: zig build report -- NAME=JOBDIR... [--k N]").dependOn(&report_run.step);
-    test_step.dependOn(&b.addRunArtifact(toolTest(b, "evals/report.zig", optimize)).step);
-
     // Release assets in zig-out/release: zeptos for each shipped target, ReleaseSafe and stripped for
     // the baseline CPU as bench measures it, the wasm engine, and SHA256SUMS over them, which
     // tools/install.sh checks before it installs. Release builds each asset in its own job, since
@@ -1501,7 +1447,7 @@ pub fn build(b: *std.Build) void {
     // `spec`, `lab`, `mutate`, `mutants`, `-Dfull`, `coverage`, `bench`, and `fuzz` run as CI jobs
     // of their own (AGENTS.md, Commands).
     const verify = b.step("verify", "Compile everything and run the integration checks, in under 5 minutes");
-    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples, eval_step }) |s| verify.dependOn(s);
+    for ([_]*std.Build.Step{ check, test_step, tidy, trace, sim_step, wasm_step, workspace_wasm_step, tree_wasm_step, hand_wasm_step, hand_server_wasm_step, mcp_wasm_step, inbox_wasm_step, remote_wasm_step, voice_wasm_step, swift_step, replay, scenarios, recordings, providers_check, examples }) |s| verify.dependOn(s);
 
     // Line coverage of `src` under kcov (tools/coverage.zig): the unit tests, the SDK's tests,
     // replay, and the scenarios, each built with LLVM, and every `zeptos` and `zeptos-counted` they

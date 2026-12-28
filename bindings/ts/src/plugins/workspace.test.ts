@@ -1,5 +1,5 @@
 /**
- * The `workspace()` plugin against native `zeptos exec`: every case in `evals/workspace/cases.json`,
+ * The `workspace()` plugin against native `zeptos exec`: every case in `tests/workspace/cases.json`,
  * a Bash command whose output passes the stream cap, and three background Bash cases (a task
  * that ends during a round, a command moved to the background that the hold waits for, and
  * TaskStop) replay their recorded model answers twice, once through the TypeScript host on the
@@ -37,7 +37,7 @@ type Case = {
 
 const root = new URL('../../../../', import.meta.url)
 const bin = (name: string) => Path.join(root.pathname, 'zig-out/bin', name)
-const casesPath = new URL('evals/workspace/cases.json', root).pathname
+const casesPath = new URL('tests/workspace/cases.json', root).pathname
 const cases = JSON.parse(await Fs.readFile(casesPath, 'utf8')) as readonly Case[]
 
 /** A Bash task file a tool result names: `{tmp}/zeptos/{session}/tasks/{id}.output`. */

@@ -2,7 +2,7 @@
 
 Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by the name a dependent package uses.
 
-`zig build examples` builds them into `zig-out/bin` and runs each against `zeptos-mock` replaying a recorded exchange (`tools/examples.zig`), and `zig build verify` does too. `zig build eval` also grades `basic` on the cases in `evals/workspace`, beside `zeptos`. The TypeScript examples in [`bindings/ts/examples`](../bindings/ts/examples) run the same fixtures in `pnpm test`. Each `zig` block of the root README is lines of one of these programs, which `zig build tidy` checks.
+`zig build examples` builds them into `zig-out/bin` and runs each against `zeptos-mock` replaying a recorded exchange (`tools/examples.zig`), and `zig build verify` does too. The TypeScript examples in [`bindings/ts/examples`](../bindings/ts/examples) run the same fixtures in `pnpm test`. Each `zig` block of the root README is lines of one of these programs, which `zig build tidy` checks.
 
 | Example | What it shows | TypeScript |
 | --- | --- | --- |
