@@ -511,6 +511,7 @@ pub const aihubmix: Definition = .{
     \\gemini-4-carbon 1048576 2.2/11/0.11
     \\gemini-4-hydrogen 1048576 1.5/7.5/0.075
     \\gemini-4-neon 1048576 3.3/16.5/0.165
+    \\gemini-helium 1048576 1.65/8.25/0.0825
     \\gemma-4-26b-a4b-it-free 262144
     \\gemma-4-31b-it-free 262144
     \\glm-4.5v 65536 0.274/1.096>32000:0.548/1.644
@@ -743,7 +744,7 @@ pub const aimlapi: Definition = .{
     \\z-ai/glm-5-turbo 262144 1.2/4/0.24
     \\z-ai/glm-5.3-flash 1048576 0.12/0.4/0.024
     \\z-ai/glm-5v-turbo 202752 1.2/4/0.24
-    \\zhipu/glm-5.2 1000000 0.31/2.4/0.075
+    \\zhipu/glm-5.2 1000000 0.19/4.4/0.18
     \\zhipu/glm-5.3 1024000 1.4/4.4/0.26
     ,
 };
@@ -869,7 +870,9 @@ pub const alibaba: Definition = .{
     \\mindlab/macaron-v1-tall 262144 0.45/2.6/0.08/0.08
     \\mindlab/macaron-v1.1-coding-venti 1048576 1.19/3.74/0.22/0.22
     \\mindlab/macaron-v1.1-venti 1048576 1.19/3.74/0.22/0.22
+    \\mindlab/macaron-v1.1-venti-max 1048576 4/20/0.2
     \\mindlab/macaron-v1.1-venti-pro 1048576 2/10/0.1/0.1
+    \\mindlab/macaron-v1.1-venti-ultra 1048576 4/20/0.2
     \\qwen-flash-character 32768 0.05/0.4/0.01
     \\qwen-mt-flash 16384 0.16/0.49
     \\qwen-mt-lite 16384 0.12/0.36
@@ -1461,7 +1464,9 @@ pub const byteplus: Definition = .{
     .model_lines =
     \\deepseek-v4-1-flash-260910 1000000 0.15/0.6/0.003
     \\deepseek-v4-1-flash-261017 1000000 0.15/0.6/0.003
+    \\deepseek-v4-1-flash-261214 1048576 0.15/0.6/0.003
     \\deepseek-v4-1-flash-economy-261017 1000000 0.12/0.48/0.002
+    \\deepseek-v4-1-flash-economy-261214 1048576 0.12/0.48/0.002
     \\deepseek-v4-flash-260425 1000000 0.44/1.32/0.014
     \\deepseek-v4-flash-ga-260731 1000000 0.44/1.32/0.014
     \\deepseek-v4-pro-260425 1000000 1.32/3.96/0.044
@@ -1469,6 +1474,7 @@ pub const byteplus: Definition = .{
     \\dola-seed-2-1-turbo-260628 262144 0.5/2.5/0.1
     \\glm-5-2-260617 1000000 1.4/4.4/0.26
     \\glm-5-3-flash-260828 1000000 0.15/0.5/0.03
+    \\glm-5-4-261123 1048576 1.4/4.4/0.26
     \\seed-2-0-code-preview-260328 262144 0.5/3/0.1>128000:1/6/0.2
     \\seed-2-0-lite-260428 262144 0.25/2/0.05>128000:0.5/4/0.1
     \\seed-2-0-mini-260428 262144 0.1/0.4/0.02>128000:0.2/0.8/0.04
@@ -1564,31 +1570,47 @@ pub const chutes: Definition = .{
     .base_url = "https://llm.chutes.ai/v1",
     .key_env = &.{"CHUTES_API_KEY"},
     .model_lines =
-    \\Amazon-FMR/Ergo-TEE 1048576 0.85/2.65/0.028475
+    \\Amazon-FMR/Ergo-TEE 1048576 1.6/5.05/0.0544
+    \\Qwen/Qwen3-30B-A3B-Instruct-2507-TEE 262144 0.1/0.32/0.05
+    \\Qwen/Qwen3-Coder-Next-TEE 262144 0.11/0.8/0.0495
+    \\Qwen/Qwen3-VL-30B-A3B-Instruct-TEE 262144 0.17/0.65/0.085
     \\Qwen/Qwen3.5-27B-TEE 262144 0.225/1.88/0.05625
     \\Qwen/Qwen3.6-27B-TEE 262144 0.31/3.04/0.1178
     \\Qwen/Qwen3.8-2.4T-A95B 1000000 2/6/0.25
     \\Qwen/Qwen3.8-27B-TEE 262144 0.075/1.56/0.0204
+    \\Qwen/Qwen3.8-Flash 1000000 0.142/0.446/0.0152
     \\Qwen/Qwen3.8-Max-0902 1000000 2/6/0.25
-    \\Qwen/Qwen4-35B-A3B-TEE 1048576 0.036/0.22/0.0018
+    \\Qwen/Qwen4-35B-A3B-TEE 1048576 0.06/0.37/0.003
     \\Qwen/Qwen4-Max 1000000 1.5/4.5/0.075
     \\coder3101/gemma-4-31B-it-heretic-TEE 131072 0.4/1.2/0.2
     \\dealignai/DeepSeek-V4.1-Flash-1214-UNCENSORED-TEE 1048576 0.55/1.4/0.077
-    \\dealignai/GLM-5.3-Flash-UNCENSORED-TEE 1048576 0.165/0.55/0.076065
-    \\deepseek-ai/DeepSeek-V4-Pro-0813 1000000 0.85/2.65/0.15
-    \\deepseek-ai/DeepSeek-V4.1-Flash-1017 1000000 0.3/1.2/0.03
-    \\deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE 1048576 0.55/1.4/0.077
+    \\dealignai/GLM-5.3-Flash-UNCENSORED-TEE 1048576 0.7/2.4/0.161
+    \\deepseek-ai/DeepSeek-V3.2-TEE 163840 1.42/4.7/0.2982
+    \\deepseek-ai/DeepSeek-V4-Flash-0731 1000000 0.411/1.232/0.041
+    \\deepseek-ai/DeepSeek-V4-Pro 1000000 1.6/3.2/0.133
+    \\deepseek-ai/DeepSeek-V4-Pro-0813 1000000 0.85/2.65/0.12
+    \\deepseek-ai/DeepSeek-V4.1-Flash 1000000 0.2/0.8/0.005
+    \\deepseek-ai/DeepSeek-V4.1-Flash-1017 1000000 0.2/0.8/0.005
+    \\deepseek-ai/DeepSeek-V4.1-Flash-1214 1000000 0.2/0.8/0.005
+    \\deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE 1048576 0.65/3.35/0.0065
     \\google/gemma-4-26B-A4B-it-TEE 262144 0.04/0.146/0.0108
-    \\google/gemma-4-31B-turbo-TEE 131072 0.12/0.37/0.0708
+    \\google/gemma-4-31B-turbo-TEE 131072 0.095/0.29/0.05605
+    \\meta/Muse-Glimmer-1.5-30B-TEE 1048576 0.3/1.2/0.039
+    \\mistralai/Mistral-Nemo-Instruct-2407-TEE 131072 0.03/0.03/0.015
     \\moonshotai/Kimi-K2.7-Code 262144 0.832/3.5/0.167
     \\moonshotai/Kimi-K3-TEE 1048576 2.3/12/0.17411
+    \\moonshotai/Kimi-K3.1-Pro-TEE 1048576 2.7/13.5/0.27
+    \\openai/gpt-oss-120b-TEE 131072 0.12/0.5/0.042
     \\orcarouter/Qwen3.8-27B-Uncensored-TEE 262144 0.1/2/0.05
     \\sn120/SN120-I-9B-TEE 262144 0.0306/0.1223/0.00306
+    \\tencent/Hy4.1-Flash-TEE 1048576 0.6/2.4/0.06
     \\thinkingmachines/Inkling-2-Mini-TEE 262144 0.06/0.24/0.02838
-    \\zai-org/GLM-5.1-TEE 202752 1.25/4/0.2
+    \\zai-org/GLM-5.1-TEE 202752 1.95/6.2/0.312
     \\zai-org/GLM-5.2-Fast 1048576 2.45/7.7/0.49
     \\zai-org/GLM-5.2-TEE 1048576 1.35/4.25/0.135
     \\zai-org/GLM-5.3 1048576 1.225/3.85/0.245
+    \\zai-org/GLM-5.3-Prime 1048576 1.867/5.867/0.374
+    \\zai-org/GLM-5.4 1048576 1.307/4.107/0.261
     ,
 };
 
@@ -1670,7 +1692,6 @@ pub const @"cloudflare-workers-ai": Definition = .{
     .model_lines =
     \\@cf/aisingapore/gemma-sea-lion-v4-27b-it 128000 0.351/0.555
     \\@cf/daily-co/phonellm-mini-alpha-2 262140 0.06/0.24
-    \\@cf/deepseek-ai/deepseek-v4.1-flash-1017 1048576 0.3/1.2/0.006
     \\@cf/deepseek-ai/deepseek-v4.1-flash-1214 1048576 0.3/1.2/0.006
     \\@cf/google/gemma-4-26b-a4b-it 256000 0.1/0.3/0.05
     \\@cf/ibm-granite/granite-4.0-h-micro 131000 0.017/0.112
@@ -1935,7 +1956,6 @@ pub const concentrate: Definition = .{
     \\kimi-k3-1-pro-highspeed 1048576 4/20/0.2/5
     \\ling-3.1-flash 262144 0.3/0.9/0.06
     \\ling-3.2-flash 262144 0.3/0.9/0.06
-    \\mercury-3 1000000 0.1/0.35/0.01
     \\mimo-v2.6-flash 1048576 0.14/0.28/0.0028
     \\mimo-v2.6-pro 1048576 0.435/0.87/0.0036
     \\minimax-m2 204800 0.3/1.2
@@ -2056,11 +2076,11 @@ pub const cortecs: Definition = .{
     \\claude-sonnet-5.5 1000000 2.186/10.927/0.109/2.731
     \\codestral-2508 256000 0.353/1.06/0.035
     \\deepseek-tng-r1t2-chimera 65536 1.07/3.211/0.214
-    \\deepseek-v4-flash-0731 1048576 0.256/0.307/0.064
+    \\deepseek-v4-flash-0731 1048576 0.255/0.306/0.064
     \\deepseek-v4-pro 1048576 1.734/3.468/0.153
     \\deepseek-v4.1-flash 1048576 0.306/1.223/0.076
-    \\deepseek-v4.1-flash-1017 1048576 0.307/0.46/0.003
-    \\deepseek-v4.1-flash-1214 1048576 0.123/0.512/0.003
+    \\deepseek-v4.1-flash-1017 1048576 0.306/0.459/0.003
+    \\deepseek-v4.1-flash-1214 1048576 0.122/0.511/0.003
     \\devstral-2512 256000 0.459/2.298/0.045
     \\ergo 1048576 1.02/3.06/0.031
     \\gemini-2.5-flash 1048576 0.287/2.393/0.028/0.093
@@ -2078,9 +2098,9 @@ pub const cortecs: Definition = .{
     \\gemma-4-26b-a4b-it 262144 0.096/0.375
     \\gemma-4-31b-it 262000 0.225/0.396
     \\glm-4.7-flash 203000 0.077/0.459
-    \\glm-5.3 1048576 0.512/2.044/0.153
-    \\glm-5.3-flash 1048576 0.103/0.358/0.018
-    \\glm-5.4 1048576 1.428/4.488/0.265
+    \\glm-5.3 1048576 0.511/2.041/0.153
+    \\glm-5.3-flash 1048576 0.102/0.358/0.018
+    \\glm-5.4 1048576 1.225/4.288/0.265
     \\gpt-4.1 1047576 2.186/8.741/0.547
     \\gpt-4.1-mini 1047576 0.437/1.748/0.109
     \\gpt-4.1-nano 1047576 0.109/0.437/0.03
@@ -2108,8 +2128,8 @@ pub const cortecs: Definition = .{
     \\hy4-flash 1048576 0.321/0.642/0.064
     \\hy4.1-flash 1048576 0.321/0.642/0.064
     \\inkling-2-small 1048576 0.306/1.02/0.061
-    \\kimi-k2.6 262144 0.582/3.486/0.153
-    \\kimi-k2.7-code 262144 0.644/3.578/0.153
+    \\kimi-k2.6 262144 0.582/3.481/0.153
+    \\kimi-k2.7-code 262144 0.643/3.573/0.153
     \\kimi-k3 1048576 3.06/15.3/0.306
     \\kimi-k3.1-pro 1048576 2.04/10.2/0.204
     \\kolibri-1 262144 0.161/0.589/0.08
@@ -2138,8 +2158,8 @@ pub const cortecs: Definition = .{
     \\nova-micro-v1 128000 0.039/0.153
     \\nova-pro-v1 300000 0.882/3.527
     \\nvidia-nemotron-3-nano-30b-a3b 256000 0.067/0.268
-    \\orion-plus-27.1 1048576 0.056/0.333/0.003
-    \\orion-pro 262144 0.148/1.534/0.036
+    \\orion-plus-27.1 1048576 0.055/0.333/0.003
+    \\orion-pro 262144 0.147/1.532/0.036
     \\pixtral-large-2502 128000 1.915/5.744
     \\qwen2.5-vl-72b-instruct 32000 0.974/0.974
     \\qwen3-235b-a22b-instruct-2507 250000 0.803/2.408/0.018
@@ -2152,10 +2172,10 @@ pub const cortecs: Definition = .{
     \\qwen3.5-9b 262000 0.107/0.161
     \\qwen3.6-27b 262000 0.428/2.89
     \\qwen3.6-35b-a3b 256000 0.182/1.231/0.027
-    \\qwen3.8-27b 1048576 0.103/0.409/0.041
+    \\qwen3.8-27b 1048576 0.102/0.408/0.041
     \\qwen3guard-gen-0.6b 32000
     \\qwen3guard-gen-8b 32000
-    \\qwen4-35b-a3b 1048576 0.056/0.333/0.003
+    \\qwen4-35b-a3b 1048576 0.055/0.333/0.003
     \\voxtral-small-2507 32000 0.118/0.353/0.012
     ,
 };
@@ -2212,9 +2232,8 @@ pub const crossmodel: Definition = .{
     \\qwen/qwen3.8-max 1000000 1.88/5.63/0.23/2.35
     \\qwen/qwen3.8-omni-flash 1000000 0.13/0.43/0.016
     \\qwen/qwen4-max 1000000 1.6/4.8/0.08/2
-    \\tencent/hy3 262144 0.16/0.64/0.04
     \\tencent/hy4 1048576 0.96/2.88/0.048
-    \\tencent/hy4-flash 1048576 0.08/0.32/0.0032
+    \\tencent/hy4.1-flash 1048576 0.08/0.32/0.0032
     \\x-ai/grok-4.3 1000000 1.25/2.5/0.2>200000:2.5/5/0.4
     \\x-ai/grok-4.5 500000 2/6/0.3>200000:4/12/0.6
     \\x-ai/grok-4.6 500000 2/6/0.5>200000:4/12/1
@@ -2330,9 +2349,9 @@ pub const databricks: Definition = .{
     \\databricks-meta-llama-3-3-70b-instruct 128000 0.5/1.5
     \\databricks-qwen3-next-80b-a3b-instruct 262144 0.15/1.2
     \\databricks-qwen35-122b-a10b 262144 0.22/2.2
-    \\system.ai.claude-fable-5-2 1000000 messages
-    \\system.ai.claude-opus-5-6 1000000 messages
-    \\system.ai.claude-sonnet-5-6 1000000 messages
+    \\system.ai.claude-fable-5-2 1000000 messages 8/40/0.2/10
+    \\system.ai.claude-opus-5-6 1000000 messages 4/20/0.2/5
+    \\system.ai.claude-sonnet-5-6 1000000 messages 2/10/0.1/2.5
     \\system.ai.gemini-4-carbon 1048576 5/25/0.25
     \\system.ai.gemini-4-hydrogen 1048576 1.875/9.375/0.09375
     \\system.ai.gemini-4-neon 1048576 3.75/18.75/0.1875
@@ -2399,6 +2418,7 @@ pub const deepinfra: Definition = .{
     \\google/gemma-4-31B-it-Ultra 131072 0.27/0.76
     \\google/gemma-4-31B-it-turbo 262144 0.09/0.34/0.05
     \\inclusionAI/Ling-3.2-flash 262144 0.3/0.9/0.06
+    \\inclusionAI/Ling-3.3-flash 262144 0.3/0.9/0.06
     \\inclusionAI/LingSante-3.1-air-VL 131072 0.12/0.36/0.024
     \\meta-llama/Llama-3.3-70B-Instruct-Turbo 131072 0.1/0.32
     \\meta-llama/Llama-4-Scout-17B-16E-Instruct 327680 0.1/0.3
@@ -2813,7 +2833,7 @@ pub const edenai: Definition = .{
     \\minimax-m2.5 1000000 0.15/1.15/0.03
     \\minimax-m2.7 204800 0.3/1.2/0.06
     \\minimax-m3 1048576 0.28/1.1/0.056
-    \\minimax-m3.1-flash 1048576 0.135/0.54/0.015
+    \\minimax-m3.1-flash 1048576 0.075/0.3/0.0075
     \\minimax-m4 1048576 0.8/3.1/0.05
     \\minimax-m4-highspeed 1000000 1.6/6.2/0.1
     \\ministral-14b 32768 0.15/0.15
@@ -3069,7 +3089,10 @@ pub const ezkielyna: Definition = .{
     .model_lines =
     \\command-a-plus 128000 0.543/2.715/0.2715
     \\deepseek-v4-pro 1000000 2.23429/6.70286/0.074476
-    \\deepseek-v4.1-flash 1000000 0.023395/0.20888/0.003158
+    \\deepseek-v4.1-flash 1000000 0.046789/0.41776/0.006317
+    \\deepseek-v4.1-flash-1017 1000000 0.046789/0.675563/0.00644
+    \\deepseek-v4.1-flash-1214 1000000 0.15/0.6/0.003
+    \\gemini-3.8-flash 1048576 0.162917/0.814584/0.016292
     \\gemini-4-carbon 1048576 0.6/3/0.03
     \\gemini-4-hydrogen 1048576 0.45/2.25/0.0225
     \\glm-5.3 1000000 0.376539/1.31789/0.094135
@@ -3077,6 +3100,7 @@ pub const ezkielyna: Definition = .{
     \\inkling-2-small 524288 0.724/2.41331/0.0724
     \\nvidia-nemotron-3-ultra-550b-a55b 1000000 1.13125/5.65625/0.339375
     \\qwen3.7-plus 1000000 0.263752/1.31111/0.065938
+    \\qwen3.8-flash 1000000 0.0396/0.13365/0.00792
     \\qwen4-max 1000000 3.62/10.86/0.181
     \\step-5-preview 1000000 0.457857/1.23621/0.045786
     ,
@@ -3185,6 +3209,7 @@ pub const @"fireworks-ai": Definition = .{
     \\accounts/fireworks/models/glm-5p3-flash 1048573 0.15/0.5/0.03
     \\accounts/fireworks/models/glm-5p4 1048573 1.4/4.4/0.26
     \\accounts/fireworks/models/hy4-flash 524288 0.07/0.281/0.003
+    \\accounts/fireworks/models/hy4p1-flash 524283 0.07/0.281/0.003
     \\accounts/fireworks/models/inkling-2-mini 1048576 0.15/0.5/0.015
     \\accounts/fireworks/models/inkling-2-small 1048576 0.3/1/0.03
     \\accounts/fireworks/models/kimi-k3 1048576 3/15/0.3
@@ -3247,8 +3272,9 @@ pub const fortytwo: Definition = .{
     .base_url = "https://api.fortytwo.network/v1",
     .key_env = &.{"FORTYTWO_API_KEY"},
     .model_lines =
-    \\nvidia/nemotron-3.5-super-vl 262144 0.15/0.45/0.015
-    \\qwen/qwen3.8-27b 262144 0.425/2.55/0.085
+    \\deepseek/deepseek-v4.1-flash-1214 1048576 0.15/0.6/0.003
+    \\fortytwo/laser-blue 1048576 0.225/0.9/0.004
+    \\qwen/qwen4-35b-a3b 1048576 0.06/0.36/0.003
     ,
 };
 
@@ -3287,10 +3313,9 @@ pub const friendli: Definition = .{
     .key_env = &.{"FRIENDLI_TOKEN"},
     .model_lines =
     \\google/gemma-4-31B-it 262144 0.14/0.4
-    \\zai-org/GLM-5.2 1048576 1.4/4.4/0.26
     \\zai-org/GLM-5.3 1048576 1.26/3.96/0.234
     \\zai-org/GLM-5.3-Flash 1048576 0.15/0.5/0.03
-    \\zai-org/GLM-5.4 1048576 1.4/4.4/0.26
+    \\zai-org/GLM-5.4 1048576 1.26/3.96/0.234
     ,
 };
 
@@ -3738,7 +3763,7 @@ pub const huggingface: Definition = .{
     .base_url = "https://router.huggingface.co/v1",
     .key_env = &.{"HF_TOKEN"},
     .model_lines =
-    \\Amazon-FMR/Ergo 1048576 0.9/2.7/0.0297
+    \\Amazon-FMR/Ergo 1048576 0.9/2.1/0.03
     \\ByteDance-Seed/UI-TARS-1.5-7B 128000 0.1/0.2
     \\CohereLabs/c4ai-command-a-03-2025 256000 2.5/10
     \\CohereLabs/c4ai-command-r-08-2024 128000 0.15/0.6
@@ -3753,7 +3778,6 @@ pub const huggingface: Definition = .{
     \\MiniMaxAI/MiniMax-M3 1048576 0.23/0.96/0.05
     \\MiniMaxAI/MiniMax-M3.1-Flash 1048576 0.0975/0.39/0.00975
     \\Motif-Technologies/Motif-3 262144 0.3/1.2/0.06
-    \\NousResearch/Hermes-4-405B 131072 1/3/0.2
     \\PrimeIntellect/INTELLECT-4 1048576 0.1/0.4/0.01
     \\Qwen/Qwen2.5-72B-Instruct 32768 0.36/0.4
     \\Qwen/Qwen2.5-Coder-32B-Instruct 32768 0.66/1
@@ -3783,7 +3807,7 @@ pub const huggingface: Definition = .{
     \\RekaAI/reka-edge-2603 16384 0.1/0.1
     \\Sao10K/L3-8B-Lunaris-v1 8192 0.04/0.05
     \\XiaomiMiMo/MiMo-V2.6-Flash-MOPD 1048576 0.5/1/0.05
-    \\XiaomiMiMo/MiMo-V2.6-Flash-RL 1048576 0.126/0.252/0.0027
+    \\XiaomiMiMo/MiMo-V2.6-Flash-RL 1048576 0.14/0.28/0.0028
     \\XiaomiMiMo/MiMo-V2.6-Pro-RL 1048576 0.3655/0.7395/0.00306
     \\deepseek-ai/DeepSeek-R1-0528 163840 0.5/2.15/0.35
     \\deepseek-ai/DeepSeek-V3 163840 0.32/0.89
@@ -3796,15 +3820,15 @@ pub const huggingface: Definition = .{
     \\deepseek-ai/DeepSeek-V4-Pro 1048576 0.89/1.5069/0.2
     \\deepseek-ai/DeepSeek-V4-Pro-0813 1048576 1.3/2.6/0.1
     \\deepseek-ai/DeepSeek-V4.1-Flash 1048576 0.05/0.24/0.018
-    \\deepseek-ai/DeepSeek-V4.1-Flash-1017 1048576 0.051/0.25/0.0021
+    \\deepseek-ai/DeepSeek-V4.1-Flash-1017 1048576 0.045/0.27/0.0025
     \\deepseek-ai/DeepSeek-V4.1-Flash-1214 1048576 0.02/0.1/0.018
     \\dphn/Dolphin-Mistral-24B-Venice-Edition 128000 0.1/0.45
     \\google/gemma-2-27b-it 8192 0.65/0.65
     \\google/gemma-3-12b-it 131072 0.05/0.15
     \\google/gemma-3-27b-it 131072 0.08/0.16
     \\google/gemma-3-4b-it 131072 0.04/0.05/0.02
-    \\google/gemma-4-26B-A4B-it 262144 0.06375/0.19125/0.031875
-    \\google/gemma-4-31B-it 262144 0.069/0.115/0.034
+    \\google/gemma-4-26B-A4B-it 262144 0.05625/0.16875/0.028125
+    \\google/gemma-4-31B-it 262144 0.049/0.082/0.025
     \\ibm-granite/granite-4.2-8b 131072 0.06/0.15/0.015
     \\inclusionAI/LingSante-3.1-air-VL 131072 0.12/0.36/0.024
     \\meta-llama/Llama-3.1-70B-Instruct 131072 0.72/0.72
@@ -3814,7 +3838,7 @@ pub const huggingface: Definition = .{
     \\meta-llama/Llama-4-Maverick-17B-128E-Instruct 524288 0.35/1/0.17
     \\meta-llama/Llama-4-Scout-17B-16E-Instruct 327680 0.1/0.3
     \\meta-llama/Llama-Guard-4-12B 163840 0.18/0.18
-    \\meta-models/Muse-Glimmer-1.5-30B 1048576 0.25/1.1/0.035
+    \\meta-models/Muse-Glimmer-1.5-30B 1048576 0.29/1.2/0.039
     \\meta-models/Muse-Glimmer-30B 131072 0.3/1.2/0.04
     \\meta-models/Muse-Spark-Open-816B-A42B 1048576 1.25/4.25/0.15
     \\microsoft/phi-4 16384 0.07/0.14
@@ -3825,14 +3849,13 @@ pub const huggingface: Definition = .{
     \\moonshotai/Kimi-K2.6 262144 0.57/2.4/0.114
     \\moonshotai/Kimi-K2.7-Code 262144 0.6/3/0.12
     \\moonshotai/Kimi-K3 1048576 1.5/7.5/0.15
-    \\moonshotai/Kimi-K3.1-Pro 1048576 0.91/4.925/0.0793
-    \\nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16 262144 0.06/0.24/0.012
+    \\moonshotai/Kimi-K3.1-Pro 1048576 0.66/4.01/0.059
     \\nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8 262144 0.075/0.4
     \\nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16 262144 0.3/1.2/0.06
     \\nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 262144 0.025/0.1/0.005
     \\nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 1048576 0.1/0.4/0.08
     \\openai/gpt-oss-120b 131072 0.03/0.15/0.015
-    \\openai/gpt-oss-20b 131072 0.03/0.13
+    \\openai/gpt-oss-20b 131072 0.03/0.14/0.015
     \\openai/gpt-oss-safeguard-20b 131072 0.07/0.2
     \\reflection/Beam-1.0-501B-A23B 1048576 0.125/0.4/0.015
     \\tencent/Hy4 1048576 0.834/2.501/0.042
@@ -3841,16 +3864,15 @@ pub const huggingface: Definition = .{
     \\thinkingmachines/Inkling 1048576 1.2/5/0.27
     \\thinkingmachines/Inkling-2-Mini 1048576 0.06/0.24/0.012
     \\thinkingmachines/Inkling-2-Small 1048576 0.15/0.5/0.03
-    \\thinkingmachines/Inkling-Small 524288 0.45/1.2/0.1
     \\tngtech/DeepSeek-TNG-R1T2-Chimera 131072 1/2.625/0.02
     \\zai-org/GLM-4.6 202752 0.5/2/0.1
     \\zai-org/GLM-4.7 202752 0.4/1.75/0.08
     \\zai-org/GLM-4.7-Flash 131072 0.0605/0.4
     \\zai-org/GLM-5 202752 1/3.2
     \\zai-org/GLM-5.2 1048576 0.5625/1.8/0.105
-    \\zai-org/GLM-5.3 1048576 0.4/0.8/0.03
+    \\zai-org/GLM-5.3 1048576 0.0774/1.554/0.0765
     \\zai-org/GLM-5.3-Flash 1048576 0.042/0.184/0.041
-    \\zai-org/GLM-5.4 1048576 1.19/3.74/0.221
+    \\zai-org/GLM-5.4 1048576 0.9/2.4/0.19
     ,
 };
 
@@ -3999,7 +4021,7 @@ pub const inceptron: Definition = .{
     \\deepseek-ai/DeepSeek-V4.1-Flash-1214 1048576 0.12/0.5/0.003/0
     \\moonshotai/Kimi-K2.6 262144 0.57/3.41/0.15/0
     \\moonshotai/Kimi-K2.7-Code 262144 0.63/3.5/0.15/0
-    \\zai-org/GLM-5.3 1048576 0.6/2/0.14/0
+    \\zai-org/GLM-5.3 1048576 0.6/2.75/0.14/0
     \\zai-org/GLM-5.3-Flash 1048576 0.16/0.5/0.05/0
     ,
 };
@@ -4041,6 +4063,7 @@ pub const infer: Definition = .{
     \\infer/gemini-4-hydrogen:low-cost 1048576 0.45/2.21/0.03
     \\infer/gemini-4-neon:low-cost 1048576 0.89/4.42/0.05
     \\infer/gpt-5.5:low-cost 271999 responses 0.3/1.77/0.03
+    \\infer/gpt-5.6-luna:low-cost 271999 responses 0.06/0.27/0.01/0.08
     \\infer/gpt-5.6-sol:low-cost 271999 responses 0.59/2.65/0.06/0.74
     \\infer/gpt-5.6-sol:official 271999 responses 6.25/37.5/0.625/7.8125
     \\infer/gpt-5.6-terra:low-cost 271999 responses 0.24/1.06/0.03/0.3
@@ -4382,18 +4405,18 @@ pub const keln: Definition = .{
     .base_url = "https://api.keln.ai/v1",
     .key_env = &.{"KELN_API_KEY"},
     .model_lines =
-    \\amazon-fmr/ergo 1048576 1/3/0.036
-    \\deepseek-ai/deepseek-v4-pro-0813 1048576 1.32/3.96/0.15
-    \\deepseek-ai/deepseek-v4.1-flash-1017 1048576 0.3/1.2/0.01
+    \\amazon-fmr/ergo 1048576 1/3/0.0345
+    \\deepseek-ai/deepseek-v4-pro-0813 1048576 1.32/3.96/0.115
+    \\deepseek-ai/deepseek-v4.1-flash-1017 1048576 0.1/0.5/0.0075
     \\deepseek-ai/deepseek-v4.1-flash-1214 1048576 0.15/0.6/0.007
-    \\google/gemma-4-31b-it 262144 0.15/0.46
-    \\minimaxai/minimax-m3.1-flash 1048576 0.15/0.6/0.018
-    \\moonshotai/kimi-k3.1-pro 1048576 2/10/0.24
-    \\nvidia/nemotron-3-ultra-550b-a55b 262144 0.8/3/0.14
-    \\openai/gpt-oss-120b 131072 0.15/0.6/0.1
-    \\qwen/qwen4-35b-a3b 1048576 0.06/0.36/0.0036
-    \\zai-org/glm-5.3-flash 1048576 0.15/0.5/0.05
-    \\zai-org/glm-5.4 1048576 1.4/4.4/0.3
+    \\google/gemma-4-31b-it 262144 0.14/0.4
+    \\minimaxai/minimax-m3.1-flash 1048576 0.15/0.6/0.0173
+    \\moonshotai/kimi-k3.1-pro 1048576 2/10/0.23
+    \\nvidia/nemotron-3-ultra-550b-a55b 262144 0.6/2.4/0.138
+    \\openai/gpt-oss-120b 131072 0.07/0.3/0.0575
+    \\qwen/qwen4-35b-a3b 1048576 0.06/0.36/0.0035
+    \\zai-org/glm-5.3-flash 1048576 0.15/0.5/0.0345
+    \\zai-org/glm-5.4 1048576 1.4/4.4/0.299
     ,
 };
 
@@ -4428,6 +4451,7 @@ pub const kenari: Definition = .{
     \\glm-5-3 1000000 0.2778/3.33/0.0417
     \\glm-5-3-flash 1000000 0.1111/0.3333/0.0222
     \\glm-5-4 1000000 0.2778/3.33/0.0417
+    \\glm-5-4-abliterated 1000000 1.56/4.67/0.2139
     \\gpt-5-6-luna 1050000 0.1944/1.11/0.0194/0.25
     \\gpt-5-6-sol 1050000 2.89/17.22/1.16/3.61
     \\gpt-6-1-sol 1050000 2.22/11.11/0.2222/2.78
@@ -4450,7 +4474,7 @@ pub const kenari: Definition = .{
     \\kimi-k2-7-code 262144 0.5556/2.78/0.1111
     \\kimi-k3 1048576 1.06/10.56/0.1389
     \\kimi-k3-1-pro 1048576 0.7778/7.78/0.0778
-    \\kimi-k3-1-pro-abliterated 1048576 1.67/5.56/0.1667
+    \\kimi-k3-1-pro-abliterated 1048576 2.33/7.78/0.2333
     \\lyria-3-5 131072
     \\mimo-v2-6-flash 1048576 0.1667/0.3333/0.0039
     \\mimo-v2-6-pro 1048576 0.5/1/0.05
@@ -4493,7 +4517,7 @@ pub const kilo: Definition = .{
     \\aion-labs/aion-3.5-mini 262144 0.7/1.4/0.18
     \\aion-labs/aion-rp-llama-3.1-8b 32768 0.8/1.6
     \\amazon/ergo-1.0 1048576 1/3/0.03/1.25
-    \\amazon/ergo-1.0:tee 1048576 0.85/2.65/0.028475
+    \\amazon/ergo-1.0:tee 1048576 1.6/5.05/0.0544
     \\amazon/nova-2-lite-v1 1000000 0.33/2.75
     \\amazon/nova-lite 300000 0.06/0.24/0.015
     \\amazon/nova-lite-v1 300000 0.06/0.24
@@ -4541,6 +4565,7 @@ pub const kilo: Definition = .{
     \\deepseek/deepseek-v3.2 163840 0.62/1.85/0.13
     \\deepseek/deepseek-v3.2-exp 163840 0.27/0.41
     \\deepseek/deepseek-v3.2-thinking 163842 0.62/1.85
+    \\deepseek/deepseek-v3.2:tee 163840 1.42/4.7/0.2982
     \\deepseek/deepseek-v4-flash 1048576 0.13/0.26/0.028
     \\deepseek/deepseek-v4-flash-0731 1048576 0.13/0.26/0.028
     \\deepseek/deepseek-v4-flash-vision-exp 1048576 0.2156/0.6468/0.0068
@@ -4550,7 +4575,7 @@ pub const kilo: Definition = .{
     \\deepseek/deepseek-v4.1-flash-1017 1048576 0.3/1.2/0.007
     \\deepseek/deepseek-v4.1-flash-1017-fast 1048576 0.6/2.4/0.014
     \\deepseek/deepseek-v4.1-flash-1017-ultrafast 1048576 1.2/4.8/0.024
-    \\deepseek/deepseek-v4.1-flash-1017:tee 1048576 0.21/1.1/0.0021
+    \\deepseek/deepseek-v4.1-flash-1017:tee 1048576 0.3/1.2/0.006
     \\deepseek/deepseek-v4.1-flash-1214 1048576 0.25/1/0.005
     \\deepseek/deepseek-v4.1-flash-1214-fast 1048576 0.5/2/0.01
     \\deepseek/deepseek-v4.1-flash-1214-ultrafast 1048576 0.375/1.5/0.0075
@@ -4572,17 +4597,17 @@ pub const kilo: Definition = .{
     \\google/gemini-4-argon 1000000 4/20/0.2
     \\google/gemini-4-carbon 1000000 4/20/0.2
     \\google/gemini-4-hydrogen 1000000 1.5/7.5/0.075
-    \\google/gemini-4-neon 1000000 3/15/0.15
-    \\google/gemini-4-neon-fast 1000000 6/30/0.3
+    \\google/gemini-4-neon 1048576 3/15/0.15
+    \\google/gemini-4-neon-fast 1048576 6/30/0.3
     \\google/gemini-helium 1048576 1.5/7.5/0.075
     \\google/gemma-2-27b-it 8192 0.65/0.65
     \\google/gemma-3-12b-it 131072 0.05/0.15
-    \\google/gemma-3-27b-it 131072 0.08/0.16
+    \\google/gemma-3-27b-it 131072 0.08/0.45/0.04
     \\google/gemma-3-4b-it 131072 0.05/0.1
     \\google/gemma-4-26b-a4b-it 262144 0.15/0.6/0.015
     \\google/gemma-4-26b-a4b-it:tee 262144 0.032/0.117/0.00864
-    \\google/gemma-4-31b-it 262144 0.14/0.4/0.034
-    \\google/gemma-4-31b-it:tee 262144 0.096/0.296/0.05664
+    \\google/gemma-4-31b-it 262144 0.14/0.4/0.025
+    \\google/gemma-4-31b-it:tee 262144 0.095/0.29/0.05605
     \\google/lyria-3-clip-preview 1048576
     \\google/lyria-3-pro-preview 1048576
     \\google/lyria-4 1048576
@@ -4624,6 +4649,7 @@ pub const kilo: Definition = .{
     \\meta/muse-ember 1048576 0.1/0.5/0.004
     \\meta/muse-ember-1.1 1048576 0.07/0.35/0.002
     \\meta/muse-glimmer-1.5 1048576 0.3/1.2/0.04
+    \\meta/muse-glimmer-1.5:tee 1048576 0.3/1.2/0.039
     \\meta/muse-glimmer-30b 131072 0.35/1.5/0.04
     \\meta/muse-spark-1.1 1048576 1.25/4.25/0.15
     \\meta/muse-spark-1.2 1048576 1.25/4.25/0.15
@@ -4649,6 +4675,7 @@ pub const kilo: Definition = .{
     \\mistralai/mistral-large-4-0 1048576 0.7/2.1/0.07
     \\mistralai/mistral-medium-3-5 262144 1.5/7.5/0.15
     \\mistralai/mistral-nemo 131072 0.029/0.03
+    \\mistralai/mistral-nemo:tee 131072 0.03/0.03/0.015
     \\mistralai/mistral-small 262144 0.15/0.6/0.015
     \\mistralai/mistral-small-24b-instruct-2501 32768 0.05/0.08
     \\mistralai/mistral-small-2603 262144 0.15/0.6/0.015
@@ -4664,8 +4691,8 @@ pub const kilo: Definition = .{
     \\moonshotai/kimi-k3-fast 1000000 6/22.5/0.6
     \\moonshotai/kimi-k3.1-pro 1048576 2/10/0.2
     \\moonshotai/kimi-k3.1-pro-highspeed 1048576 4/20/0.2/5
-    \\moonshotai/kimi-k3.1-pro:tee 1048576 4/20/0.4
-    \\moonshotai/kimi-k3:tee 1048576 2.3/12/0.17411
+    \\moonshotai/kimi-k3.1-pro:tee 1048576 2.7/13.5/0.27
+    \\moonshotai/kimi-k3.2-flash 1048576 0.3/1.2/0.006
     \\morph/morph-v3-fast 81920 0.8/1.2
     \\morph/morph-v3-large 81920 0.9/1.9
     \\motif-technologies/motif-3 262144 0.3/1.2/0.06
@@ -4754,6 +4781,7 @@ pub const kilo: Definition = .{
     \\openai/gpt-audio-mini 128000 0.6/2.4
     \\openai/gpt-chat-latest 400000 5/30/0.5
     \\openai/gpt-oss-120b 131072 0.1/0.5
+    \\openai/gpt-oss-120b:tee 131072 0.12/0.5/0.042
     \\openai/gpt-oss-20b 131072 0.03/0.14
     \\openai/gpt-oss-safeguard-120b 128000 0.15/0.6
     \\openai/gpt-oss-safeguard-20b 131072 0.07/0.2/0.09
@@ -4788,29 +4816,32 @@ pub const kilo: Definition = .{
     \\qwen/qwen3-235b-a22b-2507 262144 0.14/0.8/0.05
     \\qwen/qwen3-30b-a3b 40960 0.12/0.5
     \\qwen/qwen3-30b-a3b-instruct-2507 262144 0.09/0.3
+    \\qwen/qwen3-30b-a3b-instruct-2507:tee 262144 0.1/0.32/0.05
     \\qwen/qwen3-32b 128000 0.15/0.6
     \\qwen/qwen3-coder 262144 0.3/1/0.1
     \\qwen/qwen3-coder-30b-a3b-instruct 262144 0.15/0.6
     \\qwen/qwen3-coder-flash 1000000 0.195/0.975/0.039/0.24375
     \\qwen/qwen3-coder-next 256000 0.5/1.2/0.07
+    \\qwen/qwen3-coder-next:tee 262144 0.11/0.8/0.0495
     \\qwen/qwen3-next-80b-a3b-instruct 262144 0.09/1.1
     \\qwen/qwen3-vl-235b-a22b-instruct 262144 0.21/1.9/0.1
     \\qwen/qwen3-vl-30b-a3b-instruct 262144 0.15/0.6
+    \\qwen/qwen3-vl-30b-a3b-instruct:tee 262144 0.17/0.65/0.085
     \\qwen/qwen3-vl-8b-instruct 262144 0.25/0.75/0.12
     \\qwen/qwen3.5-122b-a10b 262144 0.26/2.08
     \\qwen/qwen3.5-27b 262144 0.26/2.6
     \\qwen/qwen3.5-27b:tee 262144 0.225/1.88/0.05625
     \\qwen/qwen3.5-35b-a3b 262144 0.14/1/0.05
-    \\qwen/qwen3.5-397b-a17b 262144 0.45/3/0.22
+    \\qwen/qwen3.5-397b-a17b 262144 0.5/3.6/0.3
     \\qwen/qwen3.5-flash 1000000 0.1/0.4/0.01/0.125
     \\qwen/qwen3.5-flash-02-23 1000000 0.065/0.26
     \\qwen/qwen3.5-plus 1000000 0.4/2.4/0.04/0.5
     \\qwen/qwen3.5-plus-02-15 1000000 0.26/1.56
-    \\qwen/qwen3.5-plus-20260420 1000000 0.3/1.8//0.375
+    \\qwen/qwen3.5-plus-20260420 1000000 0.3/1.8/0.03/0.375
     \\qwen/qwen3.6-27b 256000 0.6/3.6/0.1
     \\qwen/qwen3.6-27b:tee 262144 0.31/3.04/0.1178
     \\qwen/qwen3.6-35b-a3b 262144 0.375/2.25/0.108
-    \\qwen/qwen3.6-flash 1000000 0.1875/1.125//0.234375
+    \\qwen/qwen3.6-flash 1000000 0.1875/1.125/0.01875/0.234375
     \\qwen/qwen3.6-plus 1000000 0.5/3/0.05/0.625
     \\qwen/qwen3.7-flash 991000 0.03/0.13/0.006/0.038
     \\qwen/qwen3.7-max 991000 2.5/7.5/0.5/3.125
@@ -4861,7 +4892,8 @@ pub const kilo: Definition = .{
     \\tencent/hy4 1048576 0.834/2.501/0.042
     \\tencent/hy4-flash 262144 0.07/0.281/0.003
     \\tencent/hy4-preview 1024000 0.834/2.501/0.042
-    \\tencent/hy4.1-flash 1024000 0.07/0.281/0.003
+    \\tencent/hy4.1-flash 1048576 0.056/0.2248/0.0024
+    \\tencent/hy4.1-flash:tee 1048576 0.6/2.4/0.06
     \\thedrummer/cydonia-24b-v4.1 131072 0.3/0.5/0.15
     \\thedrummer/skyfall-36b-v2 32768 0.55/0.8/0.25
     \\thedrummer/unslopnemo-12b 1024000 0.4/0.4
@@ -4903,8 +4935,8 @@ pub const kilo: Definition = .{
     \\z-ai/glm-5 202800 1/3.2/0.12
     \\z-ai/glm-5-turbo 202800 1.2/4/0.24
     \\z-ai/glm-5.1 204800 1.4/4.4/0.26
-    \\z-ai/glm-5.1:tee 202752 1.25/4/0.2
-    \\z-ai/glm-5.2 1024000 1.4/4.4/0.26
+    \\z-ai/glm-5.1:tee 202752 1.95/6.2/0.312
+    \\z-ai/glm-5.2 1024000 1.4/4.4/0.14
     \\z-ai/glm-5.2-fast 1000000 2.8/8.8/0.56
     \\z-ai/glm-5.3 1048576 1.4/4.4/0.26
     \\z-ai/glm-5.3-fast 1048576 2.1/6.6/0.21
@@ -4927,12 +4959,11 @@ pub const kilo: Definition = .{
     \\~google/gemini-carbon-latest 1000000 4/20/0.2
     \\~google/gemini-flash-latest 1048576 1.5/7.5/0.075
     \\~google/gemini-helium-latest 1048576 1.5/7.5/0.075
-    \\~google/gemini-neon-latest 1000000 3/15/0.15
+    \\~google/gemini-neon-latest 1048576 3/15/0.15
     \\~google/gemini-pro-latest 1000000 4/20/0.2
     \\~moonshotai/kimi-latest 1048576 3/15/0.3/3.75
-    \\~moonshotai/kimi-latest:tee 1048576 2.3/12/0.17411
     \\~moonshotai/kimi-pro-latest 1048576 2/10/0.2
-    \\~moonshotai/kimi-pro-latest:tee 1048576 4/20/0.4
+    \\~moonshotai/kimi-pro-latest:tee 1048576 2.7/13.5/0.27
     \\~openai/gpt-astra-latest 1050000 8/40/0.4/10
     \\~openai/gpt-luna-latest 1050000 0.1/0.5/0.01/0.125
     \\~openai/gpt-mini-latest 400000 0.75/4.5/0.075
@@ -5648,6 +5679,8 @@ pub const @"llmgateway-providers": Definition = .{
     \\deepseek/deepseek-v4.1-flash-1214 1050000 0.15/0.6/0.003
     \\deepseek/deepseek-v4.1-flash-latest 1050000 0.15/0.6/0.003
     \\entrim/deepseek-v4.1-flash-1017 1048576 0.138/0.552/0.00345
+    \\entrim/deepseek-v4.1-flash-1214 1048576 0.18/0.54/0.0045
+    \\entrim/deepseek-v4.1-flash-latest 1048576 0.18/0.54/0.0045
     \\entrim/glm-5.3 1048576 0.45/1.8/0.135
     \\entrim/glm-5.3-flash 1048576 0.09/0.315/0.01575
     \\fireworks/deepseek-v4.1-flash 1048576 0.3/1.2/0.006
@@ -5671,10 +5704,10 @@ pub const @"llmgateway-providers": Definition = .{
     \\flexai/deepseek-v4.1-flash-latest 1048576 0.08536/0.67706/0.00873
     \\flexai/ergo-1.0 1048576 0.7566/2.2698/0.0291
     \\flexai/gemma-4-26b-a4b-it 262144 0.0873/0.2619/0.013095
-    \\flexai/glm-5.2 1048576 0.679/2.134/0.10185
     \\flexai/glm-5.3-flash 1048576 0.07275/0.2425/0.010864
     \\flexai/glm-5.4 1048576 1.3095/4.074/0.196425
     \\flexai/gpt-oss-120b 131072 0.0291/0.1649/0.004365
+    \\flexai/inkling-2-mini 1048576 0.07275/0.291/0.010864
     \\flexai/mimo-v2.6-flash 1048576 0.1358/0.2716/0.002813
     \\flexai/minimax-m3.1-flash 1048576 0.13095/0.5238/0.01455
     \\flexai/muse-glimmer-1.5 1048576 0.291/1.164/0.0388
@@ -5721,8 +5754,8 @@ pub const @"llmgateway-providers": Definition = .{
     \\inference.net/deepseek-v4.1-flash-latest 1040000 0.088/0.698/0.007
     \\inference.net/ergo-1.0 1048576 0.9/2.7/0.027
     \\inference.net/gemma-4-26b-a4b-it 262144 0.08/0.24/0.04
-    \\inference.net/glm-5.3 1048576 0.9/3/0.15
-    \\inference.net/glm-5.3-flash 1048576 0.09/0.28/0.02
+    \\inference.net/glm-5.3 1048576 0.32/2.8/0.085
+    \\inference.net/glm-5.3-flash 1048576 0.1/0.4/0.026
     \\inference.net/glm-5.4 1048576 1.35/4.2/0.21
     \\inference.net/inkling-2-mini 262144 0.06/0.24/0.01
     \\inference.net/kimi-k3.1-pro 1048576 2/10/0.2
@@ -5924,6 +5957,8 @@ pub const @"llmgateway-providers": Definition = .{
     \\tencent/minimax-m2.7 200000 0.3/1.2/0.06
     \\tencent/minimax-m3 1000000 0.3/1.2/0.06
     \\tencent/step-5-preview 1000000 1/2.7/0.1
+    \\thaumic-ai/deepseek-v4.1-flash-1214 1048576 0.15/0.6/0.003
+    \\thaumic-ai/deepseek-v4.1-flash-latest 1048576 0.15/0.6/0.003
     \\together-ai/deepseek-v4.1-flash 1048576 0.3/1.2/0.006
     \\together-ai/deepseek-v4.1-flash-1017 1048576 0.3/1.2/0.006
     \\together-ai/deepseek-v4.1-flash-1214 1048576 0.24/0.96/0.0048
@@ -6160,6 +6195,7 @@ pub const lyceum: Definition = .{
     \\qwen/qwen3.8-27b 262144 0.4/2.4/0.1
     \\z-ai/glm-5.3 1048576 1.4/4.4/0.26
     \\z-ai/glm-5.3-flash 1048576 0.2/0.5/0.05
+    \\z-ai/glm-5.4 1048576 1.4/4.4/0.3
     ,
 };
 
@@ -6694,17 +6730,11 @@ pub const modelscope: Definition = .{
     .base_url = "https://api-inference.modelscope.cn/v1",
     .key_env = &.{"MODELSCOPE_API_KEY"},
     .model_lines =
-    \\Qwen/Qwen3.5-122B-A10B 262144
-    \\Qwen/Qwen3.5-27B 262144
-    \\Qwen/Qwen3.5-35B-A3B 262144
-    \\Qwen/Qwen3.5-397B-A17B 262144
-    \\Qwen/Qwen3.8-27B 262144
-    \\Qwen/Qwen3.8-Flash-Next 262144
-    \\Qwen/Qwen4-35B-A3B 1048576
-    \\ZhipuAI/GLM-5.2 1000000
-    \\deepseek-ai/DeepSeek-V4-Pro-0813 1000000
-    \\deepseek-ai/DeepSeek-V4.1-Flash-1017 1000000
-    \\deepseek-ai/DeepSeek-V4.1-Flash-1214 1000000
+    \\Qwen/Qwen3.8-27B 1000000
+    \\Qwen/Qwen3.8-Flash-Next 1000000
+    \\Qwen/Qwen4-35B-A3B 1000000
+    \\deepseek-ai/DeepSeek-V4.1-Flash-1017 1048576
+    \\deepseek-ai/DeepSeek-V4.1-Flash-1214 1048576
     ,
 };
 
@@ -6809,11 +6839,8 @@ pub const munito: Definition = .{
     .base_url = "https://api.munito.ai/inference/v1",
     .key_env = &.{"MUNITO_API_KEY"},
     .model_lines =
-    \\allenai/molmo3-4b 12800 0.25/0.75
     \\deepseek-ai/deepseek-v4.1-flash-1214 1048576 0.23/0.9/0.0045
     \\munito/deepseek-v4.1-flash-1017-abliterated 1048576 0.3/1/0.02
-    \\qwen/qwen4-35b-a3b 1048576 0.06/0.36/0.003
-    \\xiaofengalg/mechvl-4b-rl 16384 0.25/0.75
     ,
 };
 
@@ -6824,11 +6851,8 @@ pub const @"munito-eu": Definition = .{
     .base_url = "https://api.eu.munito.ai/inference/v1",
     .key_env = &.{"MUNITO_API_KEY"},
     .model_lines =
-    \\allenai/molmo3-4b 12800 0.28/0.83
-    \\deepseek-ai/deepseek-v4.1-flash-1214 1048576 0.25/1/0.005
+    \\deepseek-ai/deepseek-v4.1-flash-1214 1048576 0.3/1.2/0.01
     \\munito/deepseek-v4.1-flash-1017-abliterated 1048576 0.3/1/0.02
-    \\qwen/qwen4-35b-a3b 1048576 0.066/0.4/0.0033
-    \\xiaofengalg/mechvl-4b-rl 16384 0.28/0.83
     ,
 };
 
@@ -6907,15 +6931,20 @@ pub const @"nano-gpt": Definition = .{
     \\TEE/glm-5.3-flash 1048576 0.15/0.5/0.03
     \\TEE/glm-5.3-uncensored 1048576 1.4/4.4/0.26
     \\TEE/gpt-oss-120b 131072 0.15/0.6
+    \\TEE/hy4.1-flash 1048576 0.15/0.6/0.015
     \\TEE/inkling-2-small 524288 0.3/1/0.03
     \\TEE/kimi-k3 1048576 1.85/9.5/0.185
     \\TEE/kimi-k3.1-pro 262144 4/20/0.4
     \\TEE/kimi-k3.1-pro-uncensored 1048576 2/10/0.2
     \\TEE/llama3-3-70b 128000 1.75/2.75
+    \\TEE/mistral-nemo-instruct-2407 131072 0.03/0.03/0.015
+    \\TEE/qwen3-30b-a3b-instruct-2507 262144 0.1/0.32/0.05
+    \\TEE/qwen3-coder-next 262144 0.11/0.8/0.0495
+    \\TEE/qwen3-vl-30b-a3b-instruct 262144 0.17/0.65/0.085
     \\TEE/qwen3.6-27b 262144 0.249/2.43/0.09462
     \\TEE/qwen3.6-35b-a3b 262144 0.2/1.27/0.056
     \\TEE/qwen3.8-27b 262144 0.2/2.5/0.05
-    \\TEE/qwen3.8-27b-uncensored-fp8 262144 0.06/1.5/0.03
+    \\TEE/qwen3.8-27b-uncensored-fp8 262144 0.1/2/0.05
     \\TEE/qwen4-35b-a3b-uncensored 1048576 0.06/0.36/0.003
     \\abliteration-ai/abliterated-model 262144 1/3/0.1
     \\abliteration-ai/abliterated-model-large 1000000 3/5/0.3
@@ -7031,7 +7060,6 @@ pub const @"nano-gpt": Definition = .{
     \\deepseek/deepseek-v4.1-flash-1214-uncensored 1048576 0.165/0.66/0.011
     \\deepseek/deepseek-v4.1-flash-1214-uncensored:thinking 1048576 0.165/0.66/0.011
     \\deepseek/deepseek-v4.1-flash-1214:thinking 1048576 0.1425/0.57/0.003
-    \\deepseek/deepseek-v4.1-flash-abliterated 262144 0.22/0.836/0.033
     \\deepseek/deepseek-v4.1-flash-uncensored 1048576 0.3135/1.254/0.00784
     \\deepseek/deepseek-v4.1-flash-uncensored:thinking 1048576 0.3135/1.254/0.04675
     \\deepseek/deepseek-v4.1-flash:thinking 1048576 0.08/0.45/0.022
@@ -7085,7 +7113,7 @@ pub const @"nano-gpt": Definition = .{
     \\google/gemini-pro-latest 1048576 4/20/0.2/0.375
     \\google/gemma-4-26b-a4b-it 262144 0.0354/0.0943/0.0177
     \\google/gemma-4-26b-a4b-it-cybersecurity 262144 0.1056/0.3344/0.0528
-    \\google/gemma-4-26b-a4b-it:thinking 262144 0.06375/0.19125/0.031875
+    \\google/gemma-4-26b-a4b-it:thinking 262144 0.05625/0.16875/0.028125
     \\google/gemma-4-31b-it 262144 0.11/0.33/0.05
     \\google/gemma-4-31b-it:thinking 262144 0.1/0.34
     \\heabsy/cyberheabsy 1048576 1.5/4.5/0.275
@@ -7112,6 +7140,7 @@ pub const @"nano-gpt": Definition = .{
     \\inclusionai/ling-3.1-flash 262144 0.33/0.99/0.066
     \\inclusionai/ling-3.2-air 262144 0.5275/1.055/0.05275
     \\inclusionai/ling-3.2-flash 262144 0.3/0.9/0.06
+    \\inclusionai/ling-3.3-flash 262144 0.3/0.9/0.06
     \\inclusionai/lingsante-3.1-air-vl 131072 0.12/0.36/0.024
     \\inference-net/schematron-v2-small 128000 0.05/0.23/0.025
     \\inference-net/schematron-v2-turbo 128000 0.03/0.15/0.015
@@ -7121,9 +7150,11 @@ pub const @"nano-gpt": Definition = .{
     \\liquid/lfm-2.5-24b-a2b 128000 0.05/0.7/0.025
     \\longcat-2.0 1000000 0.75/3/0.015
     \\longcat-2.0:thinking 1000000 0.75/3/0.015
+    \\lyber/cyberseek-1214 1040000 0.33/1.33/0.033
     \\lyber/deepseek-v4.1-flash-1214-abliterated 1048576 0.3/1.2/0.02
     \\lyber/deepseek-v4.1-flash-1214-abliterated:thinking 1048576 0.3/1.2/0.02
     \\lyber/ergo-abliterated 1048576 1.1/3.33/0.33
+    \\lyber/hy4.1-flash-abliterated 1048576 0.05/0.2/0.002
     \\lyber/kimi-k3.1-pro-abliterated 1048576 4/15/0.4
     \\meganova-ai/manta-flash-1.0 16384 0.02/0.16/0.01
     \\meganova-ai/manta-mini-1.0 8192 0.02/0.16/0.01
@@ -7146,6 +7177,8 @@ pub const @"nano-gpt": Definition = .{
     \\meta/muse-spark-open 1048576 1.25/4.25/0.15
     \\meta/muse-wonder 1048576 4/20/0.2
     \\microsoft/wizardlm-2-8x22b 65536 0.493/0.493/0.2465
+    \\mindlab/macaron-v1.1-venti-max 1048576 4/20/0.2
+    \\mindlab/macaron-v1.1-venti-ultra 1048576 4/20/0.2
     \\minimax/minimax-latest 1000000 0.8/3.1/0.05
     \\minimax/minimax-m2.1 200000 0.33/1.32/0.165
     \\minimax/minimax-m2.5 204800 0.3/1.2/0.06
@@ -7183,9 +7216,10 @@ pub const @"nano-gpt": Definition = .{
     \\moonshotai/kimi-k2.6:thinking 256000 0.8/3.7/0.16
     \\moonshotai/kimi-k2.7-code 262144 0.6/3/0.12
     \\moonshotai/kimi-k2.7-code-highspeed 262144 1.9/8/0.38
-    \\moonshotai/kimi-k3 1048576 0.45/10.656/0.1443
+    \\moonshotai/kimi-k3 1048576 0.45/10.656/0.187
     \\moonshotai/kimi-k3.1-pro 1048576 1.4/7/0.14
     \\moonshotai/kimi-k3.1-pro-highspeed 1048576 4/20/0.2
+    \\moonshotai/kimi-k3.2-flash 1048576 0.3/1.2/0.006
     \\moonshotai/kimi-latest 1048576 1.4/7/0.14
     \\nano-gpt-help 6000
     \\nanogpt/coding-router 1000000 1.1/2.2/0.11
@@ -7199,12 +7233,13 @@ pub const @"nano-gpt": Definition = .{
     \\nvidia/nemotron-3-nano-30b-a3b 262144 0.06/0.24/0.012
     \\nvidia/nemotron-3-super-120b-a12b 262144 0.075/0.4/0.0375
     \\nvidia/nemotron-3-super-120b-a12b:thinking 262144 0.075/0.4/0.0375
-    \\nvidia/nemotron-3-ultra-550b-a55b 512288 0.5/2.5/0.15
+    \\nvidia/nemotron-3-ultra-550b-a55b 1000000 0.5/2.5/0.15
     \\nvidia/nemotron-3-ultra-550b-a55b:thinking 1000000 0.5/2.5/0.15
     \\nvidia/nemotron-3.5-content-safety 131072 0.05/0.15/0.025
     \\nvidia/nemotron-3.5-lightning 262144 0.05/0.2/0.01
     \\nvidia/nemotron-3.5-lightning:thinking 262144 0.05/0.2/0.01
-    \\nvidia/nemotron-3.5-super-vl 262144 0.15/0.5/0.02
+    \\nvidia/nemotron-3.5-super-vl 262144 0.15/0.47/0.02
+    \\obliteratus/glm-5.4-obliterated 262144 1.2/2.2/0.16
     \\obliteratus/kimi-k3.1-pro-obliterated 1000000 1/5/0.1
     \\openai/gpt-4.1 1047576 2/8/0.5
     \\openai/gpt-4.1-mini 1047576 0.4/1.6/0.1
@@ -7368,7 +7403,6 @@ pub const @"nano-gpt": Definition = .{
     \\routerhub/qwen4-abliterated 1000000 0.25/1.5/0.025
     \\routerhub/qwen4-uncensored-roleplay 1000000 0.25/1.5/0.025
     \\sarvam-105b 131072 0.054/0.2124/0.0336
-    \\scaledown/toolcall 1000000 0.05/0
     \\shisa-ai/shisa-v2-llama3.3-70b 128000 0.5/0.5/0.25
     \\shisa-ai/shisa-v2.1-llama3.3-70b 32768 0.5/0.5/0.25
     \\stepfun/step-3.7-flash:thinking 262144 0.2/1.15/0.04
@@ -7376,7 +7410,7 @@ pub const @"nano-gpt": Definition = .{
     \\stepfun/step-5-preview 1048576 1/2.7/0.05
     \\synth-2.5-flash 30000 0.03/0.1/0.015
     \\synth-2.5-pro 30000 0.1/0.2/0.05
-    \\tencent/hy3 262144 0.066/0.26/0.029
+    \\tencent/hy3 262144 0.14/0.58/0.035
     \\tencent/hy4 1048576 0.417/1.2505/0.021
     \\tencent/hy4-flash 1000000 0.07/0.281/0.003
     \\tencent/hy4.1-flash 1048576 0.035/0.1405/0.0015
@@ -7385,6 +7419,7 @@ pub const @"nano-gpt": Definition = .{
     \\thinkingmachines/inkling-2-small 1048576 0.3/1/0.0001
     \\thinkingmachines/inkling:thinking 1048000 1.35/5.5/0.3
     \\uncensoredlabs/mistral-5-nano-abliterated 1048576 0.06/0.24/0.006
+    \\uncensoredlabs/muse-glimmer-1.5-abliterated 262144 0.04/0.16/0.004
     \\universal-summarizer 32768 30/0
     \\unsloth/gemma-3-12b-it 131072 0.272/0.272/0.136
     \\unsloth/gemma-3-27b-it 128000 0.2992/0.2992/0.1496
@@ -7446,6 +7481,7 @@ pub const @"nano-gpt": Definition = .{
     \\z-ai/glm-5.3:thinking 1048576 0.6/1.1/0.2
     \\z-ai/glm-5.4 1048576 1.4/4.4/0.26
     \\z-ai/glm-5.4-abliterated 1048576 1/2/0.156
+    \\z-ai/glm-5.4-uncensored:free 1048576
     \\z-ai/glm-5.4:thinking 1048576 1.4/4.4/0.26
     \\z-ai/glm-5:thinking 200000 0.86/2.74/0.17
     \\z-ai/glm-5v-turbo 202800 1.2/4/0.24
@@ -7827,11 +7863,12 @@ pub const oathbreaker: Definition = .{
     .base_url = "https://oathbreaker.ai/v1",
     .key_env = &.{"OATHBREAKER_API_KEY"},
     .model_lines =
-    \\oathbreaker-deepseek-v4.1-flash 524288 0.4/1.2/0.05
-    \\oathbreaker-deepseek-v4.1-flash-1214 524288 0.4/1.2/0.05
-    \\oathbreaker-deepseek-v4.1-flash-fast 524288 0.5/1.5/0.05
+    \\oathbreaker-deepseek-v4.1-flash 1048576 0.4/1.2/0.05
+    \\oathbreaker-deepseek-v4.1-flash-1214 1048576 0.4/1.2/0.05
+    \\oathbreaker-deepseek-v4.1-flash-fast 1048576 0.5/1.5/0.05
     \\oathbreaker-glm-5.3 1048576 3/4/0.3
     \\oathbreaker-glm-5.3-flash 1048576 0.4/1.2/0.05
+    \\oathbreaker-glm-5.4 1048576 3/4/0.3
     \\oathbreaker-kimi-k3.1-pro 524288 4.5/7/0.45
     \\oathbreaker-qwen4-35b-a3b 524288 0.16/0.48/0.02
     ,
@@ -7844,21 +7881,21 @@ pub const obscurify: Definition = .{
     .base_url = "https://obscurify.ai/v1",
     .key_env = &.{"OBSCURIFY_API_KEY"},
     .model_lines =
-    \\anthropic/claude-haiku-5.5 1000000 0.117/0.585/0.0117/0.14625
+    \\anthropic/claude-haiku-5.5 1000000 0.13/0.65/0.013/0.1625
     \\anthropic/claude-sonnet-5.5 1000000 2.6/13/0.13/3.25
     \\deepseek/deepseek-v4-flash 1000000
-    \\deepseek/deepseek-v4-pro-0813 1000000 1.521/3.042/0.117
+    \\deepseek/deepseek-v4-pro-0813 1000000 1.69/3.38/0.13
     \\google/gemini-3.8-flash 1048576 0.975/4.875/0.0975
-    \\meta-llama/llama-3.3-70b-instruct 128000 0.767/1.027
+    \\meta-llama/llama-3.3-70b-instruct 128000 0.13/0.416
     \\minimax/minimax-m3.1-flash 1000000 0.143/0.624/0.0143
     \\moonshotai/kimi-k2-0905 262144 0.78/3.25
     \\openai/gpt-5.5 1050000 6.5/39/0.65
     \\openai/gpt-6-luna 1050000 0.1105/0.5525/0.01105/0.138125
     \\qwen/qwen3-coder 262000 0.39/1.3
     \\qwen/qwen3.8-27b 262144 0.26/1.82/0.195
-    \\x-ai/grok-4.7 500000 2.34/7.02/0.585
-    \\z-ai/glm-5.3 1000000 0.702/1.287/0.234
-    \\z-ai/glm-5.3-flash 1000000 0.07605/0.3055
+    \\x-ai/grok-4.7 500000 2.6/7.8/0.65
+    \\z-ai/glm-5.3 1000000 0.78/1.43/0.26
+    \\z-ai/glm-5.3-flash 1000000 0.0845/0.312
     ,
 };
 
@@ -7951,13 +7988,13 @@ pub const ofox: Definition = .{
     \\openai/gpt-5.6-sol 1050000 responses 4.25/25.5/0.425/5.3125>272000:8.5/38.25/0.85/10.625
     \\openai/gpt-5.6-terra 1050000 responses 1.7/10.2/0.17/2.125>272000:3.4/15.3/0.34/4.25
     \\openai/gpt-6-astra 1050000 responses 8.5/42.5/0.85/10.625>272000:17/63.75/1.7/21.25
-    \\openai/gpt-6-luna 1050000 responses 0.105/0.525/0.0105/0.1312>272000:0.21/0.7875/0.021/0.2625
-    \\openai/gpt-6-sol 1050000 responses 2.1/10.5/0.21/2.625>272000:4.2/15.75/0.42/5.25
-    \\openai/gpt-6.1-sol 1050000 responses 2.1/10.5/0.105/2.625>272000:4.2/15.75/0.21/5.25
-    \\openai/gpt-6.1-terra 1050000 responses 1.05/5.25/0.0525/1.3125>272000:2.1/7.875/0.105/2.625
+    \\openai/gpt-6-luna 1050000 responses 0.085/0.425/0.0085/0.1063>272000:0.17/0.6375/0.017/0.2125
+    \\openai/gpt-6-sol 1050000 responses 1.7/8.5/0.17/2.125>272000:3.4/12.75/0.34/4.25
+    \\openai/gpt-6.1-sol 1050000 responses 1.7/8.5/0.085/2.125>272000:3.4/12.75/0.17/4.25
+    \\openai/gpt-6.1-terra 1050000 responses 0.85/4.25/0.0425/1.0625>272000:1.7/6.375/0.085/2.125
     \\openai/gpt-6.2-astra 1050000 responses 6.8/34/0.34/8.5>272000:13.6/51/0.68/17
     \\openai/gpt-6.2-sol 1050000 responses 1.7/8.5/0.085/2.125>272000:3.4/12.75/0.17/4.25
-    \\openai/gpt-6.3-astra 1050000 responses 8.4/42/0.42/10.5>272000:16.8/63/0.84/21
+    \\openai/gpt-6.3-astra 1050000 responses 8/40/0.4/10>272000:16/60/0.8/20
     \\qwen/qwen-flash 1000000 0.022/0.22/0.0043/0.027>128000:0.05/0.5/0.01/0.0625>256000:0.1/1/0.02/0.125
     \\qwen/qwen-plus 1000000 0.12/0.29/0.023>128000:0.2/1.8/0.04/0.25>256000:0.4/4.6/0.08/0.5
     \\qwen/qwen3.5-flash 1000000 0.1/0.4/0.01/0.125
@@ -7988,9 +8025,9 @@ pub const ofox: Definition = .{
     \\z-ai/glm-5.1 202752 1.47/4.62/0.2866
     \\z-ai/glm-5.2 1000000 1.47/4.62/0.2866
     \\z-ai/glm-5.3 1000000 1.47/4.62/0.2866
-    \\z-ai/glm-5.3-flash 1000000 0.1575/0.525/0.0331
+    \\z-ai/glm-5.3-flash 1000000 0.15/0.5/0.03
     \\z-ai/glm-5.3-flashx 1000000 0.3885/1.3125/0.0827
-    \\z-ai/glm-5.4 1048576 1.47/4.62/0.2866
+    \\z-ai/glm-5.4 1048576 1.4/4.4/0.26
     \\z-ai/glm-5v-turbo 202752 1.2/4/0.24
     ,
 };
@@ -8255,7 +8292,7 @@ pub const openrouter: Definition = .{
     \\aion-labs/aion-3.5-mini 262144 0.7/1.4/0.18
     \\aion-labs/aion-rp-llama-3.1-8b 32768 0.8/1.6
     \\amazon/ergo-1.0 1048576 1/3/0.03
-    \\amazon/ergo-1.0:tee 1048576 0.85/2.65/0.028475
+    \\amazon/ergo-1.0:tee 1048576 1.6/5.05/0.0544
     \\amazon/nova-2-lite-v1 1000000 0.33/2.75
     \\amazon/nova-lite-v1 300000 0.06/0.24
     \\amazon/nova-micro-v1 128000 0.035/0.14
@@ -8296,15 +8333,16 @@ pub const openrouter: Definition = .{
     \\deepseek/deepseek-v3.1-terminus 163840 0.27/1
     \\deepseek/deepseek-v3.2 163840 0.26/0.38/0.13
     \\deepseek/deepseek-v3.2-exp 163840 0.27/0.41
+    \\deepseek/deepseek-v3.2:tee 163840 1.42/4.7/0.2982
     \\deepseek/deepseek-v4-flash 1048576 0.09/0.18/0.018
     \\deepseek/deepseek-v4-flash-0731 1048576 0.06/0.18/0.015
     \\deepseek/deepseek-v4-flash-vision-exp 1048576 0.2156/0.6468/0.0069
     \\deepseek/deepseek-v4-pro 1048576 0.89/1.5069/0.2
     \\deepseek/deepseek-v4-pro-0813 1048576 1.32/3.96/0.044
-    \\deepseek/deepseek-v4.1-flash 1048576 0.13/0.59/0.002
+    \\deepseek/deepseek-v4.1-flash 1048576 0.05/0.24/0.018
     \\deepseek/deepseek-v4.1-flash-1017 1048576 0.098/0.294/0.0029
-    \\deepseek/deepseek-v4.1-flash-1017:tee 1048576 0.21/1.1/0.0021
-    \\deepseek/deepseek-v4.1-flash-1214 1048576 0.013/0.21/0.006
+    \\deepseek/deepseek-v4.1-flash-1017:tee 1048576 0.3/1.2/0.006
+    \\deepseek/deepseek-v4.1-flash-1214 1048576 0.02/0.1/0.018
     \\deepseek/deepseek-v4.1-flash-1214:tee 1048576 0.21/1.1/0.0021
     \\elorian/glimpse 262144 0.6/3/0.06
     \\google/gemini-2.5-flash-lite 1048576 0.1/0.4/0.01/0.083333
@@ -8322,14 +8360,14 @@ pub const openrouter: Definition = .{
     \\google/gemini-helium 1048576 1.5/7.5/0.075
     \\google/gemma-2-27b-it 8192 0.65/0.65
     \\google/gemma-3-12b-it 131072 0.05/0.15
-    \\google/gemma-3-27b-it 131072 0.08/0.16
+    \\google/gemma-3-27b-it 131072 0.08/0.45/0.04
     \\google/gemma-3-4b-it 131072 0.05/0.1
-    \\google/gemma-4-26b-a4b-it 262144 0.075/0.225/0.0375
+    \\google/gemma-4-26b-a4b-it 262144 0.05625/0.16875/0.028125
     \\google/gemma-4-26b-a4b-it:free 262144
     \\google/gemma-4-26b-a4b-it:tee 262144 0.032/0.117/0.00864
-    \\google/gemma-4-31b-it 262144 0.069/0.115/0.034
+    \\google/gemma-4-31b-it 262144 0.049/0.082/0.025
     \\google/gemma-4-31b-it:free 262144
-    \\google/gemma-4-31b-it:tee 262144 0.096/0.296/0.05664
+    \\google/gemma-4-31b-it:tee 262144 0.095/0.29/0.05605
     \\google/lyria-3-clip-preview 1048576
     \\google/lyria-3-pro-preview 1048576
     \\google/lyria-4 1048576
@@ -8354,7 +8392,8 @@ pub const openrouter: Definition = .{
     \\meta-llama/llama-guard-4-12b 163840 0.18/0.18
     \\meta/muse-ember 1048576 0.1/0.5/0.004
     \\meta/muse-ember-1.1 1048576 0.07/0.35/0.002
-    \\meta/muse-glimmer-1.5 1048576 0.3/1.2/0.04
+    \\meta/muse-glimmer-1.5 1048576 0.29/1.2/0.039
+    \\meta/muse-glimmer-1.5:tee 1048576 0.3/1.2/0.039
     \\meta/muse-glimmer-30b 131072 0.3/1.2/0.04
     \\meta/muse-spark-1.1 1048576 1.25/4.25/0.15
     \\meta/muse-spark-1.2 1048576 1.25/4.25/0.15
@@ -8371,10 +8410,11 @@ pub const openrouter: Definition = .{
     \\mistralai/ministral-8b-2512 262144 0.15/0.15/0.015
     \\mistralai/mistral-5-flash 1048576 0.084/0.24/0.01
     \\mistralai/mistral-5-nano 1048576 0.042/0.12/0.005
-    \\mistralai/mistral-large-2512 262144 0.5/1.5/0.05
+    \\mistralai/mistral-large-2512 262144 0.5/1.5
     \\mistralai/mistral-large-4-0 1048576 0.7/2.1/0.07
     \\mistralai/mistral-medium-3-5 262144 1.5/7.5
     \\mistralai/mistral-nemo 131072 0.029/0.03
+    \\mistralai/mistral-nemo:tee 131072 0.03/0.03/0.015
     \\mistralai/mistral-small-24b-instruct-2501 32768 0.05/0.08
     \\mistralai/mistral-small-2603 262144 0.15/0.6/0.015
     \\mistralai/mistral-small-3.1-24b-instruct 128000 0.351/0.555
@@ -8385,8 +8425,8 @@ pub const openrouter: Definition = .{
     \\moonshotai/kimi-k2.7-code 262144 0.63/3.5/0.15
     \\moonshotai/kimi-k3 1048576 0.192/15.9/0.182
     \\moonshotai/kimi-k3.1-pro 1048576 0.3/8/0.15
-    \\moonshotai/kimi-k3.1-pro:tee 1048576 4/20/0.4
-    \\moonshotai/kimi-k3:tee 1048576 2.3/12/0.17411
+    \\moonshotai/kimi-k3.1-pro:tee 1048576 2.7/13.5/0.27
+    \\moonshotai/kimi-k3.2-flash 1048576 0.3/1.2/0.006
     \\morph/morph-v3-fast 262144 0.8/1.2
     \\morph/morph-v3-large 262144 0.9/1.9
     \\motif-technologies/motif-3 262144 0.3/1.2/0.06
@@ -8395,7 +8435,7 @@ pub const openrouter: Definition = .{
     \\nvidia/nemotron-3-super-120b-a12b 262144 0.075/0.4
     \\nvidia/nemotron-3-ultra-550b-a55b 262144 0.3/1.2/0.06
     \\nvidia/nemotron-3-ultra-550b-a55b:free 1000000
-    \\nvidia/nemotron-3.5-lightning 262144 0.025/0.1/0.005
+    \\nvidia/nemotron-3.5-lightning 262144 0.05/0.16/0.01
     \\nvidia/nemotron-3.5-lightning:free 1000000
     \\nvidia/nemotron-3.5-super-vl 1048576 0.15/0.47/0.02
     \\nvidia/nemotron-3.5-super-vl:free 1000000
@@ -8444,6 +8484,7 @@ pub const openrouter: Definition = .{
     \\openai/gpt-6.3-astra 1050000 8/40/0.4/10>272000:16/60/0.8/20
     \\openai/gpt-chat-latest 400000 5/30/0.5
     \\openai/gpt-oss-120b 131072 0.09/0.36
+    \\openai/gpt-oss-120b:tee 131072 0.12/0.5/0.042
     \\openai/gpt-oss-20b 131072 0.03/0.13
     \\openai/gpt-oss-safeguard-20b 131072 0.17/0.36/0.09
     \\openrouter/auto 2000000
@@ -8471,29 +8512,32 @@ pub const openrouter: Definition = .{
     \\qwen/qwen3-235b-a22b-2507 262144 0.14/0.8/0.05
     \\qwen/qwen3-30b-a3b 40960 0.12/0.5
     \\qwen/qwen3-30b-a3b-instruct-2507 262144 0.09/0.3
+    \\qwen/qwen3-30b-a3b-instruct-2507:tee 262144 0.1/0.32/0.05
     \\qwen/qwen3-32b 131072 0.08/0.28
     \\qwen/qwen3-coder 262144 0.3/1/0.1
     \\qwen/qwen3-coder-30b-a3b-instruct 262144 0.15/0.6
     \\qwen/qwen3-coder-flash 1000000 0.195/0.975/0.039/0.24375>32000:0.325/1.625/0.065/0.40625>128000:0.52/2.6/0.104/0.65
     \\qwen/qwen3-coder-next 262144 0.12/0.8/0.07
+    \\qwen/qwen3-coder-next:tee 262144 0.11/0.8/0.0495
     \\qwen/qwen3-next-80b-a3b-instruct 262144 0.09/1.1
     \\qwen/qwen3-vl-235b-a22b-instruct 262144 0.21/1.9/0.1
     \\qwen/qwen3-vl-30b-a3b-instruct 262144 0.15/0.6
+    \\qwen/qwen3-vl-30b-a3b-instruct:tee 262144 0.17/0.65/0.085
     \\qwen/qwen3-vl-8b-instruct 262144 0.25/0.75/0.12
     \\qwen/qwen3.5-122b-a10b 262144 0.26/2.08
     \\qwen/qwen3.5-27b 262144 0.26/2.6
     \\qwen/qwen3.5-27b:tee 262144 0.225/1.88/0.05625
     \\qwen/qwen3.5-35b-a3b 262144 0.14/1/0.05
-    \\qwen/qwen3.5-397b-a17b 262144 0.45/3/0.22
+    \\qwen/qwen3.5-397b-a17b 262144 0.5/3.6/0.3
     \\qwen/qwen3.5-9b 262144 0.085/0.125/0.0765
     \\qwen/qwen3.5-flash-02-23 1000000 0.065/0.26
     \\qwen/qwen3.5-plus-02-15 1000000 0.26/1.56>256000:0.325/1.95
-    \\qwen/qwen3.5-plus-20260420 1000000 0.3/1.8//0.375>256000:0.375/2.25//0.46875
+    \\qwen/qwen3.5-plus-20260420 1000000 0.3/1.8/0.03/0.375>256000:0.375/2.25/0.0375/0.46875
     \\qwen/qwen3.6-27b 262144 0.45/3.2/0.1
     \\qwen/qwen3.6-27b:tee 262144 0.31/3.04/0.1178
     \\qwen/qwen3.6-35b-a3b 262144 0.12/0.9/0.108
-    \\qwen/qwen3.6-flash 1000000 0.1875/1.125//0.234375>256000:0.75/3//0.9375
-    \\qwen/qwen3.6-plus 1000000 0.325/1.95//0.40625>256000:1.3/3.9//1.625
+    \\qwen/qwen3.6-flash 1000000 0.1875/1.125/0.01875/0.234375>256000:0.75/3/0.075/0.9375
+    \\qwen/qwen3.6-plus 1000000 0.325/1.95/0.0325/0.40625>256000:1.3/3.9/0.13/1.625
     \\qwen/qwen3.7-flash 1000000 0.03/0.13/0.006/0.038>32000:0.1/0.4/0.02/0.125>256000:0.2/0.8/0.04/0.25
     \\qwen/qwen3.7-max 1000000 1.475/4.425/0.295/1.84375
     \\qwen/qwen3.7-plus 1000000 0.32/1.28/0.064/0.4>256000:0.96/3.84/0.192/1.2
@@ -8532,6 +8576,7 @@ pub const openrouter: Definition = .{
     \\tencent/hy4 1048576 0.417/1.2505/0.021
     \\tencent/hy4-flash 1048576 0.035/0.1405/0.0015
     \\tencent/hy4.1-flash 1048576 0.035/0.1405/0.0015
+    \\tencent/hy4.1-flash:tee 1048576 0.6/2.4/0.06
     \\thedrummer/cydonia-24b-v4.1 131072 0.3/0.5/0.15
     \\thedrummer/skyfall-36b-v2 32768 0.55/0.8/0.25
     \\thedrummer/unslopnemo-12b 1024000 0.4/0.4
@@ -8561,8 +8606,8 @@ pub const openrouter: Definition = .{
     \\z-ai/glm-4.7 202752 0.4/1.75/0.08
     \\z-ai/glm-4.7-flash 131072 0.0605/0.4
     \\z-ai/glm-5 204800 0.6/1.92/0.12
-    \\z-ai/glm-5.1 204800 0.966/3.036/0.1794
-    \\z-ai/glm-5.1:tee 202752 1.25/4/0.2
+    \\z-ai/glm-5.1 204800 1.95/6.2/0.312
+    \\z-ai/glm-5.1:tee 202752 1.95/6.2/0.312
     \\z-ai/glm-5.2 1048576 0.62/2.42/0.14
     \\z-ai/glm-5.3 1048576 0.45/2/0
     \\z-ai/glm-5.3-flash 1048576 0.075/0.25/0.015
@@ -8578,7 +8623,7 @@ pub const openrouter: Definition = .{
     \\~anthropic/claude-haiku-latest 1000000 0.1/0.5/0.01/0.125>100000:0.5/2.5/0.05/0.625
     \\~anthropic/claude-opus-latest 1000000 4/20/0.2/5
     \\~anthropic/claude-sonnet-latest 1000000 2/10/0.1/2.5
-    \\~deepseek/deepseek-flash-latest 1048576 0.013/0.21/0.006
+    \\~deepseek/deepseek-flash-latest 1048576 0.02/0.1/0.018
     \\~deepseek/deepseek-flash-latest:tee 1048576 0.21/1.1/0.0021
     \\~deepseek/deepseek-pro-latest 1048576 1.32/3.96/0.044
     \\~deepseek/deepseek-v4-flash-latest 1048576 0.06/0.18/0.015
@@ -8588,9 +8633,8 @@ pub const openrouter: Definition = .{
     \\~google/gemini-neon-latest 1048576 3/15/0.15
     \\~google/gemini-pro-latest 1048576 4/20/0.2
     \\~moonshotai/kimi-latest 1048576 0.192/15.9/0.182
-    \\~moonshotai/kimi-latest:tee 1048576 2.3/12/0.17411
     \\~moonshotai/kimi-pro-latest 1048576 0.3/8/0.15
-    \\~moonshotai/kimi-pro-latest:tee 1048576 4/20/0.4
+    \\~moonshotai/kimi-pro-latest:tee 1048576 2.7/13.5/0.27
     \\~openai/gpt-astra-latest 1050000 8/40/0.4/10>272000:16/60/0.8/20
     \\~openai/gpt-luna-latest 1050000 0.1/0.5/0.01/0.125>272000:0.2/0.75/0.02/0.25
     \\~openai/gpt-mini-latest 400000 0.75/4.5/0.075
@@ -8729,6 +8773,7 @@ pub const orcarouter: Definition = .{
     \\kimi/kimi-k2.7-code 262144 0.95/4/0.19
     \\kimi/kimi-k3 1048576 3/15/0.3
     \\kimi/kimi-k3.1-pro 1048576 2/10/0.2
+    \\kimi/kimi-k3.2-flash 1048576 0.3/1.2/0.006
     \\meta/muse-spark-1.1 1048576 1.25/4.25/0.15
     \\meta/muse-spark-1.2 1048576 1.25/4.25/0.15
     \\minimax/minimax-m2.5 204800 0.3/1.2/0.03/0.375
@@ -9633,7 +9678,7 @@ pub const respan: Definition = .{
     \\claude-sonnet-5 1000000 2/10
     \\claude-sonnet-5.5 1000000 2/10
     \\deepseek-v4-pro 1000000 0.89/1.5069
-    \\deepseek-v4.1-flash 1000000 0.12/0.48
+    \\deepseek-v4.1-flash 1000000 0.05/0.24
     \\gemini-3.1-pro-preview 1048576 2/12/0.2>200000:4/18/0.4
     \\gemini-3.5-flash-lite 1048576 0.3/2.5/0.03
     \\gemini-3.8-flash 1048576 0.75/3.75
@@ -9833,7 +9878,7 @@ pub const saygm: Definition = .{
     \\claude-sonnet-5-5 1000000 messages 1.03/5.15/0.0515/1.2875
     \\claude-sonnet-5-6 1000000 messages 1.03/5.15/0.0515/1.2875
     \\deepseek-v3.2-tee 131072 0.9785/0.9785/0.09785
-    \\deepseek-v4-flash-0731 1000000 0.40788/1.22364/0.012978
+    \\deepseek-v4-flash-0731 1000000 0.437021/1.311062/0.013905
     \\deepseek-v4-flash-0731-tee 1048576 0.43054/1.29162/0.043054
     \\deepseek-v4.1-flash 1000000 0.24411/0.97644/0.004882
     \\deepseek-v4.1-flash-1017 1000000 0.24411/0.97644/0.004882
@@ -9852,25 +9897,25 @@ pub const saygm: Definition = .{
     \\glm-5.3-flash 1000000 0.149865/0.49955/0.029973
     \\glm-5.3-flash-tee 1000000 0.14676/0.489199/0.029352
     \\glm-5.3-flash-uncensored-tee 1048576 0.165/0.55/0.076065
-    \\gpt-5.4 1050000 2.266/13.596/0.2266>272000:4.532/20.394/0.4532
-    \\gpt-5.4-mini 400000 0.6798/4.0788/0.06798
-    \\gpt-5.4-nano 400000 0.18128/1.133/0.018128
-    \\gpt-5.5 1050000 4.532/27.192/0.4532>272000:9.064/40.788/0.9064
-    \\gpt-5.5-pro 1050000 responses 27.192/163.152>272000:54.384/244.728
-    \\gpt-5.6-luna 1050000 responses 0.18128/1.08768/0.018128/0.2266>272000:0.36256/1.63152/0.036256/0.4532
-    \\gpt-5.6-sol 1050000 responses 4.532/27.192/0.4532/5.665>272000:9.064/40.788/0.9064/11.33
-    \\gpt-5.6-terra 1050000 responses 1.8128/10.8768/0.18128/2.266>272000:3.6256/16.3152/0.36256/4.532
-    \\gpt-6-astra 1050000 responses 9.064/45.32/0.9064/11.33>272000:18.128/67.98/1.8128/22.66
-    \\gpt-6-luna 1050000 responses 0.09064/0.4532/0.009064/0.1133>272000:0.18128/0.6798/0.018128/0.2266
-    \\gpt-6-sol 1050000 responses 1.8128/9.064/0.18128/2.266>272000:3.6256/13.596/0.36256/4.532
-    \\gpt-6.1-sol 1050000 responses 1.8128/9.064/0.09064/2.266>272000:3.6256/13.596/0.18128/4.532
-    \\gpt-6.1-terra 1050000 responses 0.9064/4.532/0.04532/1.133>272000:1.8128/6.798/0.09064/2.266
-    \\gpt-6.2-astra 1050000 responses 7.2512/36.256/0.36256/9.064>272000:14.5024/54.384/0.72512/18.128
-    \\gpt-6.2-sol 1050000 responses 1.8128/9.064/0.09064/2.266>272000:3.6256/13.596/0.18128/4.532
-    \\gpt-6.3-astra 1050000 responses 7.2512/36.256/0.36256/9.064>272000:14.5024/54.384/0.72512/18.128
+    \\gpt-5.4 1050000 1.2875/7.725/0.12875>272000:2.575/11.5875/0.2575
+    \\gpt-5.4-mini 400000 0.38625/2.3175/0.038625
+    \\gpt-5.4-nano 400000 0.103/0.64375/0.0103
+    \\gpt-5.5 1050000 2.575/15.45/0.2575>272000:5.15/23.175/0.515
+    \\gpt-5.5-pro 1050000 responses 15.45/92.7>272000:30.9/139.05
+    \\gpt-5.6-luna 1050000 responses 0.103/0.618/0.0103/0.12875>272000:0.206/0.927/0.0206/0.2575
+    \\gpt-5.6-sol 1050000 responses 2.575/15.45/0.2575/3.21875>272000:5.15/23.175/0.515/6.4375
+    \\gpt-5.6-terra 1050000 responses 1.03/6.18/0.103/1.2875>272000:2.06/9.27/0.206/2.575
+    \\gpt-6-astra 1050000 responses 5.15/25.75/0.515/6.4375>272000:10.3/38.625/1.03/12.875
+    \\gpt-6-luna 1050000 responses 0.0515/0.2575/0.00515/0.064375>272000:0.103/0.38625/0.0103/0.12875
+    \\gpt-6-sol 1050000 responses 1.03/5.15/0.103/1.2875>272000:2.06/7.725/0.206/2.575
+    \\gpt-6.1-sol 1050000 responses 1.03/5.15/0.0515/1.2875>272000:2.06/7.725/0.103/2.575
+    \\gpt-6.1-terra 1050000 responses 0.515/2.575/0.02575/0.64375>272000:1.03/3.8625/0.0515/1.2875
+    \\gpt-6.2-astra 1050000 responses 4.12/20.6/0.206/5.15>272000:8.24/30.9/0.412/10.3
+    \\gpt-6.2-sol 1050000 responses 1.03/5.15/0.0515/1.2875>272000:2.06/7.725/0.103/2.575
+    \\gpt-6.3-astra 1050000 responses 4.12/20.6/0.206/5.15>272000:8.24/30.9/0.412/10.3
     \\gpt-oss-20b 131072 0.068495/0.29355/0.034248
     \\kimi-k2.6-tee 262144 0.48925/2.788725/0.048925
-    \\kimi-k3 1048576 2.781/13.905/0.2781
+    \\kimi-k3 1048576 2.7501/13.7505/0.27501
     \\kimi-k3-tee 1048576 2.9355/14.6775/0.29355
     \\kimi-k3.1-pro 1048576 1.854/9.27/0.1854
     \\o3 200000 1.9982/7.9928/0.49955
@@ -10133,7 +10178,6 @@ pub const sokkan: Definition = .{
     .model_lines =
     \\openai/gpt-oss-120b 131072 0.1/0.5
     \\qwen/qwen3.5-397b-a17b 262144 1/6
-    \\qwen/qwen3.6-35b-a3b-eu 262144 0.2/1.4/0.05
     \\qwen/qwen3.8-27b 131072 0.2/2.5/0.05
     ,
 };
@@ -11028,13 +11072,13 @@ pub const trustedrouter: Definition = .{
     \\deepseek/deepseek-v4-flash-0731 1048576 0.0633/0.15825/0.015825
     \\deepseek/deepseek-v4-flash-0731-fast 1000000 0.13715/0.24265/0.02954
     \\deepseek/deepseek-v4-flash-vision-exp 1048576 0.227458/0.682374/0.01
-    \\deepseek/deepseek-v4-pro 1048576 0.2954/1.266/0.04642
+    \\deepseek/deepseek-v4-pro 1048576 0.15825/0.633/0.01
     \\deepseek/deepseek-v4-pro-0423 1048576 1.3715/2.743/0.1055
     \\deepseek/deepseek-v4-pro-0813 1048576 1.3926/4.1778/0.13926
     \\deepseek/deepseek-v4.1-flash 1048576 0.01055/0.2532/0.01
     \\deepseek/deepseek-v4.1-flash-1017 1048576 0.05275/0.2532/0.01
     \\deepseek/deepseek-v4.1-flash-1017-fast 1048576 0.633/2.532
-    \\deepseek/deepseek-v4.1-flash-1214 1048576 0.05275/0.2532/0.01
+    \\deepseek/deepseek-v4.1-flash-1214 1048576 0.030595/0.180405/0.01
     \\deepseek/deepseek-v4.1-flash-1214-fast 1048576 0.26375/1.055/0.01
     \\elorian/glimpse 262144 0.633/3.165/0.0633
     \\fireworks/ember-1 1048576 3.165/15.825/0.3165
@@ -11066,6 +11110,7 @@ pub const trustedrouter: Definition = .{
     \\inception/mercury-3 1000000 0.1055/0.36925/0.01055
     \\inclusionai/ling-3.1-flash 1000000 0.3165/0.9495/0.0633
     \\inclusionai/ling-3.2-flash 262144 0.3165/0.9495/0.0633
+    \\inclusionai/ling-3.3-flash 262144 0.3165/0.9495/0.0633
     \\inclusionai/lingsante-3.1-air-vl 131072 0.1266/0.3798/0.02532
     \\meta-llama/llama-3.1-8b-instruct 131072 0.15825/0.2321
     \\meta-llama/llama-3.2-3b 128000 0.15825/0.633
@@ -11097,13 +11142,13 @@ pub const trustedrouter: Definition = .{
     \\moonshotai/kimi-k2-0905 262144 0.633/2.6375
     \\moonshotai/kimi-k2-instruct 131072 0.60135/2.4265
     \\moonshotai/kimi-k2.5 262144 0.51695/2.6375/0.211
-    \\moonshotai/kimi-k2.6 262144 0.68575/3.587/0.15825
+    \\moonshotai/kimi-k2.6 262144 0.60135/3.587/0.15825
     \\moonshotai/kimi-k2.7-code 262144 0.633/3.165/0.1266
     \\moonshotai/kimi-k2.7-code-highspeed 262144 2.0045/8.44/0.4009
     \\moonshotai/kimi-k2.8-preview 1048576 1.055/4.22/0.26375
     \\moonshotai/kimi-k3 1048576 0.20045/8.70375/0.19201
     \\moonshotai/kimi-k3-fast 1048576 4.7475/23.7375/0.47475
-    \\moonshotai/kimi-k3.1-pro 1048576 0.199395/4.1567/0.1899
+    \\moonshotai/kimi-k3.1-pro 1048576 0.2532/4.1567/0.1266
     \\moonshotai/kimi-k3.1-pro-highspeed 1048576 4.22/21.1/0.211
     \\nousresearch/hermes-2-pro-llama-3-8b 8192 0.39035/0.4009/0.07807
     \\nousresearch/hermes-3-llama-3.1-70b 32768 3.0384/3.0384
@@ -11154,11 +11199,11 @@ pub const trustedrouter: Definition = .{
     \\qwen/qwen3-30b-a3b 40960 0.100225/0.300675/0.050113
     \\qwen/qwen3-30b-a3b-instruct-2507 262144 0.09495/0.3165
     \\qwen/qwen3-32b 40960 0.100225/0.300675/0.050113
-    \\qwen/qwen3-8b 41000 0.0633/0.0633
+    \\qwen/qwen3-8b 131072 0.0633/0.0633
     \\qwen/qwen3-coder-30b-a3b-instruct 262144 0.07385/0.2954
     \\qwen/qwen3-coder-480b-a35b-instruct 256000 0.4009/1.63525
     \\qwen/qwen3-coder-flash 1048576 0.3165/1.5825/0.03165
-    \\qwen/qwen3-coder-next 262144 0.1266/0.844/0.07385
+    \\qwen/qwen3-coder-next 262144 0.11605/0.844/0.052223
     \\qwen/qwen3-next-80b-a3b-instruct 262144 0.09495/1.1605
     \\qwen/qwen3-vl-235b-a22b-instruct 262144 0.211/0.9284/0.11605
     \\qwen/qwen3-vl-30b-a3b-instruct 262144 0.15825/0.5275
@@ -11189,7 +11234,7 @@ pub const trustedrouter: Definition = .{
     \\qwen/qwen4-max 1000000 1.490715/4.4732/0.074905
     \\qwen/qwq-32b 32768 2.8696/5.064
     \\radixark/daisyrose-27b 262144 0.211/2.6375/0.05275
-    \\reflection/beam-1.0-501b-a23b 1048576 0.2743/1.0128/0.0422
+    \\reflection/beam-1.0-501b-a23b 1048576 0.2743/1.00225/0.0422
     \\relace/relace-search 256000 1.055/3.165
     \\sao10k/l3-lunaris-8b 8192 0.097588/0.100225
     \\stepfun/step-3.5-flash 262144 0.1055/0.3165/0.0211
@@ -11197,7 +11242,9 @@ pub const trustedrouter: Definition = .{
     \\stepfun/step-3.7-flash 262144 0.211/1.21325/0.0422
     \\stepfun/step-5 1048576 1.055/2.8485/0.1055
     \\stepfun/step-5-preview 1000000 1.055/2.8485/0.1055
-    \\tencent/hy3 262144 0.13926/0.55704/0.034815
+    \\subquadratic/subq-savant-1.4 4000000 0.05275/0.26375/0.01
+    \\subquadratic/subq-savant-1.5 4000000 0.05275/0.26375/0.01
+    \\tencent/hy3 262144 0.1477/0.6119/0.036925
     \\tencent/hy3-preview 262144 0.1899/0.633/0.0633
     \\tencent/hy4 1048576 0.439935/1.319278/0.022155
     \\tencent/hy4-flash 1048576 0.0422/0.1688/0.01
@@ -11225,7 +11272,7 @@ pub const trustedrouter: Definition = .{
     \\z-ai/glm-4.7 202752 0.3798/1.661625/0.1899
     \\z-ai/glm-4.7-flash 131072 0.063828/0.422
     \\z-ai/glm-5 204800 0.857188/2.613763/0.428594
-    \\z-ai/glm-5.1 204800 1.167358/3.667708/0.583679
+    \\z-ai/glm-5.1 204800 1.24912/3.944645/0.62456
     \\z-ai/glm-5.2 1048576 0.593438/1.5825/0.110775
     \\z-ai/glm-5.3 1048576 0.1899/1.477/0.18779
     \\z-ai/glm-5.3-fast 1048576 2.2155/6.963/0.41145
@@ -11273,10 +11320,9 @@ pub const @"umans-ai": Definition = .{
     .model_lines =
     \\umans-coder 1048576 0.15/0.6/0.028
     \\umans-deepseek-v4.1-flash 1048576 0.15/0.6/0.028
-    \\umans-deepseek-v4.1-flash-1017 1048576 0.15/0.6/0.028
     \\umans-ergo 1048576 1/3/0.03/1.25
-    \\umans-flash 262144 0.15/0.6/0.028
-    \\umans-glm-5.3 1048576 1.4/4.4/0.26
+    \\umans-flash 1048576 0.15/0.6/0.028
+    \\umans-glm-5.4 1048576 1.4/4.4/0.26
     \\umans-kimi-k3.1-pro 1048576 2/10/0.2
     ,
 };
@@ -11290,10 +11336,9 @@ pub const @"umans-ai-coding-plan": Definition = .{
     .model_lines =
     \\umans-coder 1048576
     \\umans-deepseek-v4.1-flash 1048576
-    \\umans-deepseek-v4.1-flash-1017 1048576
     \\umans-ergo 1048576
-    \\umans-flash 262144
-    \\umans-glm-5.3 1048576
+    \\umans-flash 1048576
+    \\umans-glm-5.4 1048576
     \\umans-kimi-k3.1-pro 1048576
     ,
 };
@@ -11475,14 +11520,15 @@ pub const venice: Definition = .{
     \\kimi-k3 1000000 3.75/18.75/0.375
     \\kimi-k3-1-pro 1000000 2/10/0.2
     \\kimi-k3-1-pro-highspeed 1000000 5/25/0.375
+    \\kimi-k3-2-flash 1000000 0.3/1.2/0.006
     \\kimi-k3-fast-api 1000000 4.5/22.5/0.45
     \\llama-3.2-3b 128000 0.15/0.6
     \\llama-3.3-70b 128000 0.7/2.8
     \\minimax-m3-1-flash 1000000 0.15/0.6/0.015
     \\minimax-m3-preview 524288 0.3/1.2/0.06
     \\minimax-m4 1000000 1/3.875/0.0625
-    \\mistral-5-flash 1000000 0.084/0.24/0.01
-    \\mistral-5-nano 1000000 0.042/0.12/0.005
+    \\mistral-5-flash 1000000 0.168/0.48/0.02
+    \\mistral-5-nano 1000000 0.084/0.24/0.01
     \\mistral-small-3-2-24b-instruct 256000 0.075/0.2
     \\muse-glimmer-1-5 1048576 0.3/1.2/0.04
     \\muse-spark-open 1048576 1.5625/5.3125/0.1875
@@ -11594,7 +11640,6 @@ pub const vercel: Definition = .{
     \\anthropic/claude-opus-4.6 1000000 5/25/0.5/6.25
     \\anthropic/claude-opus-4.7 1000000 5/25/0.5/6.25
     \\anthropic/claude-opus-4.8 1000000 5/25/0.5/6.25
-    \\anthropic/claude-opus-4.8-fast 1000000 10/50/1/12.5
     \\anthropic/claude-opus-5 1000000 5/25/0.5/6.25
     \\anthropic/claude-opus-5-fast 1000000 10/50/1/12.5
     \\anthropic/claude-opus-5.5 1000000 4/20/0.2/5
@@ -11640,8 +11685,8 @@ pub const vercel: Definition = .{
     \\google/gemini-4-argon 1000000 4/20/0.2
     \\google/gemini-4-carbon 1000000 4/20/0.2
     \\google/gemini-4-hydrogen 1000000 1.5/7.5/0.075
-    \\google/gemini-4-neon 1000000 3/15/0.15
-    \\google/gemini-4-neon-fast 1000000 6/30/0.3
+    \\google/gemini-4-neon 1048576 3/15/0.15
+    \\google/gemini-4-neon-fast 1048576 6/30/0.3
     \\google/gemini-helium 1048576 1.5/7.5/0.075
     \\google/gemma-4-26b-a4b-it 262144 0.15/0.6/0.015
     \\google/gemma-4-31b-it 256000 0.14/0.4
@@ -11696,6 +11741,7 @@ pub const vercel: Definition = .{
     \\moonshotai/kimi-k3-fast 1000000 6/22.5/0.6
     \\moonshotai/kimi-k3.1-pro 1000000 2/10/0.2
     \\moonshotai/kimi-k3.1-pro-highspeed 1048576 4/20/0.2/5
+    \\moonshotai/kimi-k3.2-flash 1048576 0.3/1.2/0.006
     \\morph/morph-v3-fast 81920 0.8/1.2
     \\morph/morph-v3-large 81920 0.9/1.9
     \\nvidia/nemotron-3-super-120b-a12b 256000 0.15/0.65
@@ -11802,7 +11848,7 @@ pub const vercel: Definition = .{
     \\tencent/hy4 1048576 0.834/2.501/0.042
     \\tencent/hy4-flash 262144 0.07/0.281/0.003
     \\tencent/hy4-preview 1024000 0.834/2.501/0.042
-    \\tencent/hy4.1-flash 1024000 0.07/0.281/0.003
+    \\tencent/hy4.1-flash 1048576 0.056/0.2248/0.0024
     \\thinkingmachines/inkling-2-mini 1048576 0.075/0.3/0.015
     \\thinkingmachines/inkling-2-small 1048576 0.3/1/0.03
     \\thinkingmachines/inkling-small 1000000 0.45/1.2/0.1
@@ -12002,10 +12048,10 @@ pub const @"wafer.ai": Definition = .{
     \\GLM-5.2 1048576 0.19/4.4/0.18
     \\GLM-5.3 1048576 0.179/1.4/0.178
     \\GLM-5.3-Flash 1048576 0.05/0.2/0.03
-    \\GLM-5.4 262144 1.2/4/0.22
+    \\GLM-5.4 1048576 1.2/4/0.22
     \\Kimi-K3 1048576 0.192/15/0.182
-    \\Kimi-K3.1-Pro 770000 1.8/9/0.18
-    \\Kimi-K3.1-Pro-US 770000 1.8/8.1/0.18
+    \\Kimi-K3.1-Pro 1048576 1.8/9/0.18
+    \\Kimi-K3.1-Pro-US 1048576 1.8/8.1/0.18
     \\Qwen3.8-27B 262144 0.06/1.96/0.05
     \\Qwen4-35B-A3B 262144 0.03/0.18/0.003
     ,
