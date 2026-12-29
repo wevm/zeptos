@@ -422,7 +422,7 @@
          },
          {
           "type": "text",
-          "text": "Script error:\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\n    at resolve (<prelude>:285:47)\n"
+          "text": "Script error:\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\n    at resolve (<prelude>:286:47)\n"
          }
         ],
         "is_error": true
@@ -593,7 +593,7 @@
    {
     "record": "0500000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Wait\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\\n    at resolve (<prelude>:285:47)\\n\"}],\"is_error\":true}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Wait\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\\n    at resolve (<prelude>:286:47)\\n\"}],\"is_error\":true}]}"
     ]
    },
    {
@@ -616,7 +616,7 @@
      "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_01Slow\",\"name\":\"exec\",\"input\":{\"code\":\"const r = await tools.Bash({ command: \\\"sleep 1; echo slow\\\", description: \\\"Slow\\\" });\\ntext(r.stdout);\\n\",\"yield_time_ms\":5000}},{\"type\":\"tool_use\",\"id\":\"toolu_01Cell\",\"name\":\"exec\",\"input\":{\"code\":\"const r = await tools.Bash({ command: \\\"echo fast\\\", description: \\\"Fast\\\" });\\ntext(r.stdout);\\n\",\"yield_time_ms\":5000}}]}",
      "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Slow\",\"content\":\"The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again. Its cell resumed from its last snapshot and runs on as exec cell 1: read it with wait. Each nested call below without a result failed in the cell with this text. The nested calls it made before the crash:\\n- Bash was interrupted, so its outcome is unknown.\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Cell\",\"content\":\"The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again. Its cell resumed from its last snapshot and runs on as exec cell 2: read it with wait. Each nested call below without a result failed in the cell with this text. The nested calls it made before the crash:\\n- Bash was interrupted, so its outcome is unknown.\",\"is_error\":true}]}",
      "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_01Wait\",\"name\":\"wait\",\"input\":{\"cell_id\":\"2\",\"yield_time_ms\":5000}}]}",
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Wait\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\\n    at resolve (<prelude>:285:47)\\n\"}],\"is_error\":true}]}",
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Wait\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\\n    at resolve (<prelude>:286:47)\\n\"}],\"is_error\":true}]}",
      "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}"
     ]
    }
@@ -805,7 +805,7 @@
      "call_id": "toolu_01Wait",
      "tool": "wait",
      "status": "failed",
-     "result": "[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\\n    at resolve (<prelude>:285:47)\\n\"}]"
+     "result": "[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: The host crashed while this tool call ran, so its outcome is unknown. Check what it did before you run it again.\\n    at resolve (<prelude>:286:47)\\n\"}]"
     }
    },
    {

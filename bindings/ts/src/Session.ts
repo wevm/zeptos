@@ -2069,8 +2069,8 @@ async function readAll(store: Store.Store, scope: string, from = 0): Promise<rea
 async function openSandbox(limits: Cell.Limits): Promise<Cell.Sandbox> {
   return Cell.create(limits).catch((error: unknown) => {
     const code = (error as { code?: unknown }).code
-    const refused = code === 'invalid-image' || code === 'invalid-limit'
-    if (error instanceof Error && error.name === 'Errors.HostError' && refused) throw error
+    const refused = code === 'invalid-image' || code === 'limit'
+    if (error instanceof Error && error.name === 'Runtime.HostError' && refused) throw error
     throw new InvalidOptionError({
       option: 'sandbox',
       reason:

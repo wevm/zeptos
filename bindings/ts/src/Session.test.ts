@@ -8,7 +8,7 @@ import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
 import { Client, type Event, Plugin, Session, Store } from 'zeptos'
-import { hand, workspace } from 'zeptos/plugins'
+import { hand, sandbox, workspace } from 'zeptos/plugins'
 import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
 import * as Differential from '../test/Differential.js'
 import * as Replay from '../test/Replay.js'
@@ -74,6 +74,25 @@ describe('create', () => {
     ).rejects.toThrowErrorMatchingInlineSnapshot(
       `[Session.InvalidOptionError: The option \`provider\` names no provider of the client.]`,
     )
+  })
+
+  test("throws Zembed's refusal of a sandbox image or heap, not a session without cells", async () => {
+    // A default session falls back to direct calls when no cell can run, so only a refusal the
+    // session recognizes reaches the host.
+    const create = (options: sandbox.Options) =>
+      Client.create({
+        plugins: [sandbox(options)],
+        providers: [openai({ apiKey: 'fixture' })],
+      }).session.create({ harness: 'codex', model: 'gpt-5-codex' })
+
+    await expect(create({ image: new Uint8Array(64) })).rejects.toMatchObject({
+      code: 'invalid-image',
+      name: 'Runtime.HostError',
+    })
+    await expect(create({ memoryBytes: 1 })).rejects.toMatchObject({
+      code: 'limit',
+      name: 'Runtime.HostError',
+    })
   })
 
   test('leaves out the reasoning of another `openaiCompatible` server when a session reopens', async () => {

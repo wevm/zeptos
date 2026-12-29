@@ -37,7 +37,7 @@ enum CellModule {
       : min(checks + 1, Bounds.maxFuel / Bounds.fuelPerCheck) * Bounds.fuelPerCheck
     guard let memory = UInt32(exactly: limits.memoryBytes) else { throw HostError.limit }
     return Cells(Task {
-      try await Sandbox.createLite(
+      try await Runtime.createLite(
         Create(
           tools: [
             javascript(JavaScriptOptions(typescript: false, image: limits.image)),
@@ -182,10 +182,10 @@ enum CellModule {
   }
 
   @ZeptosActor private final class Cells: Engine.Cells {
-    fileprivate let opening: Task<Sandbox, Error>
+    fileprivate let opening: Task<Runtime, Error>
     private var running: [[UInt8]: Running] = [:]
 
-    init(_ opening: Task<Sandbox, Error>) { self.opening = opening }
+    init(_ opening: Task<Runtime, Error>) { self.opening = opening }
 
     func cancel(_ op: UInt64) {
       if let entry = running.first(where: { $0.value.op == op }) { running[entry.key] = nil }
@@ -304,7 +304,7 @@ enum CellModule {
       let restored: (cell: Zembed.Cell, reported: Int)? = try {
         guard let text = request["thaw"]?.string else { return nil }
         do {
-          guard let bytes = Data(base64Encoded: text) else { throw HostError.invalidSnapshot }
+          guard let bytes = Data(base64Encoded: text) else { throw HostError.restore }
           if bytes.count >= 8 && bytes.starts(with: "ZC01".utf8) {
             let count = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self) }
             let cell = try sandbox.js.restore(checkpoint: Array(bytes.dropFirst(8)))
@@ -314,7 +314,7 @@ enum CellModule {
         } catch let error as HostError {
           guard request["source"] != nil else { throw error }
           switch error {
-          case .incompatible, .invalidSnapshot, .staleSnapshot: return nil
+          case .incompatible, .restore, .staleSnapshot: return nil
           default: throw error
           }
         }
@@ -349,7 +349,7 @@ enum CellModule {
     }
 
     /// Spawns a cell from the request's source and context, replaying the journal's answers.
-    private func spawn(_ sandbox: Sandbox, _ request: JSON, _ started: Started?) throws -> Zembed.Cell {
+    private func spawn(_ sandbox: Runtime, _ request: JSON, _ started: Started?) throws -> Zembed.Cell {
       let context = try JSON.parse(request["context"]?.string ?? CellModule.emptyContext)
       // The stored values keep the journal's order, which a finished cell's report repeats.
       var stored: [(String, Zembed.Json)] = []
@@ -411,7 +411,7 @@ enum CellModule {
       // Zembed writes no snapshot past its 8 MiB cap (`Cell.max_snapshot_bytes`), and the waiting
       // cell runs on without one, as the Zig SDK's does.
       let bytes: [UInt8]? = try {
-        do { return try entry.cell.checkpoint() } catch HostError.invalidSnapshot, HostError.limit {
+        do { return try entry.cell.checkpoint() } catch HostError.restore, HostError.limit {
           return nil
         }
       }()

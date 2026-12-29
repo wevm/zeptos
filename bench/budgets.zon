@@ -263,7 +263,10 @@
     // CI, plus 16 KiB as above.
     // The files of a shared session's prompts: 16,683,216 bytes on CI, plus 16 KiB as above
     // (2026-12-26, files ahead of a prompt).
-    .zeptos_bytes = 16_699_600,
+    // Zembed 0.44.2: 16,722,384 bytes on an orb at 2edd3e4, plus 16 KiB as above. At 2802616 it
+    // added 89,728 bytes, by `size -A` 63,360 of `.rodata` and 27,216 of `.text` (2026-12-29,
+    // Zembed 0.44.2).
+    .zeptos_bytes = 16_738_768,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -719,7 +722,8 @@
     // #191, as zeptos_bytes above: 15,916,624 bytes on CI, plus 16 KiB.
     // The files of a shared session's prompts: 15,936,336 bytes on CI, plus 16 KiB, as zeptos_bytes
     // above (2026-12-26, files ahead of a prompt).
-    .zeptos_anthropic_bytes = 15_952_720,
+    // Zembed 0.44.2, as zeptos_bytes above: 16,025,552 bytes, plus 16 KiB.
+    .zeptos_anthropic_bytes = 16_041_936,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -895,7 +899,8 @@
     // checksums).
     // Agents and model switches from a device: 16,175,312 bytes on CI, plus 16 KiB, as zeptos_bytes
     // above (2026-12-26, agents on devices).
-    .zeptos_openai_bytes = 16_191_696,
+    // Zembed 0.44.2, as zeptos_bytes above: 16,251,472 bytes, plus 16 KiB.
+    .zeptos_openai_bytes = 16_267_856,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

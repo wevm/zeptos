@@ -214,7 +214,7 @@
          },
          {
           "type": "text",
-          "text": "Script error:\nError: Writes need a review.\n    at resolve (<prelude>:285:47)\n"
+          "text": "Script error:\nError: Writes need a review.\n    at resolve (<prelude>:286:47)\n"
          }
         ],
         "is_error": true
@@ -374,7 +374,7 @@
          },
          {
           "type": "text",
-          "text": "Script error:\nError: Writes need a review.\n    at resolve (<prelude>:285:47)\n"
+          "text": "Script error:\nError: Writes need a review.\n    at resolve (<prelude>:286:47)\n"
          }
         ],
         "is_error": true
@@ -537,7 +537,7 @@
    {
     "record": "0200000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Cell\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: Writes need a review.\\n    at resolve (<prelude>:285:47)\\n\"}],\"is_error\":true}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Cell\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: Writes need a review.\\n    at resolve (<prelude>:286:47)\\n\"}],\"is_error\":true}]}"
     ]
    },
    {
@@ -580,7 +580,7 @@
      "r1",
      "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"say hi\"}]}",
      "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_01Cell\",\"name\":\"exec\",\"input\":{\"code\":\"const dir = (await tools.Bash({ command: \\\"pwd\\\", description: \\\"Print the directory\\\" })).stdout.trim();\\nconst wrote = await tools.Write({ file_path: dir + \\\"/notes.txt\\\", content: \\\"one\\\\ntwo\\\\n\\\" });\\nconst edited = await tools.Edit({ file_path: dir + \\\"/notes.txt\\\", old_string: \\\"two\\\", new_string: \\\"three\\\" });\\nconst read = await tools.Read({ file_path: dir + \\\"/notes.txt\\\" });\\nconst failed = await tools.Bash({ command: \\\"echo oops >&2; exit 3\\\", description: \\\"Fail\\\" });\\ntext(JSON.stringify({ wrote, edited, read, failed }));\\n\"}}]}",
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Cell\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: Writes need a review.\\n    at resolve (<prelude>:285:47)\\n\"}],\"is_error\":true}]}",
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Cell\",\"content\":[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: Writes need a review.\\n    at resolve (<prelude>:286:47)\\n\"}],\"is_error\":true}]}",
      "{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_01Top\",\"name\":\"Bash\",\"input\":{\"command\":\"echo top\",\"description\":\"Top level\"}}]}",
      "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Top\",\"content\":\"Bash is not a top-level tool, and nothing ran. The top-level tools are exec and wait. Call Bash inside exec through the global tools object: `await tools.Bash(...)`.\",\"is_error\":true}]}",
      "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done.\"}]}"
@@ -673,7 +673,7 @@
      "call_id": "toolu_01Cell",
      "tool": "exec",
      "status": "failed",
-     "result": "[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: Writes need a review.\\n    at resolve (<prelude>:285:47)\\n\"}]"
+     "result": "[{\"type\":\"text\",\"text\":\"Script failed\\nWall time <n> seconds\\nOutput:\\n\"},{\"type\":\"text\",\"text\":\"Script error:\\nError: Writes need a review.\\n    at resolve (<prelude>:286:47)\\n\"}]"
     }
    },
    {

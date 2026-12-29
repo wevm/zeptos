@@ -5,4 +5,4 @@
 {"type":"callback_cancel","id":14}
 {"type":"reply","id":2,"result":{"Err":"the call or its session was cancelled while it ran; its outcome is unknown and it was not retried"}}
 {"type":"reply","id":3,"result":{"Ok":null}}
-{"type":"reply","id":4,"result":{"Ok":{"output":[{"type":"input_text","text":"Script failed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"Script error:\nError: TOOL_NOT_AVAILABLE: no tool named \"weather\" is callable in this cell. The exec description lists the callable tools.\n    at resolve (<prelude>:285:47)\n"}],"success":false}}}
+{"type":"reply","id":4,"result":{"Ok":{"output":[{"type":"input_text","text":"Script failed\nWall time 0.0 seconds\nOutput:\n"},{"type":"input_text","text":"Script error:\nError: TOOL_NOT_AVAILABLE: no tool named \"weather\" is callable in this cell. The exec description lists the callable tools.\n    at resolve (<prelude>:286:47)\n"}],"success":false}}}

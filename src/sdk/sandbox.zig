@@ -1,7 +1,7 @@
 //! Code Mode cells in a Zembed sandbox, the only cell runtime of `zeptos` and the Zig SDK. `default`
 //! builds a sandbox with JavaScript, files under `/workspace`, a shell, and Python for each
 //! engine's cells at their first operation, from the host's runtime image if it has one, and
-//! answers the engine's cell operations (`src/host/cell.zig`), on cells that `Sandbox.js.spawn`
+//! answers the engine's cell operations (`src/host/cell.zig`), on cells that `Runtime.js.spawn`
 //! starts with manual timers, since the engine times them. Each `Cell.next` runs the sandbox's
 //! timers and returns with only the engine's calls pending, so one pass is one report. A waiting
 //! cell's snapshot is Zembed's, and a thaw restores it, so a resumed session runs no call again.
@@ -13,13 +13,13 @@
 //! A sandbox with `plugin.Sandbox.files` mounts them read-only at `/workspace` (`Seeded`), as
 //! the TypeScript sandbox does. Unlike TypeScript, the Zig SDK refuses more than
 //! `plugin.Sandbox.max_files` files and a path named twice, which a slice can hold.
-//! Checked against Zembed `120e9579` (`src/sdk/root.zig`, `Checkpoint.compatible` and `nameRun`).
+//! Checked against Zembed `6818f0cd` (`src/sdk/root.zig`, `Checkpoint.compatible` and `nameRun`).
 const std = @import("std");
 const core = @import("core");
 const host = @import("host");
 const zembed = @import("zembed");
-const Fs = zembed.Sandbox.Filesystem;
-const Changes = zembed.Sandbox.Files.Changes;
+const Fs = zembed.Runtime.Filesystem;
+const Changes = zembed.Runtime.Files.Changes;
 
 /// Zembed's runtime images, built on the realm and library this sandbox links, so an image from
 /// `images.build` passes the sandbox's check. A host passes one as `plugin.Sandbox.image`.
@@ -269,7 +269,7 @@ const State = struct {
     gpa: std.mem.Allocator,
     /// The wall clock that starts a deterministic cell and moves it at each answer.
     io: std.Io,
-    sandbox: *zembed.Sandbox,
+    sandbox: *zembed.Runtime,
     cells: std.ArrayList(*Running) = .empty,
     /// The backend's state when the sandbox starts with files, else null for `empty`.
     seeded: ?*Seeded = null,
@@ -344,7 +344,7 @@ fn open(
     std.debug.assert(ctx == null);
     const state = try gpa.create(State);
     errdefer gpa.destroy(state);
-    const sandbox = try gpa.create(zembed.Sandbox);
+    const sandbox = try gpa.create(zembed.Runtime);
     errdefer gpa.destroy(sandbox);
     // A zero budget takes the ceiling. The first 10,000 fuel precede the first check.
     const max_fuel = 10_000_000_000;
@@ -357,7 +357,7 @@ fn open(
         gpa.free(s.order);
         gpa.destroy(s);
     };
-    sandbox.* = zembed.Sandbox.create(gpa, io, .{
+    sandbox.* = zembed.Runtime.create(gpa, io, .{
         .cwd = mount,
         .tools = &.{
             zembed.javascript(.{ .typescript = false, .image = limits.image }),

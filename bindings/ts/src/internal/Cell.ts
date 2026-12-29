@@ -3,18 +3,10 @@
  * `src/sdk/sandbox.zig` writes the same reports and reads the same journal fields.
  * @module
  */
-import type {
-  Answer as Recorded,
-  Call,
-  Cell,
-  Files,
-  Json,
-  Output,
-  Sandbox as Zembed,
-} from 'zembed/lite'
+import type { Answer as Recorded, Call, Cell, Files, Json, Output, Runtime } from 'zembed/lite'
 
 /** The brain's sandbox: JavaScript, files, the shell, and Python. */
-export type Sandbox = Zembed.Sandbox<'fs' | 'js' | 'py' | 'sh'>
+export type Sandbox = Runtime.Runtime<'fs' | 'js' | 'py' | 'sh'>
 
 /** The read-only mount whose edits a delegated command starts from (`src/sdk/sandbox.zig`). */
 const mount = '/workspace'
@@ -210,7 +202,7 @@ export async function create(limits: Limits): Promise<Sandbox> {
     typescript: false,
   }
   // A precompiled module selects no file, so it must carry the shell and Python itself.
-  return lite.Sandbox.create({
+  return lite.Runtime.create({
     cwd: mount,
     limits: { fuel, memoryBytes: limits.memoryBytes },
     tools: [
@@ -275,7 +267,7 @@ async function checkpoint(running: Running) {
     return `\n${btoa(binary)}`
   } catch (error) {
     const code = (error as { code?: unknown }).code
-    if (code === 'invalid-snapshot' || code === 'invalid-limit' || code === 'limit') return ''
+    if (code === 'restore' || code === 'limit') return ''
     throw error
   }
 }
@@ -294,8 +286,7 @@ function start(box: Sandbox, request: Request): Omit<Running, 'op'> {
     } catch (error) {
       if (request.source === undefined) throw error
       const code = (error as { code?: unknown }).code
-      if (code !== 'incompatible' && code !== 'invalid-snapshot' && code !== 'stale-snapshot')
-        throw error
+      if (code !== 'incompatible' && code !== 'restore' && code !== 'stale-snapshot') throw error
     }
   }
   // Even a cut before the first answer must not draw a new operation ID.

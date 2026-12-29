@@ -2,7 +2,7 @@
 
 On the Claude and Codex harnesses, the model calls tools from JavaScript cells through `exec` and `wait`. Set `orchestration: 'direct'` to call tools individually.
 
-[zembed](https://github.com/wevm/zembed) runs cells in a `Sandbox` for TypeScript, Zig, and `zeptos`, and in process for Swift. Each session has its own sandbox, with files under `/workspace`, a shell, and Python, and `sandbox()` sets its limits. Without a workspace, `exec`'s description declares the sandbox's `tools.js`, `tools.py`, `tools.sh`, and `tools.fs` with Zembed's `sandbox.declarations()`. Extra `exec` calls queue when all slots are busy. A client from `zeptos` has `codeMode()` and `sandbox()` by default.
+[zembed](https://github.com/wevm/zembed) runs cells in a `Runtime` for TypeScript, Zig, and `zeptos`, and in process for Swift. Each session has its own sandbox, with files under `/workspace`, a shell, and Python, and `sandbox()` sets its limits. Without a workspace, `exec`'s description declares the sandbox's `tools.js`, `tools.py`, `tools.sh`, and `tools.fs` with Zembed's `sandbox.declarations()`. Extra `exec` calls queue when all slots are busy. A client from `zeptos` has `codeMode()` and `sandbox()` by default.
 
 After a crash, a journaled cell [resumes](/docs/sessions/resume) from its last wait snapshot, or replays its script against the stored answers when the snapshot cannot thaw. The journal supplies earlier tool results and clock readings without repeating the calls.
 

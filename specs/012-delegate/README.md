@@ -143,11 +143,11 @@ without `base` and `mount`. The landing uses the base from the saved reply.
 
 | Law | What this chapter needs from it |
 | --- | --- |
-| [D1](https://github.com/wevm/zembed/blob/6a47b72d2a007a20dbf2550fa491d367ddcbbfbf/specs/core/009-durability/README.md) | An operation keeps its ID across restarts, so a restored call finds its record |
+| [D1](https://github.com/wevm/zembed/blob/dbf52b83b0da36fc89d10641a3346bd8fb210204/specs/core/009-durability/README.md) | An operation keeps its ID across restarts, so a restored call finds its record |
 | D2 | A restored checkpoint resumes over the files it was taken with |
 | D3 | A crash during `fs.apply` leaves the old files or the new ones |
 | D4 | An apply keeps the cell's edit after the base, and every edit of the command |
-| [B1, B2](https://github.com/wevm/zembed/blob/6a47b72d2a007a20dbf2550fa491d367ddcbbfbf/specs/core/011-budget/README.md) | A cell and the scripts it starts share one budget and at most 16 levels |
+| [B1, B2](https://github.com/wevm/zembed/blob/dbf52b83b0da36fc89d10641a3346bd8fb210204/specs/core/011-budget/README.md) | A cell and the scripts it starts share one budget and at most 16 levels |
 
 Zembed checks D1 to D4 with its own model and simulation. This chapter checks only the composition.
 
@@ -293,7 +293,7 @@ A change to a law reopens its model, its code and its planted bugs.
 - [Khanna, Kunal and Pierce, A Formal Investigation of Diff3](https://www.cis.upenn.edu/~bcpierce/papers/diff3-short.pdf) merges two replicas against their last common state, the role of the base here. The merge above compares whole files.
 - [Kung and Robinson, On Optimistic Methods for Concurrency Control](https://www.eecs.harvard.edu/~htk/publication/1981-tods-kung-robinson.pdf) writes to private copies, validates and then publishes. The scratch tree, the merge and the apply are those phases.
 - [Bazel's Remote Execution API](https://github.com/bazelbuild/remote-apis/blob/main/build/bazel/remote/execution/v2/remote_execution.proto) places a declared input tree on the worker before a command runs. The base is that input tree.
-- [Zembed's durable handoff](https://github.com/wevm/zembed/blob/6a47b72d2a007a20dbf2550fa491d367ddcbbfbf/specs/core/009-durability/README.md) defines the apply and its laws D1 to D4.
+- [Zembed's durable handoff](https://github.com/wevm/zembed/blob/dbf52b83b0da36fc89d10641a3346bd8fb210204/specs/core/009-durability/README.md) defines the apply and its laws D1 to D4.
 
 ### Research
 

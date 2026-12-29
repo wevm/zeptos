@@ -232,8 +232,8 @@ catalogs:
       specifier: 8.23.0
       version: 8.23.0
     zembed:
-      specifier: 0.38.3
-      version: 0.38.3
+      specifier: 0.44.2
+      version: 0.44.2
     zile:
       specifier: 0.0.31
       version: 0.0.31
@@ -252,7 +252,7 @@ importers:
     dependencies:
       zembed:
         specifier: 'catalog:'
-        version: 0.38.3
+        version: 0.44.2
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
@@ -3376,8 +3376,8 @@ packages:
     engines: {node: '>=14.18.0'}
     deprecated: 'Yuku is now one package with one core. Use "yuku" instead: https://yuku.fyi/javascript/. Existing installs keep working but get no more fixes.'
 
-  zembed@0.38.3:
-    resolution: {integrity: sha512-ZKaGvJtm4ihAbbREFjHoggoZVTpNZQC/2jLeOJomKBnXr7qs65eISm8O6RBDrAmU+A2a5yoctNYwBYaQwl+kzg==}
+  zembed@0.44.2:
+    resolution: {integrity: sha512-wcVNwdAK5ZXmYaGyXPpSKRlU4gwmhgEw4GeFW/bWMvoXPIb5Dz6nJ2z3Hx3SsagpHtWEKRNPrUCLmdIqVAicGg==}
     engines: {node: '>=23.6'}
 
   zile@0.0.31:
@@ -6159,7 +6159,7 @@ snapshots:
       '@yuku-toolchain/types': 0.19.0
       yuku-core: 0.19.0
 
-  zembed@0.38.3: {}
+  zembed@0.44.2: {}
 
   zile@0.0.31(typescript@7.0.2):
     dependencies:
