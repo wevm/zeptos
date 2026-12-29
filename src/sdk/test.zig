@@ -8867,6 +8867,84 @@ test "a topic keeps the last 1,024 messages for a reader that fell behind" {
     try testing.expectEqual(1100 - 1024, backlog.first);
 }
 
+/// Joins the texts of a live topic's messages, as a device does that has none of them yet.
+const LiveText = struct {
+    channel: zeptos.Channel,
+    mutex: std.Io.Mutex = .init,
+    text: [64]u8 = undefined,
+    len: u32 = 0,
+
+    fn subscribe(t: *LiveText) void {
+        t.channel.subscribe(t.channel.ctx, "sessions/s1/live", .{ .ctx = t, .heard = heard }) catch {};
+    }
+
+    fn heard(ctx: ?*anyopaque, data: []const u8) void {
+        const t: *LiveText = @ptrCast(@alignCast(ctx.?));
+        const Delta = struct {
+            at: u32,
+            event: struct { payload: struct { text: []const u8 } },
+        };
+        const parsed = std.json.parseFromSlice(
+            struct { deltas: []const Delta },
+            testing.allocator,
+            data,
+            .{ .ignore_unknown_fields = true },
+        ) catch return;
+        defer parsed.deinit();
+        t.mutex.lockUncancelable(io);
+        defer t.mutex.unlock(io);
+        for (parsed.value.deltas) |delta| {
+            // A gap or a repeat.
+            if (delta.at != t.len) continue;
+            const text = delta.event.payload.text;
+            @memcpy(t.text[t.len..][0..text.len], text);
+            t.len += @intCast(text.len);
+        }
+    }
+
+    fn until(t: *LiveText, text: []const u8) !void {
+        for (0..500) |_| {
+            t.mutex.lockUncancelable(io);
+            const done = std.mem.eql(u8, text, t.text[0..t.len]);
+            t.mutex.unlock(io);
+            if (done) return;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return error.TestTimeout;
+    }
+};
+
+test "a device that subscribes in the middle of a reply gets its text from the start" {
+    keepCancels();
+    // The model sends "Hello" and part of the next delta, then nothing more.
+    var mock: Mock = try .start("anthropic/stall.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const providers = [_]zeptos.providers.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
+    };
+    var brain: Brain = undefined;
+    try brain.start(memory.store(), &providers, .{});
+    defer brain.stop();
+    var remote = brain.remote(asUser("ana/viem"));
+    defer remote.deinit();
+    const ana = remote.store();
+    var first: LiveText = .{ .channel = remote.channel() };
+    var reader = try io.concurrent(LiveText.subscribe, .{&first});
+    defer reader.cancel(io);
+    try brain.untilStreams(1);
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const prompt = "{\"request_id\":\"r1\",\"text\":\"ping\",\"type\":\"send\"}";
+    _ = try ana.send.?(ana.ctx, "s1", prompt, 0, arena.allocator());
+    try first.until("Hello");
+    var second: LiveText = .{ .channel = remote.channel() };
+    var late = try io.concurrent(LiveText.subscribe, .{&second});
+    defer late.cancel(io);
+    try second.until("Hello");
+}
+
 /// Looks a grant up and answers late, so the app may revoke it in between.
 const Gate = struct {
     revoked: std.atomic.Value(bool) = .init(false),
