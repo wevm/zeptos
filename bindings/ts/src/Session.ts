@@ -742,6 +742,9 @@ export async function create<
       ? configured.workspace?.environment
       : state.hands.get(defaultHand)?.environment
   const harness = chosenHarness ?? 'claude'
+  const agentHarness = AgentTree.harnesses.find((name) => name === harness)
+  // The effort a child inherits when the session sets none, as `childEffort` in `src/engine.zig`.
+  const childEffort = options.effort ?? (harness === 'grok' ? '' : 'medium')
   // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
   // with the workspace that runs the cells' calls, or the default `codeMode()` of `zeptos`. Its
   // cells call the host's tools as nested tools. In an agent tree every agent runs it. A client's
@@ -759,10 +762,10 @@ export async function create<
       return { option: 'hand', reason: 'names no hand of the client' }
     if (named && options.deadline !== undefined)
       return { option: 'deadline', reason: 'cannot accompany named hands' }
-    if (maxDepth > 0 && ((harness !== 'claude' && harness !== 'codex') || !environment))
+    if (maxDepth > 0 && (!agentHarness || !environment))
       return {
         option: 'maxDepth',
-        reason: 'needs the claude or codex harness and the workspace plugin',
+        reason: 'needs the claude, codex, or grok harness and the workspace plugin',
       }
     // A hand's catalog holds the codex and claude harnesses' tools, as in `zeptos`.
     if (
@@ -979,8 +982,7 @@ export async function create<
       },
       crashes: owner?.crashes ?? 0,
       defaultHand,
-      // The engine's effort when the session sets none, as the native tree reads it.
-      effort: options.effort ?? 'medium',
+      effort: childEffort,
       idle: (node) => state.children.get(node)?.idle ?? false,
       async load(node) {
         const child = await childOf(session, node)
@@ -1133,7 +1135,7 @@ export async function create<
         })
         for (const wake of child.waiters) wake()
       },
-      harness: harness === 'codex' ? 'codex' : 'claude',
+      harness: agentHarness,
       relativeAddressing: options.relativeAddressing,
       restore: rows.length > 0 ? { journals, rows, seq, unended } : undefined,
       root: () => state.engine,
@@ -1186,7 +1188,7 @@ export async function create<
     call(call) {
       if (state.tree && AgentTree.names.has(call.name))
         return state.tree.call({
-          effort: options.effort ?? 'medium',
+          effort: childEffort,
           hand: root.hand,
           model: state.model,
           name: call.name,
@@ -2271,7 +2273,7 @@ export declare namespace create {
     /**
      * How many levels deep the model may start agents with the agent tools. Each agent is an
      * engine of its own running the workspace's tools in the same root, on the session's harness
-     * and provider. Needs the claude or codex harness and the workspace plugin.
+     * and provider. Needs the claude, codex, or grok harness and the workspace plugin.
      * @default 0, no agent tools
      */
     maxDepth?: number | undefined

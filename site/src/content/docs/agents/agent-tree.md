@@ -1,10 +1,10 @@
 # Agent tree
 
-Let Claude delegate a task to a child with its own session. The parent can keep working while the child runs. The tree resumes with the root.
+Let the model delegate a task to a child with its own session. The parent can keep working while the child runs. The tree resumes with the root.
 
 ## Enable delegation
 
-Use the Claude harness with a workspace and set `maxDepth` above zero. Node supplies a workspace by default. Zig needs `plugins.workspace`. A session deadline cannot run alongside an agent tree.
+Use the claude, codex, or grok harness with a workspace and set `maxDepth` above zero. Node supplies a workspace by default. Zig needs `plugins.workspace`. A session deadline cannot run alongside an agent tree.
 
 ```ts
 // The model may start agents one level deep, each a session of its own.

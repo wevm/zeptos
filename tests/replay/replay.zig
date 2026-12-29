@@ -1495,11 +1495,13 @@ const AgentCase = struct {
     flags: []const []const u8 = &.{},
     /// Whether some request of the first run holds `text`, for a case without `again`.
     sends: ?struct { text: []const u8, expect: bool } = null,
-    /// Runs the codex harness on `custom-gpt` in place of the claude harness on
-    /// `custom-claude`, for a case without `again`. Its golden names each request's session in
-    /// `prompt_cache_key`.
-    codex: bool = false,
+    /// The codex harness runs on `custom-gpt` and the grok harness on `grok-4.7`, in place of the
+    /// claude harness on `custom-claude`, for a case without `again`. Their requests name the
+    /// session in `prompt_cache_key`.
+    harness: AgentHarness = .claude,
 };
+
+const AgentHarness = enum { claude, codex, grok };
 
 /// The `agent_id` form that only relative addressing offers (`src/core/harness/claude.zig`).
 const parent_schema = "{\"type\":\"string\",\"enum\":[\"parent\"]}";
@@ -1590,7 +1592,15 @@ const agent_cases = [_]AgentCase{
         .golden = "codex-direct-agents-spawn",
         .fixture = "zeptos/codex-agents-spawn.json",
         .stdout = "Waiting.\nDone.\n",
-        .codex = true,
+        .harness = .codex,
+    },
+    // The grok harness's root interrupts its child's command. The `grok-agents-interrupt`
+    // scenario holds the requests.
+    .{
+        .golden = null,
+        .fixture = "zeptos/grok-agents-interrupt.json",
+        .stdout = "Done.\n",
+        .harness = .grok,
     },
     // A close of the child stops its own child first, and both list as closed.
     .{
@@ -1677,16 +1687,17 @@ fn matchesAgents(
 
     // A single run is ephemeral, and a case that resumes saves the session.
     std.debug.assert(case.again == null or case.flags.len == 0);
-    std.debug.assert(case.again == null or !case.codex);
-    const ephemeral: []const []const u8 = if (case.codex) &.{
+    std.debug.assert(case.again == null or case.harness == .claude);
+    const responses = case.harness != .claude;
+    const ephemeral: []const []const u8 = if (responses) &.{
         "exec",
         "--orchestration",
         "direct",
         "--ephemeral",
         "--harness",
-        "codex",
+        @tagName(case.harness),
         "-m",
-        "custom-gpt",
+        if (case.harness == .grok) "grok-4.7" else "custom-gpt",
         "--max-depth",
         "2",
     } else &.{
@@ -1699,7 +1710,7 @@ fn matchesAgents(
         "--max-depth",
         "2",
     };
-    const first = try agentRun(arena, io, environ, mock_path, fixtures, case.codex, case.fixture, try std.fs.path.join(arena, &.{ base, "record" }), if (case.again == null)
+    const first = try agentRun(arena, io, environ, mock_path, fixtures, case.harness, case.fixture, try std.fs.path.join(arena, &.{ base, "record" }), if (case.again == null)
         try std.mem.concat(arena, []const u8, &.{ &.{zeptos_abs}, ephemeral, case.flags, &.{"ping"} })
     else
         &.{
@@ -1727,7 +1738,7 @@ fn matchesAgents(
             environ,
             mock_path,
             fixtures,
-            case.codex,
+            case.harness,
             case.fixture,
             try std.fs.path.join(arena, &.{ base, "record-parked" }),
             try std.mem.concat(
@@ -1759,7 +1770,7 @@ fn matchesAgents(
                 return false;
             }
         }
-        const resident = try sessionsOf(arena, io, first.record, &.{ real, work }, case.codex);
+        const resident = try sessionsOf(arena, io, first.record, &.{ real, work }, responses);
         if (!try sameAs(
             arena,
             io,
@@ -1767,10 +1778,10 @@ fn matchesAgents(
             parked.record,
             &.{ real, work },
             "zeptos with resident agents",
-            case.codex,
+            responses,
         )) return false;
         const dir = oracle orelse return true;
-        return sameSessions(arena, io, dir, first.record, &.{ real, work }, case.codex);
+        return sameSessions(arena, io, dir, first.record, &.{ real, work }, responses);
     };
     const marker = "zeptos: session ";
     const at = std.mem.lastIndexOf(u8, first.stderr, marker) orelse return false;
@@ -1781,7 +1792,7 @@ fn matchesAgents(
         environ,
         mock_path,
         fixtures,
-        false,
+        .claude,
         again.fixture,
         try std.fs.path.join(arena, &.{ base, "record2" }),
         &.{
@@ -1830,7 +1841,7 @@ fn agentRun(
     environ: *const std.process.Environ.Map,
     mock_path: []const u8,
     fixtures: []const u8,
-    codex: bool,
+    harness: AgentHarness,
     fixture: []const u8,
     record: []const u8,
     argv: []const []const u8,
@@ -1851,8 +1862,13 @@ fn agentRun(
     defer mock.stop(io);
     var env = try environ.clone(arena);
     const url = try arena.print("http://127.0.0.1:{d}", .{mock.port});
-    try env.put(if (codex) "ZEPTOS_OPENAI_BASE_URL" else "ZEPTOS_ANTHROPIC_BASE_URL", url);
-    try env.put(if (codex) "ZEPTOS_OPENAI_API_KEY" else "ZEPTOS_ANTHROPIC_API_KEY", "sk-replay");
+    const names: [2][]const u8 = switch (harness) {
+        .claude => .{ "ZEPTOS_ANTHROPIC_BASE_URL", "ZEPTOS_ANTHROPIC_API_KEY" },
+        .codex => .{ "ZEPTOS_OPENAI_BASE_URL", "ZEPTOS_OPENAI_API_KEY" },
+        .grok => .{ "ZEPTOS_XAI_BASE_URL", "ZEPTOS_XAI_API_KEY" },
+    };
+    try env.put(names[0], url);
+    try env.put(names[1], "sk-replay");
     const result = try std.process.run(
         arena,
         io,
@@ -8029,7 +8045,7 @@ const hand_without_runtime = "printf '%s\\n' '{\"type\":\"catalog\",\"definition
 const refusals = [_]Refusal{
     .{
         .argv = &.{ "exec", "--max-depth", "1", "--harness", "generic", "-m", "m", "hi" },
-        .stderr = "zeptos: --max-depth needs the claude or codex harness\n",
+        .stderr = "zeptos: --max-depth needs the claude, codex, or grok harness\n",
     },
     .{
         .argv = &.{ "exec", "--relative-addressing", "hi" },
@@ -8074,12 +8090,6 @@ const refusals = [_]Refusal{
         .env = &.{.{ "XAI_API_KEY", "k" }},
         .stderr = "zeptos: nobody has checked xai with zeptos yet\n" ++
             "zeptos: the grok harness has no code mode\n",
-    },
-    .{
-        .argv = &.{ "exec", "--harness", "grok", "-m", "m", "--max-depth", "1", "hi" },
-        .env = &.{.{ "XAI_API_KEY", "k" }},
-        .stderr = "zeptos: nobody has checked xai with zeptos yet\n" ++
-            "zeptos: --max-depth needs the claude or codex harness\n",
     },
     .{
         .argv = &.{ "exec", "--harness", "grok", "-m", "m", "--hand", "true", "hi" },

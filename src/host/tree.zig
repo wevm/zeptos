@@ -776,7 +776,7 @@ pub const Tree = struct {
         const result = try t.table.createChild(parent, request_id, prompt, .{
             .options = options,
             .model = e.model,
-            .effort = e.effort,
+            .effort = e.childEffort(),
             .random = random,
             .hand = hand,
         });
@@ -1356,7 +1356,7 @@ pub const Handle = struct {
             h.id,
             parsed.name,
             parsed.input,
-            .{ .model = e.model, .effort = e.effort, .random = random, .hand = e.active_hand },
+            .{ .model = e.model, .effort = e.childEffort(), .random = random, .hand = e.active_hand },
         )) {
             .answer => |done| done,
             .interrupt => |id| answer: {

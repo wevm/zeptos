@@ -125,8 +125,8 @@ import Foundation
     public var leaseMs: Int?
     /// The most active agents. Idle host-created threads keep their identities. @default 255
     public var maxAgents: Int?
-    /// How many levels deep the model may start agents, on the session's harness, claude or
-    /// codex. @default 0
+    /// How many levels deep the model may start agents, on the session's harness: claude,
+    /// codex, or grok. @default 0
     public var maxDepth: Int?
     /// The most agents whose turns run at once. @default 64
     public var maxDrives: Int?
@@ -634,9 +634,10 @@ import Foundation
       if named && options.deadline != nil {
         return InvalidOptionError(option: "deadline", reason: "cannot accompany named hands")
       }
-      if maxDepth > 0 && ((harness != "claude" && harness != "codex") || workspace == nil) {
+      if maxDepth > 0 && (!AgentTree.harnesses.contains(harness) || workspace == nil) {
         return InvalidOptionError(
-          option: "maxDepth", reason: "needs the claude or codex harness and the workspace plugin")
+          option: "maxDepth",
+          reason: "needs the claude, codex, or grok harness and the workspace plugin")
       }
       let hands = hand != nil || named || configured.workspace?.selectHand != nil
       if hands && harness != "codex" && harness != "claude" {
@@ -908,8 +909,8 @@ import Foundation
           return open
         }
         session.agents = try AgentTree(
-          session, options: options, defaultHand: defaultHand, settings: JSON.object(opening).text,
-          saved: saved, crashes: owner?.crashes ?? 0, open: open)
+          session, options: options, harness: harness, defaultHand: defaultHand,
+          settings: JSON.object(opening).text, saved: saved, crashes: owner?.crashes ?? 0, open: open)
       }
       session.engine = try open(0, id, journal.count)
     } catch {

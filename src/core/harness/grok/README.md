@@ -9,6 +9,8 @@ These texts are zeptos's own. They were written after a study of Grok Build, xAI
 | `compact-prompt.md` | The user message that ends a summary call |
 | `summary-prefix.md` | The text before the summary in the message that replaces the summarized turns |
 
+With `maxDepth` above 0, zeptos's agent tools (`../claude/agents.json`) follow `tools.json`. xAI refuses a tool with a property whose schema is `false`, so they go without the `if`, `then`, and `else` rules that hold some, and the tree checks those rules on each call.
+
 The system message ends with the instructions of the session's MCP servers, then the rules and skills the host read, which are the files the `generic` harness reads (`src/workspace/rules.zig`).
 
 ## The reference
