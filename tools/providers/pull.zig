@@ -12,8 +12,7 @@ const lock = "oracle.lock";
 
 const intro =
     \\The provider list moved, and this imports it. Users send their keys to these addresses, so read
-    \\each one that changed. Close and reopen the pull request to run Verify, since a workflow opened
-    \\it.
+    \\each one that changed. Verify runs once this is on `main`.
     \\
 ;
 

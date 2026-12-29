@@ -2,15 +2,14 @@ name: Verify
 on:
   push:
     branches: [main]
-  pull_request:
 
-# A newer push to a pull request cancels the run before it.
+# A run that started finishes, and a newer push replaces one that still waits.
 concurrency:
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
   group: verify-${{ github.ref }}
 
 # The organization runs five macOS jobs at a time, and Release and the Swift binding need them. So
-# only main runs jobs on macOS, and only those whose result depends on the platform.
+# only jobs whose result depends on the platform run on macOS.
 jobs:
   # The size and speed budgets in bench/budgets.zon, which are Linux measurements. bench builds and
   # runs the ReleaseSafe zeptos it measures, so it also runs the shipped build's `zeptos --version`.
@@ -39,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+        os: [ubuntu-24.04, macos-15]
     timeout-minutes: 10
 
     steps:
@@ -76,24 +75,22 @@ jobs:
   # report only. The report compares sizes and checks with .agents/uphill/uphill.baseline.yaml,
   # and the baselines artifact holds that file updated with this run's values. Prompt and Zig SDK
   # sizes differ between this runner and other machines, so baselines come from here: accepting a
-  # change means committing the artifact's file. The job follows Uphill's own Main and Pull
-  # Request workflows: the action publishes each report to the gh-pages branch, at uphill/main/
-  # for main, where the README's badge reads it, and at uphill/pr-<number>/ for a pull request.
+  # change means committing the artifact's file. The job follows Uphill's own Main workflow: the
+  # action publishes the report to the gh-pages branch, at uphill/main/, where the README's badge
+  # reads it.
   metrics:
     name: Metrics
-    # One run per ref pushes notes and gh-pages at a time. A newer push to a pull request cancels
-    # its older run, and every run on main finishes, so each commit keeps its note.
+    # One run pushes notes and gh-pages at a time, and a run that started finishes, so its commit
+    # keeps its note.
     concurrency:
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+      cancel-in-progress: false
       group: metrics-${{ github.ref }}
     continue-on-error: true
-    # Publishing pushes the report to gh-pages and adds a deployment, notes push on main, and the
-    # action keeps one comment on each pull request. A fork's token stays read-only.
+    # Publishing pushes the report to gh-pages and adds a deployment, and the job pushes notes.
     permissions:
       contents: write
       deployments: write
       pages: write
-      pull-requests: write
     runs-on: ubuntu-24.04
     timeout-minutes: 60
 
@@ -137,7 +134,7 @@ jobs:
           pnpm build:wasm
 
       # The pattern matches refs/notes/uphill and refs/notes/uphill-report. The identity signs the
-      # notes `--note` adds on main.
+      # notes `--note` adds.
       - name: Fetch notes
         run: |
           git fetch origin 'refs/notes/uphill*:refs/notes/uphill*'
@@ -154,18 +151,15 @@ jobs:
 
       # .agents/uphill/uphill.yaml's runs read ZIG, and build.zig reads WASM_OPT, both from
       # install.sh. The action installs the Uphill release of its tag, which the packs in
-      # .agents/uphill/uphill.yaml also pin. On a pull request, it runs the base branch beside it
-      # in a worktree that the config's `setup` prepares, timings in interleaved pairs, and
-      # comments with both revisions' scores. On main, `--note` keeps the run's scores, values,
-      # and report.json as notes on its commit. `--update` keeps the baselines artifact current.
+      # .agents/uphill/uphill.yaml also pin. `--note` keeps the run's scores, values, and
+      # report.json as notes on its commit. `--update` keeps the baselines artifact current.
       - name: Run Uphill
         uses: wevm/uphill@v0.0.14
         with:
-          args: ${{ github.event_name == 'push' && '--update --note' || '--update' }}
+          args: --update --note
           publish: true
 
       - name: Push notes
-        if: github.event_name == 'push'
         run: git push origin 'refs/notes/uphill*:refs/notes/uphill*'
 
       - name: Upload baselines
@@ -349,7 +343,6 @@ jobs:
   # of the time, so the second job runs every other one and nothing else.
   swift:
     name: Swift · ${{ matrix.part }}
-    if: github.event_name != 'pull_request'
     needs: build
     runs-on: macos-15
     strategy:
@@ -418,7 +411,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+        os: [ubuntu-24.04, macos-15]
         shard: [1/4, 2/4, 3/4, 4/4, all]
         exclude:
           - { os: ubuntu-24.04, shard: all }
@@ -644,7 +637,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+        os: [ubuntu-24.04, macos-15]
         part: [check 1, check 2, check 3, test, examples, sim, wasm, replay, scenarios]
         exclude:
           - { os: macos-15, part: check 1 }
