@@ -455,7 +455,9 @@
     // plus 256 (2026-12-29, xAI usage).
     // Agent tools on the plain harness: 749,664 bytes on an orb, plus 256
     // (2026-12-29, plain agent trees).
-    .wasm_bytes = 749_920,
+    // The note of an interrupted turn: 750,618 bytes on an orb, plus 256
+    // (2026-12-29, interrupted note).
+    .wasm_bytes = 750_874,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -1174,7 +1176,9 @@
     // (2026-12-25, the end of a crash loop).
     // A call waits for a network, by R13: 522,115 bytes, plus 256
     // (2026-12-25, offline retries).
-    .wasm_openai_bytes = 522_371,
+    // The note of an interrupted turn: 522,811 bytes on an orb, plus 256
+    // (2026-12-29, interrupted note).
+    .wasm_openai_bytes = 523_067,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1413,15 +1417,19 @@
     // 261,286 bytes on an orb, plus 256 (2026-12-29, generic agent trees).
     // Reasoning that xAI counts apart from the completion: 261,805 bytes on an orb,
     // plus 256 (2026-12-29, xAI usage).
-    .wasm_chat_bytes = 262_061,
+    // The note of an interrupted turn: 262,292 bytes on an orb, plus 256
+    // (2026-12-29, interrupted note).
+    .wasm_chat_bytes = 262_548,
     // The gemini family alone, Interactions with the gemini harness: 2,415,824 and 201,547 bytes,
     // plus 256 each (2026-12-29, gemini).
     // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI
     // at cecf35e, plus 256 each (2026-12-29, native harnesses).
     // Agent trees on the gemini harness, which a gemini-only build now serves: 2,620,240 and
     // 213,969 bytes on an orb, plus 256 each (2026-12-29, gemini agent trees).
-    .zeptos_gemini_bytes = 2_620_496,
-    .wasm_gemini_bytes = 214_225,
+    // The note of an interrupted turn: 2,621,136 and 214,453 bytes on an orb, plus 256 each
+    // (2026-12-29, interrupted note).
+    .zeptos_gemini_bytes = 2_621_392,
+    .wasm_gemini_bytes = 214_709,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

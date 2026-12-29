@@ -1243,6 +1243,9 @@ pub const Engine = struct {
     /// The record count once the cancelling record is stored. Until then the cancel makes no
     /// other record, so the mark is the cancel's own commit point and a store takes it alone.
     cancel_mark: ?u32 = null,
+    /// The last turn whose prompt history holds was cancelled. The next prompt then says so, on
+    /// every harness but plain, or the model goes back to the cancelled task.
+    interrupted: bool = false,
     /// The turn that the resumed session goes on with stopped its last `max_crashes` holders. It
     /// takes the outcomes its log holds, as after a cancel (J12), and then fails with `crashes`.
     crashed_out: bool = false,
@@ -4319,6 +4322,7 @@ pub const Engine = struct {
             .output_schema = self.output_schema,
             .session_context = self.session_context.items,
             .prompt_context = self.prompt_context.items,
+            .interrupted = self.interrupted,
             .instructions = self.instructions,
             .skills = self.skills,
             .system = self.system,
@@ -4372,6 +4376,7 @@ pub const Engine = struct {
             .instructions = self.instructions,
             .skills = self.skills,
             .hand_switched = self.hand_switched,
+            .interrupted = self.interrupted,
             .code_mode = self.code_mode,
             .output_schema = self.output_schema,
             .agents = self.agents,
@@ -4847,12 +4852,26 @@ pub const Engine = struct {
         var file_buf: [attachments.max_count]attachments.Attachment = undefined;
         // The engine wrote the blob or checked it when the journal returned it.
         const files = attachments.decode(self.prompt_files, &file_buf) catch unreachable;
-        const capacity = self.prompt.len * 6 + 64 + harness_bytes + attachments.overhead(files);
+        const note_bytes: u32 = if (self.interrupted) 1024 else 0;
+        const capacity = self.prompt.len * 6 + 64 + harness_bytes + note_bytes +
+            attachments.overhead(files);
         // Reserved first, so the append below cannot fail after `shrink` moved the segment.
         try self.history.ensureUnusedCapacity(self.gpa, 1);
         const segment = try self.gpa.alloc(u8, capacity);
         errdefer self.gpa.free(segment);
         var out: json.Out = .init(segment);
+        // The note shares the prompt's segment, so a replay, a summary's cut, and a checkpoint
+        // take both or neither.
+        if (self.interrupted and (self.on(.grok) or self.on(.generic) or self.on(.gemini))) {
+            const note = generic.interrupted_text;
+            if (self.on(.grok))
+                try grok.writeUser(&out, note, &.{})
+            else if (self.on(.generic))
+                try chat.writeTextMessage(&out, .user, note)
+            else
+                try interactions.writeUserInput(&out, note, &.{});
+            try out.byte(',');
+        }
         if (self.on(.codex)) {
             var options = self.codexOptions();
             if (!self.rules_sent) options.sent = codex.sentRules(self.history.items);
@@ -4888,6 +4907,7 @@ pub const Engine = struct {
         else
             try messages.writeUserMessage(&out, self.prompt, files);
         self.history.appendAssumeCapacity(try self.shrink(segment, out.written()));
+        self.interrupted = false;
         self.model_switched = false;
         self.hand_switched = false;
         self.rules_sent = true;
@@ -8250,6 +8270,9 @@ pub const Engine = struct {
             // A log that goes on with the cancel alone leaves no step to replay, so the turn ends.
             if (self.phase != .selecting and self.logGoesOn(.step)) return self.cancelReplay();
         }
+        // A run cancelled before its prompt joined history leaves nothing to go back to, and a
+        // manual compaction is no turn. Until `begin`, `state` is still the last turn's.
+        const prompted = !self.manual and self.phase != .queued and self.state.phase != .queued;
         _ = self.tstep(.cancel);
         // R5: no attempt of the model call starts after cancel.
         _ = retry.step(&self.attempt, .cancel);
@@ -8274,6 +8297,7 @@ pub const Engine = struct {
             self.sink.op(self.sink.ctx, &header, &.{});
         }
         if (self.crashed_out) return self.endCrashed();
+        if (prompted) self.interrupted = true;
         self.endRun(
             .{
                 .run_failed = .{
@@ -8626,7 +8650,7 @@ pub const Engine = struct {
         try self.writeBytes(self.block_model);
         // Use the oldest format that can represent all of the session's state.
         const values = self.cell_loop.stored.items;
-        const files = values.len != 0 or for (self.requests.items) |request| {
+        const files = self.interrupted or values.len != 0 or for (self.requests.items) |request| {
             if (request.files.len > 0) break true;
         } else false;
         for (self.requests.items) |request| {
@@ -8647,7 +8671,9 @@ pub const Engine = struct {
         try self.writeSegments(self.history.items);
         try self.writeValues(values);
         self.store_buf.items[12] = checkpoint_record;
-        self.store_buf.items[13] = if (values.len != 0) checkpoint_version else if (files) 3 else 2;
+        self.store_buf.items[13] = if (self.interrupted)
+            checkpoint_version
+        else if (values.len != 0) 4 else if (files) 3 else 2;
         const id = self.nextId();
         self.request_stores.appendAssumeCapacity(.{ .id = id, .ends = null });
         // The host borrows the record, which holds all of history, until its store answers.
@@ -9430,6 +9456,7 @@ pub const Engine = struct {
         const summary = try h.int(u8);
         if (compacted > 1 or summary > 1) return error.Corrupt;
         self.compacted = compacted == 1;
+        self.interrupted = version >= 5;
         self.cstate.summary = summary == 1;
         self.cstate.estimate = try h.int(u64);
         const count = try h.int(u32);
@@ -9480,7 +9507,9 @@ pub const Engine = struct {
         }
         try self.history.ensureUnusedCapacity(self.gpa, segments);
         for (0..segments) |_| self.history.appendAssumeCapacity(try self.gpa.dupe(u8, try r.field()));
-        if (version >= 4) return self.restoreValues(r.bytes[r.at..]);
+        // Version 4 goes out only for values. Version 5 may have none.
+        if (version == 4 or (version >= 5 and r.at != r.bytes.len))
+            return self.restoreValues(r.bytes[r.at..]);
         if (r.at != r.bytes.len) return error.Corrupt;
     }
 
@@ -9737,6 +9766,7 @@ pub const Engine = struct {
                 self.requests.items[k] = request;
             } else self.requests.appendAssumeCapacity(request);
             self.prompts += 1;
+            self.interrupted = cancelled;
             self.forgetEnd();
             self.last_end = .{
                 .known = held orelse @intCast(self.requests.items.len - 1),
@@ -9825,6 +9855,7 @@ pub const Engine = struct {
         self.dropped = 0;
         self.cstate = .{};
         self.compacted = false;
+        self.interrupted = false;
         self.gpa.free(self.block_model);
         self.block_model = &.{};
         self.manual_resumed = false;
@@ -10062,6 +10093,7 @@ const request_record: u8 = 4;
 /// three fields per request (its state, whether it was announced, and its digest u64 in 10
 /// bytes, its id, and its text), and each history segment. Version 3 adds a fourth field per
 /// request, its files. Version 4 appends the session's cell values as in `values_record`.
+/// Version 5 has version 4's shape, and the last turn before it was cancelled.
 const checkpoint_record: u8 = 6;
 
 /// One settled cell's writes, each a hand, key and JSON value as length-prefixed fields.
@@ -10069,7 +10101,7 @@ const values_record: u8 = 7;
 
 /// The newest checkpoint format this engine writes and reads. A later one refuses with
 /// `Unsupported`.
-const checkpoint_version: u8 = 4;
+const checkpoint_version: u8 = 5;
 
 /// The records since the last checkpoint must reach this many bytes before the next, so a short
 /// session writes none.

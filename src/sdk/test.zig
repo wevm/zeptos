@@ -3491,6 +3491,8 @@ test "a cancel before the SessionStart hook answers leaves it due for the next p
     const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 0), .{});
     try testing.expect(std.mem.indexOf(u8, request, "\"two\"") != null);
     try testing.expect(std.mem.indexOf(u8, request, "Session context.") != null);
+    // History never held the first prompt, so nothing says that a turn was interrupted.
+    try testing.expect(std.mem.indexOf(u8, request, "Request interrupted") == null);
 }
 
 /// A permit that allows every call but a Write.

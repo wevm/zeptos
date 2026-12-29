@@ -75,6 +75,10 @@
    {
     "content": [
      {
+      "text": "[Request interrupted by user]\n",
+      "type": "text"
+     },
+     {
       "text": "next prompt",
       "type": "text"
      }

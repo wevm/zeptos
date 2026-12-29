@@ -111,6 +111,8 @@ pub const Options = struct {
     /// The host's system prompt, unescaped, in place of Claude Code's captured blocks and their
     /// edits. Empty sends Claude Code's.
     system: []const u8 = "",
+    /// The turn before the prompt was cancelled, so the prompt starts with `interrupted_text`.
+    interrupted: bool = false,
     /// Claude Code's own tools and the texts about them and the machine: the catalog, the nested
     /// tools of `exec`, `code_mode.md`, the bypass steer, the attribution and git status reminders,
     /// and the workspace lines of the environment. Off, the request offers only the host's tools,
@@ -231,6 +233,10 @@ pub fn writePrompt(
     prompt: Prompt,
 ) json.Error!void {
     try out.raw("{\"role\":\"user\",\"content\":[");
+    if (options.interrupted) {
+        try textBlock(out, interrupted_text);
+        try out.byte(',');
+    }
     // Code Mode sends the environment in the system and no upstream context.
     if (options.code_mode) {
         try attachments.writeMessages(out, files);
@@ -266,6 +272,11 @@ pub fn writePrompt(
     }
     try writePromptContexts(out, options);
 }
+
+/// What Claude Code 2.1.337 sends as a text block before the prompt that follows an interrupted
+/// turn, observed by interrupting it over stream-json against zeptos-mock. During a tool call Claude
+/// Code writes `interrupted by user for tool use`. Here the call's result says it.
+const interrupted_text = "[Request interrupted by user]\n";
 
 /// The hooks' added context of a prompt with no environment message, as one system message after
 /// it, as Claude Code 2.1.337 sends a later prompt's UserPromptSubmit context.
