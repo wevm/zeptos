@@ -8,6 +8,8 @@ import Foundation
     "close_agent", "interrupt_agent", "list_agents", "send_agent_message", "spawn_agent",
     "submit_result",
   ]
+  /// The harnesses that offer the agent tools, `Harness` of `src/tree/tree.zig`, in order.
+  static let harnesses = ["claude", "codex", "grok"]
   private static let refusals = [
     "unknown", "unauthorized", "not-running", "too-deep", "over-budget", "capacity", "full",
     "not-started", "closing", "unread-full", "self", "busy", "cycle",
@@ -133,8 +135,8 @@ import Foundation
   }
 
   init(
-    _ session: Session, options: Session.CreateOptions, defaultHand: String?, settings: String,
-    saved: Saved, crashes: UInt32,
+    _ session: Session, options: Session.CreateOptions, harness: String, defaultHand: String?,
+    settings: String, saved: Saved, crashes: UInt32,
     open: @escaping @ZeptosActor (UInt32, String, Int) throws -> Engine
   ) throws {
     self.session = session
@@ -142,7 +144,8 @@ import Foundation
     self.defaultHand = defaultHand ?? ""
     self.settings = Array(settings.dropLast().utf8)
     maxDrives = options.maxDrives ?? 64
-    effort = options.effort ?? "medium"
+    // As `childEffort` in `src/engine.zig`: xAI applies the model's own effort when none is set.
+    effort = options.effort ?? (harness == "grok" ? "" : "medium")
     self.crashes = crashes
     savedCount = saved.count
     logs = saved.logs
@@ -162,9 +165,11 @@ import Foundation
         policy += [up, down]
       }
     }
-    // Bit 0 asks for the relative forms, bit 1 for a tree on the codex harness.
-    let flags: UInt32 =
-      (options.relativeAddressing == true ? 1 : 0) | (options.harness == "codex" ? 2 : 0)
+    guard let index = Self.harnesses.firstIndex(of: harness) else {
+      throw BaseError("The agent tree could not open.")
+    }
+    // Bit 0 asks for the relative forms, and the bits above it hold the harness.
+    let flags: UInt32 = (options.relativeAddressing == true ? 1 : 0) | UInt32(index) << 1
     handle = zt_open(depth, agents + 1, policy, UInt32(policy.count), flags)
     guard handle != 0 else { throw BaseError("The agent tree could not open.") }
     Self.hosts[handle] = self

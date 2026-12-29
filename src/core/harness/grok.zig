@@ -30,6 +30,8 @@
 //!   prefix of the calls before it.
 //! - A summary keeps the newest user prompts within 20,000 tokens, as the codex harness does.
 //! - Retries follow the codex lane's classes and `core.retry`, not Grok Build's 15 attempts.
+//! - With `agents`, zeptos's agent tools follow the catalog as functions
+//!   (`claude.writeAgentTools`), in place of Grok Build's own subagent tools.
 //! - `POST /v1/responses/compact`, xAI's own summary, is not used. It answers with JSON outside
 //!   the stream, and its item can be read only by xAI.
 const std = @import("std");
@@ -62,6 +64,11 @@ pub const Options = struct {
     system: []const u8 = "",
     /// The harness's own tools and the environment.
     tools: bool = true,
+    /// Offers the agent tools, as the claude harness does, for a session whose engine may have
+    /// children.
+    agents: bool = false,
+    /// The agent tools take their relative forms (`claude.relative_splices`).
+    relative_addressing: bool = false,
     /// The request is a compaction's summary call.
     summary: bool = false,
 };
@@ -84,9 +91,10 @@ pub fn workspaceTool(name: []const u8) ?[]const u8 {
     return null;
 }
 
-/// Admission facts for a workspace tool name `workspaceTool` returned, or null for another name.
+/// Admission facts for a workspace tool name `workspaceTool` returned or an agent tool, or null
+/// for another name.
 pub fn toolInfo(name: []const u8) ?claude.ToolInfo {
-    for ([_][]const u8{ "Bash", "Read", "Edit" }) |tool| {
+    for ([_][]const u8{ "Bash", "Read", "Edit" } ++ claude.agent_names) |tool| {
         std.debug.assert(tool.len > 0);
         if (std.mem.eql(u8, tool, name)) return claude.toolInfo(name, false);
     }
@@ -196,6 +204,8 @@ pub const head = "POST /responses\ncontent-type: application/json\naccept: text/
 /// them, written verbatim after the system message.
 pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) json.Error!void {
     std.debug.assert(options.session_id.len > 0);
+    // The agent tools follow the catalog, each after a comma.
+    std.debug.assert(options.tools or !options.agents);
     try responses.writeHead(out, options.model);
     try out.raw("{\"role\":\"system\",\"content\":\"");
     try out.escaped(if (options.system.len > 0) options.system else system_prompt);
@@ -214,6 +224,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     if (options.tools or options.host_tools.len > 0) {
         try out.raw(",\"tools\":[");
         if (options.tools) try out.raw(catalog);
+        if (options.agents) try claude.writeAgentTools(out, options.relative_addressing, .xai);
         if (options.tools and options.host_tools.len > 0) try out.byte(',');
         try writeHostTools(out, options.host_tools);
         try out.raw("],\"tool_choice\":");

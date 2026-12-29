@@ -951,8 +951,8 @@ pub const Engine = struct {
     /// A Claude subscription authorizes the requests, so they take Claude Code's shape.
     plan: bool = false,
     parallel_tools: bool = false,
-    /// The session may have children (`max_depth` above 0 in `settings`), so the claude or codex
-    /// harness offers the agent tree tools and the host serves them (`specs/010-tree`).
+    /// The session may have children (`max_depth` above 0 in `settings`), so its harness offers
+    /// the agent tree tools and the host serves them (`specs/010-tree`).
     agents: bool = false,
     /// `relative_addressing` in `settings`: the agent tools take `"parent"` and a `relation`
     /// filter (`specs/010-tree/README.md`, D-7).
@@ -1652,9 +1652,8 @@ pub const Engine = struct {
                 if (cmd.sandbox_tools) |d| try self.setSandbox(d.value);
                 try self.joinNested();
                 if (self.code_mode) try self.checkNested();
-                // xAI takes no freeform tool, so the grok harness has no Code Mode, and it offers
-                // no agent tools.
-                if (self.on(.grok) and (self.code_mode or self.agents)) return error.InvalidCommand;
+                // xAI takes no freeform tool, so the grok harness has no Code Mode.
+                if (self.on(.grok) and self.code_mode) return error.InvalidCommand;
                 // Agent nodes run the workspace's tools, and a Claude subscription expects
                 // Claude Code's prompt.
                 if (self.agents and !self.harness_tools) return error.InvalidCommand;
@@ -4397,6 +4396,13 @@ pub const Engine = struct {
         return chat.tagOf(self.provider, self.model);
     }
 
+    /// The effort a child inherits, empty when the host set none and the harness leaves it to the
+    /// API, whose default depends on the model and which may refuse a level it does not know.
+    pub fn childEffort(self: *const Engine) []const u8 {
+        std.debug.assert(self.agents);
+        return if (self.effort_set or !self.on(.grok)) self.effort else "";
+    }
+
     fn grokOptions(self: *const Engine) grok.Options {
         return .{
             .model = self.model,
@@ -4415,6 +4421,8 @@ pub const Engine = struct {
             .instructions = self.instructions,
             .skills = self.skills,
             .system = self.system,
+            .agents = self.agents,
+            .relative_addressing = self.relative_addressing,
             .tools = self.harness_tools,
         };
     }

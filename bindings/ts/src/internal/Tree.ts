@@ -30,7 +30,7 @@ import type * as Tree from '../Tree.js'
 import type * as Engine from './Engine.js'
 
 /**
- * The agent tool names, which the tree answers on the claude and codex harnesses (`agent_names`),
+ * The agent tool names, which the tree answers on each of {@link harnesses} (`agent_names`),
  * without `wait_agent`, since no agent waits on another.
  */
 export const names: ReadonlySet<string> = new Set([
@@ -41,6 +41,9 @@ export const names: ReadonlySet<string> = new Set([
   'spawn_agent',
   'submit_result',
 ])
+
+/** The harnesses that offer the agent tools, `Harness` of `src/tree/tree.zig`, in order. */
+export const harnesses = ['claude', 'codex', 'grok'] as const
 
 /** `core.tree.Status`, in order. */
 export const statuses = [
@@ -212,7 +215,7 @@ type Exports = {
     maxNodes: number,
     policyPtr: number,
     policyLen: number,
-    /** Bit 0 for the agent tools' relative forms, bit 1 for a tree on the codex harness. */
+    /** Bit 0 for the agent tools' relative forms, and above it the index in {@link harnesses}. */
     flags: number,
   ): number
   zt_page(tree: number, start: number, limit: number, depth: number): number
@@ -300,7 +303,7 @@ export declare namespace open {
     /** The list price of a child's own model, or undefined when it is unknown. */
     priceOf?: ((model: string) => string | undefined) | undefined
     /** The root's harness, which every node runs. @default 'claude' */
-    harness?: 'claude' | 'codex' | undefined
+    harness?: (typeof harnesses)[number] | undefined
     /** The agent tools' relative forms: `"parent"` and `relation` (D-7). */
     relativeAddressing?: boolean | undefined
     /**
@@ -392,7 +395,8 @@ export async function load(module: WebAssembly.Module): Promise<Module> {
           options.maxNodes,
           pointers[0]!,
           policy.length,
-          (options.relativeAddressing ? 1 : 0) | (options.harness === 'codex' ? 2 : 0),
+          (options.relativeAddressing ? 1 : 0) |
+            (harnesses.indexOf(options.harness ?? 'claude') << 1),
         ),
       )
       if (handle === 0) throw new Errors.BaseError('The agent tree could not open.')

@@ -1119,17 +1119,20 @@ const agent_tools: [agent_names.len]Tool = blk: {
     break :blk result;
 };
 
-/// The request shape a direct agent tool takes: a Messages tool, or a Responses function in
-/// the form of Codex CLI's `tools.json`.
-pub const AgentShape = enum { messages, responses };
+/// The request shape a direct agent tool takes: a Messages tool, a Responses function in the form
+/// of Codex CLI's `tools.json`, or a function for xAI. xAI has no `strict`, and refuses a tool
+/// with a property whose schema is `false`, which the conditional rules hold
+/// (`developers/model-capabilities/text/structured-outputs`, Rejected schemas, read on
+/// 2026-12-29). So the last form leaves those rules out, and the tree enforces them on each call.
+pub const AgentShape = enum { messages, responses, xai };
 
 /// The agent tools as direct tools, each after a comma, in `shape`. The codex harness sends the
 /// same text, since the agent tree is zeptos's own and Codex CLI's has other tools.
 pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.Error!void {
-    for (agent_tools, relative_splices) |tool, edit| {
+    for (agent_tools, relative_splices, conditional_splices) |tool, edit, cut| {
         try out.raw(switch (shape) {
             .messages => ",{\"name\":\"",
-            .responses => ",{\"type\":\"function\",\"name\":\"",
+            .responses, .xai => ",{\"type\":\"function\",\"name\":\"",
         });
         try out.raw(tool.name);
         try out.raw("\",\"description\":\"");
@@ -1137,12 +1140,20 @@ pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.E
         try out.raw(switch (shape) {
             .messages => "\",\"input_schema\":",
             .responses => "\",\"strict\":false,\"parameters\":",
+            .xai => "\",\"parameters\":",
         });
-        if (if (relative) edit else null) |e| {
-            try out.raw(tool.schema[0..e.at]);
+        var at: u32 = 0;
+        for ([_]?Splice{
+            if (relative) edit else null,
+            if (shape == .xai) cut else null,
+        }) |splice_or_null| if (splice_or_null) |e| {
+            std.debug.assert(e.at >= at);
+            try out.raw(tool.schema[at..e.at]);
             try out.raw(e.new);
-            try out.raw(tool.schema[e.at + e.len ..]);
-        } else try out.raw(tool.schema);
+            at = e.at + e.len;
+        };
+        std.debug.assert(at < tool.schema.len);
+        try out.raw(tool.schema[at..]);
         try out.byte('}');
     }
 }
@@ -1171,6 +1182,21 @@ pub fn writeAgentNested(out: *json.Out, relative: bool) json.Error!void {
 /// `agent_id: "parent"`, and `list_agents` takes a `relation` filter. Each splice
 /// replaces one match in the schema as it is written, so the binary holds only the new bytes.
 const Splice = struct { at: u32, len: u32, new: []const u8 };
+
+/// The top-level `if`, `then`, and `else` of each schema that has them, cut out.
+const conditional_splices: [agent_names.len]?Splice = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var result: [agent_names.len]?Splice = @splat(null);
+    for (agent_tools, &result) |tool, *slot| {
+        if (member(tool.schema, "if") == null) continue;
+        var rules: []const u8 = "";
+        for ([_][]const u8{ "if", "then", "else" }) |key| {
+            rules = rules ++ ",\"" ++ key ++ "\":" ++ member(tool.schema, key).?;
+        }
+        slot.* = splice(tool.schema, rules, "");
+    }
+    break :blk result;
+};
 
 const relative_splices: [agent_names.len]?Splice = blk: {
     @setEvalBranchQuota(1_000_000);

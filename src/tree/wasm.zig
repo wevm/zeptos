@@ -25,9 +25,9 @@
 //! - `zt_open(max_depth, max_nodes, policy_ptr, policy_len, flags) -> tree`: a tree
 //!   whose root is node 0. `policy` is empty for the default policy, or 8 bytes: `max_up` and
 //!   `max_down` for `delegate`, `interrupt`, `close`, and `budget`, in that order. `flags` has
-//!   bit 0 set for the agent tools' relative forms (D-7) and bit 1 for a root on the codex
-//!   harness, which every node runs. A JavaScript caller that omits it passes 0, a claude tree
-//!   without relative forms. `zt_close(tree)` frees it.
+//!   bit 0 set for the agent tools' relative forms (D-7), and the bits above it hold the root's
+//!   harness, which every node runs: 0 claude, 1 codex, 2 grok. A JavaScript caller that omits it
+//!   passes 0, a claude tree without relative forms. `zt_close(tree)` frees it.
 //! - `zt_call(tree, caller, name_ptr, name_len, input_ptr, input_len, model_ptr, model_len,
 //!   effort_ptr, effort_len, random_ptr, hand_ptr, hand_len) -> result`: one agent tool call.
 //!   `input` is the JSON the model sent, `model` and `effort` the caller's, and `random` 16
@@ -183,10 +183,10 @@ export fn zt_open(
     flags: u32,
 ) ?*Handle {
     const bytes = bytesOf(policy_ptr, policy_len) orelse return null;
+    const harness = std.enums.fromInt(semantics.Harness, flags >> 1) orelse return null;
     if (max_depth > std.math.maxInt(
         u8,
-    ) or max_nodes == 0 or (bytes.len != 0 and bytes.len != 8) or
-        flags > 0b11) return null;
+    ) or max_nodes == 0 or (bytes.len != 0 and bytes.len != 8)) return null;
     var policy: tree.Policy = .{};
     if (bytes.len == 8) inline for (.{
         "delegate",
@@ -203,7 +203,7 @@ export fn zt_open(
         .policy = policy,
         .max_nodes = max_nodes,
         .relative_addressing = flags & 1 != 0,
-        .harness = if (flags & 0b10 != 0) .codex else .claude,
+        .harness = harness,
     }, .{
         .ctx = @ptrFromInt(@intFromPtr(h)),
         .post = post,

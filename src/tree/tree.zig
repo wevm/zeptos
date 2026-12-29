@@ -30,7 +30,7 @@
 //!   message is.
 //! - `submit_result` checks the schemas that `output_contract` builds (type, enum, properties,
 //!   required, additionalProperties, items), not all of JSON Schema.
-//! - Every node runs the root's harness, claude or codex: a child's `harness` may only name it.
+//! - Every node runs the root's harness, one of `Harness`: a child's `harness` may only name it.
 //!   A child on another harness would need its own provider, which the hosts give only the root.
 //! - With `relative_addressing`, `send_agent_message` takes `"parent"` for the caller's parent
 //!   and `list_agents` a `relation` filter over `State.relation` (D-7). Off, agents are
@@ -95,8 +95,9 @@ pub const Config = struct {
     harness: Harness = .claude,
 };
 
-/// The harnesses that offer the agent tools.
-pub const Harness = enum { claude, codex };
+/// The harnesses that offer the agent tools. `zt_open` takes the value as an index, so a new one
+/// goes last.
+pub const Harness = enum(u8) { claude, codex, grok };
 
 pub const Usage = struct { turns: u32 = 0, input: u64 = 0, output: u64 = 0 };
 
@@ -1015,7 +1016,7 @@ pub const Table = struct {
             .{
                 .type = "settings",
                 .model = a.model,
-                .effort = a.thinking,
+                .effort = if (a.thinking.len == 0) null else a.thinking,
                 .default_hand = if (a.hand.len == 0) null else a.hand,
             },
             .{ .emit_null_optional_fields = false },
@@ -1396,6 +1397,7 @@ pub const Table = struct {
     /// The caller's defaults for a spawned child, and the 16 random bytes of its session id.
     pub const Context = struct {
         model: []const u8,
+        /// Empty when the caller runs on the API's default, which its child then does too.
         effort: []const u8,
         random: [16]u8,
         hand: []const u8 = "",
@@ -2400,7 +2402,11 @@ fn agentContext(
     model: []const u8,
     thinking: []const u8,
 ) error{OutOfMemory}![]u8 {
-    const text = try arena.print(
+    // Without an effort the API applies the model's own, which the tree does not know.
+    const text = if (thinking.len == 0) try arena.print(
+        "\n\n<agent_context>\nModel: {s}.\n</agent_context>",
+        .{model},
+    ) else try arena.print(
         "\n\n<agent_context>\nModel: {s}. Reasoning effort: {s}.\n</agent_context>",
         .{ model, thinking },
     );

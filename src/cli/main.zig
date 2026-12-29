@@ -119,8 +119,8 @@ const usage =
     \\      --parallel-tools      run a reply's tool calls together, not only its reads
     \\      --no-rules            do not load AGENTS.md, CLAUDE.md, or skills
     \\      --max-depth N         let the model start agents up to N levels deep with
-    \\                            the agent tree tools (claude or codex harness,
-    \\                            default 0)
+    \\                            the agent tree tools (claude, codex, or grok
+    \\                            harness, default 0)
     \\      --max-agents N        the most agents one tree holds, 1 to 100000 (default 255)
     \\      --max-drives N        the most agent sessions that run at once, not counting
     \\                            those blocked in interrupt_agent (default 64)
@@ -948,9 +948,9 @@ fn exec(
     ) else !engine.serves(.claude) and !engine.serves(.codex) and engine.serves(.generic);
     const grok = if (harness) |h| std.mem.eql(u8, h, "grok") else false;
     const gemini = if (harness) |h| std.mem.eql(u8, h, "gemini") else asks_gemini;
-    // The claude and codex harnesses offer the agent tools.
-    if ((generic or grok or gemini) and options.max_depth > 0) {
-        std.debug.print("zeptos: --max-depth needs the claude or codex harness\n", .{});
+    // The claude, codex, and grok harnesses offer the agent tools.
+    if ((generic or gemini) and options.max_depth > 0) {
+        std.debug.print("zeptos: --max-depth needs the claude, codex, or grok harness\n", .{});
         return false;
     }
     // The flag changes only the agent tools, so it means nothing without a tree.
@@ -1476,7 +1476,7 @@ fn exec(
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,
         .relative_addressing = options.relative_addressing,
-        .harness = if (codex) .codex else .claude,
+        .harness = if (codex) .codex else if (grok) .grok else .claude,
         // Each child runs cells of its own, in a sandbox of its own, as the root does.
         .cells = if (orchestration != null and std.mem.eql(
             u8,

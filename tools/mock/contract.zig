@@ -450,6 +450,10 @@ const Checker = struct {
                 "tools[{d}] has type {s}, which xAI does not document",
                 .{ index, try stringifyOptional(c.arena, kind) },
             );
+            if (get(tool, "parameters")) |schema| if (try c.refusesProperty(schema)) try c.push(
+                "tools[{d}].parameters holds a property with a schema of false, which xAI refuses",
+                .{index},
+            );
         }
         for (array(get(body, "input")) orelse &.{}, 0..) |item, index| {
             const kind = get(item, "type");
@@ -466,6 +470,27 @@ const Checker = struct {
             isString(get(get(body, "reasoning") orelse .null, "effort"), "none"))
             try c.push("reasoning.effort none is refused by xAI", .{});
         if (truthy(get(body, "metadata"))) try c.push("metadata is not supported by xAI", .{});
+    }
+
+    /// Whether an object in `schema` holds a property whose schema is `false`, which xAI answers
+    /// with a 400 (`developers/model-capabilities/text/structured-outputs`, Rejected schemas).
+    fn refusesProperty(c: *Checker, schema: Value) Error!bool {
+        var rest: std.ArrayList(Value) = .empty;
+        try rest.append(c.arena, schema);
+        // Each value of the schema enters the list once.
+        while (rest.pop()) |value| switch (value) {
+            .array => |items| try rest.appendSlice(c.arena, items.items),
+            .object => |object| {
+                if (object.get("properties")) |properties| if (properties == .object) {
+                    for (properties.object.values()) |property| {
+                        if (property == .bool and !property.bool) return true;
+                    }
+                };
+                try rest.appendSlice(c.arena, object.values());
+            },
+            else => {},
+        };
+        return false;
     }
 
     /// Google's Interactions API, for a model. The rules come from its documents, not from a live
@@ -969,9 +994,12 @@ test "chat completions and responses rules" {
     , &.{});
     try expectRules("/v1/responses", &headers,
         \\{"model":"grok-4.7","metadata":{"a":"b"},"reasoning":{"effort":"none"},
-        \\ "tools":[{"type":"function","name":"f"},{"type":"custom","name":"exec"}],
+        \\ "tools":[{"type":"function","name":"f","parameters":{"type":"object",
+        \\ "properties":{"a":{"type":"string"}},"else":{"properties":{"a":false}}}},
+        \\ {"type":"custom","name":"exec"}],
         \\ "input":[{"type":"additional_tools","tools":[]},{"role":"user","content":"hi"}]}
     , &.{
+        "tools[0].parameters holds a property with a schema of false, which xAI refuses",
         "tools[1] has type \"custom\", which xAI does not document",
         "input[0] has type \"additional_tools\", which xAI does not document",
         "reasoning.effort none is refused by xAI",

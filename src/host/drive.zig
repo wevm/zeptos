@@ -54,8 +54,8 @@ pub const max_running = 16;
 /// The most cell operations and ended calls one sync waits for (`Queue.gather`).
 const max_gather = 1024;
 
-/// The claude and codex harnesses offer the agent tools, so a build without both leaves the tree
-/// out.
+/// The claude, codex, and grok harnesses offer the agent tools, and a build that serves grok serves
+/// claude, so a build without claude and codex leaves the tree out.
 const agents_served = engine.serves(.claude) or engine.serves(.codex);
 
 pub const Queue = struct {

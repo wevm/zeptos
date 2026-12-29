@@ -339,7 +339,7 @@ describe('create', () => {
     await expect(
       Session.create(client, { maxDepth: 1 }),
     ).rejects.toThrowErrorMatchingInlineSnapshot(
-      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude or codex harness and the workspace plugin.]`,
+      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude, codex, or grok harness and the workspace plugin.]`,
     )
   })
 
@@ -349,7 +349,7 @@ describe('create', () => {
     await expect(
       Session.create(client, { harness: 'generic', maxDepth: 1 }),
     ).rejects.toThrowErrorMatchingInlineSnapshot(
-      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude or codex harness and the workspace plugin.]`,
+      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude, codex, or grok harness and the workspace plugin.]`,
     )
   })
 })
