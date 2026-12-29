@@ -95,7 +95,22 @@ const restMs = 1000
 export function create(client: Client.Client, options: create.Options): Space {
   const { brain, host, idleMs, module, namespace } = options
   const internal = client[Client.internal]
-  const channel = Channel.memory()
+  /** The unfinished texts of each open session. */
+  const texts = new Set<ReturnType<typeof Live.keep>>()
+  const messages = Channel.memory()
+  const channel = Channel.from({
+    publish: messages.publish,
+    // A new subscriber first gets the unfinished texts of its topic. A piece on its way may repeat
+    // their end, which it skips.
+    subscribe(topic, listener) {
+      const stop = messages.subscribe(topic, listener)
+      for (const text of texts) {
+        const message = text.message(topic)
+        if (message !== undefined) listener(message)
+      }
+      return stop
+    },
+  })
   /** When each lease ends, for the sessions whose holder this server heard from. */
   const leases = new Map<string, Lease>()
   /** The sessions a fallback brain runs, and whether one was asked for meanwhile. */
@@ -376,11 +391,16 @@ export function create(client: Client.Client, options: create.Options): Space {
       store,
     })
     runners.add(runner)
+    let kept: ReturnType<typeof Live.keep> | undefined
     let resting: ReturnType<typeof setInterval> | undefined
     try {
       const session = await Session.create(runner, { ...settings, id: sessionId, inbox: true })
       if (ended) return await session.dispose()
-      Live.pipe(session, { channel, from: crypto.randomUUID() })
+      const from = crypto.randomUUID()
+      // It hears each piece before the channel does, so a new subscriber misses none.
+      kept = Live.keep(session, { from })
+      texts.add(kept)
+      Live.pipe(session, { channel, from })
       if (host?.rest) {
         const rest = () => guard(() => host.rest?.({ ...run, session }))
         session.on('events', rest)
@@ -396,6 +416,7 @@ export function create(client: Client.Client, options: create.Options): Space {
       if (!leases.has(sessionId)) watch(sessionId, await held(sessionId))
     } finally {
       clearInterval(resting)
+      if (kept) texts.delete(kept)
       await Client.dispose(runner)
       runners.delete(runner)
       guard(() => host?.close?.(run))

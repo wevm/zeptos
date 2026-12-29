@@ -844,4 +844,33 @@ describe('server', () => {
     await expect.poll(() => started && quiet, { timeout: 10_000 }).toBe(3)
     await brain.dispose()
   })
+
+  test('gives a device that subscribes in the middle of a reply its text from the start', async () => {
+    // The model sends "Hello" and part of the next delta, then nothing more.
+    const mock = await Replay.start({ fixture: 'anthropic/stall.json' })
+    const brain = serve({ providers: [anthropic({ apiKey: 'fixture', baseUrl: mock.url })] })
+    const headers = { authorization: 'ana/viem' }
+    const access = { headers, transport: loopback(brain), url: 'http://brain.local' }
+    const remote = Store.remote(access)
+    const subscribe = () => {
+      const heard: unknown[] = []
+      const stop = relay(access).subscribe('sessions/s1/live', (data) => {
+        const { deltas } = JSON.parse(data) as {
+          deltas: { at: number; event: { payload: { text: string } } }[]
+        }
+        for (const { at, event } of deltas) heard.push({ at, text: event.payload.text })
+      })
+      return { heard, stop }
+    }
+
+    const first = subscribe()
+    await remote.send('s1', JSON.stringify({ request_id: 'r1', text: 'ping', type: 'send' }))
+    await expect.poll(() => first.heard).toStrictEqual([{ at: 0, text: 'Hello' }])
+    const second = subscribe()
+    await expect.poll(() => second.heard).toStrictEqual([{ at: 0, text: 'Hello' }])
+
+    first.stop()
+    second.stop()
+    await brain.dispose()
+  })
 })
