@@ -327,11 +327,13 @@ const Writer = struct {
         return out.items;
     }
 
-    /// The Responses stream of `tests/fixtures/zeptos/codex-apply-patch.json`.
+    /// The Responses stream of `tests/fixtures/zeptos/codex-apply-patch.json`. A message may end
+    /// after the calls that follow it, as in xAI's `tests/fixtures/xai/text-calls.json`.
     fn responses(w: Writer, p: Plan) Allocator.Error![]Event {
         var out: std.ArrayList(Event) = .empty;
         const added = "response.output_item.added";
         const done = "response.output_item.done";
+        var held: ?[]const u8 = null;
         try w.add(&out, "response.created", "{\"type\":\"response.created\",\"response\":{}}");
         for (p.items, 0..) |item, i| switch (item) {
             .redacted => {},
@@ -357,6 +359,8 @@ const Writer = struct {
                     "}}", .{ done, i, i, summary }));
             },
             .text => |t| {
+                if (held) |end| try w.add(&out, done, end);
+                held = null;
                 try w.add(&out, added, try w.print("{{\"type\":\"{s}\",\"output_index\":{d}," ++
                     "\"item\":{{\"type\":\"message\",\"id\":\"msg_{d}\",\"content\":[]}}" ++
                     "}}", .{ added, i, i }));
@@ -368,9 +372,13 @@ const Writer = struct {
                         "ta\":{s}}}",
                     .{ i, try w.string(piece) },
                 ));
-                try w.add(&out, done, try w.print("{{\"type\":\"{s}\",\"output_index\":{d}," ++
+                held = try w.print("{{\"type\":\"{s}\",\"output_index\":{d}," ++
                     "\"item\":{{\"type\":\"message\",\"id\":\"msg_{d}\",\"content\":[{{\"type\":" ++
-                    "\"output_text\",\"text\":{s}}}]}}}}", .{ done, i, i, try w.string(t) }));
+                    "\"output_text\",\"text\":{s}}}]}}}}", .{ done, i, i, try w.string(t) });
+                if (late or w.r.boolean()) {
+                    try w.add(&out, done, held.?);
+                    held = null;
+                }
             },
             .call => |c| {
                 try w.add(&out, added, try w.print("{{\"type\":\"{s}\",\"output_index\":{d}," ++
@@ -393,6 +401,7 @@ const Writer = struct {
                     "}}", .{ done, i, i, c.id, c.name, try w.string(c.input) }));
             },
         };
+        if (held) |end| try w.add(&out, done, end);
         const usage = "\"usage\":{\"input_tokens\":40,\"output_tokens\":9," ++
             "\"input_tokens_details\":{\"cached_tokens\":2}}";
         try out.append(w.arena, if (p.ending != .whole) .{
