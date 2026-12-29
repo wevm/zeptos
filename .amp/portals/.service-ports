@@ -1,6 +1,5 @@
 {
   "servicePorts": {
-    "pg": 32318,
-    "merge-checks": 30442
+    "pg": 32318
   }
 }
