@@ -22,6 +22,8 @@ import Foundation
   struct Host {
     var call: @ZeptosActor (Call, AbortSignal) async -> (error: Bool, text: String)
     var cells: Cells?
+    /// Ends what only this engine used.
+    var closed: (@ZeptosActor () -> Void)?
     var deadlines: Deadlines
     var emit: @ZeptosActor (String) -> Void
     var fail: @ZeptosActor (Error) -> Void
@@ -231,6 +233,7 @@ import Foundation
     for calling in calls.values { calling.abort() }
     host.reap?()
     host.cells?.close()
+    host.closed?()
     // A cell that waits on an earlier store stops waiting.
     stepped.resolve(())
     for stream in streams.values { stream.body.cancel() }

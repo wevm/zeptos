@@ -278,6 +278,12 @@ const examples: readonly {
     stdout: 'weather Paris\nweather completed\nexec_command completed\nexec completed\nDone.\n',
   },
   {
+    file: 'examples/hand-agents.ts',
+    fixture: 'zeptos/cell-agents-drives-bound.json',
+    mode: 'script',
+    stdout: 'agent 1: 1\nagent 2: 1\nroot: 0\n',
+  },
+  {
     env: 'ZEPTOS_OPENAI_BASE_URL',
     file: 'examples/hand-connect.ts',
     fixture: 'zeptos/codex-exec-echo.json',

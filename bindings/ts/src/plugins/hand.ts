@@ -25,6 +25,9 @@ import * as Plugin from '../Plugin.js'
  * starts its command. `idleMs` lets the hand go after a turn that used it, and the next tool call
  * reaches it again. A hand out of reach or in another directory fails its calls, not the turn.
  *
+ * With `scope: 'isolate'` too, each agent of the tree has a hand of its own. Agents on machines of
+ * their own share no files, and no agent's call waits for another's.
+ *
  * A link that drops is dialed again, and the hand's kept replies resume its calls while the hand's
  * process lives. After a restart of the hand, a call it held has an unknown outcome.
  *
@@ -55,12 +58,14 @@ export function hand(options: hand.Options): Plugin.Plugin {
   const id = options.id
   if (id !== undefined && (typeof id !== 'string' || !id.trim() || id.includes('\0')))
     throw new TypeError('A hand id must be a nonempty string without NUL.')
-  const { description, idleMs, workspace: declared } = options
+  const { description, idleMs, scope, workspace: declared } = options
   if (description !== undefined && (!description || id === undefined))
     throw new TypeError('A hand description needs an `id` and must not be empty.')
   if (declared === '') throw new TypeError('A hand workspace must not be empty.')
   if (idleMs !== undefined && (declared === undefined || !(idleMs >= 0)))
     throw new TypeError('A hand needs `workspace` and at least 0 ms for `idleMs`.')
+  if (scope === 'isolate' && (declared === undefined || id !== undefined || 'url' in options))
+    throw new TypeError('The scope `isolate` needs `workspace`, and excludes `id` and `url`.')
   const upgrade = 'url' in options ? upgradeHeaders(options) : undefined
   const environment = (() => {
     // A runtime without a filesystem, such as a Worker, has only the hand's facts to report.
@@ -81,9 +86,12 @@ export function hand(options: hand.Options): Plugin.Plugin {
     return codec
   }
 
-  async function attach(sessionId: string, signal?: AbortSignal) {
+  async function attach(
+    context: { agent: string | undefined; sessionId: string },
+    signal: AbortSignal,
+  ) {
     const connection = await Hand.attach({
-      ...target(options, { sessionId, upgrade }),
+      ...target(options, { ...context, upgrade }),
       codec: await load(),
       hostContext: crypto.randomUUID(),
       signal,
@@ -95,133 +103,119 @@ export function hand(options: hand.Options): Plugin.Plugin {
   return Plugin.from({
     async config(context) {
       const session = context.session
-      const closing = new AbortController()
-      let attached =
-        id === undefined && declared === undefined ? await attach(session.id) : undefined
-      let connecting: ReturnType<typeof attach> | undefined
-      // The runtime of the hand first used. Another one forgot what the session read.
-      let first: string | undefined
-      let selected = false
       // The session's turn, from 1, which names each call's `turn_id`.
       let turn = 1
-      // The session's turn used the hand and has not ended.
-      let inTurn = false
-      // The calls that run, and the calls ever made, which show whether the hand rested.
-      let running = 0
-      let calls = 0
-      let resting: ReturnType<typeof setTimeout> | undefined
 
-      /** Attaches once for every caller that waits. */
-      function connect(reach: () => ReturnType<typeof attach>) {
-        connecting ??= reach()
-          .then((connection) => {
-            if (session.status === 'closed') connection.close()
-            else attached = connection
-            return connection
-          })
-          .finally(() => {
-            connecting = undefined
-          })
-        return connecting
-      }
+      /** The session's way to its hand, or with `scope: 'isolate'` the way of `agent` to its own. */
+      function open(agent?: string) {
+        const closing = new AbortController()
+        let attached: Hand.Hand | undefined
+        let connecting: ReturnType<typeof attach> | undefined
+        // The runtime of the hand first used. Another one forgot what the session read.
+        let first: string | undefined
+        let selected = false
+        // The turn of the session, or of `agent`, used the hand and has not ended.
+        let inTurn = false
+        // The calls that run, and the calls ever made, which show whether the hand rested.
+        let running = 0
+        let calls = 0
+        let resting: ReturnType<typeof setTimeout> | undefined
 
-      /** Reaches a hand that declares its workspace, or returns why a call on it cannot run. */
-      async function reached(signal: AbortSignal): Promise<Hand.Hand | string> {
-        // A command's process that ended is started again, and a socket dials itself.
-        if (attached && 'command' in options && !attached.connected()) {
-          attached.close()
-          attached = undefined
+        /** Attaches once for every caller that waits. */
+        function connect(reach: () => ReturnType<typeof attach>) {
+          connecting ??= reach()
+            .then((connection) => {
+              if (session.status === 'closed') connection.close()
+              else attached = connection
+              return connection
+            })
+            .finally(() => {
+              connecting = undefined
+            })
+          return connecting
         }
-        const connection =
-          attached ??
-          (await Promise.race([
-            connect(() => dialed(closing.signal)).catch(() => undefined),
-            aborted(signal),
-          ]))
-        if (!connection || signal.aborted) return Hand.notDispatched
-        if (connection.workspace === declared) return connection
-        connection.close()
-        if (attached === connection) attached = undefined
-        return (
-          `The hand works in ${connection.workspace ?? ''}, not in ${declared}, so this call did ` +
-          'not run.'
-        )
-      }
 
-      /** Attaches, again and again for {@link Hand.reconnectMs} unless a command starts the hand. */
-      async function dialed(signal: AbortSignal) {
-        const started = Date.now()
-        for (;;) {
-          try {
-            return await attach(session.id, signal)
-          } catch (error) {
-            const reason = error instanceof Hand.AttachError ? error.reason : undefined
-            const final = reason === undefined || reason === 'refused' || reason === 'invalid-url'
-            if (final || 'command' in options || signal.aborted) throw error
-            if (Date.now() - started >= Hand.reconnectMs) throw error
-            await new Promise((resolve) => setTimeout(resolve, Hand.redialMs))
+        /** Reaches a hand that declares its workspace, or returns why a call on it cannot run. */
+        async function reached(signal: AbortSignal): Promise<Hand.Hand | string> {
+          // A command's process that ended is started again, and a socket dials itself.
+          if (attached && 'command' in options && !attached.connected()) {
+            attached.close()
+            attached = undefined
+          }
+          const connection =
+            attached ??
+            (await Promise.race([
+              connect(() => dialed(closing.signal)).catch(() => undefined),
+              aborted(signal),
+            ]))
+          if (!connection || signal.aborted) return Hand.notDispatched
+          if (connection.workspace === declared) return connection
+          connection.close()
+          if (attached === connection) attached = undefined
+          return (
+            `The hand works in ${connection.workspace ?? ''}, not in ${declared}, so this call did ` +
+            'not run.'
+          )
+        }
+
+        /** Attaches, again and again for {@link Hand.reconnectMs} unless a command starts the hand. */
+        async function dialed(signal: AbortSignal) {
+          const started = Date.now()
+          for (;;) {
+            try {
+              return await attach({ agent, sessionId: session.id }, signal)
+            } catch (error) {
+              const reason = error instanceof Hand.AttachError ? error.reason : undefined
+              const final = reason === undefined || reason === 'refused' || reason === 'invalid-url'
+              if (final || 'command' in options || signal.aborted) throw error
+              if (Date.now() - started >= Hand.reconnectMs) throw error
+              await new Promise((resolve) => setTimeout(resolve, Hand.redialMs))
+            }
           }
         }
-      }
 
-      /** Lets the hand go once no call came for `idleMs`, unless another turn took it. */
-      function rest() {
-        clearTimeout(resting)
-        if (idleMs === undefined || session.status === 'closed') return
-        const seen = calls
-        resting = setTimeout(() => {
-          if (inTurn) return
-          // The agents a turn leaves running call on.
-          if (calls !== seen || running > 0 || connecting) return rest()
-          attached?.close()
-          attached = undefined
-        }, idleMs)
-        // An idle hand keeps no Node process alive. Other runtimes return a number.
-        if (typeof resting === 'object') resting.unref?.()
-      }
-
-      // The brain ends each turn on its hand with `CancelTurn`, and counts the next turn.
-      session.on('events', (events) => {
-        for (const event of events) {
-          if (event.type !== 'run.completed' && event.type !== 'run.failed') continue
-          if (id === undefined || selected || inTurn) void attached?.cancelTurn(session.id)
-          selected = false
-          inTurn = false
-          turn++
-          rest()
+        /** Lets the hand go once no call came for `idleMs`, unless another turn took it. */
+        function rest() {
+          clearTimeout(resting)
+          if (idleMs === undefined || session.status === 'closed') return
+          const seen = calls
+          resting = setTimeout(() => {
+            if (inTurn) return
+            // The agents a turn leaves running call on.
+            if (calls !== seen || running > 0 || connecting) return rest()
+            attached?.close()
+            attached = undefined
+          }, idleMs)
+          // An idle hand keeps no Node process alive. Other runtimes return a number.
+          if (typeof resting === 'object') resting.unref?.()
         }
-      })
-      session.on('status', (status) => {
-        if (status !== 'closed') return
-        clearTimeout(resting)
-        closing.abort()
-        attached?.close()
-      })
 
-      return {
-        workspace: {
-          // The brain's facts, except that the model works in the hand's workspace.
-          environment: {
-            ...environment,
-            workdir: declared ?? attached?.workspace ?? environment.workdir,
+        return {
+          /** Attaches before a call needs the hand, for its catalog. */
+          async catalog(signal: AbortSignal) {
+            if (!attached) await connect(() => attach({ agent, sessionId: session.id }, signal))
+            return attached
           },
-          hand: attached,
-          offload: description === undefined ? undefined : { codec: load, description },
-          async selectHand(signal, rootTurn) {
-            // Restored siblings can request the same connection before the first catalog.
-            if (declared === undefined && !attached) await connect(() => attach(session.id, signal))
-            if (signal.aborted || session.status === 'closed') return undefined
-            if (rootTurn) selected = true
-            if (declared === undefined) return attached
-            return { cells: false, name: id ?? 'hand', tools: 0, workspace: declared }
+          close() {
+            clearTimeout(resting)
+            closing.abort()
+            attached?.close()
+          },
+          endTurn() {
+            // An agent ends no turn on a hand, its own or a shared one.
+            if (agent === undefined && (id === undefined || selected || inTurn))
+              void attached?.cancelTurn(session.id)
+            selected = false
+            inTurn = false
+            rest()
           },
           // A flagged `exec` or `wait` runs as a cell on the hand, its nested calls beside it,
           // and its calls to the session's plugin tools come back here.
-          async run(call) {
+          async run(call: Parameters<Plugin.Workspace['run']>[0]) {
             if (allowed && (call.cell || !allowed.has(call.name)))
               return { error: true, text: 'Tool not allowed by this hand.' }
             const request = { ...call, turn }
-            if (call.sessionId === session.id) inTurn = true
+            if (agent !== undefined || call.sessionId === session.id) inTurn = true
             calls++
             running++
             try {
@@ -235,6 +229,66 @@ export function hand(options: hand.Options): Plugin.Plugin {
               running--
             }
           },
+          select() {
+            selected = true
+          },
+        }
+      }
+
+      const root = open()
+      const agents = new Set<ReturnType<typeof open>>()
+      const hand =
+        id === undefined && declared === undefined
+          ? await root.catalog(new AbortController().signal)
+          : undefined
+
+      // The brain ends each turn on its hand with `CancelTurn`, and counts the next turn.
+      session.on('events', (events) => {
+        for (const event of events) {
+          if (event.type !== 'run.completed' && event.type !== 'run.failed') continue
+          root.endTurn()
+          turn++
+        }
+      })
+      session.on('status', (status) => {
+        if (status !== 'closed') return
+        root.close()
+        for (const agent of agents) agent.close()
+      })
+
+      return {
+        workspace: {
+          // The brain's facts, except that the model works in the hand's workspace.
+          environment: {
+            ...environment,
+            workdir: declared ?? hand?.workspace ?? environment.workdir,
+          },
+          forAgent:
+            scope === 'isolate'
+              ? (session) => {
+                  const agent = open(session)
+                  agents.add(agent)
+                  return {
+                    close() {
+                      agents.delete(agent)
+                      agent.close()
+                    },
+                    endTurn: agent.endTurn,
+                    run: agent.run,
+                  }
+                }
+              : undefined,
+          hand,
+          offload: description === undefined ? undefined : { codec: load, description },
+          async selectHand(signal, rootTurn) {
+            // Restored siblings can request the same connection before the first catalog.
+            const attached = declared === undefined ? await root.catalog(signal) : undefined
+            if (signal.aborted || session.status === 'closed') return undefined
+            if (rootTurn) root.select()
+            if (declared === undefined) return attached
+            return { cells: false, name: id ?? 'hand', tools: 0, workspace: declared }
+          },
+          run: root.run,
         },
       }
     },
@@ -268,20 +322,29 @@ function upgradeHeaders(options: Extract<hand.Target, { url: string }>): Headers
 /** The way to the hand of a session. */
 function target(
   options: hand.Options,
-  context: { sessionId: string; upgrade: Headers | undefined },
+  context: { agent: string | undefined; sessionId: string; upgrade: Headers | undefined },
 ): Hand.Target {
-  const { sessionId, upgrade } = context
-  if ('command' in options) return { command: options.command }
+  const { agent, sessionId, upgrade } = context
+  if ('command' in options) {
+    if (options.scope !== 'isolate') return { command: options.command }
+    // The shell sets the name that the command reads, as `attachFor` in `src/sdk/session.zig` does.
+    const name = 'ZEPTOS_AGENT_SESSION'
+    const line = agent === undefined ? `unset ${name}` : `export ${name}=${agent}`
+    return { command: `${line}\n${options.command}` }
+  }
   if (!('connect' in options))
     return { caFile: options.caFile, headers: upgrade!, url: options.url }
-  return { connect: ({ signal }) => options.connect({ sessionId, signal }) }
+  return { connect: ({ signal }) => options.connect({ sessionId: agent ?? sessionId, signal }) }
 }
 
 /** Types of {@link hand}. */
 export declare namespace hand {
   /** What `connect` receives. */
   type ConnectOptions = {
-    /** The id of the session that needs the hand. */
+    /**
+     * The id of the session that needs the hand, or with `scope: 'isolate'`, of the agent that
+     * does.
+     */
     sessionId: string
     /** Aborts once the attachment ran out of time. */
     signal: AbortSignal
@@ -353,6 +416,16 @@ export declare namespace hand {
      * @default '.', and with `connect` a Linux host without facts
      */
     root?: string | undefined
+    /**
+     * Whether agents inherit the session's hand, or `'isolate'` gives each a hand of its own.
+     * `'isolate'` needs `workspace`, and `command` or `connect`. `ZEPTOS_AGENT_SESSION` in the
+     * environment of `command`, or `sessionId` in `connect`, names the agent's session, or for an
+     * agent that another one started, the session of the agent below the root. The variable is
+     * unset for the root. Every hand works in `workspace`, on a machine of its own or on one they
+     * share. An agent's hand ends when its session closes.
+     * @default 'inherit'
+     */
+    scope?: 'inherit' | 'isolate' | undefined
     /**
      * The directory the hand works in, as the hand reports it. With it the hand is reached with the
      * first tool call. A hand that reports another directory runs nothing.

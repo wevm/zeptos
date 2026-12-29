@@ -785,6 +785,9 @@ import Foundation
       let log = session.agents?.logs[node]
       let current = root ? state : OpenState(journaled: journaled, written: log?.written ?? 0)
       current.workspace = configured.workspace
+      let own = root
+        ? nil : session.agents.flatMap { configured.workspace?.forAgent?($0.agent(of: node)) }
+      if let own { current.workspace?.run = own.run }
       let host = try Engine.Host(
         call: { call, signal in
           if let tree = session.agents, AgentTree.names.contains(call.name) {
@@ -802,7 +805,7 @@ import Foundation
             return cells
           }
           return try CellModule.open(cellLimits)
-        }(), deadlines: deadlines,
+        }(), closed: own?.close, deadlines: deadlines,
         emit: { json in
           if root {
             session.published(json, state: state, messages: messages, stream: stream)
@@ -815,6 +818,7 @@ import Foundation
                 current.ending = session.writing
               }
               if Session.endsRequest(event) {
+                own?.endTurn()
                 session.writing.then { _ in session.agents?.wake() }
               }
             }

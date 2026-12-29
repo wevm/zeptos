@@ -5143,6 +5143,69 @@ fn treeOnHand(named: bool) !void {
     }
 }
 
+test "each agent has a hand of its own, whose command reads the agent's session" {
+    // `cell-agents-drives-bound.json`, as in `treeOnHand`: agent 1's Bash holds the file `a-busy` for
+    // 5 s, and agent 2 submits `PAR1ALLEL` when it finds it, else `SER1IAL`. One hand for both runs
+    // agent 2's check after agent 1's sleep. Two hands in one folder run them side by side.
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "work", .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    var mock: Mock = try .startIn("script", "zeptos/cell-agents-drives-bound.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{
+                .command = try arena.print(
+                    "echo \"agent=${{ZEPTOS_AGENT_SESSION-root}} $$\" >> {s}/../started; " ++
+                        "exec {s} hand --stdio -C {s} 2>/dev/null",
+                    .{ work, zeptos_bin, work },
+                ),
+                .idle_ms = 20,
+                .scope = .isolate,
+                .workspace = work,
+            }),
+            zeptos.plugins.codeMode(),
+        },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-claude", .max_depth = 2 });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    var parallel = false;
+    while (try session.next()) |event| if (event.payload == .run_completed) {
+        const message = session.get(event.request_id).?.result.?.ok.message;
+        if (std.mem.eql(u8, message, "Parallel.")) parallel = true;
+        try testing.expect(!std.mem.eql(u8, message, "Serial."));
+    };
+    try testing.expect(parallel);
+    // Only the agents call Bash, so the root's hand never starts.
+    var tree = try session.tree(testing.allocator);
+    defer tree.deinit();
+    const started = try tmp.dir.readFileAlloc(io, "started", arena, .limited(4096));
+    try testing.expectEqual(2, std.mem.count(u8, started, "\n"));
+    for (tree.nodes[1..]) |node| try testing.expect(std.mem.indexOf(
+        u8,
+        started,
+        try arena.print("agent={s} ", .{node.session_id}),
+    ) != null);
+    // Each agent's hand ends after its idle turn, while the session stays open.
+    var lines = std.mem.tokenizeScalar(u8, started, '\n');
+    while (lines.next()) |line| {
+        const space = std.mem.lastIndexOfScalar(u8, line, ' ').?;
+        const pid = try std.fmt.parseInt(i32, line[space + 1 ..], 10);
+        for (0..500) |_| {
+            std.posix.kill(pid, @fromBackingInt(@intCast(0))) catch break;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.TestTimeout;
+    }
+}
+
 test "a steer and a turn's end do not wait for another agent's call on the hand" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

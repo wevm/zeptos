@@ -666,6 +666,35 @@ pub const Session = struct {
         return attached;
     }
 
+    /// The hand of the agent whose session, or whose ancestor's below the root, is `agent`. Null
+    /// is the root. The shell sets the name that the command reads.
+    fn attachFor(
+        self: *Session,
+        target: plugin.Hand,
+        agent: ?*const [32]u8,
+    ) (HandError || error{OutOfMemory})!*host.hand.Hand {
+        std.debug.assert(target.scope == .isolate);
+        const name = "ZEPTOS_AGENT_SESSION";
+        const line = if (agent) |id|
+            try self.gpa.print("export {s}={s}\n{s}", .{ name, id, target.command.? })
+        else
+            try self.gpa.print("unset {s}\n{s}", .{ name, target.command.? });
+        defer self.gpa.free(line);
+        var own = target;
+        own.command = line;
+        return self.attach(own);
+    }
+
+    /// Runs on an agent's drive thread. A parked hand touches no state of the session.
+    fn agentHand(ctx: *anyopaque, agent: *const [32]u8) error{OutOfMemory}!?*host.hand.Hand {
+        const self: *Session = @ptrCast(@alignCast(ctx));
+        const target = self.client.workspace.?.workspace.?.hand.?;
+        return self.attachFor(target, agent) catch |err| switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => null,
+        };
+    }
+
     /// What an agent's window and price are read from.
     const Opened = struct {
         provider: *const Provider,
@@ -892,7 +921,10 @@ pub const Session = struct {
                 .harness = if (options.harness == .claude) "claude" else "codex",
                 .fresh = true,
             };
-            if (target.id == null) self.hand = try self.attach(target);
+            if (target.id == null) self.hand = if (target.scope == .isolate)
+                try self.attachFor(target, null)
+            else
+                try self.attach(target);
         } else if (client.workspace != null) {
             self.workspace = .init(gpa, io, facts.workdir);
             self.workspace.?.environ = client.options.environ_map;
@@ -1012,7 +1044,14 @@ pub const Session = struct {
             },
             .store = if (self.store != null) self.locked.journal() else null,
             .log = if (self.tree_log) |*l| l else null,
-            .hand = if (self.hand) |h| .{ .hand = h, .context = &self.hand_context } else null,
+            .hand = if (self.hand) |h| .{
+                .hand = h,
+                .context = &self.hand_context,
+                .own = if (client.workspace.?.workspace.?.hand.?.scope == .isolate) .{
+                    .ctx = self,
+                    .attach = agentHand,
+                } else null,
+            } else null,
             .named = if (self.default_hand != null) .{
                 .ctx = self,
                 .resolve = resolveHand,

@@ -865,6 +865,61 @@ describe('hand', () => {
     },
   )
 
+  test("gives each agent a hand of its own, whose command reads the agent's session", async () => {
+    // The same fixture. Two hands in one folder run the agents' calls side by side, so agent 2 finds
+    // `a-busy` and submits `PAR1ALLEL`.
+    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+    const server = await Replay.start({
+      fixture: 'zeptos/cell-agents-drives-bound.json',
+      mode: 'script',
+    })
+    const client = Client.create({
+      plugins: [
+        hand({
+          command:
+            `echo "agent=\${ZEPTOS_AGENT_SESSION-root} $$" >> ${work}.started; ` +
+            `exec ${zeptos} hand --stdio -C ${work}`,
+          idleMs: 20,
+          root: work,
+          scope: 'isolate',
+          workspace: work,
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
+    })
+    try {
+      const session = await client.session.create({ maxDepth: 2, model: 'custom-claude' })
+      const texts: string[] = []
+      session.on('events', (events) => {
+        for (const event of events)
+          if (event.type === 'assistant.message') texts.push(event.payload.text)
+      })
+      await session.send({ prompt: 'ping', requestId: 'r1' })
+      await session.settle()
+
+      expect(texts).toContain('Parallel.')
+      expect(texts).not.toContain('Serial.')
+      // Only the agents call Bash, so the root's hand never starts.
+      const started = (await Fs.readFile(`${work}.started`, 'utf8')).trim().split('\n')
+      expect(started.map((line) => line.split(' ')[0]).sort()).toStrictEqual(
+        session
+          .tree()
+          .nodes.slice(1)
+          .map((node) => `agent=${node.sessionId}`)
+          .sort(),
+      )
+      // Each agent's hand ends after its idle turn, while the session stays open.
+      for (const line of started)
+        await expect.poll(() => alive(Number(line.split(' ')[1])), { timeout: 5000 }).toBe(false)
+    } finally {
+      await client.dispose()
+      await server.close()
+      await Promise.all(
+        [work, `${work}.started`].map((dir) => Fs.rm(dir, { force: true, recursive: true })),
+      )
+    }
+  })
+
   test("sends the recorded frames to a hand that plays the golden's hand side", async () => {
     // The golden's brain frames, with machine facts named (`tests/golden/README.md`). The close
     // frame is the WebSocket's, which the stdio transport does not send.
@@ -1279,6 +1334,10 @@ describe('hand', () => {
     expect(() => hand({ command: 'true', idleMs: 1 })).toThrowErrorMatchingInlineSnapshot(
       `[TypeError: A hand needs \`workspace\` and at least 0 ms for \`idleMs\`.]`,
     )
+    // Without `workspace`, the hands could work in different directories, which the model never sees.
+    expect(() => hand({ command: 'true', scope: 'isolate' })).toThrowErrorMatchingInlineSnapshot(
+      `[TypeError: The scope \`isolate\` needs \`workspace\`, and excludes \`id\` and \`url\`.]`,
+    )
     const client = Client.create({
       plugins: [hand({ command: 'true', workspace: '/w' })],
       providers: [openai({ apiKey: 'sk-test' })],
@@ -1592,3 +1651,12 @@ describe('hand', () => {
     },
   )
 })
+
+/** Whether the process `pid` runs. */
+function alive(pid: number): boolean {
+  try {
+    return process.kill(pid, 0)
+  } catch {
+    return false
+  }
+}

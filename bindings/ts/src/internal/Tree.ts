@@ -90,6 +90,8 @@ export type Node = {
 
 /** A child's session, as `open` receives it. */
 export type Child = {
+  /** The session of the child, or of its ancestor below the root. */
+  agent: string
   /** The node's id. */
   id: number
   /** The child's session id. */
@@ -553,7 +555,9 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
       ),
     ).text
     const commands = settings.split('\0').filter((command) => command.length > 0)
-    const engine = options.open({ id: node, session: snapshot.session })
+    let top = snapshot
+    while (top.parent) top = page({ limit: 1, start: top.parent })[0]!
+    const engine = options.open({ agent: top.session, id: node, session: snapshot.session })
     const named = JSON.parse(commands[1] ?? '{}') as { effort?: string; model?: string }
     children.set(node, { effort: named.effort ?? '', engine, model: named.model ?? '' })
     const window = options.windowOf?.(named.model ?? '') ?? 0

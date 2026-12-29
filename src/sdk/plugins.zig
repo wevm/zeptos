@@ -69,6 +69,13 @@ pub const HandOptions = struct {
     /// milliseconds after a turn that used the hand. The next tool call reaches it again.
     /// Null keeps the hand until the session closes.
     idle_ms: ?u32 = null,
+    /// Whether agents inherit the session's hand, or `isolate` gives each a hand of its own.
+    /// `isolate` needs `workspace` and `command`, which starts again for each agent.
+    /// `ZEPTOS_AGENT_SESSION` in the command's environment names the agent's session, or for an
+    /// agent that another one started, the session of the agent below the root. It is unset for the
+    /// root. Every hand works in `workspace`, on a machine of its own or on one they share. An
+    /// agent's hand ends when its session closes.
+    scope: plugin.Hand.Scope = .inherit,
 };
 
 /// Returns a plugin that attaches each session to a hand, which runs the codex or claude harness's
@@ -83,6 +90,10 @@ pub fn hand(options: HandOptions) plugin.Plugin {
     if (options.idle_ms != null) std.debug.assert(options.workspace != null);
     if (options.description) |text| std.debug.assert(text.len > 0);
     if (options.description != null) std.debug.assert(options.id != null);
+    if (options.scope == .isolate) {
+        std.debug.assert(options.workspace != null and options.command != null);
+        std.debug.assert(options.id == null);
+    }
     return .{
         .id = options.id orelse "hand",
         .workspace = .{
@@ -98,6 +109,7 @@ pub fn hand(options: HandOptions) plugin.Plugin {
                 .command = options.command,
                 .workspace = options.workspace,
                 .idle_ms = options.idle_ms,
+                .scope = options.scope,
             },
         },
     };

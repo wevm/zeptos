@@ -156,6 +156,14 @@ export type Workspace = {
     | undefined
   /** @internal What a described hand is good for, and its frame module (`internal/Hand.ts`). */
   offload?: { codec: () => Promise<Hand.Codec>; description: string } | undefined
+  /**
+   * @internal Runs an agent's calls apart from the session's. `agent` is the session of the agent, or
+   * of its ancestor below the root. `endTurn` follows each of the agent's turns, and `close` ends
+   * what the agent used.
+   */
+  forAgent?:
+    | ((agent: string) => { close(): void; endTurn(): void; run: Workspace['run'] })
+    | undefined
   /** @internal Attaches a named hand for this turn and returns its catalog. */
   selectHand?: (
     signal: AbortSignal,

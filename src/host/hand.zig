@@ -837,17 +837,8 @@ pub const Hand = struct {
     /// next turn. A hand that cannot be reached has no turn left to end, and neither does a parked
     /// one, which stays parked. Counts `idle_ms` from here.
     pub fn endTurn(self: *Hand, session_id: []const u8) error{OutOfMemory}!void {
-        if (self.idle) |*idle| idle.cancel(self.io);
-        self.idle = null;
-        self.mutex.lockUncancelable(self.io);
-        const parked = self.parked;
-        self.in_turn = false;
-        self.mutex.unlock(self.io);
-        if (parked) return;
-        defer if (self.idle_ms) |ms| {
-            // Without a task the hand stays until `close`.
-            self.idle = self.io.concurrent(rest, .{ self, ms }) catch null;
-        };
+        if (!self.leaveTurn()) return;
+        defer self.restLater();
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
         _ = self.request(
@@ -858,6 +849,28 @@ pub const Hand = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},
         };
+    }
+
+    /// Counts `idle_ms` from here, without a `CancelTurn`. An agent's turn ends so on a hand of its
+    /// own, as on a hand it shares.
+    pub fn endAgentTurn(self: *Hand) void {
+        if (self.leaveTurn()) self.restLater();
+    }
+
+    /// Returns whether the hand is still connected, or not yet.
+    fn leaveTurn(self: *Hand) bool {
+        if (self.idle) |*idle| idle.cancel(self.io);
+        self.idle = null;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.in_turn = false;
+        return !self.parked;
+    }
+
+    fn restLater(self: *Hand) void {
+        const ms = self.idle_ms orelse return;
+        // Without a task the hand stays until `close`.
+        self.idle = self.io.concurrent(rest, .{ self, ms }) catch null;
     }
 
     /// Notes that the session's own turn uses the hand, which then stays until `endTurn`, however

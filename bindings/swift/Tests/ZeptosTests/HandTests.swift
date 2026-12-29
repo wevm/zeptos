@@ -749,6 +749,55 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func givesEachAgentAHandWhoseCommandReadsTheAgentsSession() async throws {
+    // The same fixture. Two hands in one folder run the agents' calls side by side, so agent 2 finds
+    // `a-busy` and submits `PAR1ALLEL`.
+    let work = try HandServers.temporary("zeptos-hand-")
+    defer {
+      for path in [work, "\(work).started"] { try? FileManager.default.removeItem(atPath: path) }
+    }
+    let mock = try Scenario.Mock(
+      fixture: "zeptos/cell-agents-drives-bound.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let command =
+      "echo \"agent=${ZEPTOS_AGENT_SESSION-root} $$\" >> \(work).started; "
+      + "exec \(Self.zeptos) hand --stdio -C \(work)"
+    let client = try Client.create(
+      .init(
+        plugins: [
+          try hand(
+            .init(command: command, idleMs: 20, root: work, scope: .isolate, workspace: work))
+        ],
+        providers: [anthropic(.init(apiKey: "sk-test", baseUrl: mock.url))]))
+    let session = try await client.session.create(.init(maxDepth: 2, model: "custom-claude"))
+    var texts: [String] = []
+    session.on(.events) { events in
+      for event in events {
+        if case .assistantMessage(let text) = event.payload { texts.append(text.text) }
+      }
+    }
+    _ = try await session.send(.init(prompt: "ping", requestId: "r1"))
+    try await session.settle()
+    #expect(texts.contains("Parallel."))
+    #expect(!texts.contains("Serial."))
+    // Only the agents call Bash, so the root's hand never starts.
+    let started = Self.read("\(work).started").split(separator: "\n").map(String.init)
+    let agents = session.tree().nodes.dropFirst().map { "agent=\($0.sessionId)" }
+    let names = started.compactMap { $0.split(separator: " ").first.map(String.init) }
+    #expect(names.sorted() == agents.sorted())
+    // Each agent's hand ends after its idle turn, while the session stays open.
+    for line in started {
+      let pid = try #require(line.split(separator: " ").last.flatMap { pid_t($0) })
+      let deadline = ContinuousClock.now + .seconds(5)
+      while kill(pid, 0) == 0, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(kill(pid, 0) != 0)
+    }
+    await client.dispose()
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   @ZeptosActor func sendsTheRecordedFramesToAHandThatPlaysTheGoldensHandSide() async throws {
     // The golden's frames, with machine facts named (`tests/golden/README.md`). The close frame
     // is the WebSocket's, which the stdio transport does not send.

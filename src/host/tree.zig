@@ -133,6 +133,18 @@ pub const ChildHand = struct {
     hand: *@import("hand.zig").Hand,
     /// The root's context, which outlives the tree. Its turn moves on the root's thread.
     context: *const drive.HandContext,
+    /// Set when each child runs its calls on a hand of its own instead of `hand`.
+    own: ?OwnHand = null,
+};
+
+/// Makes the hand of a child. `agent` is the session of the child, or of its ancestor below the
+/// root. Called from drive threads. The child closes the hand.
+pub const OwnHand = struct {
+    ctx: *anyopaque,
+    attach: *const fn (
+        *anyopaque,
+        agent: *const [32]u8,
+    ) error{OutOfMemory}!?*@import("hand.zig").Hand,
 };
 
 /// The runtime that runs each child's cells, the root's, and each cell's limits.
@@ -235,6 +247,8 @@ const Live = struct {
     engine: ?*engine.Engine = null,
     /// The child's cells, with Code Mode. They live as long as its engine.
     cells: ?Cells = null,
+    /// The hand that only this child uses.
+    hand: ?*@import("hand.zig").Hand = null,
 
     /// Drops the child's cells, which its closed engine no longer names, and leaves them ready
     /// to open again at the next cell.
@@ -255,6 +269,7 @@ const Live = struct {
         live.ws.deinit();
         live.net.deinit();
         live.host.queue.deinit();
+        std.debug.assert(live.hand == null);
         gpa.destroy(live);
     }
 };
@@ -932,6 +947,19 @@ pub const Tree = struct {
         live.journal.kept = &live.entries;
         live.journal.checkpoints = true;
         live.host.rows = rows;
+        if (t.config.hand) |h| if (h.own) |own| {
+            t.mutex.lockUncancelable(t.io);
+            var top = id;
+            while (t.table.nodes[top].parent != 0) top = t.table.nodes[top].parent;
+            const agent = t.table.agents[top].session;
+            t.mutex.unlock(t.io);
+            live.hand = own.attach(own.ctx, &agent) catch null;
+            if (live.hand == null) {
+                live.free(gpa);
+                return null;
+            }
+            live.host.queue.hand = live.hand;
+        };
         if (cold) {
             const store = t.config.store.?;
             var events: std.ArrayList([]u8) = .empty;
@@ -943,13 +971,13 @@ pub const Tree = struct {
                 !store.load(store.ctx, &("log/".* ++ session), gpa, &events))
             {
                 t.history_failed.store(true, .release);
-                live.free(gpa);
+                t.freeLive(live);
                 return null;
             }
             live.host.rows = @intCast(events.items.len);
         }
         if (!t.openEngine(live, id, false)) {
-            live.free(gpa);
+            t.freeLive(live);
             return null;
         }
         t.mutex.lockUncancelable(t.io);
@@ -976,6 +1004,8 @@ pub const Tree = struct {
         }
         // A turn a crash cut off runs again from the child's journal before any mail.
         if (e.phase != .idle) {
+            if (live.hand) |h| h.beginTurn();
+            defer if (live.hand) |h| h.endAgentTurn();
             live.host.queue.drain(e, &live.net, &live.ws, &live.journal) catch |err| {
                 t.mutex.lockUncancelable(t.io);
                 defer t.mutex.unlock(t.io);
@@ -1039,6 +1069,7 @@ pub const Tree = struct {
                 t.failLocked(id, "the host cannot reopen the agent's session");
                 continue;
             }
+            if (live.hand) |h| h.beginTurn();
             const failed = if (live.host.queue.drain(
                 live.engine.?,
                 &live.net,
@@ -1059,6 +1090,7 @@ pub const Tree = struct {
                 break :failed true;
             };
             if (!failed) live.ws.reap();
+            if (live.hand) |h| h.endAgentTurn();
             t.mutex.lockUncancelable(t.io);
             t.slots[id].busy = false;
             t.broadcast();
@@ -1075,7 +1107,22 @@ pub const Tree = struct {
         slot.workspace = null;
         slot.restored = true;
         if (live.engine != null) t.engines -= 1;
+        t.freeLive(live);
+    }
+
+    /// Frees a child's session. The end of its hand's process can take a while, and callers hold
+    /// the mutex, so another task waits for it. `destroy` waits for that task.
+    fn freeLive(t: *Tree, live: *Live) void {
+        if (live.hand) |hand| {
+            live.hand = null;
+            defer t.group.concurrent(t.io, closeHand, .{hand}) catch hand.close();
+            return live.free(t.gpa);
+        }
         live.free(t.gpa);
+    }
+
+    fn closeHand(hand: *@import("hand.zig").Hand) Io.Cancelable!void {
+        hand.close();
     }
 
     fn parkLocked(t: *Tree, id: Id, live: *Live) void {
@@ -1123,7 +1170,7 @@ pub const Tree = struct {
         const slot = &t.slots[id];
         if (slot.live) |live| {
             if (live.engine != null) t.engines -= 1;
-            live.free(t.gpa);
+            t.freeLive(live);
         }
         Unended.deinit(&slot.unended, t.gpa);
         slot.* = .{ .stopped = true, .restored = slot.restored };
