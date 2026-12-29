@@ -7,7 +7,7 @@
       "title": "Speed",
       "subject": "zeptos",
       "description": "Time the harness spends outside the model. zeptos-mock answers at once, so every millisecond is the harness's own.",
-      "score": 92,
+      "score": 100,
       "rounds": 5,
       "metrics": [
         {
@@ -16,7 +16,7 @@
           "description": "Do no work at startup that a command does not need, so `--version` exits at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 575000,
+          "value": 471000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -33,9 +33,9 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 28410000,
+          "value": 3471000,
           "item": null,
-          "score": 73,
+          "score": 100,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -50,9 +50,9 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 28830000,
+          "value": 3920000,
           "item": null,
-          "score": 91,
+          "score": 100,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 168000,
+          "value": 211000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -84,7 +84,7 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 1223000,
+          "value": 1427000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -101,7 +101,7 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 3137000,
+          "value": 3087000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -118,7 +118,7 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2661000,
+          "value": 2247000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -145,7 +145,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 5603328,
+          "value": 5754880,
           "item": null,
           "score": 100,
           "target": 16000000,
@@ -162,7 +162,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 16805840,
+          "value": 16809808,
           "item": null,
           "score": 62,
           "target": 10000000,
@@ -206,7 +206,7 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 2352000,
+          "value": 2755000,
           "item": null,
           "score": 100,
           "target": 50000000,
@@ -353,7 +353,7 @@
       "title": "Scale",
       "subject": "zeptos",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 96,
+      "score": 97,
       "rounds": 5,
       "metrics": [
         {
@@ -362,9 +362,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 4039000,
+          "value": 3268000,
           "item": null,
-          "score": 95,
+          "score": 98,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -379,7 +379,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 7598080,
+          "value": 7647232,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -396,7 +396,7 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 2344000,
+          "value": 2164000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -413,9 +413,9 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 54108000,
+          "value": 45952000,
           "item": null,
-          "score": 87,
+          "score": 92,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -430,7 +430,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 8880128,
+          "value": 8892416,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -447,7 +447,7 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 29909000,
+          "value": 28721000,
           "item": null,
           "score": 100,
           "target": 100000000,
@@ -464,7 +464,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 92692480,
+          "value": 92680192,
           "item": null,
           "score": 72,
           "target": 64000000,
@@ -481,9 +481,9 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 16904000,
+          "value": 7304000,
           "item": null,
-          "score": 94,
+          "score": 100,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -498,9 +498,9 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 4954000,
+          "value": 4176000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -515,7 +515,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 6070272,
+          "value": 6025216,
           "item": null,
           "score": 100,
           "target": 16000000,
@@ -532,7 +532,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 526000,
+          "value": 786000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -559,7 +559,7 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2052000,
+          "value": 1839000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -576,7 +576,7 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 2462000,
+          "value": 2230000,
           "item": null,
           "score": 100,
           "target": 30000000,
@@ -593,7 +593,7 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 183000,
+          "value": 217000,
           "item": null,
           "score": 100,
           "target": 2000000,
@@ -610,7 +610,7 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 695000,
+          "value": 692000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -627,7 +627,7 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 2396000,
+          "value": 2147000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -644,7 +644,7 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 2749000,
+          "value": 2496000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -661,7 +661,7 @@
           "description": "Keep a later turn of an open session cheap. Reuse the session's state instead of rebuilding it.",
           "kind": "time",
           "unit": "ns",
-          "value": 548000,
+          "value": 582000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -688,7 +688,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 8765440,
+          "value": 8302592,
           "item": null,
           "score": 99,
           "target": 16000000,
@@ -705,9 +705,9 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 17570320,
+          "value": 17374992,
           "item": null,
-          "score": 59,
+          "score": 60,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -749,7 +749,7 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 10607000,
+          "value": 5826000,
           "item": null,
           "score": 100,
           "target": 50000000,
@@ -905,9 +905,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 2510000,
+          "value": 2327000,
           "item": null,
-          "score": 99,
+          "score": 100,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -922,7 +922,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 9809920,
+          "value": 9728000,
           "item": null,
           "score": 100,
           "target": 24000000,
@@ -939,7 +939,7 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 2398000,
+          "value": 2081000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -956,9 +956,9 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 56886000,
+          "value": 46279000,
           "item": null,
-          "score": 85,
+          "score": 92,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -973,7 +973,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 12591104,
+          "value": 12255232,
           "item": null,
           "score": 99,
           "target": 24000000,
@@ -990,7 +990,7 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 24446000,
+          "value": 24383000,
           "item": null,
           "score": 100,
           "target": 100000000,
@@ -1007,7 +1007,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 93679616,
+          "value": 93409280,
           "item": null,
           "score": 71,
           "target": 64000000,
@@ -1024,7 +1024,7 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 3482000,
+          "value": 3315000,
           "item": null,
           "score": 100,
           "target": 20000000,
@@ -1041,7 +1041,7 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 3229000,
+          "value": 2847000,
           "item": null,
           "score": 100,
           "target": 10000000,
@@ -1058,7 +1058,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 9072640,
+          "value": 8839168,
           "item": null,
           "score": 99,
           "target": 16000000,
@@ -1075,7 +1075,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 259000,
+          "value": 320000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -1093,7 +1093,7 @@
       "title": "Speed",
       "subject": "zeptos-ts",
       "description": "Time the harness spends outside the model. zeptos-mock answers at once, so every millisecond is the harness's own.",
-      "score": 63,
+      "score": 66,
       "rounds": 5,
       "metrics": [
         {
@@ -1102,9 +1102,9 @@
           "description": "Send a turn's first model request at once. Read and build only what that request needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 46358000,
+          "value": 43196000,
           "item": null,
-          "score": 39,
+          "score": 44,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1119,9 +1119,9 @@
           "description": "Write the reply's first word to stdout soon after spawn. Startup, the request, and the render all count.",
           "kind": "time",
           "unit": "ns",
-          "value": 50741000,
+          "value": 47126000,
           "item": null,
-          "score": 62,
+          "score": 67,
           "target": 30000000,
           "default": 30000000,
           "note": null,
@@ -1136,9 +1136,9 @@
           "description": "Write each streamed word to stdout as it arrives. Do not hold back the reply.",
           "kind": "time",
           "unit": "ns",
-          "value": 4041000,
+          "value": 4123000,
           "item": null,
-          "score": 49,
+          "score": 47,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -1153,9 +1153,9 @@
           "description": "Exit as soon as the reply ends. Do not wait on work the turn no longer needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 8185000,
+          "value": 6963000,
           "item": null,
-          "score": 95,
+          "score": 97,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -1170,7 +1170,7 @@
           "description": "Run a tool call and send its result in the next request without delay. The time includes the tool.",
           "kind": "time",
           "unit": "ns",
-          "value": 10207000,
+          "value": 10043000,
           "item": null,
           "score": 99,
           "target": 20000000,
@@ -1187,9 +1187,9 @@
           "description": "Spend little CPU on a turn. Load, build, and run only what the turn needs.",
           "kind": "time",
           "unit": "ns",
-          "value": 101932000,
+          "value": 92296000,
           "item": null,
-          "score": 4,
+          "score": 6,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1204,7 +1204,7 @@
           "description": "Keep a later turn of an open session cheap. Reuse the session's state instead of rebuilding it.",
           "kind": "time",
           "unit": "ns",
-          "value": 2219000,
+          "value": 2118000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -1231,7 +1231,7 @@
           "description": "Keep the memory a turn holds small. Allocate up front and bound every buffer (AGENTS.md, Memory). A JavaScript harness has 41 MB more, what an empty Node script peaks at.",
           "kind": "size",
           "unit": "B",
-          "value": 63565824,
+          "value": 63881216,
           "item": null,
           "score": 85,
           "target": 57000000,
@@ -1248,7 +1248,7 @@
           "description": "Keep the binary and the installed package small. Add no dependency, and link only the code a feature uses.",
           "kind": "size",
           "unit": "B",
-          "value": 6378057,
+          "value": 6386149,
           "item": null,
           "score": 98,
           "target": 10000000,
@@ -1309,9 +1309,9 @@
           "description": "Resume a killed session fast. Read the journal and send the next request without redoing finished work.",
           "kind": "time",
           "unit": "ns",
-          "value": 40845000,
+          "value": 39214000,
           "item": null,
-          "score": 95,
+          "score": 96,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -1456,7 +1456,7 @@
       "title": "Scale",
       "subject": "zeptos-ts",
       "description": "Long and large turns: 50 tool calls in a row, 64 calls in one reply, a history near the 32 MiB request limit, a compaction, and a session of five turns. The harness time each costs and the memory each peaks at.",
-      "score": 78,
+      "score": 79,
       "rounds": 5,
       "metrics": [
         {
@@ -1465,9 +1465,9 @@
           "description": "Keep each step of a long turn cheap. Append to the history instead of rewriting it for each request.",
           "kind": "time",
           "unit": "ns",
-          "value": 4085000,
+          "value": 3778000,
           "item": null,
-          "score": 95,
+          "score": 96,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -1482,7 +1482,7 @@
           "description": "Bound the memory a long turn holds. Keep one copy of the history, not one for each step. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 74518528,
+          "value": 75591680,
           "item": null,
           "score": 84,
           "target": 65000000,
@@ -1499,9 +1499,9 @@
           "description": "Keep each step's CPU small. Do no work per step that the next request does not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 6050000,
+          "value": 5546000,
           "item": null,
-          "score": 82,
+          "score": 86,
           "target": 5000000,
           "default": 5000000,
           "note": null,
@@ -1516,9 +1516,9 @@
           "description": "Run a reply's 64 tool calls side by side and send their results in one request without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 85993000,
+          "value": 79175000,
           "item": null,
-          "score": 60,
+          "score": 66,
           "target": 50000000,
           "default": 50000000,
           "note": null,
@@ -1533,7 +1533,7 @@
           "description": "Bound the memory of a wide batch. Hold each call's output once. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 75649024,
+          "value": 74997760,
           "item": null,
           "score": 84,
           "target": 65000000,
@@ -1550,7 +1550,7 @@
           "description": "Keep a step cheap when the history nears the request limit. Serialize the history once per request.",
           "kind": "time",
           "unit": "ns",
-          "value": 54480000,
+          "value": 59630000,
           "item": null,
           "score": 99,
           "target": 100000000,
@@ -1567,7 +1567,7 @@
           "description": "Hold a large history once, plus the one request it serializes to. A JavaScript harness has a 105 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 661532672,
+          "value": 670179328,
           "item": null,
           "score": 1,
           "target": 105000000,
@@ -1584,9 +1584,9 @@
           "description": "Keep a session's later turns as cheap as its first. Carry the session forward instead of rebuilding it each turn.",
           "kind": "time",
           "unit": "ns",
-          "value": 16625000,
+          "value": 15400000,
           "item": null,
-          "score": 95,
+          "score": 96,
           "target": 20000000,
           "default": 20000000,
           "note": null,
@@ -1601,9 +1601,9 @@
           "description": "Spend little CPU on each turn of a session. Do no work per turn that its requests do not need.",
           "kind": "time",
           "unit": "ns",
-          "value": 29296000,
+          "value": 27085000,
           "item": null,
-          "score": 24,
+          "score": 28,
           "target": 10000000,
           "default": 10000000,
           "note": null,
@@ -1618,7 +1618,7 @@
           "description": "Bound the memory a session holds across turns. Keep one copy of its history. A JavaScript harness has a 65 MB target.",
           "kind": "size",
           "unit": "B",
-          "value": 69054464,
+          "value": 68964352,
           "item": null,
           "score": 87,
           "target": 65000000,
@@ -1635,7 +1635,7 @@
           "description": "Commit a summary and send the next call at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 672000,
+          "value": 640000,
           "item": null,
           "score": 100,
           "target": 5000000,
@@ -1662,7 +1662,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.8935483870967742,
+          "value": 0.893719806763285,
           "item": null,
           "score": 89,
           "target": null,
@@ -1898,7 +1898,7 @@
               "name": "bindings/swift/Sources/Zeptos/Session.swift",
               "value": false,
               "target": null,
-              "note": "grammar could not parse source near line 1714"
+              "note": "grammar could not parse source near line 1718"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
@@ -2496,6 +2496,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -5400,7 +5406,7 @@
           "description": "Do not write a function that calls itself. Use a loop with a bound that a reader can check.",
           "kind": "check",
           "unit": null,
-          "value": 0.9638989169675091,
+          "value": 0.963963963963964,
           "item": null,
           "score": 96,
           "target": null,
@@ -5438,7 +5444,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 2313: move calls itself; line 2370: replace calls itself; line 2597: steer calls itself; line 2884: cancel calls itself; line 2942: compact calls itself (and 8 more)"
+              "note": "line 2328: move calls itself; line 2385: replace calls itself; line 2612: steer calls itself; line 2899: cancel calls itself; line 2957: compact calls itself (and 8 more)"
             },
             {
               "name": "bindings/ts/src/Voice.ts",
@@ -5498,7 +5504,7 @@
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "line 2829: put calls itself"
+              "note": "line 2868: put calls itself"
             },
             {
               "name": "src/tree/tree.zig",
@@ -5934,6 +5940,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -8960,7 +8972,7 @@
               "name": "bindings/swift/Sources/Zeptos/Session.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1714"
+              "note": "grammar could not parse source near line 1718"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
@@ -9320,7 +9332,7 @@
               "name": "src/sdk/test.zig",
               "value": false,
               "target": null,
-              "note": "line 800: usize; line 992: usize; line 5860: usize; line 5860: usize; line 5867: usize (and 10 more)"
+              "note": "line 800: usize; line 992: usize; line 5923: usize; line 5923: usize; line 5930: usize (and 10 more)"
             },
             {
               "name": "src/sim/delegate.zig",
@@ -9548,7 +9560,7 @@
               "name": "tools/examples.zig",
               "value": false,
               "target": null,
-              "note": "line 465: usize; line 468: usize"
+              "note": "line 472: usize; line 475: usize"
             },
             {
               "name": "tools/graph.zig",
@@ -11216,7 +11228,7 @@
               "name": "bindings/ts/src/Plugin.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 7 functions: from (0, line 329), configure (0, line 369), offload (0, line 440)"
+              "note": "0 assertions in 7 functions: from (0, line 337), configure (0, line 377), offload (0, line 448)"
             },
             {
               "name": "bindings/ts/src/Provider.ts",
@@ -11234,7 +11246,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 178 functions: create (0, line 385), reuse (0, line 396), route (0, line 535)"
+              "note": "0 assertions in 179 functions: create (0, line 385), reuse (0, line 396), route (0, line 535)"
             },
             {
               "name": "bindings/ts/src/Transport.ts",
@@ -11408,7 +11420,7 @@
               "name": "bindings/ts/src/internal/Tree.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 47 functions: compile (0, line 354), load (0, line 363), route (0, line 366)"
+              "note": "0 assertions in 47 functions: compile (0, line 356), load (0, line 365), route (0, line 368)"
             },
             {
               "name": "bindings/ts/src/internal/Voice.ts",
@@ -11444,7 +11456,7 @@
               "name": "bindings/ts/src/plugins/hand.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 14 functions: hand (0, line 53), load (0, line 74), attach (0, line 84)"
+              "note": "0 assertions in 20 functions: hand (0, line 56), load (0, line 79), attach (0, line 89)"
             },
             {
               "name": "bindings/ts/src/plugins/login.ts",
@@ -11642,7 +11654,7 @@
               "name": "examples/hand.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 4 functions: run (0, line 24), main (0, line 39), remote (0, line 84)"
+              "note": "0 assertions in 5 functions: run (0, line 29), main (0, line 44), remote (0, line 90)"
             },
             {
               "name": "examples/image.zig",
@@ -12032,7 +12044,7 @@
               "name": "tools/examples.zig",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 2 functions: main (0, line 443), run (0, line 508)"
+              "note": "0 assertions in 2 functions: main (0, line 450), run (0, line 515)"
             },
             {
               "name": "tools/mock/claude.zig",
@@ -12263,16 +12275,16 @@
               "note": "5 assertions in 24 functions: deinit (0, line 32), deinit (0, line 99), clear (0, line 106)"
             },
             {
-              "name": "src/sdk/session.zig",
-              "value": 0.2153846153846154,
-              "target": null,
-              "note": "28 assertions in 130 functions: beat (0, line 185), due (0, line 190), silent (0, line 220)"
-            },
-            {
               "name": "src/sdk/claude_code/bridge.zig",
               "value": 0.21818181818181817,
               "target": null,
               "note": "12 assertions in 55 functions: parse (0, line 95), atLeast (0, line 103), parseRequest (0, line 132)"
+            },
+            {
+              "name": "src/sdk/session.zig",
+              "value": 0.2196969696969697,
+              "target": null,
+              "note": "29 assertions in 132 functions: beat (0, line 185), due (0, line 190), silent (0, line 220)"
             },
             {
               "name": "src/host/heap.zig",
@@ -12449,6 +12461,12 @@
               "note": "6 assertions in 17 functions: unknown (0, line 58), crash (0, line 131), op (0, line 159)"
             },
             {
+              "name": "src/host/hand.zig",
+              "value": 0.3606557377049181,
+              "target": null,
+              "note": "22 assertions in 61 functions: target (0, line 147), check (0, line 176), plain (0, line 191)"
+            },
+            {
               "name": "src/sdk/provider.zig",
               "value": 0.3636363636363637,
               "target": null,
@@ -12471,12 +12489,6 @@
               "value": 0.37333333333333335,
               "target": null,
               "note": "28 assertions in 75 functions: take (0, line 108), borrows (0, line 122), free (0, line 127)"
-            },
-            {
-              "name": "src/host/hand.zig",
-              "value": 0.3793103448275862,
-              "target": null,
-              "note": "22 assertions in 58 functions: target (0, line 147), check (0, line 176), plain (0, line 191)"
             },
             {
               "name": "src/cli/files.zig",
@@ -12732,9 +12744,9 @@
             },
             {
               "name": "src/host/tree.zig",
-              "value": 0.7627118644067796,
+              "value": 0.7540983606557377,
               "target": null,
-              "note": "45 assertions in 59 functions: read (0, line 188), deinit (0, line 204), report (0, line 213)"
+              "note": "46 assertions in 61 functions: read (0, line 200), deinit (0, line 216), report (0, line 225)"
             },
             {
               "name": "tools/tracecheck.zig",
@@ -12887,12 +12899,6 @@
               "note": "35 assertions in 28 functions: deinit (0, line 147), lostId (0, line 550), free (0, line 616)"
             },
             {
-              "name": "src/sdk/plugins.zig",
-              "value": 1.25,
-              "target": null,
-              "note": "10 assertions in 8 functions: stream (0, line 108), identifier (0, line 153), codeMode (0, line 180)"
-            },
-            {
               "name": "src/sim/tree.zig",
               "value": 1.2790697674418603,
               "target": null,
@@ -12945,6 +12951,12 @@
               "value": 1.5,
               "target": null,
               "note": "3 assertions in 2 functions: writeBody (1, line 68), toolInfo (2, line 59)"
+            },
+            {
+              "name": "src/sdk/plugins.zig",
+              "value": 1.5,
+              "target": null,
+              "note": "12 assertions in 8 functions: stream (0, line 120), identifier (0, line 165), codeMode (0, line 192)"
             },
             {
               "name": "bench/frameworks/install.zig",
@@ -13020,9 +13032,9 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9553191489361702,
+          "value": 0.9532908704883227,
           "item": null,
-          "score": 96,
+          "score": 95,
           "target": null,
           "default": null,
           "note": null,
@@ -13109,6 +13121,12 @@
               "note": "line 399: fail: assert(status >= 400 and status <= 599); line 473: extend: assert(b.known.items.len > 0 and b.known.items.len <= req.messages.len)"
             },
             {
+              "name": "src/sdk/plugins.zig",
+              "value": false,
+              "target": null,
+              "note": "line 94: hand: std.debug.assert(options.workspace != null and options.command != null)"
+            },
+            {
               "name": "src/sdk/server.zig",
               "value": false,
               "target": null,
@@ -13118,7 +13136,7 @@
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "line 2626: loadRules: std.debug.assert(!self.rules or self.workspace != null)"
+              "note": "line 2665: loadRules: std.debug.assert(!self.rules or self.workspace != null)"
             },
             {
               "name": "src/sdk/voice.zig",
@@ -13566,6 +13584,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -15437,12 +15461,6 @@
               "note": null
             },
             {
-              "name": "src/sdk/plugins.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
               "name": "src/sdk/provider.zig",
               "value": true,
               "target": null,
@@ -16076,7 +16094,7 @@
               "name": "bindings/swift/Sources/Zeptos/Session.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1714"
+              "note": "grammar could not parse source near line 1718"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
@@ -16278,6 +16296,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17628,7 +17652,7 @@
           "description": "Fix every report of the project's linter with its own configuration.",
           "kind": "check",
           "unit": null,
-          "value": 0.9958847736625515,
+          "value": 0.9959016393442623,
           "item": null,
           "score": 100,
           "target": null,
@@ -17754,6 +17778,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -19230,6 +19260,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -21322,7 +21358,7 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.7436823104693141,
+          "value": 0.7441441441441441,
           "item": null,
           "score": 74,
           "target": null,
@@ -21372,7 +21408,7 @@
               "name": "bindings/ts/examples/_test/examples.test.ts",
               "value": false,
               "target": null,
-              "note": "line 566: <anonymous> has 77 lines; line 567: <anonymous> has 75 lines"
+              "note": "line 572: <anonymous> has 77 lines; line 573: <anonymous> has 75 lines"
             },
             {
               "name": "bindings/ts/examples/playground/src/Chat.tsx",
@@ -21438,7 +21474,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 385: create has 1002 lines; line 623: run has 88 lines; line 998: open has 111 lines; line 1188: emit has 104 lines; line 1440: share has 117 lines (and 3 more)"
+              "note": "line 385: create has 1017 lines; line 628: run has 88 lines; line 1003: open has 121 lines; line 1203: emit has 104 lines; line 1455: share has 117 lines (and 3 more)"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -21552,7 +21588,7 @@
               "name": "bindings/ts/src/internal/Tree.ts",
               "value": false,
               "target": null,
-              "note": "line 457: open has 500 lines"
+              "note": "line 459: open has 502 lines"
             },
             {
               "name": "bindings/ts/src/internal/Workspace.ts",
@@ -21582,13 +21618,13 @@
               "name": "bindings/ts/src/plugins/hand.test.ts",
               "value": false,
               "target": null,
-              "note": "line 217: cutAt has 72 lines; line 388: <anonymous> has 1207 lines; line 793: <anonymous> has 73 lines; line 1023: <anonymous> has 72 lines"
+              "note": "line 217: cutAt has 72 lines; line 388: <anonymous> has 1266 lines; line 793: <anonymous> has 73 lines; line 1078: <anonymous> has 72 lines"
             },
             {
               "name": "bindings/ts/src/plugins/hand.ts",
               "value": false,
               "target": null,
-              "note": "line 53: hand has 192 lines; line 96: config has 145 lines"
+              "note": "line 56: hand has 243 lines; line 104: config has 191 lines; line 110: open has 127 lines"
             },
             {
               "name": "bindings/ts/src/plugins/mcp.test.ts",
@@ -21900,7 +21936,7 @@
               "name": "src/host/tree.zig",
               "value": false,
               "target": null,
-              "note": "line 846: openLive has 157 lines"
+              "note": "line 861: openLive has 172 lines"
             },
             {
               "name": "src/host/workspace.zig",
@@ -21936,13 +21972,13 @@
               "name": "src/sdk/session.zig",
               "value": false,
               "target": null,
-              "note": "line 730: open has 326 lines; line 2210: nextEvent has 142 lines; line 2745: writeSettings has 80 lines; line 2916: answerFor has 96 lines; line 3060: track has 76 lines (and 1 more)"
+              "note": "line 759: open has 336 lines; line 2249: nextEvent has 142 lines; line 2784: writeSettings has 80 lines; line 2955: answerFor has 96 lines; line 3099: track has 76 lines (and 1 more)"
             },
             {
               "name": "src/sdk/test.zig",
               "value": false,
               "target": null,
-              "note": "line 5073: treeOnHand has 72 lines; line 7370: sweepProcess has 93 lines"
+              "note": "line 5073: treeOnHand has 72 lines; line 7433: sweepProcess has 93 lines"
             },
             {
               "name": "src/sim/engine.zig",
@@ -22122,7 +22158,7 @@
               "name": "tools/examples.zig",
               "value": false,
               "target": null,
-              "note": "line 508: run has 149 lines"
+              "note": "line 515: run has 149 lines"
             },
             {
               "name": "tools/graph.zig",
@@ -22570,6 +22606,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -24882,7 +24924,7 @@
               "name": "bindings/swift/Sources/Zeptos/Session.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1714"
+              "note": "grammar could not parse source near line 1718"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
@@ -25060,9 +25102,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.535483870967742,
+          "value": 0.534621578099839,
           "item": null,
-          "score": 54,
+          "score": 53,
           "target": null,
           "default": null,
           "note": null,
@@ -25146,7 +25188,7 @@
               "name": "bindings/swift/Sources/Zeptos/AgentTree.swift",
               "value": false,
               "target": null,
-              "note": "line 423: 102 columns"
+              "note": "line 432: 102 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Cell.swift",
@@ -25158,7 +25200,7 @@
               "name": "bindings/swift/Sources/Zeptos/Engine.swift",
               "value": false,
               "target": null,
-              "note": "line 7: 101 columns; line 193: 108 columns; line 204: 101 columns; line 278: 101 columns; line 858: 103 columns"
+              "note": "line 7: 101 columns; line 195: 108 columns; line 206: 101 columns; line 281: 101 columns; line 861: 103 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Event.swift",
@@ -25182,7 +25224,7 @@
               "name": "bindings/swift/Sources/Zeptos/Hand.swift",
               "value": false,
               "target": null,
-              "note": "line 480: 101 columns"
+              "note": "line 541: 101 columns"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/HandServer.swift",
@@ -25356,7 +25398,7 @@
               "name": "bindings/swift/Tests/ZeptosTests/HandTests.swift",
               "value": false,
               "target": null,
-              "note": "line 7: 101 columns; line 8: 107 columns; line 428: 105 columns; line 902: 104 columns; line 945: 107 columns (and 2 more)"
+              "note": "line 7: 101 columns; line 8: 107 columns; line 428: 105 columns; line 753: 101 columns; line 951: 104 columns (and 3 more)"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/LifetimeTests.swift",
@@ -25411,6 +25453,12 @@
               "value": false,
               "target": null,
               "note": "line 23: 101 columns"
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
+              "value": false,
+              "target": null,
+              "note": "line 22: 115 columns"
             },
             {
               "name": "bindings/ts/examples/hand-connect.ts",
@@ -25494,7 +25542,7 @@
               "name": "bindings/ts/src/Plugin.ts",
               "value": false,
               "target": null,
-              "note": "line 226: 109 columns"
+              "note": "line 160: 102 columns; line 234: 109 columns"
             },
             {
               "name": "bindings/ts/src/Provider.test.ts",
@@ -25524,7 +25572,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 315: 101 columns; line 464: 103 columns; line 1311: 101 columns; line 2236: 101 columns; line 3047: 101 columns (and 3 more)"
+              "note": "line 315: 101 columns; line 464: 103 columns; line 1326: 101 columns; line 2251: 101 columns; line 3062: 101 columns (and 3 more)"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -25632,7 +25680,7 @@
               "name": "bindings/ts/src/internal/Tree.ts",
               "value": false,
               "target": null,
-              "note": "line 918: 101 columns"
+              "note": "line 922: 101 columns"
             },
             {
               "name": "bindings/ts/src/internal/Workspace.ts",
@@ -25662,13 +25710,13 @@
               "name": "bindings/ts/src/plugins/hand.test.ts",
               "value": false,
               "target": null,
-              "note": "line 2: 102 columns; line 3: 110 columns; line 4: 102 columns; line 175: 102 columns; line 291: 102 columns (and 4 more)"
+              "note": "line 2: 102 columns; line 3: 110 columns; line 4: 102 columns; line 175: 102 columns; line 291: 102 columns (and 6 more)"
             },
             {
               "name": "bindings/ts/src/plugins/hand.ts",
               "value": false,
               "target": null,
-              "note": "line 3: 104 columns; line 4: 102 columns; line 14: 116 columns; line 15: 101 columns; line 151: 101 columns"
+              "note": "line 3: 104 columns; line 4: 102 columns; line 14: 116 columns; line 15: 101 columns; line 109: 101 columns (and 2 more)"
             },
             {
               "name": "bindings/ts/src/plugins/login.ts",
@@ -25818,7 +25866,7 @@
               "name": "examples/hand.zig",
               "value": false,
               "target": null,
-              "note": "line 17: 106 columns"
+              "note": "line 22: 106 columns"
             },
             {
               "name": "examples/inbox.zig",
@@ -26166,7 +26214,7 @@
               "name": "src/host/hand.zig",
               "value": false,
               "target": null,
-              "note": "line 2: 103 columns; line 166: 133 columns; line 687: 102 columns; line 809: 113 columns; line 1183: 101 columns (and 3 more)"
+              "note": "line 2: 103 columns; line 166: 133 columns; line 687: 102 columns; line 809: 113 columns; line 1196: 101 columns (and 3 more)"
             },
             {
               "name": "src/host/hand_server.zig",
@@ -26220,7 +26268,7 @@
               "name": "src/host/tree.zig",
               "value": false,
               "target": null,
-              "note": "line 65: 101 columns; line 243: 101 columns; line 454: 101 columns; line 503: 105 columns; line 663: 113 columns (and 4 more)"
+              "note": "line 65: 101 columns; line 257: 101 columns; line 469: 101 columns; line 518: 105 columns; line 678: 113 columns (and 4 more)"
             },
             {
               "name": "src/host/workspace.zig",
@@ -26346,7 +26394,7 @@
               "name": "src/sdk/test.zig",
               "value": false,
               "target": null,
-              "note": "line 39: 101 columns; line 588: 101 columns; line 1217: 171 columns; line 1221: 101 columns; line 1229: 256 columns (and 53 more)"
+              "note": "line 39: 101 columns; line 588: 101 columns; line 1217: 171 columns; line 1221: 101 columns; line 1229: 256 columns (and 54 more)"
             },
             {
               "name": "src/sdk/trajectory.zig",
@@ -28798,7 +28846,7 @@
           "description": "Write each comment as a sentence that starts with a capital letter and ends with a full stop or a colon.",
           "kind": "check",
           "unit": null,
-          "value": 0.9584837545126353,
+          "value": 0.9585585585585585,
           "item": null,
           "score": 96,
           "target": null,
@@ -29344,6 +29392,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -32358,7 +32412,7 @@
               "name": "bindings/swift/Sources/Zeptos/Session.swift",
               "value": null,
               "target": null,
-              "note": "grammar could not parse source near line 1714"
+              "note": "grammar could not parse source near line 1718"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Shared.swift",
@@ -32710,6 +32764,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -34060,7 +34120,7 @@
           "description": "Declare shapes with `type`, not `interface` (oxlint `typescript/consistent-type-definitions`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9958847736625515,
+          "value": 0.9959016393442623,
           "item": null,
           "score": 100,
           "target": null,
@@ -34192,6 +34252,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -35536,7 +35602,7 @@
           "description": "Annotate arrays as `readonly T[]`. Keep an array mutable only where code mutates the binding or a function's result.",
           "kind": "check",
           "unit": null,
-          "value": 0.9135802469135802,
+          "value": 0.9139344262295082,
           "item": null,
           "score": 91,
           "target": null,
@@ -35776,6 +35842,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -37143,6 +37215,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/hand-agents.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/hand-connect.ts",
               "value": true,
               "target": null,
@@ -38488,7 +38566,7 @@
           "description": "Use `import type` and `export type` for type-only imports and exports.",
           "kind": "check",
           "unit": null,
-          "value": 0.9876543209876543,
+          "value": 0.9877049180327869,
           "item": null,
           "score": 99,
           "target": null,
@@ -38632,6 +38710,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -40095,6 +40179,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/hand-agents.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/hand-connect.ts",
               "value": true,
               "target": null,
@@ -41440,7 +41530,7 @@
           "description": "Default option bags in the signature (`options: fn.Options = {}`), not with `options?`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9958847736625515,
+          "value": 0.9959016393442623,
           "item": null,
           "score": 100,
           "target": null,
@@ -41572,6 +41662,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -43047,6 +43143,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/hand-agents.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/hand-connect.ts",
               "value": true,
               "target": null,
@@ -44392,7 +44494,7 @@
           "description": "Give each function at most two positional parameters, a receiver and then an options bag (oxlint `eslint/max-params`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8683127572016461,
+          "value": 0.8688524590163934,
           "item": null,
           "score": 87,
           "target": null,
@@ -44436,7 +44538,7 @@
               "name": "bindings/ts/src/Plugin.ts",
               "value": false,
               "target": null,
-              "note": "line 369: Function 'configure' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
+              "note": "line 377: Function 'configure' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
             },
             {
               "name": "bindings/ts/src/Session.test.ts",
@@ -44448,7 +44550,7 @@
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 2060: Function 'readAll' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
+              "note": "line 2075: Function 'readAll' has too many parameters (3). Maximum allowed is 2. (eslint(max-params))"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -44526,7 +44628,7 @@
               "name": "bindings/ts/src/internal/Tree.ts",
               "value": false,
               "target": null,
-              "note": "line 377: Arrow function has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 3 more)"
+              "note": "line 379: Arrow function has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 3 more)"
             },
             {
               "name": "bindings/ts/src/internal/Workspace.ts",
@@ -44710,6 +44812,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -45868,7 +45976,7 @@
           "description": "Do not destructure parameters in the signature. Take each parameter whole and destructure it in the body.",
           "kind": "check",
           "unit": null,
-          "value": 0.9218106995884774,
+          "value": 0.9221311475409836,
           "item": null,
           "score": 92,
           "target": null,
@@ -45900,13 +46008,13 @@
               "name": "bindings/ts/src/Plugin.ts",
               "value": false,
               "target": null,
-              "note": "line 442: function destructures a parameter (and 1 more)"
+              "note": "line 450: function destructures a parameter (and 1 more)"
             },
             {
               "name": "bindings/ts/src/Session.ts",
               "value": false,
               "target": null,
-              "note": "line 1720: function destructures a parameter"
+              "note": "line 1735: function destructures a parameter"
             },
             {
               "name": "bindings/ts/src/Store.test.ts",
@@ -45954,13 +46062,13 @@
               "name": "bindings/ts/src/plugins/hand.test.ts",
               "value": false,
               "target": null,
-              "note": "line 1174: connect destructures a parameter (and 4 more)"
+              "note": "line 1229: connect destructures a parameter (and 4 more)"
             },
             {
               "name": "bindings/ts/src/plugins/hand.ts",
               "value": false,
               "target": null,
-              "note": "line 277: connect destructures a parameter"
+              "note": "line 337: connect destructures a parameter"
             },
             {
               "name": "bindings/ts/src/plugins/server.test.ts",
@@ -46108,6 +46216,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -47344,7 +47458,7 @@
           "description": "Avoid nested ternaries. Use an IIFE with early returns (oxlint `eslint/no-nested-ternary`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9876543209876543,
+          "value": 0.9877049180327869,
           "item": null,
           "score": 99,
           "target": null,
@@ -47488,6 +47602,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -48820,7 +48940,7 @@
           "description": "Do not annotate local variables with inline object types. Name the type above the use.",
           "kind": "check",
           "unit": null,
-          "value": 0.9917695473251029,
+          "value": 0.9918032786885246,
           "item": null,
           "score": 99,
           "target": null,
@@ -48834,7 +48954,7 @@
               "name": "bindings/ts/src/plugins/hand.test.ts",
               "value": false,
               "target": null,
-              "note": "line 1216: machine has an inline object type"
+              "note": "line 1271: machine has an inline object type"
             },
             {
               "name": "site/src/env.d.ts",
@@ -48958,6 +49078,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -50422,6 +50548,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -51903,6 +52035,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/hand-agents.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/hand-connect.ts",
               "value": true,
               "target": null,
@@ -53248,7 +53386,7 @@
           "description": "Derive a fallible value in an IIFE, not in a `let` assigned across `try` and `catch`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9958847736625515,
+          "value": 0.9959016393442623,
           "item": null,
           "score": 100,
           "target": null,
@@ -53380,6 +53518,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -54724,7 +54868,7 @@
           "description": "Do not write section-divider comments, such as `// ----`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9958847736625515,
+          "value": 0.9959016393442623,
           "item": null,
           "score": 100,
           "target": null,
@@ -54856,6 +55000,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -64765,6 +64915,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/hand-agents.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/hand-connect.ts",
               "value": true,
               "target": null,
@@ -66110,7 +66266,7 @@
           "description": "Document every export with TSDoc. Overloads share the comment on the first signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.9135802469135802,
+          "value": 0.9139344262295082,
           "item": null,
           "score": 91,
           "target": null,
@@ -66362,6 +66518,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -67586,7 +67748,7 @@
           "description": "Document every property of an exported type with TSDoc.",
           "kind": "check",
           "unit": null,
-          "value": 0.9711934156378601,
+          "value": 0.9713114754098361,
           "item": null,
           "score": 97,
           "target": null,
@@ -67754,6 +67916,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -69990,9 +70158,9 @@
           "description": "Land each user-facing feature in TypeScript and Zig together, with an example in `examples` and in `bindings/ts/examples` (AGENTS.md, Mirrored APIs).",
           "kind": "check",
           "unit": null,
-          "value": 0.8448275862068966,
+          "value": 0.8305084745762712,
           "item": null,
-          "score": 84,
+          "score": 83,
           "target": null,
           "default": null,
           "note": null,
@@ -70002,6 +70170,12 @@
           "items": [
             {
               "name": "channels",
+              "value": false,
+              "target": null,
+              "note": "no example in examples"
+            },
+            {
+              "name": "hand-agents",
               "value": false,
               "target": null,
               "note": "no example in examples"
@@ -70615,7 +70789,7 @@
               "name": "bindings/ts/src/plugins/hand.test.ts",
               "value": false,
               "target": null,
-              "note": "line 1261: Unexpected use of 'setTimeout'. (eslint(no-restricted-globals))"
+              "note": "line 1316: Unexpected use of 'setTimeout'. (eslint(no-restricted-globals))"
             },
             {
               "name": "bindings/ts/examples/_test/examples.test.ts",
@@ -71060,6 +71234,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2bf0dfe",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ce66b06",
               "value": true,
               "target": null,
@@ -71349,12 +71529,6 @@
             },
             {
               "name": "9cae931",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "046eec4",
               "value": true,
               "target": null,
               "note": null
@@ -71378,6 +71552,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2bf0dfe",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ce66b06",
               "value": true,
               "target": null,
@@ -71667,12 +71847,6 @@
             },
             {
               "name": "9cae931",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "046eec4",
               "value": true,
               "target": null,
               "note": null
@@ -71696,6 +71870,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2bf0dfe",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ce66b06",
               "value": true,
               "target": null,
@@ -71985,12 +72165,6 @@
             },
             {
               "name": "9cae931",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "046eec4",
               "value": true,
               "target": null,
               "note": null
@@ -72014,6 +72188,12 @@
           "rollup": null,
           "items": [
             {
+              "name": "2bf0dfe",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ce66b06",
               "value": true,
               "target": null,
@@ -72303,12 +72483,6 @@
             },
             {
               "name": "9cae931",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "046eec4",
               "value": true,
               "target": null,
               "note": null
@@ -72416,6 +72590,12 @@
               "note": "body's lines must not be longer than 100 characters: fix(host): sync the home when a sign-out finds no login (#198) (and 1 more)"
             },
             {
+              "name": "2bf0dfe",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "ce66b06",
               "value": true,
               "target": null,
@@ -72624,12 +72804,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "046eec4",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -72649,6 +72823,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "2bf0dfe",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ce66b06",
               "value": true,
@@ -72942,12 +73122,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "046eec4",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -72967,6 +73141,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "2bf0dfe",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "ce66b06",
               "value": true,
@@ -73251,12 +73431,6 @@
             },
             {
               "name": "9cae931",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "046eec4",
               "value": true,
               "target": null,
               "note": null
@@ -73587,7 +73761,7 @@
           "description": "Do not let sibling modules use each other in a circle.",
           "kind": "check",
           "unit": null,
-          "value": 0.8115183246073299,
+          "value": 0.8125,
           "item": null,
           "score": 81,
           "target": null,
@@ -73893,6 +74067,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -76833,7 +77013,7 @@
           "description": "Do not let the types of two modules know each other in a circle. Keep each circle of types to seven types or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.9764150943396226,
+          "value": 0.9765258215962441,
           "item": null,
           "score": 98,
           "target": null,
@@ -77127,6 +77307,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -80079,7 +80265,7 @@
           "description": "Keep a type's fields private to its module. Code outside may read a value, but not write, index, or call a method on a field.",
           "kind": "check",
           "unit": null,
-          "value": 0.9583333333333334,
+          "value": 0.9585253456221198,
           "item": null,
           "score": 96,
           "target": null,
@@ -80093,19 +80279,19 @@
               "name": "bindings/swift/Sources/Zeptos/Hand.swift",
               "value": false,
               "target": null,
-              "note": "source scanner: `HandRequest.answer` in bindings/swift/Sources/Zeptos/Hand.swift accessed at `bindings/swift/Sources/Zeptos/Hand.swift:498`"
+              "note": "source scanner: `HandRequest.answer` in bindings/swift/Sources/Zeptos/Hand.swift accessed at `bindings/swift/Sources/Zeptos/Hand.swift:559`"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/History.swift",
               "value": false,
               "target": null,
-              "note": "source scanner: `ChildLog.count` in bindings/swift/Sources/Zeptos/History.swift accessed at `bindings/swift/Sources/Zeptos/AgentTree.swift:560`"
+              "note": "source scanner: `ChildLog.count` in bindings/swift/Sources/Zeptos/History.swift accessed at `bindings/swift/Sources/Zeptos/AgentTree.swift:569`"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/Session.swift",
               "value": false,
               "target": null,
-              "note": "source scanner: `OpenState.written` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/History.swift:55` | `OpenState.logFailed` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/History.swift:50`, `bindings/swift/Sources/Zeptos/History.swift:58` | `OpenState.unwritten` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/History.swift:38`, `bindings/swift/Sources/Zeptos/History.swift:47` | `OpenState.journaled` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/Session.swift:879` | `OpenState.journalRefused` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/Session.swift:883` | `OpenState.lost` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/Session.swift:1003`"
+              "note": "source scanner: `OpenState.written` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/History.swift:55` | `OpenState.logFailed` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/History.swift:50`, `bindings/swift/Sources/Zeptos/History.swift:58` | `OpenState.unwritten` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/History.swift:38`, `bindings/swift/Sources/Zeptos/History.swift:47` | `OpenState.journaled` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/Session.swift:883` | `OpenState.journalRefused` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/Session.swift:887` | `OpenState.lost` in bindings/swift/Sources/Zeptos/Session.swift accessed at `bindings/swift/Sources/Zeptos/Session.swift:1007`"
             },
             {
               "name": "bindings/swift/Tests/ZeptosTests/Differential.swift",
@@ -80129,7 +80315,7 @@
               "name": "src/host/net.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `Net.io` in src/host/net.zig accessed at `src/host/drive.zig:1179` | `Net.deadlines` in src/host/net.zig accessed at `src/sdk/session.zig:833` | `Net.limiter` in src/host/net.zig accessed at `src/sdk/session.zig:835`"
+              "note": "source scanner: `Net.io` in src/host/net.zig accessed at `src/host/drive.zig:1179` | `Net.deadlines` in src/host/net.zig accessed at `src/sdk/session.zig:862` | `Net.limiter` in src/host/net.zig accessed at `src/sdk/session.zig:864`"
             },
             {
               "name": "src/sdk/sandbox.zig",
@@ -80141,7 +80327,7 @@
               "name": "src/sdk/test.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `Weather.input` in src/sdk/test.zig accessed at `src/sdk/test.zig:1882` | `Weather.call_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1883` | `Weather.request_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1884` | `Canceler.session` in src/sdk/test.zig accessed at `src/sdk/test.zig:3520`, `src/sdk/test.zig:3769`, `src/sdk/test.zig:3776` | `RefusesOnce.memory` in src/sdk/test.zig accessed at `src/sdk/test.zig:3193`, `src/sdk/test.zig:3599`, `src/sdk/test.zig:3696`, `src/sdk/test.zig:3944`, `src/sdk/test.zig:7322` | `FailsInAgent.memory` in src/sdk/test.zig accessed at `src/sdk/test.zig:5918`, `src/sdk/test.zig:5932` | `Brisk.done` in src/sdk/test.zig accessed at `src/sdk/test.zig:6326` (and 2 more)"
+              "note": "source scanner: `Weather.input` in src/sdk/test.zig accessed at `src/sdk/test.zig:1882` | `Weather.call_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1883` | `Weather.request_id` in src/sdk/test.zig accessed at `src/sdk/test.zig:1884` | `Canceler.session` in src/sdk/test.zig accessed at `src/sdk/test.zig:3520`, `src/sdk/test.zig:3769`, `src/sdk/test.zig:3776` | `RefusesOnce.memory` in src/sdk/test.zig accessed at `src/sdk/test.zig:3193`, `src/sdk/test.zig:3599`, `src/sdk/test.zig:3696`, `src/sdk/test.zig:3944`, `src/sdk/test.zig:7385` | `FailsInAgent.memory` in src/sdk/test.zig accessed at `src/sdk/test.zig:5981`, `src/sdk/test.zig:5995` | `Brisk.done` in src/sdk/test.zig accessed at `src/sdk/test.zig:6389` (and 2 more)"
             },
             {
               "name": "Package.swift",
@@ -80397,6 +80583,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -81635,7 +81827,7 @@
               "name": "bindings/swift/Sources/Zeptos/HandServerSession.swift",
               "value": null,
               "target": null,
-              "note": "source scanner: unresolved receiver of running at bindings/swift/Sources/Zeptos/Session.swift:1402"
+              "note": "source scanner: unresolved receiver of running at bindings/swift/Sources/Zeptos/Session.swift:1406"
             },
             {
               "name": "bindings/swift/Sources/Zeptos/HandServerWire.swift",
@@ -83325,7 +83517,7 @@
           "description": "Give each module a narrow interface. Show seven functions or fewer, or hide more than the module shows.",
           "kind": "check",
           "unit": null,
-          "value": 0.9235668789808917,
+          "value": 0.9240506329113924,
           "item": null,
           "score": 92,
           "target": null,
@@ -83487,6 +83679,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -86571,7 +86769,7 @@
           "description": "Avoid import cycles. No module may import itself through other modules (oxlint `import/no-cycle`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9876543209876543,
+          "value": 0.9877049180327869,
           "item": null,
           "score": 99,
           "target": null,
@@ -86715,6 +86913,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -88047,7 +88251,7 @@
           "description": "Import module-shaped files, such as `./Store.js`, as namespaces (`import * as Store`). Types and components may use named imports.",
           "kind": "check",
           "unit": null,
-          "value": 0.9506172839506173,
+          "value": 0.9508196721311475,
           "item": null,
           "score": 95,
           "target": null,
@@ -88245,6 +88449,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -89523,7 +89733,7 @@
           "description": "Import Node built-ins as namespaces (`import * as fs from 'node:fs'`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9300411522633745,
+          "value": 0.930327868852459,
           "item": null,
           "score": 93,
           "target": null,
@@ -89745,6 +89955,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -90999,7 +91215,7 @@
           "description": "Re-export modules as namespaces (`export * as Store`). Do not flatten them into a barrel with `export *` or `export { … } from`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9753086419753086,
+          "value": 0.9754098360655737,
           "item": null,
           "score": 98,
           "target": null,
@@ -91161,6 +91377,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -92475,7 +92697,7 @@
           "description": "Use static imports. Use a dynamic import only at a real runtime or bundle boundary.",
           "kind": "check",
           "unit": null,
-          "value": 0.9670781893004116,
+          "value": 0.9672131147540983,
           "item": null,
           "score": 97,
           "target": null,
@@ -92643,6 +92865,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -94077,6 +94305,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -95558,6 +95792,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/hand-agents.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/hand-connect.ts",
               "value": true,
               "target": null,
@@ -96903,7 +97143,7 @@
           "description": "Set a namespaced `name` on each error class, such as `'Config.InvalidError'`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9958847736625515,
+          "value": 0.9959016393442623,
           "item": null,
           "score": 100,
           "target": null,
@@ -97035,6 +97275,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -98379,7 +98625,7 @@
           "description": "Use `this` only in classes. Make factories close over their state.",
           "kind": "check",
           "unit": null,
-          "value": 0.9958847736625515,
+          "value": 0.9959016393442623,
           "item": null,
           "score": 100,
           "target": null,
@@ -98511,6 +98757,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -99855,7 +100107,7 @@
           "description": "Keep only constants at module scope. Do not use a module-scope `let` or an empty `Map` or `Set` cache.",
           "kind": "check",
           "unit": null,
-          "value": 0.9547325102880658,
+          "value": 0.9549180327868853,
           "item": null,
           "score": 95,
           "target": null,
@@ -100029,6 +100281,12 @@
             },
             {
               "name": "bindings/ts/examples/event-times.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/hand-agents.ts",
               "value": true,
               "target": null,
               "note": null
@@ -101335,7 +101593,7 @@
       "metric": "install-size",
       "item": null,
       "items": 1,
-      "value": 17570320,
+      "value": 17374992,
       "target": 10000000,
       "gain": 13
     },
@@ -101345,7 +101603,7 @@
       "metric": "install-size",
       "item": null,
       "items": 1,
-      "value": 16805840,
+      "value": 16809808,
       "target": 10000000,
       "gain": 12
     },
@@ -101365,9 +101623,9 @@
       "metric": "request-out",
       "item": null,
       "items": 1,
-      "value": 46358000,
+      "value": 43196000,
       "target": 20000000,
-      "gain": 10
+      "gain": 9
     },
     {
       "category": "speed",
@@ -101375,19 +101633,9 @@
       "metric": "turn-cpu",
       "item": null,
       "items": 1,
-      "value": 101932000,
+      "value": 92296000,
       "target": 20000000,
-      "gain": 9
-    },
-    {
-      "category": "speed",
-      "subject": "zeptos-ts",
-      "metric": "first-token",
-      "item": null,
-      "items": 1,
-      "value": 50741000,
-      "target": 30000000,
-      "gain": 7
+      "gain": 8
     },
     {
       "category": "scale",
@@ -101395,19 +101643,19 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 661532672,
+      "value": 670179328,
       "target": 105000000,
       "gain": 6
     },
     {
-      "category": "scale",
+      "category": "speed",
       "subject": "zeptos-ts",
-      "metric": "session-cpu",
+      "metric": "first-token",
       "item": null,
       "items": 1,
-      "value": 29296000,
-      "target": 10000000,
-      "gain": 5
+      "value": 47126000,
+      "target": 30000000,
+      "gain": 6
     },
     {
       "category": "testing",
@@ -101420,12 +101668,22 @@
       "gain": 5
     },
     {
+      "category": "scale",
+      "subject": "zeptos-ts",
+      "metric": "session-cpu",
+      "item": null,
+      "items": 1,
+      "value": 27085000,
+      "target": 10000000,
+      "gain": 4
+    },
+    {
       "category": "speed",
       "subject": "zeptos-ts",
       "metric": "render",
       "item": null,
       "items": 1,
-      "value": 4041000,
+      "value": 4123000,
       "target": 2000000,
       "gain": 4
     },
@@ -101448,16 +101706,6 @@
       "value": false,
       "target": true,
       "gain": 4
-    },
-    {
-      "category": "speed",
-      "subject": "zeptos",
-      "metric": "request-out",
-      "item": null,
-      "items": 1,
-      "value": 28410000,
-      "target": 20000000,
-      "gain": 3
     },
     {
       "category": "documentation",
@@ -101550,6 +101798,16 @@
       "gain": 3
     },
     {
+      "category": "testing",
+      "subject": null,
+      "metric": "parity",
+      "item": null,
+      "items": 10,
+      "value": false,
+      "target": true,
+      "gain": 3
+    },
+    {
       "category": "documentation",
       "subject": null,
       "metric": "sentence-words",
@@ -101560,14 +101818,14 @@
       "gain": 3
     },
     {
-      "category": "testing",
+      "category": "style",
       "subject": null,
-      "metric": "parity",
+      "metric": "line-length",
       "item": null,
-      "items": 9,
+      "items": 289,
       "value": false,
       "target": true,
-      "gain": 3
+      "gain": 2
     },
     {
       "category": "documentation",
@@ -101575,16 +101833,6 @@
       "metric": "conversational-verbs",
       "item": null,
       "items": 39,
-      "value": false,
-      "target": true,
-      "gain": 2
-    },
-    {
-      "category": "style",
-      "subject": null,
-      "metric": "line-length",
-      "item": null,
-      "items": 288,
       "value": false,
       "target": true,
       "gain": 2
@@ -101600,22 +101848,12 @@
       "gain": 2
     },
     {
-      "category": "scale",
-      "subject": "zeptos-ts",
-      "metric": "batch-round-trip",
-      "item": null,
-      "items": 1,
-      "value": 85993000,
-      "target": 50000000,
-      "gain": 2
-    },
-    {
       "category": "footprint",
       "subject": "zeptos-ts",
       "metric": "turn-rss",
       "item": null,
       "items": 1,
-      "value": 63565824,
+      "value": 63881216,
       "target": 57000000,
       "gain": 2
     },
@@ -101640,14 +101878,14 @@
       "gain": 2
     },
     {
-      "category": "architecture",
-      "subject": null,
-      "metric": "module-cycle",
+      "category": "scale",
+      "subject": "zeptos-ts",
+      "metric": "batch-round-trip",
       "item": null,
-      "items": 36,
-      "value": false,
-      "target": true,
-      "gain": 1
+      "items": 1,
+      "value": 79175000,
+      "target": 50000000,
+      "gain": 2
     },
     {
       "category": "scale",
@@ -101655,8 +101893,18 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 93679616,
+      "value": 93409280,
       "target": 64000000,
+      "gain": 1
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-cycle",
+      "item": null,
+      "items": 36,
+      "value": false,
+      "target": true,
       "gain": 1
     },
     {
@@ -101675,7 +101923,7 @@
       "metric": "big-rss",
       "item": null,
       "items": 1,
-      "value": 92692480,
+      "value": 92680192,
       "target": 64000000,
       "gain": 1
     },
@@ -101765,7 +102013,7 @@
       "metric": "long-rss",
       "item": null,
       "items": 1,
-      "value": 74518528,
+      "value": 75591680,
       "target": 65000000,
       "gain": 1
     },
@@ -101780,13 +102028,13 @@
       "gain": 1
     },
     {
-      "category": "scale",
-      "subject": "zeptos-ts",
-      "metric": "long-cpu",
+      "category": "correctness",
+      "subject": null,
+      "metric": "compound-assertions",
       "item": null,
-      "items": 1,
-      "value": 6050000,
-      "target": 5000000,
+      "items": 22,
+      "value": false,
+      "target": true,
       "gain": 1
     },
     {
@@ -101803,26 +102051,6 @@
       "category": "documentation",
       "subject": null,
       "metric": "export-docs",
-      "item": null,
-      "items": 21,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "recursion",
-      "item": null,
-      "items": 20,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "compound-assertions",
       "item": null,
       "items": 21,
       "value": false,
@@ -101850,6 +102078,16 @@
       "gain": 1
     },
     {
+      "category": "correctness",
+      "subject": null,
+      "metric": "recursion",
+      "item": null,
+      "items": 20,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
       "category": "architecture",
       "subject": null,
       "metric": "node-imports",
@@ -101868,7 +102106,7 @@
       "item": null,
       "change": "worse",
       "before": 2549840,
-      "after": 16805840
+      "after": 16809808
     },
     {
       "category": "footprint",
@@ -101877,7 +102115,7 @@
       "item": null,
       "change": "worse",
       "before": 2669968,
-      "after": 17570320
+      "after": 17374992
     },
     {
       "category": "footprint",
@@ -101886,7 +102124,7 @@
       "item": null,
       "change": "worse",
       "before": 4139696,
-      "after": 6378057
+      "after": 6386149
     },
     {
       "category": "footprint",
@@ -102640,6 +102878,15 @@
       "subject": null,
       "metric": "compound-assertions",
       "item": "src/sdk/claude_code/bridge.zig",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "compound-assertions",
+      "item": "src/sdk/plugins.zig",
       "change": "worse",
       "before": true,
       "after": false
@@ -105096,6 +105343,15 @@
       "category": "testing",
       "subject": null,
       "metric": "parity",
+      "item": "hand-agents",
+      "change": "worse",
+      "before": true,
+      "after": false
+    },
+    {
+      "category": "testing",
+      "subject": null,
+      "metric": "parity",
       "item": "hand-connect",
       "change": "worse",
       "before": true,
@@ -107508,6 +107764,15 @@
       "category": "architecture",
       "subject": null,
       "metric": "module-cycle",
+      "item": "bindings/ts/examples/hand-agents.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "module-cycle",
       "item": "bindings/ts/examples/hand-connect.ts",
       "change": "new",
       "before": null,
@@ -108508,6 +108773,15 @@
       "subject": null,
       "metric": "tangle",
       "item": "bindings/ts/examples/event-times.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "tangle",
+      "item": "bindings/ts/examples/hand-agents.ts",
       "change": "new",
       "before": null,
       "after": true
@@ -109542,6 +109816,15 @@
       "category": "architecture",
       "subject": null,
       "metric": "field-leak",
+      "item": "bindings/ts/examples/hand-agents.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "field-leak",
       "item": "bindings/ts/examples/hand-connect.ts",
       "change": "new",
       "before": null,
@@ -110290,6 +110573,15 @@
       "subject": null,
       "metric": "shallow-module",
       "item": "bindings/ts/examples/event-times.ts",
+      "change": "new",
+      "before": null,
+      "after": true
+    },
+    {
+      "category": "architecture",
+      "subject": null,
+      "metric": "shallow-module",
+      "item": "bindings/ts/examples/hand-agents.ts",
       "change": "new",
       "before": null,
       "after": true
@@ -115548,7 +115840,7 @@
       "item": "src/host/hand.zig",
       "change": "better",
       "before": 0.03571428571428571,
-      "after": 0.3793103448275862
+      "after": 0.3606557377049181
     },
     {
       "category": "correctness",
@@ -115611,7 +115903,7 @@
       "item": "src/host/tree.zig",
       "change": "better",
       "before": 0,
-      "after": 0.7627118644067796
+      "after": 0.7540983606557377
     },
     {
       "category": "correctness",
@@ -115683,7 +115975,7 @@
       "item": "src/sdk/plugins.zig",
       "change": "better",
       "before": 0,
-      "after": 1.25
+      "after": 1.5
     },
     {
       "category": "correctness",
@@ -115692,7 +115984,7 @@
       "item": "src/sdk/session.zig",
       "change": "better",
       "before": 0,
-      "after": 0.2153846153846154
+      "after": 0.2196969696969697
     },
     {
       "category": "correctness",
