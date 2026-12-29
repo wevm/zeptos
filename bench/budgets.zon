@@ -266,7 +266,9 @@
     // Zembed 0.44.2: 16,722,384 bytes on an orb at 2edd3e4, plus 16 KiB as above. At 2802616 it
     // added 89,728 bytes, by `size -A` 63,360 of `.rodata` and 27,216 of `.text` (2026-12-29,
     // Zembed 0.44.2).
-    .zeptos_bytes = 16_738_768,
+    // DeepSeek on codex, and the grok and gemini harnesses: 16,805,712 bytes on CI at cecf35e,
+    // plus 16 KiB as above (2026-12-29, native harnesses).
+    .zeptos_bytes = 16_822_096,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -440,7 +442,9 @@
     // (2026-12-25, cached tokens).
     // A call waits for a network, by R13: 721,768 bytes, plus 256
     // (2026-12-25, offline retries).
-    .wasm_bytes = 722_024,
+    // DeepSeek on codex, and the grok and gemini harnesses: 746,969 bytes on CI at cecf35e,
+    // plus 256 (2026-12-29, native harnesses).
+    .wasm_bytes = 747_225,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -487,7 +491,9 @@
     // ReleaseSafe asserts and checked casts. The budget rises by this change's growth.
     // 68,292 bytes, +30,483, with `run_on_hand` (2026-12-24, commands on another hand): 5 KB its
     // script, 6 KB its steps, 2.5 KB its definition, and std's JSON scanner for strings and lists.
-    .hand_wasm_bytes = 69_316,
+    // DeepSeek on codex: 69,328 bytes on CI at cecf35e,
+    // plus 256 (2026-12-29, native harnesses).
+    .hand_wasm_bytes = 69_584,
     // 113,522 bytes measured for zeptos-hand-server.wasm, a hand server's decisions for the
     // Node hand server, after `wasm-opt -Oz` (2026-11-21, TypeScript hand server).
     // +3.2%.
@@ -900,7 +906,9 @@
     // Agents and model switches from a device: 16,175,312 bytes on CI, plus 16 KiB, as zeptos_bytes
     // above (2026-12-26, agents on devices).
     // Zembed 0.44.2, as zeptos_bytes above: 16,251,472 bytes, plus 16 KiB.
-    .zeptos_openai_bytes = 16_267_856,
+    // DeepSeek on codex, and the grok harness: 16,272,080 bytes on CI at cecf35e,
+    // plus 16 KiB (2026-12-29, native harnesses).
+    .zeptos_openai_bytes = 16_288_464,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625
@@ -1269,7 +1277,9 @@
     // (2026-12-25, costs).
     // Shared-session gaps, as zeptos_bytes above: 2,472,784 bytes, plus 1 KiB.
     // 2,479,440 bytes on CI with #150, plus 16 KiB, as zeptos_bytes above.
-    .zeptos_chat_bytes = 2_495_824,
+    // The provider index and routes of the three harnesses: 2,500,304 bytes on CI at cecf35e,
+    // plus 16 KiB (2026-12-29, native harnesses).
+    .zeptos_chat_bytes = 2_516_688,
     // 124,978 bytes with `replace` (2026-11-19, replace). +2.4%.
     // 129,344 bytes with request records (2026-11-21, request records): +1,398.
     // 130,678 bytes with the `cell` operation (2026-11-22, cells): +1,334.
@@ -1378,11 +1388,15 @@
     // (2026-12-25, offline retries).
     // The generic harness sends Codex CLI's prompt and permission texts: 250,222 bytes, plus 256
     // (2026-12-29, the generic harness on Codex CLI's texts).
-    .wasm_chat_bytes = 250_478,
+    // The engine shared with the three harnesses: 251,156 bytes on CI at cecf35e,
+    // plus 256 (2026-12-29, native harnesses).
+    .wasm_chat_bytes = 251_412,
     // The gemini family alone, Interactions with the gemini harness: 2,415,824 and 201,547 bytes,
     // plus 256 each (2026-12-29, gemini).
-    .zeptos_gemini_bytes = 2_416_080,
-    .wasm_gemini_bytes = 201_803,
+    // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI
+    // at cecf35e, plus 256 each (2026-12-29, native harnesses).
+    .zeptos_gemini_bytes = 2_422_992,
+    .wasm_gemini_bytes = 203_917,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032
