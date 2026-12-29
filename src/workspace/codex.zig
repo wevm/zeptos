@@ -155,7 +155,8 @@ const Text = struct {
     }
 };
 
-/// A JSON number of plain decimal digits that fits a u64.
+/// A whole JSON number that fits a u64, in plain decimal digits. A fraction of zeros is allowed,
+/// since the schema's type is `number` and Grok models write 200 as `200.0`.
 const Count = struct {
     value: u64,
 
@@ -173,7 +174,9 @@ const Count = struct {
             else => return error.UnexpectedToken,
         };
         var value: u64 = 0;
-        for (digits) |c| {
+        const whole = std.mem.indexOfScalar(u8, digits, '.') orelse digits.len;
+        for (digits[@min(whole + 1, digits.len)..]) |c| if (c != '0') return error.InvalidNumber;
+        for (digits[0..whole]) |c| {
             if (c < '0' or c > '9') return error.InvalidNumber;
             value = try std.math.add(u64, try std.math.mul(u64, value, 10), c - '0');
         }
