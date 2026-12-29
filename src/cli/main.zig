@@ -1479,8 +1479,11 @@ fn exec(
         .max_drives = options.max_drives,
         .relative_addressing = options.relative_addressing,
         .harness = if (codex) .codex else if (grok) .grok else if (generic) .generic else .claude,
-        // Each child runs cells of its own, in a sandbox of its own, as the root does.
-        .cells = if (orchestration != null and std.mem.eql(
+        // Each child runs cells of its own, in a sandbox of its own, as the root does. A build
+        // without Code Mode leaves the sandbox out, 12.6 MB of the binary.
+        .cells = if (comptime !engine.serves(.codex) and !engine.serves(.claude))
+            null
+        else if (orchestration != null and std.mem.eql(
             u8,
             orchestration.?,
             "code-mode",
