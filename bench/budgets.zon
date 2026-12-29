@@ -268,7 +268,9 @@
     // Zembed 0.44.2).
     // DeepSeek on codex, and the grok and gemini harnesses: 16,805,712 bytes on CI at cecf35e,
     // plus 16 KiB as above (2026-12-29, native harnesses).
-    .zeptos_bytes = 16_822_096,
+    // Reasoning that xAI counts apart from the completion: 16,822,352 bytes on an orb,
+    // plus 16 KiB, as above (2026-12-29, xAI usage).
+    .zeptos_bytes = 16_838_736,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -445,7 +447,9 @@
     // DeepSeek on codex, and the grok and gemini harnesses: 746,969 bytes on CI at cecf35e,
     // plus 256 (2026-12-29, native harnesses).
     // Agent tools on the grok harness: 747,383 bytes, plus 256 (2026-12-29, grok agent trees).
-    .wasm_bytes = 747_639,
+    // Reasoning that xAI counts apart from the completion: 748,065 bytes on an orb,
+    // plus 256 (2026-12-29, xAI usage).
+    .wasm_bytes = 748_321,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -1399,7 +1403,9 @@
     // plus 256 (2026-12-29, native harnesses).
     // Agent trees on the generic harness, which a chat-only build now serves:
     // 261,286 bytes on an orb, plus 256 (2026-12-29, generic agent trees).
-    .wasm_chat_bytes = 261_542,
+    // Reasoning that xAI counts apart from the completion: 261,805 bytes on an orb,
+    // plus 256 (2026-12-29, xAI usage).
+    .wasm_chat_bytes = 262_061,
     // The gemini family alone, Interactions with the gemini harness: 2,415,824 and 201,547 bytes,
     // plus 256 each (2026-12-29, gemini).
     // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI
