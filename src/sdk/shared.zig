@@ -1037,7 +1037,7 @@ const Brain = struct {
 
     /// Reports a live delta here and to the other devices.
     fn publish(b: *Brain, event: Event) error{OutOfMemory}!void {
-        const message = try b.publisher.message(event) orelse return;
+        const message = (try b.publisher.message(event) orelse return).bytes;
         const s = b.shared;
         defer s.gpa.free(message);
         if (event.agent == 0) {

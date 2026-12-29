@@ -134,6 +134,11 @@ The 1 s bound finds rows of a process that appends to the store without this ser
 no rows. A reader of a topic that falls behind keeps the last 1,024 messages, and at most 1 MiB of
 them unless the last one alone is longer.
 
+The server keeps the text that a fallback brain writes until the log holds it. In step 2 a new
+reader of a topic first receives that text from its start. The server keeps no text that another
+process publishes. Such a reader waits for the finished message. So does one that comes after a
+retry of a reply that had begun.
+
 ### Bounds
 
 | What | Zig | TypeScript |
@@ -144,6 +149,7 @@ them unless the last one alone is longer.
 | Messages that wait in one inbox | 64 | 64 |
 | Rows of one answer or event | 256, and 1 MiB past the first row | 256, and 1 MiB past the first row |
 | Entries | one for each session with a holder or a failed brain | the same |
+| Live text | the unfinished reply of each session that a fallback brain runs | the same |
 
 ### Assumptions of a host
 

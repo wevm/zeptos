@@ -115,6 +115,68 @@ export function pipe(
   })
 }
 
+/**
+ * Keeps the texts that a session and its agents are writing, until the log holds them. A device
+ * that subscribes in the middle of one gets it from its start.
+ */
+export function keep(
+  session: Session.Session,
+  options: { from: string },
+): {
+  /** The message that holds the topic's unfinished texts, or `undefined` without any. */
+  message(topic: string): string | undefined
+} {
+  const { from } = options
+  /**
+   * The texts of each topic's open request. One that ended stays as `undefined`: a retried attempt
+   * goes on counting from the text of the failed one, and a new device drops a text that does not
+   * start at 0.
+   */
+  const topics = new Map<string, Map<string, Delta | undefined>>()
+
+  function hear(topic: string, event: Event.Event) {
+    if (event.type === 'run.completed' || event.type === 'run.failed') {
+      topics.delete(topic)
+      return
+    }
+
+    const texts = topics.get(topic) ?? new Map<string, Delta | undefined>()
+    if (isDelta(event)) {
+      const key = keyOf(event)
+      const known = texts.get(key)
+      if (texts.has(key) && !known) return
+      const text = (known?.payload.text ?? '') + event.payload.text
+      texts.set(key, { ...event, payload: { ...event.payload, text } } as Delta)
+      topics.set(topic, texts)
+    } else if (
+      event.type === 'assistant.message' ||
+      event.type === 'model.attempt.retrying' ||
+      event.type === 'tool.call'
+    )
+      for (const key of texts.keys()) texts.set(key, undefined)
+  }
+
+  const root = topicOf(session.id)
+  session.on('live', (events) => {
+    for (const event of events) hear(root, event)
+  })
+  session.on('events', (events) => {
+    for (const event of events) hear(root, event)
+  })
+  session.on('child', ({ events, sessionId }) => {
+    for (const event of events) hear(topicOf(sessionId), event)
+  })
+
+  return {
+    message(topic) {
+      const texts = [...(topics.get(topic)?.values() ?? [])].filter((text) => text !== undefined)
+      if (texts.length === 0) return undefined
+      const deltas = texts.map((text) => ({ at: 0, event: toWire(text) }))
+      return JSON.stringify({ deltas, from } satisfies Message)
+    },
+  }
+}
+
 /** The topic of a session's deltas. */
 export function topicOf(sessionId: string): string {
   return `sessions/${sessionId}/live`

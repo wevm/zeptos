@@ -11,7 +11,8 @@
 //! Bounds: `Options.max_connections` open connections, each on a thread with one arena,
 //! `Options.head_ms` for a head and five times that for a body or an answer,
 //! `rules.max_append_bytes` for one body, and `max_messages` channel messages and
-//! `max_waiting_bytes` of them for each reader, of which a slow one loses the oldest.
+//! `max_waiting_bytes` of them for each reader, of which a slow one loses the oldest. It also keeps
+//! each text that a fallback brain writes until the log holds it.
 //!
 //! A server with many devices has many more threads than processors, where the allocators of Zig's
 //! standard library spin. `Heap` serves such a program, as `examples/server.zig` shows.
@@ -280,6 +281,8 @@ pub const Server = struct {
     indexes: std.StringHashMapUnmanaged(*Index) = .empty,
     /// The leases of the sessions that this server heard from and somebody holds.
     leases: std.StringHashMapUnmanaged(Lease) = .empty,
+    /// The texts that the fallback brains are writing, by the topic that carries them.
+    texts: std.StringHashMapUnmanaged(live.Texts) = .empty,
     /// The sessions a fallback brain runs, and whether one was asked for meanwhile.
     running: std.StringHashMapUnmanaged(bool) = .empty,
     stopping: bool = false,
@@ -305,6 +308,8 @@ pub const Server = struct {
         var keys = s.leases.keyIterator();
         while (keys.next()) |key| s.gpa.free(key.*);
         s.leases.deinit(s.gpa);
+        assert(s.texts.count() == 0);
+        s.texts.deinit(s.gpa);
         s.running.deinit(s.gpa);
     }
 
@@ -447,10 +452,24 @@ pub const Server = struct {
         return &s.listeners[std.hash.Wyhash.hash(0, place) % s.listeners.len];
     }
 
-    fn listen(s: *Server, l: *Listener) void {
+    /// Adds a listener. A topic's listener first gets the unfinished texts on it, under the same
+    /// lock as each publish, so it misses no piece.
+    fn listen(s: *Server, l: *Listener) error{OutOfMemory}!void {
         assert(l.next == null);
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
+        if (l.kind == .topic) if (s.texts.getPtr(l.place)) |texts| {
+            errdefer {
+                for (l.messages.items) |data| s.gpa.free(data);
+                l.messages.deinit(s.gpa);
+            }
+            for (0..texts.all.items.len) |i| {
+                const data = try texts.message(s.gpa, i);
+                errdefer s.gpa.free(data);
+                try l.messages.append(s.gpa, data);
+                l.bytes += data.len;
+            }
+        };
         const first = s.bucket(l.place);
         l.next = first.*;
         first.* = l;
@@ -884,6 +903,7 @@ pub const Server = struct {
         };
         var publisher: live.Publisher = try .init(s.gpa, s.io);
         defer publisher.deinit();
+        defer s.dropTexts(&publisher.from);
         // Only the session's inbox brings it work.
         var listener: Listener = .{
             .kind = .scope,
@@ -892,7 +912,7 @@ pub const Server = struct {
                 try arena.allocator().print("inbox/{s}", .{id}),
             ),
         };
-        s.listen(&listener);
+        try s.listen(&listener);
         defer s.unlisten(&listener);
         var scratch: std.heap.ArenaAllocator = .init(s.gpa);
         defer scratch.deinit();
@@ -904,12 +924,21 @@ pub const Server = struct {
             while (session.next() catch |err| return if (err == error.Closed) {} else err) |event| {
                 heard = true;
                 idle_at = boot(s.io);
-                if (try publisher.message(event)) |message| {
-                    defer s.gpa.free(message);
+                const message = try publisher.message(event);
+                defer if (message) |m| s.gpa.free(m.bytes);
+                if (message != null or live.ends(event)) {
                     _ = scratch.reset(.retain_capacity);
                     const a = scratch.allocator();
                     const from = try session.child().sessionId(event.agent);
-                    try s.publish(try space.key(a, try live.topicOf(a, from)), message);
+                    const topic = try space.key(a, try live.topicOf(a, from));
+                    if (message) |m|
+                        try s.publish(topic, m.bytes, .{
+                            .from = &publisher.from,
+                            .event = event,
+                            .at = m.at,
+                        })
+                    else
+                        s.dropText(topic);
                 }
                 if (host) |h| if (h.event) |told| told(h.ctx, asked, session, event);
             }
@@ -921,10 +950,30 @@ pub const Server = struct {
         }
     }
 
-    /// Sends `data` to the subscribers of `topic`, which starts with its namespace and a zero.
-    fn publish(s: *Server, topic: []const u8, data: []const u8) error{OutOfMemory}!void {
+    /// A piece of a text that a fallback brain writes.
+    const Piece = struct { from: *const [36]u8, event: Event, at: u64 };
+
+    /// Sends `data` to the subscribers of `topic`, which starts with its namespace and a zero. It
+    /// keeps the `piece` that `data` holds for those that come before the text ends.
+    fn publish(
+        s: *Server,
+        topic: []const u8,
+        data: []const u8,
+        piece: ?Piece,
+    ) error{OutOfMemory}!void {
         s.mutex.lockUncancelable(s.io);
         defer s.mutex.unlock(s.io);
+        if (piece) |p| {
+            const entry = try s.texts.getOrPut(s.gpa, topic);
+            if (!entry.found_existing) {
+                entry.key_ptr.* = s.gpa.dupe(u8, topic) catch |err| {
+                    s.texts.removeByPtr(entry.key_ptr);
+                    return err;
+                };
+                entry.value_ptr.* = .{ .from = p.from.* };
+            }
+            try entry.value_ptr.add(s.gpa, p.event, p.at);
+        }
         var it = s.bucket(topic).*;
         while (it) |l| : (it = l.next) {
             if (l.kind != .topic or !std.mem.eql(u8, l.place, topic)) continue;
@@ -941,6 +990,30 @@ pub const Server = struct {
             }
             l.news = true;
             l.changed.signal(s.io);
+        }
+    }
+
+    /// Forgets the texts of `topic`, which the log holds now.
+    fn dropText(s: *Server, topic: []const u8) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var entry = s.texts.fetchRemove(topic) orelse return;
+        s.gpa.free(entry.key);
+        entry.value.deinit(s.gpa);
+    }
+
+    /// Forgets the texts of a brain that ended.
+    fn dropTexts(s: *Server, from: *const [36]u8) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        var it = s.texts.iterator();
+        while (it.next()) |entry| {
+            if (!std.mem.eql(u8, &entry.value_ptr.from, from)) continue;
+            s.gpa.free(entry.key_ptr.*);
+            entry.value_ptr.deinit(s.gpa);
+            s.texts.removeByPtr(entry.key_ptr);
+            // A removal ends the iterator.
+            it = s.texts.iterator();
         }
     }
 
@@ -1366,7 +1439,7 @@ const Call = struct {
             .wake => c.s.wake(a.space, touched.session),
             .publish => {
                 const topic = try a.space.key(c.arena, touched.name);
-                try c.s.publish(topic, a.body.text);
+                try c.s.publish(topic, a.body.text, null);
             },
             .follow, .subscribe => {
                 if (touched.action == .follow and !try c.mayRead(a))
@@ -1448,8 +1521,8 @@ const Call = struct {
                 .name = touched.name,
             },
         };
-        // A topic starts at the messages after this moment.
-        s.listen(&entry);
+        // A topic starts at the messages after this moment, and at the texts under way.
+        try s.listen(&entry);
         defer s.unlisten(&entry);
         // From here on `close` finds the stream.
         if (!c.admits(a)) return refuse(request, "forbidden");

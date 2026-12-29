@@ -64,6 +64,95 @@ const Piece = struct {
     }
 };
 
+/// The texts of one session that its log does not hold yet. A device that subscribes in the middle
+/// of one gets it from its start.
+pub const Texts = struct {
+    /// Names the brain that writes them.
+    from: [36]u8,
+    all: std.ArrayList(Text) = .empty,
+
+    const Text = struct {
+        /// The request and the piece's names. Its text is `text`.
+        event: Event,
+        at: u64,
+        text: std.ArrayList(u8) = .empty,
+
+        fn deinit(t: *Text, gpa: std.mem.Allocator) void {
+            gpa.free(t.event.request_id);
+            if (t.event.payload == .tool_input_delta) {
+                gpa.free(t.event.payload.tool_input_delta.call_id);
+                gpa.free(t.event.payload.tool_input_delta.tool);
+            }
+            t.text.deinit(gpa);
+        }
+    };
+
+    pub fn deinit(t: *Texts, gpa: std.mem.Allocator) void {
+        for (t.all.items) |*text| text.deinit(gpa);
+        t.all.deinit(gpa);
+    }
+
+    /// Adds a delta whose text starts at `at`. A retried attempt goes on counting from the text of the
+    /// failed one. A new device drops a text that does not start at 0, so none is kept.
+    pub fn add(t: *Texts, gpa: std.mem.Allocator, event: Event, at: u64) error{OutOfMemory}!void {
+        const piece = Piece.of(event).?;
+        for (t.all.items) |*text| {
+            const known = Piece.of(text.event).?;
+            if (known.index == piece.index and std.mem.eql(u8, known.call, piece.call) and
+                std.mem.eql(u8, text.event.request_id, event.request_id))
+                return text.text.appendSlice(gpa, piece.text);
+        }
+        if (at > 0) return;
+        try t.all.ensureUnusedCapacity(gpa, 1);
+        var own = event;
+        own.request_id = try gpa.dupe(u8, event.request_id);
+        errdefer gpa.free(own.request_id);
+        var text: std.ArrayList(u8) = .empty;
+        errdefer text.deinit(gpa);
+        try text.appendSlice(gpa, piece.text);
+        if (own.payload == .tool_input_delta) {
+            const p = &own.payload.tool_input_delta;
+            p.call_id = try gpa.dupe(u8, p.call_id);
+            errdefer gpa.free(p.call_id);
+            p.tool = try gpa.dupe(u8, p.tool);
+        }
+        t.all.appendAssumeCapacity(.{ .event = own, .at = at, .text = text });
+    }
+
+    /// The channel message of text `i`, which the caller frees.
+    pub fn message(t: *const Texts, gpa: std.mem.Allocator, i: usize) error{OutOfMemory}![]u8 {
+        const text = &t.all.items[i];
+        var event = text.event;
+        switch (event.payload) {
+            .assistant_delta => |*p| p.text = text.text.items,
+            .tool_input_delta => |*p| p.text = text.text.items,
+            else => unreachable,
+        }
+        return print(gpa, &t.from, text.at, event);
+    }
+};
+
+/// Whether the event ends the texts that its session was writing. The log now holds them, or the
+/// model writes them again.
+pub fn ends(event: Event) bool {
+    return switch (event.payload) {
+        .assistant_message,
+        .tool_call,
+        .model_attempt_retrying,
+        .run_completed,
+        .run_failed,
+        => true,
+        else => false,
+    };
+}
+
+/// A live delta on its way to the channel.
+pub const Sent = struct {
+    /// How many code units of its text come before it.
+    at: u64,
+    bytes: []u8,
+};
+
 /// The brain's side, for the session and its agents.
 pub const Publisher = struct {
     gpa: std.mem.Allocator,
@@ -82,8 +171,8 @@ pub const Publisher = struct {
         p.lengths.deinit(p.gpa);
     }
 
-    /// The channel message of a live delta, which the caller frees, or null for another event.
-    pub fn message(p: *Publisher, event: Event) error{OutOfMemory}!?[]u8 {
+    /// The channel message of a live delta, or null for another event. The caller frees its bytes.
+    pub fn message(p: *Publisher, event: Event) error{OutOfMemory}!?Sent {
         const piece = Piece.of(event) orelse {
             if (event.payload == .run_completed or event.payload == .run_failed) {
                 var ended = p.lengths.fetchRemove(event.agent) orelse return null;
@@ -97,16 +186,26 @@ pub const Publisher = struct {
         const at = length.*;
         length.* += units(piece.text);
         assert(length.* >= at);
-        var out: std.Io.Writer.Allocating = .init(p.gpa);
-        defer out.deinit();
-        const head = .{ &p.from, at };
-        out.writer.print("{{\"from\":\"{s}\",\"deltas\":[{{\"at\":{d},\"event\":", head) catch
-            return error.OutOfMemory;
-        write(&out.writer, event) catch return error.OutOfMemory;
-        out.writer.writeAll("}]}") catch return error.OutOfMemory;
-        return try out.toOwnedSlice();
+        return .{ .at = at, .bytes = try print(p.gpa, &p.from, at, event) };
     }
 };
+
+/// The channel message of one delta, which the caller frees.
+fn print(
+    gpa: std.mem.Allocator,
+    from: *const [36]u8,
+    at: u64,
+    event: Event,
+) error{OutOfMemory}![]u8 {
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    const head = .{ from, at };
+    out.writer.print("{{\"from\":\"{s}\",\"deltas\":[{{\"at\":{d},\"event\":", head) catch
+        return error.OutOfMemory;
+    write(&out.writer, event) catch return error.OutOfMemory;
+    out.writer.writeAll("}]}") catch return error.OutOfMemory;
+    return try out.toOwnedSlice();
+}
 
 /// The topic that carries the deltas of session `id`, in `arena`.
 pub fn topicOf(arena: std.mem.Allocator, id: []const u8) error{OutOfMemory}![]const u8 {
