@@ -6,11 +6,11 @@ on:
     - cron: '41 2 * * *'
   workflow_dispatch:
 
-# One run at a time. A newer push replaces a run that has not started, so a burst of merges leaves
-# one run for the last of them instead of one each ahead of Release in the queue for runners.
+# One run per ref at a time. A newer push cancels the run before it, so only the newest commit of
+# main holds runners. The daily run shares the group. A dispatch on another branch does not.
 concurrency:
-  cancel-in-progress: false
-  group: main
+  cancel-in-progress: true
+  group: main-${{ github.ref }}
 
 jobs:
   # Zig line coverage under kcov, which Ubuntu 24.04 does not package, so the job runs in Debian.
