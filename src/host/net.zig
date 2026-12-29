@@ -786,7 +786,14 @@ fn boundUnacked(handle: std.posix.socket_t) void {
         .macos => .{ std.c.TCP.RXT_CONNDROPTIME, unacked_ms / 1000 },
         else => return,
     };
-    std.posix.setsockopt(handle, std.posix.IPPROTO.TCP, option, &std.mem.toBytes(value)) catch {};
+    // `std.posix.setsockopt` stops the process when the peer already reset the connection.
+    _ = std.posix.system.setsockopt(
+        handle,
+        std.posix.IPPROTO.TCP,
+        option,
+        std.mem.asBytes(&value),
+        @sizeOf(c_int),
+    );
 }
 
 /// The `retry-after-ms` that `retryHeaders` wrote in whole milliseconds, or the whole seconds of

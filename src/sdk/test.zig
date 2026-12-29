@@ -1609,6 +1609,72 @@ test "a stream that stalls past the stall deadline is retried, then fails with t
     );
 }
 
+/// A provider that keeps its first connection open after the answer, then resets it.
+const Resetting = struct {
+    listener: std.Io.net.Server,
+    ended: std.atomic.Value(bool) = .init(false),
+    reset: std.atomic.Value(bool) = .init(false),
+
+    const body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\"," ++
+        "\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[]," ++
+        "\"stop_reason\":null,\"stop_sequence\":null," ++
+        "\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n" ++
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0," ++
+        "\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" ++
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0," ++
+        "\"delta\":{\"type\":\"text_delta\",\"text\":\"pong\"}}\n\n" ++
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" ++
+        "event: message_delta\ndata: {\"type\":\"message_delta\"," ++
+        "\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null}," ++
+        "\"usage\":{\"output_tokens\":1}}\n\n" ++
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+
+    fn serve(r: *Resetting) !void {
+        while (true) {
+            const stream = try r.listener.accept(io);
+            // A socket closed with bytes unread resets its connection.
+            defer stream.close(io);
+            var buffer: [64]u8 = undefined;
+            var reader = stream.reader(io, &buffer);
+            try reader.interface.discardAll(64);
+            var writer = stream.writer(io, &.{});
+            try writer.interface.print("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n" ++
+                "content-length: {d}\r\n\r\n{s}", .{ body.len, body });
+            // The first connection ends with `ended`, and the next one with the test.
+            while (r.reset.load(.acquire) or !r.ended.load(.acquire))
+                try io.sleep(.fromMilliseconds(5), .awake);
+            r.reset.store(true, .release);
+        }
+    }
+};
+
+test "a turn on a kept connection that the provider reset gets a new connection" {
+    const any: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var provider: Resetting = .{ .listener = try any.listen(io, .{ .reuse_address = true }) };
+    defer provider.listener.deinit(io);
+    var task = try io.concurrent(Resetting.serve, .{&provider});
+    defer task.cancel(io) catch {};
+    var buffer: [64]u8 = undefined;
+    const url = try std.fmt.bufPrint(&buffer, "http://127.0.0.1:{d}", .{
+        provider.listener.socket.address.getPort(),
+    });
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = url })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+    for ([_][]const u8{ "r1", "r2" }) |id| {
+        _ = try session.send(.{ .prompt = "ping", .request_id = id });
+        while (try session.next()) |_| {}
+        try testing.expectEqualStrings("pong", session.get(id).?.result.?.ok.message);
+        provider.ended.store(true, .release);
+        while (!provider.reset.load(.acquire)) try io.sleep(.fromMilliseconds(5), .awake);
+        // The socket closes after `reset`, and the reset has to cross the loopback.
+        try io.sleep(.fromMilliseconds(50), .awake);
+    }
+}
+
 test "a request that cannot connect names the error behind RequestFailed" {
     // Port 1 on loopback refuses the connection.
     var client: zeptos.Client = try .init(testing.allocator, io, .{

@@ -539,12 +539,15 @@ pub const Hand = struct {
         // The connector sets TCP_NODELAY. Without it, the request after the first `ack`, which
         // gets no reply, waits for the hand's delayed ACK, about 40 ms on Linux. A failure leaves
         // the default, only slower.
-        std.posix.setsockopt(
+        // `std.posix.setsockopt` stops the process when the peer already reset the connection.
+        const on: c_int = 1;
+        _ = std.posix.system.setsockopt(
             stream.socket.handle,
             std.posix.IPPROTO.TCP,
             std.posix.TCP.NODELAY,
-            &std.mem.toBytes(@as(c_int, 1)),
-        ) catch {};
+            std.mem.asBytes(&on),
+            @sizeOf(c_int),
+        );
         try self.handshake(deadline_ms, target);
     }
 
