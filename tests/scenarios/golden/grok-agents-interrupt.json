@@ -135,15 +135,6 @@
            },
            {
             "type": "string"
-           },
-           {
-            "type": "number"
-           },
-           {
-            "type": "boolean"
-           },
-           {
-            "type": "null"
            }
           ],
           "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
@@ -662,15 +653,6 @@
            },
            {
             "type": "string"
-           },
-           {
-            "type": "number"
-           },
-           {
-            "type": "boolean"
-           },
-           {
-            "type": "null"
            }
           ],
           "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
@@ -1197,15 +1179,6 @@
            },
            {
             "type": "string"
-           },
-           {
-            "type": "number"
-           },
-           {
-            "type": "boolean"
-           },
-           {
-            "type": "null"
            }
           ],
           "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
@@ -1745,15 +1718,6 @@
            },
            {
             "type": "string"
-           },
-           {
-            "type": "number"
-           },
-           {
-            "type": "boolean"
-           },
-           {
-            "type": "null"
            }
           ],
           "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
@@ -2316,15 +2280,6 @@
            },
            {
             "type": "string"
-           },
-           {
-            "type": "number"
-           },
-           {
-            "type": "boolean"
-           },
-           {
-            "type": "null"
            }
           ],
           "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."

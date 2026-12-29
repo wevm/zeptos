@@ -493,6 +493,7 @@ pub const Reply = struct {
                     try self.texts.append(self.gpa, .{ .start = self.len(), .end = self.len() });
                 },
                 .function_call => {
+                    if (self.block == .message) try self.endMessage();
                     if (self.calls.items.len == self.max_calls) return error.TooManyCalls;
                     try self.open("{\"type\":\"function_call\",\"id\":");
                     try self.string(item.id);
@@ -523,6 +524,7 @@ pub const Reply = struct {
                 // Codex CLI's field order for a custom tool call: the call id is known at the
                 // start, so only the input is left open.
                 .custom_tool_call => {
+                    if (self.block == .message) try self.endMessage();
                     if (self.calls.items.len == self.max_calls) return error.TooManyCalls;
                     try self.open("{\"type\":\"custom_tool_call\",\"id\":");
                     try self.string(item.id);
@@ -568,8 +570,7 @@ pub const Reply = struct {
                     try self.escaped(d.rest);
                     const after = self.len();
                     self.texts.items[self.texts.items.len - 1].end = after;
-                    try self.raw("\",\"annotations\":[]}],\"status\":\"completed\"}");
-                    self.block = .none;
+                    try self.endMessage();
                     if (before != after) return self.content.items[before..after];
                 },
                 .function_call => {
@@ -626,6 +627,14 @@ pub const Reply = struct {
             .none, .finished, .failed, .compaction => {},
         }
         return null;
+    }
+
+    /// Ends the open Responses message: its item is done, or a call opened inside it, as xAI's do.
+    fn endMessage(self: *Reply) Error!void {
+        std.debug.assert(self.block == .message);
+        std.debug.assert(self.texts.items.len > 0);
+        try self.raw("\",\"annotations\":[]}],\"status\":\"completed\"}");
+        self.block = .none;
     }
 
     /// A Responses call's arguments as the JSON text the model wrote, unescaped into `out`, and
