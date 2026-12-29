@@ -60,7 +60,6 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=` and `-Dwasm-opt=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it, since a 4-core orb runs it about twice as fast.
 - **Run only the tests relevant to the change, then open a pull request and merge it.** A thread never runs the whole suite, such as `zig build verify`. CI runs it on the pull request and on `main`. Run `zig build spec lab mutate -Dpackets=...` for each packet or simulation the change touches.
-- **Show the change in screenshots and videos.** Put them in the thread's final answer and in the pull request. A screenshot shows a page, a state, or the output of `zeptos`, and a video shows motion or an interaction. Capture the real program, not a mockup. If a change has nothing to show, such as a comment or a workflow, say so.
 - **Write the tests.** Every behavior change adds or edits a test, and every new check plants a bug that it catches.
 
 ## CI
