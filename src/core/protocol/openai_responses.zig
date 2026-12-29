@@ -28,6 +28,9 @@
 //! - Reasoning items keep their summary texts, their `reasoning_text` content, and their encrypted
 //!   content, but no `status`. The texts come from `output_item.done` alone, so their deltas
 //!   (`response.reasoning_text.delta`) are ignored.
+//! - xAI opens and ends the calls of a reply inside its message, and ends the message last. The
+//!   message has streamed its text by then, so the call ends it, and its own end is skipped. Text
+//!   after such a call is an error, since the reply has closed the message.
 //! - `response.incomplete` ends the reply cut off (`max_output_tokens`) or filtered
 //!   (`content_filter`), as the Messages `max_tokens` and `refusal` do.
 const std = @import("std");
@@ -46,8 +49,8 @@ pub const ItemKind = enum { message, function_call, custom_tool_call, reasoning 
 /// until the next call.
 pub const Output = union(enum) {
     none,
-    /// An output item opened: a message or a function call. `id` is the server's item id, which
-    /// later requests send back.
+    /// An output item opened: a message or a function call. A call also ends the message that is
+    /// still open. `id` is the server's item id, which later requests send back.
     item_start: struct {
         index: u32,
         kind: ItemKind,
@@ -104,6 +107,8 @@ pub const Reducer = struct {
     phase: enum { streaming, done, failed } = .streaming,
     /// The open item, or none.
     open: ?struct { index: u32, kind: ItemKind, streamed: bool } = null,
+    /// The message a call ended, whose own end is still to come.
+    ended: ?u32 = null,
     calls: u32 = 0,
 
     pub fn init(scratch: []u8) Reducer {
@@ -134,7 +139,11 @@ pub const Reducer = struct {
                 ) orelse return .none;
                 // A reasoning item is taken whole at its end.
                 if (item_kind == .reasoning) return .none;
-                if (self.open != null) return error.InvalidEvent;
+                if (self.open) |open| {
+                    if (open.kind != .message or !open.streamed) return error.InvalidEvent;
+                    if (item_kind == .message) return error.InvalidEvent;
+                    self.ended = open.index;
+                }
                 const index = indexOf(event);
                 self.open = .{ .index = index, .kind = item_kind, .streamed = false };
                 const calls = self.calls;
@@ -215,6 +224,10 @@ pub const Reducer = struct {
                         ) else &.{},
                         .encrypted_content = value(item.encrypted_content),
                     } };
+                }
+                if (item_kind == .message and self.ended == indexOf(event)) {
+                    self.ended = null;
+                    return .none;
                 }
                 const open = (try self.expectOpen(item_kind)).*;
                 self.open = null;

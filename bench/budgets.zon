@@ -447,9 +447,11 @@
     // DeepSeek on codex, and the grok and gemini harnesses: 746,969 bytes on CI at cecf35e,
     // plus 256 (2026-12-29, native harnesses).
     // Agent tools on the grok harness: 747,383 bytes, plus 256 (2026-12-29, grok agent trees).
-    // Reasoning that xAI counts apart from the completion: 748,065 bytes on an orb,
+    // Calls that xAI opens inside a message add 273 bytes, from 747,546 to 747,819, plus 256
+    // (2026-12-29, calls in a message).
+    // Reasoning that xAI counts apart from the completion: 748,358 bytes on an orb,
     // plus 256 (2026-12-29, xAI usage).
-    .wasm_bytes = 748_321,
+    .wasm_bytes = 748_614,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.

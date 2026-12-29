@@ -3,6 +3,12 @@
   "file": "src/core/protocol/openai_responses.zig",
   "code": [
     {
+      "id": "late_message_end_fails",
+      "breaks": "a message may end after the calls that follow it",
+      "find": "if (item_kind == .message and self.ended == indexOf(event)) {",
+      "replace": "if (false and self.ended == indexOf(event)) {"
+    },
+    {
       "id": "unknown_item_fails",
       "breaks": "a later item type fails no reply",
       "find": "            else => self.unread(data),",
