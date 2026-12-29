@@ -7947,6 +7947,56 @@
     ]
   },
   {
+    "name": "generic-float-limit",
+    "note": "A model may write a number with a fraction of zeros. A limit of 50.0 cuts the command's output at 50 tokens, where it was refused.",
+    "fixture": "zeptos/generic-float-limit.json",
+    "provider": "openaiCompatible",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "count",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "generic-reasoning-apart",
+    "note": "xAI counts reasoning apart from completion_tokens and bills both. The reply's 74 output tokens are its total of 5,295 less the prompt's 5,221, 1 of text and 73 of reasoning.",
+    "fixture": "zeptos/generic-reasoning-apart.json",
+    "provider": "openaiCompatible",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "generic-compact",
     "note": "The generic harness asks for its compaction notes past 80% of a 200,000 token window, and the next request sends the compacted conversation and the kept round.",
     "fixture": "zeptos/generic-compact.json",

@@ -39,7 +39,8 @@
 //! - A call fragment without `index` belongs to the call of its id, a new id opens a call, and
 //!   one without either continues the last call. An empty id or type counts as absent.
 //! - `content` may be a list of parts, whose `thinking` parts are reasoning.
-//! - Usage never fails the reply. The largest count stands, and `total_tokens` is not read.
+//! - Usage never fails the reply. The largest count stands. `total_tokens` is read only to tell
+//!   whether `completion_tokens` leaves out the reasoning, as xAI's does and OpenAI's does not.
 //! - Equal `reasoning` and `reasoning_content` in one chunk are one text.
 //! - Reasoning, `reasoning_details`, `extra_content`, and `thought_signature` are kept as the
 //!   reply's echo (`writeEcho`), which goes back only to the provider and model that wrote it.
@@ -879,7 +880,7 @@ const UsageState = struct {
         if (!present(raw)) return;
         const wire = json.parse(WireUsage, gpa, raw.bytes) catch return;
         self.input = @max(self.input, countOf(wire.prompt_tokens) orelse 0);
-        self.output = @max(self.output, countOf(wire.completion_tokens) orelse 0);
+        self.output = @max(self.output, outputOf(gpa, wire));
         const details: WireUsage = if (present(wire.prompt_tokens_details))
             json.parse(WireUsage, gpa, wire.prompt_tokens_details.bytes) catch .{}
         else
@@ -901,6 +902,23 @@ const UsageState = struct {
         };
     }
 };
+
+/// The output tokens of `wire`, reasoning included. OpenAI counts the reasoning in
+/// `completion_tokens`. xAI counts it apart and bills both, so its `total_tokens` is the sum of
+/// the prompt, the completion, and the reasoning. Any other total leaves the completion as it is.
+fn outputOf(gpa: std.mem.Allocator, wire: WireUsage) u64 {
+    const completion = countOf(wire.completion_tokens) orelse 0;
+    if (!present(wire.completion_tokens_details)) return completion;
+    const details = json.parse(WireUsage, gpa, wire.completion_tokens_details.bytes) catch
+        return completion;
+    const reasoning = countOf(details.reasoning_tokens) orelse 0;
+    const prompt = countOf(wire.prompt_tokens) orelse return completion;
+    const total = countOf(wire.total_tokens) orelse return completion;
+    // Each count is below 2^63, so the sum of two fits.
+    const output = completion + reasoning;
+    std.debug.assert(output >= completion);
+    return if (total >= prompt and total - prompt == output) output else completion;
+}
 
 /// A count of plain digits below 2^63, the range of an `i64`, or null for any other value.
 fn countOf(raw: json.Raw) ?u64 {
@@ -929,11 +947,15 @@ fn uint(field: ?json.Uint(u63)) ?u64 {
 
 // Indexes are `Uint(u63)`: plain digits below 2^63, the range of an `i64`, and never std.json's
 // float fallback. Fields the reducer never reads are left out, so the parser skips them.
-/// The counts of `usage`, and of its `prompt_tokens_details`, which holds `cached_tokens` too.
+/// The counts of `usage`, and of its details: `cached_tokens` of the prompt's and
+/// `reasoning_tokens` of the completion's. One type for all three keeps the parse to one instance.
 const WireUsage = struct {
     prompt_tokens: json.Raw = .{},
     completion_tokens: json.Raw = .{},
+    total_tokens: json.Raw = .{},
     prompt_tokens_details: json.Raw = .{},
+    completion_tokens_details: json.Raw = .{},
+    reasoning_tokens: json.Raw = .{},
     prompt_cache_hit_tokens: json.Raw = .{},
     cached_tokens: json.Raw = .{},
 };
