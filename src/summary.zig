@@ -4,18 +4,13 @@
 //! turns: a user message after a final reply starts a turn, a user message after a tool round is
 //! added to it, and every tool call takes the next number from T1.
 //!
-//! Ported from fx at 1ed36ddd (vercel-labs/fx, Apache-2.0, Copyright 2025 Vercel, Inc.), the
-//! oracle for the generic harness, whose compactor texts are the same at 3b0043df0:
-//! - `system_prompt` of `src/core/compactor/summarize.zig:164-167`, then two newlines and
-//!   `writeRequest` of `src/core/compactor/ledger.zig:69-145` for a request after the
-//!   conversation with no saved tool calls, as `askFirstNotes` (`summarize.zig`) asks first.
-//! - The headings of `writeHeadings` and `writeHeadingRest` (`ledger.zig:148-171`), each with
-//!   how its turn begins and a line per tool call, from `heading`, `shortLine`, `indexLine`,
-//!   `appendValues`, and `appendFlat` (`summarize.zig:1018-1125`).
-//! - The message: `render` and `renderTurn` of `src/core/compactor/checkpoint.zig:276-320`, with
-//!   each turn's user messages and final reply word for word.
+//! Its origin and license are in `THIRD_PARTY_NOTICES.md`. The texts are:
+//! - The request: `system_prompt`, then two newlines and the request for notes on the
+//!   conversation before it.
+//! - The headings, each with how its turn begins and a line per tool call.
+//! - The message, with each turn's user messages and final reply word for word.
 //!
-//! Differences from the ported code:
+//! Design choices:
 //! - The message keeps the notes as the model wrote them, after the turns. A note left out is
 //!   not asked again.
 //! - The turn in progress is cut at its current round, which stays after the summary, so its

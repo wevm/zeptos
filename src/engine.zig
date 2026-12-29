@@ -2545,7 +2545,7 @@ pub const Engine = struct {
             return self.compact_limit;
         const rule: compaction.Rule = if (self.on(.codex) or self.on(.gemini))
             .codex
-        else if (self.on(.generic) or self.on(.grok)) .fx else .claude;
+        else if (self.on(.generic) or self.on(.grok)) .generic else .claude;
         return compaction.threshold(window, self.compact_limit, rule);
     }
 
@@ -15066,7 +15066,7 @@ test "a transcript keeps prompts, text, calls, results, and readable summaries, 
     };
     // Chat: the system message drops.
     const chat_history = [_][]const u8{
-        "{\"role\":\"system\",\"content\":\"fx\"},{\"role\":\"user\",\"content\":\"run\"}",
+        "{\"role\":\"system\",\"content\":\"rules\"},{\"role\":\"user\",\"content\":\"run\"}",
         "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"func" ++
             "tion\",\"function\":{\"name\":\"shell\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"c" ++
             "ontent\":\"done\",\"tool_call_id\":\"c1\"}",

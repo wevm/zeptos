@@ -9,13 +9,7 @@
  * `Client`, `Store.sqlite`, and `anthropic` with this package's shapes, so the same rounds run
  * another build of it. The default is this package.
  *
- * `--libfx DIR` instead runs libfx installed in `DIR/node_modules`, on the `wasm` or `native`
- * backend that `--backend` names, against the recorded Chat Completions reply of
- * `tests/fixtures/zeptos/generic-ping.json`, through a custom provider and an agent session with
- * `durability: memory()`.
- * A libfx session loads nothing until its first turn, so its idle row is not measured.
- *
- * Usage: `pnpm bench [--package DIR | --libfx DIR [--backend wasm|native]] [--rounds N]`. Each
+ * Usage: `pnpm bench [--package DIR] [--rounds N]`. Each
  * probe runs with `--expose-gc` in a temporary directory.
  * @module
  */
@@ -39,63 +33,9 @@ const option = (name: string) => {
   return index === -1 ? undefined : process.argv[index + 1]
 }
 const directory = Path.resolve(option('--package') ?? root)
-const libfx = option('--libfx')
-const backend = option('--backend') ?? 'wasm'
 // Turns per round after one warm-up turn, and sessions opened for the idle measurement.
 const turns = 20
 const idle = 500
-
-if (process.argv.includes('--probe') && libfx) {
-  type Agent = {
-    close(): Promise<void>
-    session(): { prompt(input: string): { result: Promise<{ stopReason: string }> } }
-  }
-  const { createFxAgent, memory } = (await import(
-    Url.pathToFileURL(Path.join(Path.resolve(libfx), 'node_modules/libfx/node.js')).href
-  )) as { createFxAgent(options: Record<string, unknown>): Agent; memory(): unknown }
-  const url = (option('--url') ?? '').replace('127.0.0.1', 'localhost')
-  const median = (values: number[]) => values.sort((a, b) => a - b)[values.length >> 1]!
-
-  const started = performance.now()
-  const agent = createFxAgent({
-    backend,
-    // In memory, as the other packages' `:memory:` SQLite store.
-    durability: memory(),
-    model: 'custom-chat',
-    provider: {
-      baseUrl: url,
-      models: { 'custom-chat': { contextWindow: 128_000, supportsToolUse: true } },
-      name: 'local',
-    },
-  })
-  const session = agent.session()
-  // `libfx` loads its engine at a session's first turn, so the cold row includes that turn.
-  const first = await session.prompt('ping').result
-  if (first.stopReason !== 'end_turn') throw new Error(`libfx ended ${first.stopReason}.`)
-  const openMs = performance.now() - started
-
-  const turnTimes: number[] = []
-  for (let turn = 0; turn < turns; turn++) {
-    const start = performance.now()
-    await session.prompt('ping').result
-    turnTimes.push(performance.now() - start)
-  }
-  const fetchTimes: number[] = []
-  for (let turn = 0; turn < turns; turn++) {
-    const start = performance.now()
-    await (await fetch(`${url}/chat/completions`, { body: '{}', method: 'POST' })).text()
-    fetchTimes.push(performance.now() - start)
-  }
-  await agent.close()
-  const round: Round = {
-    fetchMs: median(fetchTimes),
-    idleBytes: Number.NaN,
-    openMs,
-    turnMs: median(turnTimes),
-  }
-  process.stdout.write(`${JSON.stringify(round)}\n`)
-  process.exit(0)
-}
 
 if (process.argv.includes('--probe')) {
   const url = option('--url') ?? ''
@@ -160,13 +100,8 @@ if (process.argv.includes('--probe')) {
 const fixture = JSON.parse(
   Fs.readFileSync(Path.join(root, '../../tests/fixtures/anthropic/hello.json'), 'utf8'),
 ) as readonly { response: { body: string; headers: Record<string, string> } }[]
-const chat = JSON.parse(
-  Fs.readFileSync(Path.join(root, '../../tests/fixtures/zeptos/generic-ping.json'), 'utf8'),
-) as typeof fixture
 const server = Http.createServer((request, response) => {
-  const reply = (request.url ?? '').endsWith('/chat/completions')
-    ? chat[0]!.response
-    : fixture[0]!.response
+  const reply = fixture[0]!.response
   request.resume()
   request.on('end', () => {
     response.writeHead(200, reply.headers)
@@ -180,7 +115,7 @@ const address = server.address() as { port: number }
 const rounds: Round[] = []
 const count = Number(option('--rounds') ?? '10')
 for (let index = 0; index < count; index++) {
-  // A store that writes files, such as libfx's default, writes them here.
+  // A store that writes files writes them here.
   const cwd = Fs.mkdtempSync(Path.join(Os.tmpdir(), 'zeptos-bench-'))
   const child = ChildProcess.spawn(
     process.execPath,
@@ -192,7 +127,6 @@ for (let index = 0; index < count; index++) {
       '--probe',
       '--package',
       directory,
-      ...(libfx ? ['--libfx', Path.resolve(libfx), '--backend', backend] : []),
       '--url',
       `http://127.0.0.1:${address.port}`,
     ],
@@ -209,10 +143,9 @@ server.close()
 
 const median = (key: keyof Round) =>
   rounds.map((round) => round[key]).sort((a, b) => a - b)[rounds.length >> 1]!
-const name = libfx
-  ? `libfx ${backend}`
-  : (JSON.parse(Fs.readFileSync(Path.join(directory, 'package.json'), 'utf8')) as { name: string })
-      .name
+const name = (
+  JSON.parse(Fs.readFileSync(Path.join(directory, 'package.json'), 'utf8')) as { name: string }
+).name
 process.stdout.write(
   [
     `| ${name} | median of ${count} |`,
@@ -221,6 +154,6 @@ process.stdout.write(
     `| warm turn (ms) | ${median('turnMs').toFixed(2)} |`,
     `| one fetch of the reply (ms) | ${median('fetchMs').toFixed(2)} |`,
     `| turn overhead over fetch (ms) | ${(median('turnMs') - median('fetchMs')).toFixed(2)} |`,
-    `| bytes per idle session | ${libfx ? 'not measured' : Math.round(median('idleBytes'))} |`,
+    `| bytes per idle session | ${Math.round(median('idleBytes'))} |`,
   ].join('\n') + '\n',
 )

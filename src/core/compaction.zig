@@ -48,7 +48,7 @@ pub const summary_kind: journal.Kind = .compact;
 
 /// Whose rule sets the threshold: Claude Code's for the claude and plain harnesses, Codex CLI's
 /// for the codex and gemini harnesses, and the generic harness's own for the generic harness.
-pub const Rule = enum(u8) { claude, codex, fx };
+pub const Rule = enum(u8) { claude, codex, generic };
 
 /// The estimate at which automatic compaction is due. C10: never above the window.
 /// - Claude Code: a set limit clamped to the window, or else the window less
@@ -61,7 +61,7 @@ pub fn threshold(window: u64, limit: ?u64, rule: Rule) u64 {
     std.debug.assert(window > 0);
     if (rule == .codex) return @min(limit orelse window, window / 10 * 9 + window % 10 * 9 / 10);
     if (limit) |l| return @min(l, window);
-    if (rule == .fx) return window / 100 * 80 + window % 100 * 80 / 100;
+    if (rule == .generic) return window / 100 * 80 + window % 100 * 80 / 100;
     if (window <= reserved_tokens) return window / 100 * 95 + window % 100 * 95 / 100;
     return window - reserved_tokens;
 }

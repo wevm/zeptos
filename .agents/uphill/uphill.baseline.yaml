@@ -768,10 +768,6 @@ documentation:
     src/hand/README.md: { baseline: pass }
     tests/fixtures/README.md: { baseline: pass }
     tests/golden/README.md: { baseline: pass }
-    tests/oracle/fx/generic-errors/README.md: { baseline: pass }
-    tests/oracle/fx/generic-ping/README.md: { baseline: pass }
-    tests/oracle/fx/generic-tool-edges/README.md: { baseline: pass }
-    tests/oracle/fx/generic-tools/README.md: { baseline: pass }
     tests/replay/README.md: { baseline: pass }
   weasel-words:
     "*": { baseline: pass }
@@ -808,7 +804,7 @@ documentation:
     src/core/harness/codex/never.md: { baseline: pass }
     src/core/harness/generic/README.md: { baseline: pass }
     tests/fixtures/openai-chat/README.md: { baseline: pass }
-    tests/oracle/fx/openai-chat/README.md: { baseline: pass }
+    tests/oracle/openai-chat/README.md: { baseline: pass }
     tests/replay/README.md: { baseline: pass }
   verb-tenses:
     "*": { baseline: pass }

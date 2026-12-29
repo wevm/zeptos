@@ -8,28 +8,27 @@
 //! order, at `[DONE]`. Each payload's JSON is parsed into a fixed scratch buffer that resets per
 //! payload, so a streamed token costs no heap allocation.
 //!
-//! Ported from fx `src/gateway/chat_completions_protocol.zig` at 1ed36ddd, the oracle for Chat
-//! Completions (Apache-2.0), and compared with it on `tests/fixtures/openai-chat`:
+//! Its origin and license are in `THIRD_PARTY_NOTICES.md`. It is compared with the reference
+//! outputs in `tests/oracle/openai-chat` on `tests/fixtures/openai-chat`:
 //!
-//! - `[DONE]` before a finish reason is incomplete, and after one it ends the reply (`:646-650`).
-//! - A payload nested past 64 levels is refused before parsing (`:651`, `json_depth.zig:14-37`).
-//!   Text that is not JSON is `MalformedChunk`, valid JSON of the wrong shape `InvalidChunk`
-//!   (`:652-659`).
-//! - A non-null `error` fails the reply (`:661`) with the `failed` output, with `error.type` as
+//! - `[DONE]` before a finish reason is incomplete, and after one it ends the reply.
+//! - A payload nested past 64 levels is refused before parsing. Text that is not JSON is
+//!   `MalformedChunk`, valid JSON of the wrong shape `InvalidChunk`.
+//! - A non-null `error` fails the reply with the `failed` output, with `error.type` as
 //!   `raw` and `error.message`.
-//! - `choices` holds at most one choice, with `index` 0 (`:664-675`).
-//! - `role` is "assistant", and `function_call` and `audio` are refused (`:690-692`).
-//! - Reasoning comes from `reasoning`, then `reasoning_content`, before `content` (`:713-728`,
-//!   `:1016-1023`). `reasoning_details` must be an array of objects (`:730-747`).
-//! - A non-empty `refusal` ends the reply as refused (`:696-699`, `:890`).
+//! - `choices` holds at most one choice, with `index` 0.
+//! - `role` is "assistant", and `function_call` and `audio` are refused.
+//! - Reasoning comes from `reasoning`, then `reasoning_content`, before `content`.
+//!   `reasoning_details` must be an array of objects.
+//! - A non-empty `refusal` ends the reply as refused.
 //! - Tool call fragments: at most `calls.len` per chunk and by index, no repeated index in one
 //!   chunk, `type` "function", a stable id unique across calls, names concatenated up to 128
-//!   bytes, and arguments concatenated per index (`:800-827`). A call while `tool_choice` is
-//!   `none` is refused (`:803`).
+//!   bytes, and arguments concatenated per index. A call while `tool_choice` is `none` is
+//!   refused.
 //! - At `[DONE]`, `content_filter` and a refusal end the reply. Every call needs an id, a name of
-//!   `[A-Za-z0-9_.-]`, and arguments within the nesting limit (`:879-904`).
+//!   `[A-Za-z0-9_.-]`, and arguments within the nesting limit.
 //!
-//! Differences from the ported code. Servers other than OpenAI's send what it refuses, as the
+//! Differences from the reference. Servers other than OpenAI's send what it refuses, as the
 //! replies in `tests/fixtures/providers` show, and `zig build recordings` reads all of them:
 //!
 //! - `id` and `model` are not compared between chunks.

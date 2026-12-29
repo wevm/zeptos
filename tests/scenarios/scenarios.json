@@ -14016,7 +14016,7 @@
   },
   {
     "name": "rules-generic",
-    "note": "The generic harness sends fx's rules format and Codex's skills list before the conversation, and again after the compaction.",
+    "note": "The generic harness sends its rules format and Codex's skills list before the conversation, and again after the compaction.",
     "fixture": "zeptos/generic-compact.json",
     "provider": "openaiCompatible",
     "session": {

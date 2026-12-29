@@ -3,7 +3,7 @@
 // Each dated note names the change that moved a budget, which `git log` finds.
 .{
     // 1,682,768 bytes measured once the default build links the chat family: Chat Completions,
-    // fx's generic harness, and its file tools (ReleaseSafe, stripped, baseline CPU,
+    // the generic harness, and its file tools (ReleaseSafe, stripped, baseline CPU,
     // 2026-11-18, the generic harness). +2.7%. `zeptos_*_bytes` below hold each family alone.
     // 1,738,832 bytes with the connect, head, and stall timer tasks (2026-11-19).
     // 1,756,368 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -96,7 +96,7 @@
     // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
     // 2,774,352 bytes on an orb, +47,360 against 5c35348 measured on the same orb, with compaction on every
     // harness (2026-12-06, codex and generic compaction): the codex remote and local summaries,
-    // fx's notes for the generic harness, and overflow recovery. The budget rises by this change's growth.
+    // the generic harness's notes, and overflow recovery. The budget rises by this change's growth.
     // 2,811,728 bytes on an orb, +37,632 against c1ed998 (2,774,096) measured on the same orb, with
     // hooks (2026-12-06, hooks): the hook operation, the merge, the held results, and the captured
     // texts. The budget rises by this change's growth.
@@ -268,7 +268,7 @@
     // Zembed 0.44.2).
     .zeptos_bytes = 16_738_768,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
-    // fx's prompt and tool text (2026-11-18, the generic harness). +2.8%.
+    // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
     // anthropic family's growth below. 238,464 bytes with the manual `compact` command
     // (2026-11-19, manual compaction). +1.5%.
@@ -444,7 +444,7 @@
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
-    // 195,937 bytes once it serves the codex catalog (24 KB, apply_patch) and fx's generic
+    // 195,937 bytes once it serves the codex catalog (24 KB, apply_patch) and the generic
     // catalog (29 KB, the file tools) to JavaScript hosts (2026-11-21, every
     // harness's tools in the TypeScript workspace). +2.1%.
     // 202,991 bytes, +4,418, with nested Bash calls (2026-11-22, claude Code Mode): the nested plan, its
@@ -1182,7 +1182,7 @@
     // engine (2026-12-06, MCP servers). jxom raised the budget by this change's growth.
     // 1,595,088 bytes on an orb, +49,408 against 5c35348 measured on the same orb, with compaction on every
     // harness (2026-12-06, codex and generic compaction): the compaction core, the summary path,
-    // and fx's notes, which the chat build linked none of. The budget rises by this change's growth.
+    // and the generic notes, which the chat build linked none of. The budget rises by this change's growth.
     // 1,599,184 bytes on an orb, +4,096 against c1ed998 (1,595,088) measured on the same orb, with
     // hooks (2026-12-06, hooks): the `hooks` setting, the turn's `stopping` phase, and the `hook`
     // operation, since the generic harness serves no hooks. The budget rises by this change's growth.

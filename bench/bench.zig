@@ -7,7 +7,7 @@
 //! PATH] [--mcp-wasm PATH] [--claude-code-wasm PATH] [--voice-wasm PATH]
 //!       [--zeptos-anthropic PATH] [--zeptos-openai PATH] [--zeptos-chat PATH] [--wasm-anthropic PATH]
 //!       [--wasm-openai PATH] [--wasm-chat PATH] [--zeptos-gemini PATH] [--wasm-gemini PATH]
-//!       [--fx PATH] [--rounds N] [--budgets bench/budgets.zon]
+//!       [--rounds N] [--budgets bench/budgets.zon]
 //!       [--long-fixture PATH --long-steps N]
 //!
 //! The `-anthropic`, `-openai`, `-chat`, and `-gemini` files are builds that link one protocol
@@ -37,7 +37,7 @@
 //! With `--budgets`, the zeptos rows are checked against the file and a breach exits 1.
 const std = @import("std");
 
-const Subject = enum { zeptos, fx };
+const Subject = enum { zeptos };
 const Kind = enum { startup, turn, long, codex, hand_cold, hand_warm, @"resume" };
 
 const Row = struct {
@@ -102,7 +102,6 @@ fn run(init: std.process.Init) !bool {
         mcp_wasm: ?[]const u8 = null,
         claude_code_wasm: ?[]const u8 = null,
         voice_wasm: ?[]const u8 = null,
-        fx: ?[]const u8 = null,
         rounds: usize = 30,
         budgets: ?[]const u8 = null,
         long_fixture: ?[]const u8 = null,
@@ -176,10 +175,6 @@ fn run(init: std.process.Init) !bool {
         )) opt.voice_wasm = value else if (std.mem.eql(
             u8,
             name,
-            "--fx",
-        )) opt.fx = value else if (std.mem.eql(
-            u8,
-            name,
             "--rounds",
         )) opt.rounds = try std.fmt.parseInt(
             usize,
@@ -248,10 +243,6 @@ fn run(init: std.process.Init) !bool {
             },
             .env = zeptos_env_ptr,
         },
-    );
-    if (opt.fx) |fx| try rows.append(
-        arena,
-        .{ .subject = .fx, .kind = .startup, .argv = &.{ fx, "--version" }, .env = null },
     );
     if (opt.resume_turns > 0) try rows.append(
         arena,
@@ -405,13 +396,8 @@ fn run(init: std.process.Init) !bool {
             "--- | --- | --- | --- | --- |\n",
         .{},
     );
-    var sizes: [2]?u64 = .{ null, null };
-    for ([_]struct { Subject, ?[]const u8 }{ .{ .zeptos, zeptos }, .{ .fx, opt.fx } }) |entry| {
-        const path = entry[1] orelse continue;
-        const stat = try std.Io.Dir.cwd().statFile(io, path, .{});
-        sizes[@backingInt(entry[0])] = stat.size;
-        try out.print("| {s} | binary bytes | {d} | | | |\n", .{ @tagName(entry[0]), stat.size });
-    }
+    const zeptos_size = (try std.Io.Dir.cwd().statFile(io, zeptos, .{})).size;
+    try out.print("| zeptos | binary bytes | {d} | | | |\n", .{zeptos_size});
     var wasm_bytes: ?u64 = null;
     if (opt.wasm) |path| {
         wasm_bytes = (try std.Io.Dir.cwd().statFile(io, path, .{})).size;
@@ -577,7 +563,7 @@ fn run(init: std.process.Init) !bool {
             return error.InvalidBudgets;
         };
         const checks = [_]struct { []const u8, ?u64, u64 }{
-            .{ "zeptos_bytes", sizes[0], budgets.zeptos_bytes },
+            .{ "zeptos_bytes", zeptos_size, budgets.zeptos_bytes },
             .{ "wasm_bytes", wasm_bytes, budgets.wasm_bytes },
             .{ "workspace_wasm_bytes", workspace_wasm_bytes, budgets.workspace_wasm_bytes },
             .{ "tree_wasm_bytes", tree_wasm_bytes, budgets.tree_wasm_bytes },
@@ -921,7 +907,7 @@ fn usage() noreturn {
             "[--claude-code-wasm PATH] [--voice-wasm PATH] " ++
             "[--zeptos-anthropic PATH] [--zeptos-openai PATH] [--zeptos-chat PATH] [--wasm-anthropic PATH] " ++
             "[--wasm-openai PATH] [--wasm-chat PATH] [--zeptos-gemini PATH] [--wasm-gemini PATH] " ++
-            "[--fx PATH] [--rounds N] [--budgets FILE] " ++
+            "[--rounds N] [--budgets FILE] " ++
             "[--long-fixture PATH --long-steps N] [--codex-fixture PATH] [--tree-agents N]\n",
         .{},
     );

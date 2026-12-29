@@ -24,8 +24,8 @@
 //!   roots, their aliases, the order of the skills, and the list, which names no description
 //!   since `OmitSkillDescriptions` is on by default.
 //!
-//! The `generic` harness follows fx at `1ed36ddd`, `src/builtins/context.zig`: `~/.zeptos/AGENTS.md`
-//! where fx reads `~/.fx/AGENTS.md`, each directory below the home directory, and the workspace.
+//! The `generic` harness reads `~/.zeptos/AGENTS.md`, each directory below the home directory, and
+//! the workspace. The origin and license of its format are in `THIRD_PARTY_NOTICES.md`.
 //! The `grok` harness is zeptos's own, and the hosts read the same files for it. Grok Build also
 //! reads `CLAUDE.md` and rules directories, which zeptos leaves to the `claude` harness.
 //!
@@ -39,10 +39,10 @@
 //!   send the same bytes.
 //! - Claude Code sends the rules as the first user message and lists the skills in its environment
 //!   message. zeptos sends both as the last system blocks, which a summary keeps.
-//! - Claude Code and fx add a subdirectory's rules once a tool reads a file in it. zeptos reads
+//! - Claude Code adds a subdirectory's rules once a tool reads a file in it. zeptos reads
 //!   the rules once, when a session opens.
 //! - Codex's `/etc/codex/skills`, its bundled skills, and `agents/openai.yaml` are not read.
-//! - fx sends skills behind a toolbox tool. The generic harness sends Codex's list instead.
+//! - The generic harness sends Codex's skills list.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
@@ -74,7 +74,7 @@ const max_total = 256 << 10;
 const max_read = 8 << 20;
 /// Codex's `project_doc_max_bytes`.
 const codex_total = 32 << 10;
-/// fx's `project_instruction_file_bytes`.
+/// The most one generic rules file sends.
 const generic_file = 64 << 10;
 const max_files = 256;
 /// The levels of `@path` imports Claude Code follows.
@@ -129,8 +129,8 @@ const codex_skills = "<skills_instructions>\n## Skills\nA skill is a set of loca
     "used. Each entry includes a name and a short path that can be expanded into an absolute " ++
     "path using the skill roots table.\n### Skill roots\n";
 
-/// The first paragraph of fx's `project_instruction_guidance`. The second announces the rules of
-/// subdirectories, which zeptos does not add.
+/// The guidance before the generic rules. zeptos adds no rules of subdirectories, so it does not
+/// announce them.
 const generic_guidance = "<project-instructions-guidance>\nDirect user instructions take " ++
     "precedence over project instructions. When project instructions conflict, follow the " ++
     "narrowest applicable project scope.\n</project-instructions-guidance>";
@@ -982,7 +982,7 @@ fn genericInstructions(r: *Reader) Allocator.Error![]const u8 {
     if (home.len > 0) {
         const path = try r.join(&.{ home, ".zeptos", generic_file_name });
         try genericSection(r, &out, "global-rules", path, null);
-        // fx reads the directories between the home directory and the workspace.
+        // The directories between the home directory and the workspace give scoped rules.
         var i = r.directories.len;
         while (i > 1) : (i -= 1) {
             const dir = r.directories[i - 1];
@@ -1009,7 +1009,7 @@ fn genericSection(
     if (out.items.len >= max_total / 2) return;
     const body = trimmed(try r.text(path, generic_file) orelse return);
     if (body.len == 0) return;
-    // fx names a path in the workspace relative to it, and any other in full.
+    // A path in the workspace is named relative to it, and any other in full.
     const own = inside(r.options.root, path);
     const shown = if (own) path[r.options.root.len..] else path;
     try out.print(r.arena, "\n\n<{s} from=\"", .{tag});
@@ -1022,7 +1022,7 @@ fn genericSection(
     assert(out.items.len > body.len);
 }
 
-/// fx's `writeScalar`, for a path in an attribute.
+/// Markup, quotes, and control characters as character references, for a path in an attribute.
 fn attribute(arena: Allocator, out: *std.ArrayList(u8), text: []const u8) Allocator.Error!void {
     for (text) |c| switch (c) {
         '&' => try out.appendSlice(arena, "&amp;"),

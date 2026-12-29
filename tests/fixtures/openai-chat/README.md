@@ -1,6 +1,6 @@
 # Chat Completions streams
 
-The shared corpus for `src/core/protocol/openai_chat.zig` and fx's Chat Completions reducer. Each file is one SSE response body. `tests/openai_chat.zig` reduces every file and compares the result with fx's in `tests/oracle/fx/openai-chat/reducer`.
+The shared corpus for `src/core/protocol/openai_chat.zig` and the reference Chat Completions reducer. Each file is one SSE response body. `tests/openai_chat.zig` reduces every file and compares the result with the golden in `tests/oracle/openai-chat/reducer`.
 
 `tests/fixtures/openai` holds Responses API exchanges (`/v1/responses`), not Chat Completions, so this corpus holds none of them.
 
@@ -8,12 +8,12 @@ The shared corpus for `src/core/protocol/openai_chat.zig` and fx's Chat Completi
 
 | File | Source |
 | --- | --- |
-| `chat-text.sse`, `chat-tool-call.sse`, `chat-length.sse`, `chat-json-schema.sse`, `chat-max-completion-tokens-ignored.sse` | vercel-labs/fx at `1ed36dddc3dd25ccc94058116834dd34a07baee6`, `tests/e2e/fixtures/custom-endpoint-captures/` (Apache-2.0). Recorded from Ollama 0.33.3 with `qwen2.5`, copied unedited. That directory's README lists each request. |
+| `chat-text.sse`, `chat-tool-call.sse`, `chat-length.sse`, `chat-json-schema.sse`, `chat-max-completion-tokens-ignored.sse` | Captures from the reference Chat Completions implementation at the revision `THIRD_PARTY_NOTICES.md` names (Apache-2.0). Recorded from Ollama 0.33.3 with `qwen2.5`, copied unedited. |
 | `workers-ai-hello.sse` | Written for zeptos: a Workers AI stream of `Hello` and ` from zeptos.`, with usage on the finish chunk, as Cloudflare sends it. |
 
 ## Written for this corpus
 
-Each stream below covers one edge case, written by hand rather than recorded. The chunk shapes follow the recorded files and the shapes fx's own tests use (`src/gateway/chat_completions_protocol.zig` at `1ed36ddd`).
+Each stream below covers one edge case, written by hand rather than recorded. The chunk shapes follow the recorded files and the shapes the reference implementation's own tests use.
 
 | File | Case |
 | --- | --- |

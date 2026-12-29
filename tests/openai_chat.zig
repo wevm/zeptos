@@ -2,7 +2,7 @@
 //!
 //! Every stream in `tests/fixtures/openai-chat` goes through `core.sse` and
 //! `core.protocol.openai_chat` whole, a byte at a time, and split at every byte, and each trace
-//! must equal the oracle trace in `tests/oracle/fx/openai-chat/reducer` (that directory's README
+//! must equal the oracle trace in `tests/oracle/openai-chat/reducer` (that directory's README
 //! holds the commands). The comparison applies this mapping, the whole of what differs, each item
 //! stated in `src/core/protocol/openai_chat.zig`:
 //!
@@ -15,7 +15,7 @@
 //! - The oracle refuses the streams in `accepted`, which real servers send, and the reducer reads
 //!   them. Their traces are written there by hand from the streams.
 //!
-//! Each body in `tests/oracle/fx/openai-chat/writer` is the oracle request for one
+//! Each body in `tests/oracle/openai-chat/writer` is the oracle request for one
 //! conversation, and the writer must produce it byte for byte.
 const std = @import("std");
 const core = @import("core");
@@ -294,7 +294,7 @@ const Message = union(enum) {
     result: struct { []const u8, []const u8 },
 };
 
-/// The conversations behind the bodies in `tests/oracle/fx/openai-chat/writer`, as the writer's
+/// The conversations behind the bodies in `tests/oracle/openai-chat/writer`, as the writer's
 /// inputs. A conversation whose body sends a tool choice has a non-null `tool_choice` here.
 const conversations =
     [_]struct { name: []const u8, request: chat.Request, history: []const Message }{

@@ -369,7 +369,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = engine }, .{ .name = "workspace", .module = workspace }, .{ .name = "tree", .module = tree }, .{ .name = "hand", .module = hand }, .{ .name = "mcp", .module = mcp } },
     });
 
-    // Release builds ship without debug info, as fx's do; `-Dstrip=false` keeps it for profiling.
+    // Release builds ship without debug info, and `-Dstrip=false` keeps it for profiling.
     const strip = b.option(bool, "strip", "Strip debug info (default: on for release modes)") orelse (optimize != .debug);
     // Code Mode cells run in a Zembed sandbox in process (`src/sdk/sandbox.zig`), in `zeptos` and
     // the SDK alike. Its own module, since the hand-built simulation checks compile the host
@@ -496,10 +496,11 @@ pub fn build(b: *std.Build) void {
     host_test_module.addImport("sandbox", b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = host_test_module }, .{ .name = "zembed", .module = zembedSdk(b, target, optimize) } } }));
     const host_tests = b.addTest(.{ .root_module = host_test_module });
     const cli_tests = b.addTest(.{ .root_module = zeptos.root_module });
-    // The Chat Completions reducer and writer against fx's goldens, over the shared corpus.
+    // The Chat Completions reducer and writer against `tests/oracle/openai-chat`, over the shared
+    // corpus.
     const chat_options = b.addOptions();
     chat_options.addOptionPathDirectory("corpus", b.path("tests/fixtures/openai-chat"));
-    chat_options.addOptionPathDirectory("goldens", b.path("tests/oracle/fx/openai-chat"));
+    chat_options.addOptionPathDirectory("goldens", b.path("tests/oracle/openai-chat"));
     const chat_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/openai_chat.zig"),
         .target = target,
@@ -788,7 +789,7 @@ pub fn build(b: *std.Build) void {
         };
     }
 
-    // The engine as a wasm32-freestanding module, with fx's size flags (AGENTS.md, Binary size).
+    // The engine as a wasm32-freestanding module, with the size flags of AGENTS.md, Binary size.
     // Its own module graph, because the cores compile for wasm32 here, not for the host.
     const wasm_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding });
     const wasm_opt_out = wasmOpt(b, wasm_opt, engineWasm(b, wasm_target, families));
@@ -1301,7 +1302,6 @@ pub fn build(b: *std.Build) void {
     bench_run.addArg("--budgets");
     bench_run.addFileArg(b.path("bench/budgets.zon"));
     bench_run.addArgs(&.{ "--rounds", b.option([]const u8, "rounds", "Benchmark rounds (default 30)") orelse "30" });
-    if (b.option([]const u8, "fx", "fx binary for benchmark rows")) |fx| bench_run.addArgs(&.{ "--fx", fx });
     bench_run.has_side_effects = true;
     const bench = b.step("bench", "Measure size, startup, and one turn, and check bench/budgets.zon");
     bench.dependOn(&bench_run.step);
@@ -1354,8 +1354,7 @@ pub fn build(b: *std.Build) void {
     metrics_run.addPrefixedDirectoryArg("fwsrc=", b.path("bench/frameworks"));
     const frameworks_dir = b.option([]const u8, "metrics-frameworks", "Directory of agent framework prefixes that `zig build frameworks` fills");
     for ([_][2][]const u8{
-        .{ "fx", "fx binary" },
-        .{ "npm", "npm prefix with @anthropic-ai/claude-code, @openai/codex, opencode-ai, and libfx installed, and @earendil-works/pi-coding-agent in its pi/ prefix" },
+        .{ "npm", "npm prefix with @anthropic-ai/claude-code, @openai/codex, and opencode-ai installed, and @earendil-works/pi-coding-agent in its pi/ prefix" },
     }) |entry| metrics_run.addArgs(&.{ "--var", b.fmt("{s}={s}", .{ entry[0], b.option([]const u8, b.fmt("metrics-{s}", .{entry[0]}), entry[1]) orelse "" }) });
     metrics_run.addArgs(&.{ "--var", b.fmt("frameworks={s}", .{frameworks_dir orelse ""}) });
     // `zig build frameworks` installs each framework the metrics compare into its own prefix.
@@ -1655,7 +1654,7 @@ fn cellsModule(b: *std.Build, core: *std.Build.Module, target: std.Build.Resolve
     return b.createModule(.{ .root_source_file = b.path("src/cells/cells.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "core", .module = core }} });
 }
 
-/// The engine as a wasm32-freestanding module, with fx's size flags (AGENTS.md, Binary size), in
+/// The engine as a wasm32-freestanding module, with the size flags of AGENTS.md, Binary size, in
 /// its own module graph, because the cores compile for wasm32 here, not for the host.
 fn engineWasm(b: *std.Build, wasm_target: std.Build.ResolvedTarget, families: Families) *std.Build.Step.Compile {
     const wasm_core = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = wasm_target, .optimize = .ReleaseSmall });
