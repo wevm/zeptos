@@ -1125,12 +1125,17 @@ const agent_tools: [agent_names.len]Tool = blk: {
 /// rules hold (`developers/model-capabilities/text/structured-outputs`, Rejected schemas, read on
 /// 2026-12-29). llama.cpp's `common/json-schema-to-grammar.cpp` refuses that schema too. So the
 /// last two forms leave those rules out, and the tree enforces them on each call.
+///
+/// xAI also turns a string argument that reads as a number, a boolean, or null into that value
+/// when the schema allows both, in its Responses and Chat Completions APIs (observed on
+/// 2026-12-29): the string `1.10` arrived as `1.1`. So the last two forms offer `submit_result` no
+/// such scalar, and the tree decodes a string that holds the value its contract asks for.
 pub const AgentShape = enum { messages, responses, xai, chat };
 
 /// The agent tools as direct tools, each after a comma, in `shape`. The codex harness sends the
 /// same text, since the agent tree is zeptos's own and Codex CLI's has other tools.
 pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.Error!void {
-    for (agent_tools, relative_splices, conditional_splices) |tool, edit, cut| {
+    for (agent_tools, relative_splices, plain_splices) |tool, edit, cut| {
         try out.raw(switch (shape) {
             .messages => ",{\"name\":\"",
             .responses, .xai => ",{\"type\":\"function\",\"name\":\"",
@@ -1185,10 +1190,18 @@ pub fn writeAgentNested(out: *json.Out, relative: bool) json.Error!void {
 /// replaces one match in the schema as it is written, so the binary holds only the new bytes.
 const Splice = struct { at: u32, len: u32, new: []const u8 };
 
-/// The top-level `if`, `then`, and `else` of each schema that has them, cut out.
-const conditional_splices: [agent_names.len]?Splice = blk: {
+/// What the `xai` and `chat` forms leave out (`AgentShape`): the scalars of `submit_result` that
+/// are not strings, and the top-level `if`, `then`, and `else` of each schema that has them.
+const plain_splices: [agent_names.len]?Splice = blk: {
     @setEvalBranchQuota(1_000_000);
     var result: [agent_names.len]?Splice = @splat(null);
+    std.debug.assert(std.mem.eql(u8, agent_names[0], "submit_result"));
+    std.debug.assert(member(agent_tools[0].schema, "if") == null);
+    result[0] = splice(
+        agent_tools[0].schema,
+        ",{\"type\":\"number\"},{\"type\":\"boolean\"},{\"type\":\"null\"}",
+        "",
+    );
     for (agent_tools, &result) |tool, *slot| {
         if (member(tool.schema, "if") == null) continue;
         var rules: []const u8 = "";

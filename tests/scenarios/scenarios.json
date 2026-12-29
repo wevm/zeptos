@@ -12422,6 +12422,22 @@
     ]
   },
   {
+    "name": "grok-agents-count",
+    "note": "A child whose contract asks for an integer submits it as a string, which the tree decodes.",
+    "fixture": "zeptos/grok-agents-count.json",
+    "mode": "script",
+    "provider": "xai",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "grok-4.7", "harness": "grok", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "grok-agents-interrupt",
     "note": "A Grok session starts a child at the effort the call names and interrupts its command.",
     "fixture": "zeptos/grok-agents-interrupt.json",
