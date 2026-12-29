@@ -475,8 +475,8 @@ pub const Session = struct {
         /// Interactions requests, for `providers.google`. Null takes the harness the provider
         /// names for the model, such as `generic` on `providers.groq`, and `claude` when it names
         /// none. `grok` sends zeptos's own prompt and tools as xAI Responses requests, and is the
-        /// default of `providers.xai`. It calls its tools directly and offers no agent tools, hand,
-        /// or background task.
+        /// default of `providers.xai`. It calls its tools directly and offers no hand or
+        /// background task.
         harness: ?Harness = null,
         /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's
         /// base prompt on `codex` and `generic`, and zeptos's own on `grok` and `gemini`. The harness keeps
@@ -512,9 +512,8 @@ pub const Session = struct {
         provider: ?[]const u8 = null,
         /// How many levels deep the host and the model may start agents. Each
         /// agent is a session of its own, on a thread of its own, running the workspace's tools
-        /// in the same root, on the session's harness and provider. Needs the claude, codex,
-        /// grok, generic, or gemini harness. 0 offers no agent tools, as the TypeScript package's
-        /// default.
+        /// in the same root, on the session's harness and provider. A plain agent gets only the
+        /// agent tools. 0 offers none, as the TypeScript package's default.
         max_depth: u8 = 0,
         /// The resident agent limit, from 1 to 100,000. Idle and closed host threads retain
         /// their ids without counting against this limit. The directory holds up to 100,000 ids.
@@ -577,8 +576,7 @@ pub const Session = struct {
         InvalidRoot,
         /// The client's store cannot be read.
         StoreUnavailable,
-        /// `max_depth` is above 0 without the claude, codex, grok, generic, or gemini harness, or
-        /// without the workspace plugin.
+        /// `max_depth` is above 0 without the workspace plugin.
         AgentsUnavailable,
         /// The provider's `plan` names no login this build reads.
         NoLogin,
@@ -780,14 +778,7 @@ pub const Session = struct {
         const workspace = if (options.hand) |id|
             client.hands.get(id) orelse return error.HandUnavailable
         else if (client.workspace) |p| p.workspace else null;
-        // These harnesses offer the agent tools, and every agent runs the root's.
-        const agent_harness = (options.harness == .claude and engine.serves(.claude)) or
-            (options.harness == .codex and engine.serves(.codex)) or
-            (options.harness == .grok and engine.serves(.grok)) or
-            (options.harness == .generic and engine.serves(.generic)) or
-            (options.harness == .gemini and engine.serves(.gemini));
-        if (options.max_depth > 0 and (!agent_harness or
-            client.workspace == null)) return error.AgentsUnavailable;
+        if (options.max_depth > 0 and client.workspace == null) return error.AgentsUnavailable;
         if (options.max_agents == 0 or options.max_agents > 100_000 or
             options.max_drives == 0) return error.InvalidCommand;
         const leased = options.inbox orelse (client.options.store != null);
@@ -1040,11 +1031,12 @@ pub const Session = struct {
             .policy = options.policy,
             .relative_addressing = options.relative_addressing,
             .harness = switch (options.harness.?) {
+                .claude => .claude,
+                .plain => .plain,
                 .codex => .codex,
-                .grok => .grok,
                 .generic => .generic,
+                .grok => .grok,
                 .gemini => .gemini,
-                else => .claude,
             },
             // Each agent runs cells of its own, on the root's runtime with the root's limits.
             .cells = if (self.cells) |c| .{ .runtime = c.runtime, .limits = c.limits } else null,

@@ -1555,7 +1555,7 @@ Examples: [`compact.ts`](./bindings/ts/examples/compact.ts), [`compact.zig`](./e
 
 ### Agent tree
 
-With `maxDepth` above 0, the model starts agents, each a session of its own. A child's completion starts its parent's next turn, and the tree resumes with the session. The claude, codex, grok, generic, and gemini harnesses offer the agent tools, and every agent runs its session's harness and provider:
+With `maxDepth` above 0, the model starts agents, each a session of its own. A child's completion starts its parent's next turn, and the tree resumes with the session. Every agent runs its session's harness and provider, and a plain agent gets only the agent tools:
 
 ```ts
 // The model may start agents one level deep, each a session of its own.

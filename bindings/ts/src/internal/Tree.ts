@@ -42,8 +42,8 @@ export const names: ReadonlySet<string> = new Set([
   'submit_result',
 ])
 
-/** The harnesses that offer the agent tools, `Harness` of `src/tree/tree.zig`, in order. */
-export const harnesses = ['claude', 'codex', 'grok', 'generic', 'gemini'] as const
+/** The harnesses, `Harness` of `src/tree/tree.zig`, in order. */
+export const harnesses = ['claude', 'codex', 'grok', 'generic', 'gemini', 'plain'] as const
 
 /** `core.tree.Status`, in order. */
 export const statuses = [

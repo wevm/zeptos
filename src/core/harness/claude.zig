@@ -1120,39 +1120,46 @@ const agent_tools: [agent_names.len]Tool = blk: {
 };
 
 /// The request shape a direct agent tool takes: a Messages tool, a Responses function in the form
-/// of Codex CLI's `tools.json`, a function without `strict` for xAI and Gemini Interactions, or a
-/// Chat Completions function. The last two forms leave out the conditional rules, which hold
-/// properties whose schema is `false`, and the tree enforces those rules on each call:
+/// of Codex CLI's `tools.json`, a Messages tool for the plain harness, a function without `strict`
+/// for xAI and Gemini Interactions, or a Chat Completions function. The last three forms leave out
+/// the conditional rules, which hold properties whose schema is `false`, and the tree enforces
+/// those rules on each call:
 /// - xAI refuses such a property (`developers/model-capabilities/text/structured-outputs`,
 ///   Rejected schemas, read on 2026-12-29).
 /// - Google documents no `if` for a function's schema, and does document self-reference through
 ///   `$ref`, which `spawn_agent` needs (https://ai.google.dev/gemini-api/docs/function-calling and
 ///   https://docs.cloud.google.com/gemini/platform/models/tools/function-calling, read on
 ///   2026-12-29).
-/// - llama.cpp's `common/json-schema-to-grammar.cpp` refuses a `false` schema.
-pub const AgentShape = enum { messages, responses, loose, chat };
+/// - llama.cpp's `common/json-schema-to-grammar.cpp` refuses a `false` schema, and it serves both
+///   Chat Completions and Messages.
+pub const AgentShape = enum { messages, responses, plain, loose, chat };
 
-/// The agent tools as direct tools, each after a comma, in `shape`. The codex harness sends the
-/// same text, since the agent tree is zeptos's own and Codex CLI's has other tools.
+/// The agent tools as direct tools in `shape`, joined to the list `out` ends in. The codex harness
+/// sends the same text, since the agent tree is zeptos's own and Codex CLI's has other tools.
 pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.Error!void {
+    std.debug.assert(out.len > 0);
     for (agent_tools, relative_splices, conditional_splices) |tool, edit, cut| {
+        if (out.buffer[out.len - 1] != '[') try out.byte(',');
         try out.raw(switch (shape) {
-            .messages => ",{\"name\":\"",
-            .responses, .loose => ",{\"type\":\"function\",\"name\":\"",
-            .chat => ",{\"type\":\"function\",\"function\":{\"name\":\"",
+            .messages, .plain => "{\"name\":\"",
+            .responses, .loose => "{\"type\":\"function\",\"name\":\"",
+            .chat => "{\"type\":\"function\",\"function\":{\"name\":\"",
         });
         try out.raw(tool.name);
         try out.raw("\",\"description\":\"");
         try out.raw(tool.description);
         try out.raw(switch (shape) {
-            .messages => "\",\"input_schema\":",
+            .messages, .plain => "\",\"input_schema\":",
             .responses => "\",\"strict\":false,\"parameters\":",
             .loose, .chat => "\",\"parameters\":",
         });
         var at: u32 = 0;
         for ([_]?Splice{
             if (relative) edit else null,
-            if (shape == .loose or shape == .chat) cut else null,
+            switch (shape) {
+                .messages, .responses => null,
+                .plain, .loose, .chat => cut,
+            },
         }) |splice_or_null| if (splice_or_null) |e| {
             std.debug.assert(e.at >= at);
             try out.raw(tool.schema[at..e.at]);

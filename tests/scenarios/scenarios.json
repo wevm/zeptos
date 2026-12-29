@@ -12508,6 +12508,61 @@
     ]
   },
   {
+    "name": "plain-agents",
+    "note": "A plain session starts a child and takes its result as the next turn. The child's Bash call finds no such tool. After a reopen the child goes on from its journal, takes a message, and submits again, and the root lists and closes it. Each request offers the agent tools alone.",
+    "fixture": "zeptos/plain-agents.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "custom-claude", "harness": "plain", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "until": { "event": "run.completed", "count": 2 } },
+      { "reopen": true },
+      { "send": { "prompt": "Then say bye.", "requestId": "r2" } },
+      { "wait": "r2" }
+    ]
+  },
+  {
+    "name": "plain-agents-interrupt",
+    "note": "A plain session interrupts a child whose reply has not come.",
+    "fixture": "zeptos/plain-agents-interrupt.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "custom-claude", "harness": "plain", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
+    "name": "plain-agents-compact",
+    "note": "A plain session with agent tools compacts a history that holds a call to one, so the summary request offers them too. Its reply calls a tool, and the second request forbids that with tool_choice none. The call after it outlasts three 500s, as a call with tools does (R1).",
+    "fixture": "zeptos/plain-agents-compact.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "harness": "plain",
+      "maxDepth": 1,
+      "compaction": { "windowTokens": 100000 }
+    },
+    "steps": [
+      { "send": { "prompt": "Which agents run?", "requestId": "r1" } },
+      { "wait": "r1" },
+      { "compact": true },
+      { "send": { "prompt": "And now?", "requestId": "r2" } },
+      { "wait": "r2" }
+    ]
+  },
+  {
     "name": "grok-compact",
     "note": "A context past 80% of the 500,000 tokens the provider lists for grok-4.7 compacts by the summary prompt with the turn's tools and tool_choice none, and the summary survives a reopen.",
     "fixture": "zeptos/grok-compact.json",

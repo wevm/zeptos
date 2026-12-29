@@ -2452,7 +2452,7 @@
   },
   {
    "error": {
-    "message": "The option `maxDepth` needs the claude, codex, grok, generic, or gemini harness and the workspace plugin.",
+    "message": "The option `maxDepth` needs the workspace plugin.",
     "name": "Session.InvalidOptionError"
    }
   }

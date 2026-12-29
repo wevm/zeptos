@@ -892,7 +892,7 @@ pub const Tree = struct {
         // output by the child's own model.
         live.ws.codex = switch (t.config.harness) {
             .codex, .generic, .gemini => true,
-            .claude, .grok => false,
+            .claude, .grok, .plain => false,
         };
         if (live.ws.codex) live.ws.model = model;
         live.host.queue.agent = .{ .tree = t, .id = id };

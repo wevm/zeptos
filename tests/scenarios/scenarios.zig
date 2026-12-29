@@ -1305,7 +1305,11 @@ fn sessionOf(arena: std.mem.Allocator, body: std.json.ObjectMap) ![]const u8 {
     for (body.get("messages").?.array.items) |message| {
         if (!std.mem.eql(u8, message.object.get("role").?.string, "user")) continue;
         users += 1;
-        if (users == 2) return message.object.get("content").?.string;
+        switch (message.object.get("content").?) {
+            .array => |blocks| return blocks.items[0].object.get("text").?.string,
+            .string => |text| if (users == 2) return text,
+            else => return error.InvalidRequest,
+        }
     }
     return error.InvalidRequest;
 }
@@ -1313,8 +1317,8 @@ fn sessionOf(arena: std.mem.Allocator, body: std.json.ObjectMap) ![]const u8 {
 /// The requests by session, each session named by `metadata.user_id` as the claude harness sends
 /// it, or by `prompt_cache_key` as the codex harness does, normalized, and sorted by their text. A
 /// Chat Completions request names no session, so its first message after the environment does: the
-/// prompt, or an agent's task. An Interactions request names none either, so the text of its first
-/// step does.
+/// prompt, or an agent's task. Interactions and plain requests name none either, so the text of
+/// their first message does.
 fn bySession(
     arena: std.mem.Allocator,
     requests: std.json.Array,

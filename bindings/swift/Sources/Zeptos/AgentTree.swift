@@ -8,8 +8,8 @@ import Foundation
     "close_agent", "interrupt_agent", "list_agents", "send_agent_message", "spawn_agent",
     "submit_result",
   ]
-  /// The harnesses that offer the agent tools, `Harness` of `src/tree/tree.zig`, in order.
-  static let harnesses = ["claude", "codex", "grok", "generic", "gemini"]
+  /// The harnesses, `Harness` of `src/tree/tree.zig`, in order.
+  static let harnesses = ["claude", "codex", "grok", "generic", "gemini", "plain"]
   private static let refusals = [
     "unknown", "unauthorized", "not-running", "too-deep", "over-budget", "capacity", "full",
     "not-started", "closing", "unread-full", "self", "busy", "cycle",
@@ -146,7 +146,7 @@ import Foundation
     maxDrives = options.maxDrives ?? 64
     // As `childEffort` in `src/engine.zig`: these APIs apply the model's own effort when none is
     // set.
-    effort = options.effort ?? (["gemini", "generic", "grok"].contains(harness) ? "" : "medium")
+    effort = options.effort ?? (harness == "claude" || harness == "codex" ? "medium" : "")
     self.crashes = crashes
     savedCount = saved.count
     logs = saved.logs

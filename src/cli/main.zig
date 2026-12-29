@@ -34,8 +34,7 @@
 //!   without the flag when `ZEPTOS_CHAT_BASE_URL` is the only one of the three base URLs set. It
 //!   sends Codex CLI's prompt and tools (`src/core/harness/generic.zig`).
 //! - `--harness grok` runs a Grok model on xAI's Responses API, as `--provider xai` with it does.
-//!   It is chosen only by name, runs direct calls, and offers no agent tools, hand, or background
-//!   task.
+//!   It is chosen only by name, runs direct calls, and offers no hand or background task.
 //! - `--harness gemini` sends Gemini Interactions requests, through `--provider google` unless the
 //!   flag names another. The prompt and tool are zeptos's own (`src/core/harness/gemini.zig`).
 //! - `--provider NAME` routes `--model` through the provider catalog (`src/core/catalog.zig`): it
@@ -119,8 +118,7 @@ const usage =
     \\      --parallel-tools      run a reply's tool calls together, not only its reads
     \\      --no-rules            do not load AGENTS.md, CLAUDE.md, or skills
     \\      --max-depth N         let the model start agents up to N levels deep with
-    \\                            the agent tree tools (every harness but plain,
-    \\                            default 0)
+    \\                            the agent tree tools (default 0)
     \\      --max-agents N        the most agents one tree holds, 1 to 100000 (default 255)
     \\      --max-drives N        the most agent sessions that run at once, not counting
     \\                            those blocked in interrupt_agent (default 64)
@@ -949,14 +947,6 @@ fn exec(
     const grok = if (harness) |h| std.mem.eql(u8, h, "grok") else false;
     const gemini = if (harness) |h| std.mem.eql(u8, h, "gemini") else asks_gemini;
     const plain = if (harness) |h| std.mem.eql(u8, h, "plain") else false;
-    // Every harness but plain offers the agent tools.
-    if (plain and options.max_depth > 0) {
-        std.debug.print(
-            "zeptos: --max-depth needs the claude, codex, grok, generic, or gemini harness\n",
-            .{},
-        );
-        return false;
-    }
     // The flag changes only the agent tools, so it means nothing without a tree.
     if (options.relative_addressing and options.max_depth == 0) {
         std.debug.print("zeptos: --relative-addressing needs --max-depth\n", .{});
@@ -1476,7 +1466,7 @@ fn exec(
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,
         .relative_addressing = options.relative_addressing,
-        .harness = if (codex) .codex else if (grok) .grok else if (generic) .generic else if (gemini) .gemini else .claude,
+        .harness = if (codex) .codex else if (grok) .grok else if (generic) .generic else if (gemini) .gemini else if (plain) .plain else .claude,
         // Each child runs cells of its own, in a sandbox of its own, as the root does. A build
         // without Code Mode leaves the sandbox out, 12.6 MB of the binary.
         .cells = if (comptime !engine.serves(.codex) and !engine.serves(.claude))

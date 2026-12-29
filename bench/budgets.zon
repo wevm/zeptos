@@ -268,7 +268,9 @@
     // Zembed 0.44.2).
     // DeepSeek on codex, and the grok and gemini harnesses: 16,805,712 bytes on CI at cecf35e,
     // plus 16 KiB as above (2026-12-29, native harnesses).
-    .zeptos_bytes = 16_822_096,
+    // Agent trees on the plain harness: 16,823,376 bytes on an orb, plus 16 KiB as above
+    // (2026-12-29, plain agent trees).
+    .zeptos_bytes = 16_839_760,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -445,7 +447,9 @@
     // DeepSeek on codex, and the grok and gemini harnesses: 746,969 bytes on CI at cecf35e,
     // plus 256 (2026-12-29, native harnesses).
     // Agent tools on the grok harness: 747,383 bytes, plus 256 (2026-12-29, grok agent trees).
-    .wasm_bytes = 747_639,
+    // Agent tools on the plain harness: 748,833 bytes on an orb, plus 256
+    // (2026-12-29, plain agent trees).
+    .wasm_bytes = 749_089,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.

@@ -4,7 +4,7 @@ Let the model delegate a task to a child with its own session. The parent can ke
 
 ## Enable delegation
 
-Use the claude, codex, grok, generic, or gemini harness with a workspace and set `maxDepth` above zero. Node supplies a workspace by default. Zig needs `plugins.workspace`. A session deadline cannot run alongside an agent tree.
+Use a workspace and set `maxDepth` above zero. Node supplies a workspace by default. Zig needs `plugins.workspace`. A session deadline cannot run alongside an agent tree.
 
 ```ts
 // The model may start agents one level deep, each a session of its own.
