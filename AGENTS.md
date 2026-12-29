@@ -82,7 +82,7 @@ Verify runs on each push to `main` and never on a pull request. Each of its jobs
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
 - **Fix a failure on `main` after the merge, in a thread of its own.** The thread that merged reports the failing run and continues its task. The new thread does only the fix. A newer push replaces a Verify or Main run that has not started, so the newest run covers both commits.
 - **Replay a failed Seed search on the previous commit first.** Each Main run searches new seeds, so a failure can predate the merge. If the seed also fails there, report it as an older bug. Otherwise the merge caused it.
-- **Only `main` runs macOS jobs.** The organization runs five macOS jobs at a time, and Release waits for one. Both platforms must pass there. Before merging a change to platform code, run its checks on a Mac.
+- **Verify runs its macOS jobs on `main`, where both platforms must pass.** The organization runs five macOS jobs at a time, and Release waits for one. Before merging a change to platform code or the Swift package, run its relevant checks on macOS. Without a Mac, push a temporary branch with a workflow that runs only those jobs on GitHub's macOS runners, which are free for this public repository. Leave that workflow out of the merge.
 - **Main searches new seeds on macOS only in its daily run and on dispatch.** The search needs over 90 minutes of macOS jobs.
 
 ```sh
