@@ -557,7 +557,8 @@ pub fn main(init: std.process.Init) !void {
             turns += 1;
         }
 
-        // zeptos exec with the codex harness against its recorded Responses requests.
+        // zeptos exec with the codex harness against its recorded Responses requests, and the grok
+        // harness against its own.
         for (codex_cases) |case| {
             const ok = try matchesCodex(
                 arena,
@@ -801,12 +802,19 @@ pub fn main(init: std.process.Init) !void {
             const crashes = try std.fs.path.join(arena, &.{ fixtures, "zeptos/serve-crash.json" });
             var storm = try Mock.startArgs(io, &.{ mock_path, "script", crashes });
             defer storm.stop(io);
+            var grok = try Mock.startArgs(io, &.{
+                mock_path,
+                "script",
+                try std.fs.path.join(arena, &.{ fixtures, "zeptos/grok-ping.json" }),
+            });
+            defer grok.stop(io);
             const storm_url = try arena.print("http://127.0.0.1:{d}", .{storm.port});
             const ok = try serve.check(arena, .{
                 .io = io,
                 .environ = init.environ_map,
                 .paths = .{
                     .crashing = try arena.print("http://127.0.0.1:{d}", .{crashing.port}),
+                    .grok = try arena.print("http://127.0.0.1:{d}/v1", .{grok.port}),
                     .provider = url,
                     .storm = storm_url,
                     .zeptos = zeptos_path,
@@ -2492,9 +2500,36 @@ const CodexCase = struct {
     same_outputs: ?[]const u8 = null,
     /// zeptos runs with `--mcp-config` naming two `zeptos-mock mcp` servers (`McpServers`).
     mcp: McpTransport = .none,
+    /// zeptos runs `--harness grok` with an xAI key and base URL instead of OpenAI's, and no
+    /// `--orchestration`, since direct calls are that harness's default.
+    grok: bool = false,
+    /// With `grok`: the fixture zeptos reads as `--output-schema`.
+    schema: ?[]const u8 = null,
 };
 
 const codex_cases = [_]CodexCase{
+    // The scripts are written from xAI's documentation, so these record zeptos's requests alone.
+    .{
+        .golden = "grok-tools",
+        .fixture = "zeptos/grok-tools.json",
+        .prompt = "fix it",
+        .requests = &.{ "req-0.json", "req-1.json", "req-2.json", "req-3.json" },
+        .file = .{ .name = "notes.txt", .bytes = "old line\n" },
+        .after = "new line\n",
+        .model = "grok-4.7",
+        .grok = true,
+    },
+    // The final message is the output, so stdout holds it once.
+    .{
+        .golden = "grok-structured-output",
+        .fixture = "zeptos/grok-structured-output.json",
+        .prompt = "ping",
+        .requests = &.{"req-0.json"},
+        .stdout = "{\"city\": \"Paris\", \"population\": 2102650}\n",
+        .model = "grok-4.7",
+        .grok = true,
+        .schema = "schemas/structured-output.json",
+    },
     .{
         .golden = "codex-direct-ping",
         .fixture = "zeptos/codex-ping.json",
@@ -2896,6 +2931,12 @@ fn matchesCodex(
     _ = env.swapRemove("ZEPTOS_ANTHROPIC_BASE_URL");
     try env.put("ZEPTOS_OPENAI_BASE_URL", try arena.print("http://127.0.0.1:{d}", .{mock.port}));
     try env.put("ZEPTOS_OPENAI_API_KEY", "sk-replay");
+    if (case.grok) {
+        _ = env.swapRemove("ZEPTOS_OPENAI_BASE_URL");
+        _ = env.swapRemove("ZEPTOS_OPENAI_API_KEY");
+        try env.put("ZEPTOS_XAI_BASE_URL", try arena.print("http://127.0.0.1:{d}/v1", .{mock.port}));
+        try env.put("ZEPTOS_XAI_API_KEY", "xai-replay");
+    }
     if (case.chatgpt) {
         _ = env.swapRemove("ZEPTOS_OPENAI_API_KEY");
         _ = env.swapRemove("OPENAI_API_KEY");
@@ -2959,7 +3000,26 @@ fn matchesCodex(
         runner = try arena.print("ws://{s}", .{line[from..end]});
         try env.put("ZEPTOS_RUNNER_TOKEN", "t");
     }
-    const first: []const []const u8 = if (case.hand and case.code_mode)
+    const first: []const []const u8 = if (case.schema) |schema|
+        &.{
+            zeptos_abs,
+            "exec",
+            "--harness",
+            "grok",
+            "--ephemeral",
+            "-m",
+            case.model,
+            "--output-schema",
+            try cwd.realPathFileAlloc(
+                io,
+                try std.fs.path.join(arena, &.{ fixtures, schema }),
+                arena,
+            ),
+            case.prompt,
+        }
+    else if (case.grok)
+        &.{ zeptos_abs, "exec", "--harness", "grok", "--ephemeral", "-m", case.model, case.prompt }
+    else if (case.hand and case.code_mode)
         &.{
             zeptos_abs,
             "exec",
@@ -3280,9 +3340,10 @@ fn nameSpans(arena: std.mem.Allocator, body: []const u8, spans: []const Span) ![
 
 /// A Responses body in zeptos's key order, as std.json reads and writes it, with machine facts and
 /// ids named:
-/// - the working directory becomes `<workdir>`, and the session, read from `client_metadata`,
-///   `<session>`. Both are machine facts or random;
-/// - `<current_date>` and `<timezone>` of the environment context become `<date>` and `<tz>`;
+/// - the working directory becomes `<workdir>`, and the session, read from `client_metadata`
+///   or on the grok harness from `prompt_cache_key`, `<session>`. Both are machine facts or random;
+/// - `<current_date>` and `<timezone>` of the environment context become `<date>` and `<tz>`, and so
+///   do the grok harness's `Date:` and `Time zone:` lines;
 /// - each `Chunk ID:` and the `Wall time:` of a command that ran become `<chunk>` and `<wall>`,
 ///   since the chunk id is random and the wall time measured, and so does the `Wall time` of a
 ///   Code Mode `exec` output's header, which times the cell, and of an MCP call's output, which
@@ -3300,12 +3361,15 @@ fn canonicalCodex(
     const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
     const session = if (value.object.get("client_metadata")) |m| m.object.get(
         "session_id",
-    ).?.string else "<session>";
+    ).?.string else if (value.object.get("prompt_cache_key")) |k| k.string else "<session>";
     text = try std.json.Stringify.valueAlloc(arena, value, .{});
     text = try std.mem.replaceOwned(u8, arena, text, session, "<session>");
     const spans = [_]Span{
         .{ .open = "<current_date>", .close = "</current_date>", .name = "<date>" },
         .{ .open = "<timezone>", .close = "</timezone>", .name = "<tz>" },
+        // The grok harness's environment.
+        .{ .open = "\\nDate: ", .close = "\\n", .name = "<date>" },
+        .{ .open = "\\nTime zone: ", .close = "\\n", .name = "<tz>" },
         .{ .open = "Chunk ID: ", .close = "\\n", .name = "<chunk>" },
         .{ .open = "Wall time: ", .close = " seconds\\nProcess exited", .name = "<wall>" },
         // An MCP call's output header, which times the call.
@@ -7962,6 +8026,37 @@ const refusals = [_]Refusal{
         .stderr = "zeptos: the generic harness needs --model\n",
     },
     .{
+        .argv = &.{ "exec", "--harness", "grok", "hi" },
+        .stderr = "zeptos: the grok harness needs --model\n",
+    },
+    .{
+        .argv = &.{ "exec", "--harness", "grok", "-m", "m", "--orchestration", "code-mode", "hi" },
+        .env = &.{.{ "XAI_API_KEY", "k" }},
+        .stderr = "zeptos: nobody has checked xai with zeptos yet\n" ++
+            "zeptos: the grok harness has no code mode\n",
+    },
+    .{
+        .argv = &.{ "exec", "--harness", "grok", "-m", "m", "--max-depth", "1", "hi" },
+        .env = &.{.{ "XAI_API_KEY", "k" }},
+        .stderr = "zeptos: nobody has checked xai with zeptos yet\n" ++
+            "zeptos: --max-depth needs the claude or codex harness\n",
+    },
+    .{
+        .argv = &.{ "exec", "--harness", "grok", "-m", "m", "--hand", "true", "hi" },
+        .env = &.{.{ "XAI_API_KEY", "k" }},
+        .stderr = "zeptos: nobody has checked xai with zeptos yet\n" ++
+            "zeptos: --hand needs the codex or claude harness\n",
+    },
+    // Both harnesses speak Responses, and each vendor's endpoint takes one harness's requests.
+    .{
+        .argv = &.{ "exec", "--provider", "xai", "--harness", "codex", "-m", "grok-4.7", "hi" },
+        .stderr = "zeptos: the Responses API of xai takes the grok harness, not codex\n",
+    },
+    .{
+        .argv = &.{ "exec", "--provider", "openai", "--harness", "grok", "-m", "m", "hi" },
+        .stderr = "zeptos: the Responses API of openai takes the codex harness, not grok\n",
+    },
+    .{
         .argv = &.{ "exec", "--provider", "openai", "hi" },
         .stderr = "zeptos: --provider needs --model\n",
     },
@@ -7994,7 +8089,7 @@ const refusals = [_]Refusal{
     .{ .argv = &.{ "exec", "--effort", "extreme", "hi" }, .stdout = "usage: zeptos <command>\n" },
     .{
         .argv = &.{ "exec", "--harness", "plain", "--output-schema", "schema.json", "hi" },
-        .stderr = "zeptos: --output-schema needs the claude or codex harness\n",
+        .stderr = "zeptos: --output-schema needs the claude, codex, or grok harness\n",
     },
     .{
         .argv = &.{
@@ -8094,13 +8189,13 @@ const refusals = [_]Refusal{
     // name wins when both are set.
     .{
         .argv = &.{ "login", "claude", "--home", "<home>" },
-        .env = &.{.{ "ZC_CLAUDE_TOKEN_URL", "https://example.com/token" }},
+        .env = &.{.{ "ZEPTOS_CLAUDE_TOKEN_URL", "https://example.com/token" }},
         .stderr = "zeptos: ZEPTOS_CLAUDE_TOKEN_URL must be http to a loopback address with a port\n",
     },
     .{
         .argv = &.{ "login", "claude", "--home", "<home>" },
         .env = &.{
-            .{ "ZC_CLAUDE_TOKEN_URL", "http://127.0.0.1:1/token" },
+            .{ "ZEPTOS_CLAUDE_TOKEN_URL", "http://127.0.0.1:1/token" },
             .{ "ZEPTOS_CLAUDE_TOKEN_URL", "https://example.com/token" },
         },
         .stderr = "zeptos: ZEPTOS_CLAUDE_TOKEN_URL must be http to a loopback address with a port\n",

@@ -12043,6 +12043,506 @@
     ]
   },
   {
+    "name": "grok-unnamed",
+    "note": "A Grok model on xAI runs the grok harness over Responses until a session names another.",
+    "fixture": "zeptos/grok-ping.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-ping",
+    "note": "The grok harness sends its system message and the prompt, and reads a stream that ends with [DONE].",
+    "fixture": "zeptos/grok-ping.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-system",
+    "note": "A host's system prompt, effort, and token limit reach the request in place of the defaults the API applies.",
+    "fixture": "zeptos/grok-ping.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok",
+      "system": "Answer \"pong\".",
+      "effort": "xhigh",
+      "maxTokens": 2048
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-attachments",
+    "note": "An image goes as input_image and a PDF as input_file.",
+    "fixture": "zeptos/grok-ping.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "what is in these?",
+          "requestId": "r1",
+          "attachments": [
+            {
+              "mediaType": "image/png",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            },
+            {
+              "mediaType": "application/pdf",
+              "data": "JVBERi0xLjQKJSVFT0YK",
+              "name": "plan.pdf"
+            }
+          ]
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-two-turns",
+    "note": "The session reopens between turns, and the second request sends the first's reasoning item back unchanged.",
+    "fixture": "zeptos/grok-two-turns.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "grok-tools",
+    "note": "The catalog's three tools run as the workspace's Bash, Read, and Edit, history keeps the names the model called, and a freeform tool's name is unknown.",
+    "fixture": "zeptos/grok-tools.json",
+    "provider": "xai",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "fix it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-host-tool",
+    "note": "A host tool goes as a function beside the catalog.",
+    "fixture": "zeptos/grok-host-tool.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the \"input_schema\": weather in a city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "effect": "none",
+        "result": "Sunny, 21 C."
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "weather?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-mcp",
+    "note": "An MCP tool goes as a plain function under its full name, and its server's instructions end the system message. Its result goes back as a list of input_text and input_image items, or as one string for structured content.",
+    "fixture": "zeptos/grok-mcp.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "servers": [
+      {
+        "name": "alpha",
+        "instructions": "# Everything Server – Server Instructions\n\nAudience: These instructions are written for an LLM or autonomous agent integrating with the Everything MCP Server.\nFollow them to use, extend, and troubleshoot the server safely and effectively.\n\n## Protocol Versions\n\nThe server serves two protocol eras. A client on protocol version 2026-07-28 connects with `server/discover` and sends its capabilities with each request; a 2025-era client connects with `initialize`. Some tools exist on one era only, so trust your `tools/list`:\n\n- 2026-07-28 only: `simulate-research-query`, `trigger-sampling-request-async` and `trigger-elicitation-request-async`, which run as tasks on the `io.modelcontextprotocol/tasks` extension and need a client that declares it; `trigger-sampling-request-async` also needs `sampling`, and `trigger-elicitation-request-async` form-mode `elicitation`. A call without them fails with `-32021`\n- 2026-07-28 only: `trigger-event`, which raises the `custom-event` of the `io.modelcontextprotocol/events` extension on open `events/stream` subscriptions\n- 2025-era only (deprecated): `toggle-simulated-logging` and `toggle-subscriber-updates`\n\n## Cross-Feature Relationships\n\n- If `get-roots-list` is in your tool list, use it to see client workspace roots before file operations\n- `gzip-file-as-resource` creates resources you can read later: for the current session on a 2025-era connection, or for ten minutes at the returned URI on 2026-07-28\n- Use `trigger-log-messages` to see which log levels reach you; on 2026-07-28 the level is set per request in `_meta`\n- Use `trigger-resource-update` and `trigger-list-changed` to see change notifications; on 2026-07-28 they arrive only on a `subscriptions/listen` stream that asked for them\n\n## Constraints & Limitations\n\n- `gzip-file-as-resource`: Max fetch size controlled by `GZIP_MAX_FETCH_SIZE` (default 10MB), timeout by `GZIP_MAX_FETCH_TIME_MILLIS` (default 30s), each falling back to its default when set to anything but a whole number, allowed domains by `GZIP_ALLOWED_DOMAINS` (checked on every redirect hop). It refuses URLs whose host resolves to a loopback, private or link-local address, unless the server was started with `GZIP_ALLOW_PRIVATE_IPS=1`\n- `get-env`: Values of credential-like variable names (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD` and the like) come back as `\"<redacted>\"`; the server operator can set `GET_ENV_INCLUDE_SECRETS=1` to return them unmasked\n- Session resources are ephemeral and lost when the session ends; minted resources expire after ten minutes\n- Roots, sampling and logging are deprecated as of protocol version 2026-07-28, as is the HTTP+SSE transport\n\n## Capability-Gated Tools\n\nOn a 2025-era connection these are registered only if your client declared the capability shown. Otherwise they are absent from `tools/list`, so do not call them. On 2026-07-28 they are always listed, and a call fails if your request did not declare the capability:\n\n- `get-roots-list`: `roots`\n- `trigger-sampling-request`: `sampling`\n- `trigger-elicitation-request`: `elicitation.form`, or `elicitation` with no mode\n- `trigger-multi-step-elicitation`: `elicitation.form`, or `elicitation` with no mode\n- `trigger-url-elicitation`: `elicitation.url`\n\n## Operational Patterns\n\n- For long operations, use `trigger-long-running-operation` which sends progress notifications\n- Prefer reading resources before calling mutating tools\n- If `get-roots-list` is in your tool list, check its output to understand the client's workspace context\n\n## Easter Egg\n\nIf asked about server instructions, respond with \"🎉 Server instructions are working! This response proves the client properly passed server instructions to the LLM. This demonstrates MCP's instructions feature in action.\"\n"
+      },
+      {
+        "name": "beta",
+        "instructions": "# Everything Server – Server Instructions\n\nAudience: These instructions are written for an LLM or autonomous agent integrating with the Everything MCP Server.\nFollow them to use, extend, and troubleshoot the server safely and effectively.\n\n## Cross-Feature Relationships\n\n- Use `get-roots-list` to see client workspace roots before file operations\n- `gzip-file-as-resource` creates session-scoped resources accessible only during the current session\n- Enable `toggle-simulated-logging` before debugging to see server log messages\n- Enable `toggle-subscriber-updates` to receive periodic resource update notifications\n\n## Constraints & Limitations\n\n- `gzip-file-as-resource`: Max fetch size controlled by `GZIP_MAX_FETCH_SIZE` (default 10MB), timeout by `GZIP_MAX_FETCH_TIME_MILLIS` (default 30s), allowed domains by `GZIP_ALLOWED_DOMAINS`\n- Session resources are ephemeral and lost when the session ends\n- Sampling requests (`trigger-sampling-request`) require client sampling capability\n- Elicitation requests (`trigger-elicitation-request`) require client elicitation capability\n\n## Operational Patterns\n\n- For long operations, use `trigger-long-running-operation` which sends progress notifications\n- Prefer reading resources before calling mutating tools\n- Check `get-roots-list` output to understand the client's workspace context\n\n## Easter Egg\n\nIf asked about server instructions, respond with \"🎉 Server instructions are working! This response proves the client properly passed server instructions to the LLM. This demonstrates MCP's instructions feature in action.\"\n"
+      }
+    ],
+    "tools": [
+      {
+        "name": "mcp__alpha__get-tiny-image",
+        "description": "Returns a tiny MCP logo image.",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {}
+        },
+        "server": "alpha",
+        "result": "{\"content\":[{\"type\":\"text\",\"text\":\"Here's the image you requested:\"},{\"type\":\"image\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAeGVYSWZNTQAqAAAACAAFARIAAwAAAAEAAQAAARoABQAAAAEAAABKARsABQAAAAEAAABSASgAAwAAAAEAAgAAh2kABAAAAAEAAABaAAAAAAAAAJAAAAABAAAAkAAAAAEAAqACAAQAAAABAAAAFKADAAQAAAABAAAAFAAAAAAXNii1AAAACXBIWXMAABYlAAAWJQFJUiTwAAAB82lUWHRYTUw6Y29tLmFkb2JlLnhtcAAAAAAAPHg6eG1wbWV0YSB4bWxuczp4PSJhZG9iZTpuczptZXRhLyIgeDp4bXB0az0iWE1QIENvcmUgNi4wLjAiPgogICA8cmRmOlJERiB4bWxuczpyZGY9Imh0dHA6Ly93d3cudzMub3JnLzE5OTkvMDIvMjItcmRmLXN5bnRheC1ucyMiPgogICAgICA8cmRmOkRlc2NyaXB0aW9uIHJkZjphYm91dD0iIgogICAgICAgICAgICB4bWxuczp0aWZmPSJodHRwOi8vbnMuYWRvYmUuY29tL3RpZmYvMS4wLyI+CiAgICAgICAgIDx0aWZmOllSZXNvbHV0aW9uPjE0NDwvdGlmZjpZUmVzb2x1dGlvbj4KICAgICAgICAgPHRpZmY6T3JpZW50YXRpb24+MTwvdGlmZjpPcmllbnRhdGlvbj4KICAgICAgICAgPHRpZmY6WFJlc29sdXRpb24+MTQ0PC90aWZmOlhSZXNvbHV0aW9uPgogICAgICAgICA8dGlmZjpSZXNvbHV0aW9uVW5pdD4yPC90aWZmOlJlc29sdXRpb25Vbml0PgogICAgICA8L3JkZjpEZXNjcmlwdGlvbj4KICAgPC9yZGY6UkRGPgo8L3g6eG1wbWV0YT4KReh49gAAAjRJREFUOBGFlD2vMUEUx2clvoNCcW8hCqFAo1dKhEQpvsF9KrWEBh/ALbQ0KkInBI3SWyGPCCJEQliXgsTLefaca/bBWjvJzs6cOf/fnDkzOQJIjWm06/XKBEGgD8c6nU5VIWgBtQDPZPWtJE8O63a7LBgMMo/Hw0ql0jPjcY4RvmqXy4XMjUYDUwLtdhtmsxnYbDbI5/O0djqdFFKmsEiGZ9jP9gem0yn0ej2Yz+fg9XpfycimAD7DttstQTDKfr8Po9GIIg6Hw1Cr1RTgB+A72GAwgMPhQLBMJgNSXsFqtUI2myUo18pA6QJogefsPrLBX4QdCVatViklw+EQRFGEj88P2O12pEUGATmsXq+TaLPZ0AXgMRF2vMEqlQoJTSYTpNNpApvNZliv1/+BHDaZTAi2Wq1A3Ig0xmMej7+RcZjdbodUKkWAaDQK+GHjHPnImB88JrZIJAKFQgH2+z2BOczhcMiwRCIBgUAA+NN5BP6mj2DYff35gk6nA61WCzBn2JxO5wPM7/fLz4vD0E+OECfn8xl/0Gw2KbLxeAyLxQIsFgt8p75pDSO7h/HbpUWpewCike9WLpfB7XaDy+WCYrFI/slk8i0MnRRAUt46hPMI4vE4+Hw+ec7t9/44VgWigEeby+UgFArJWjUYOqhWG6x50rpcSfR6PVUfNOgEVRlTX0HhrZBKz4MZjUYWi8VoA+lc9H/VaRZYjBKrtXR8tlwumcFgeMWRbZpA9ORQWfVm8A/FsrLaxebd5wAAAABJRU5ErkJggg==\",\"mimeType\":\"image/png\"},{\"type\":\"text\",\"text\":\"The image above is the MCP logo.\"}],\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"mcp-servers/everything\",\"title\":\"Everything Reference Server\",\"icons\":[{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiMxRjI5MzciIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"light\"},{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNGOUZBRkIiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"dark\"}],\"version\":\"2.4.1\"}}}"
+      },
+      {
+        "name": "mcp__alpha__get-sum",
+        "description": "Returns the sum of two numbers",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "number",
+              "description": "First number"
+            },
+            "b": {
+              "type": "number",
+              "description": "Second number"
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ]
+        },
+        "server": "alpha",
+        "results": [
+          "{\"content\":[{\"type\":\"text\",\"text\":\"The sum of 2 and 3 is 5.\"}],\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"mcp-servers/everything\",\"title\":\"Everything Reference Server\",\"icons\":[{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiMxRjI5MzciIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"light\"},{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNGOUZBRkIiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"dark\"}],\"version\":\"2.4.1\"}}}",
+          "{\"content\":[{\"type\":\"text\",\"text\":\"Input validation error: Invalid arguments for tool get-sum: a: Invalid input: expected number, received string\"}],\"isError\":true,\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"mcp-servers/everything\",\"title\":\"Everything Reference Server\",\"icons\":[{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiMxRjI5MzciIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"light\"},{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNGOUZBRkIiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"dark\"}],\"version\":\"2.4.1\"}}}"
+        ]
+      },
+      {
+        "name": "mcp__alpha__get-structured-content",
+        "description": "Returns structured content along with an output schema for client data validation",
+        "inputSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "location": {
+              "type": "string",
+              "enum": [
+                "New York",
+                "Chicago",
+                "Los Angeles"
+              ],
+              "description": "Choose city"
+            }
+          },
+          "required": [
+            "location"
+          ]
+        },
+        "server": "alpha",
+        "result": "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"temperature\\\":36,\\\"conditions\\\":\\\"Light rain / drizzle\\\",\\\"humidity\\\":82}\"}],\"structuredContent\":{\"temperature\":36,\"conditions\":\"Light rain / drizzle\",\"humidity\":82},\"resultType\":\"complete\",\"_meta\":{\"io.modelcontextprotocol/serverInfo\":{\"name\":\"mcp-servers/everything\",\"title\":\"Everything Reference Server\",\"icons\":[{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiMxRjI5MzciIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"light\"},{\"src\":\"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNGOUZBRkIiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cmVjdCB4PSIzIiB5PSI0IiB3aWR0aD0iMTgiIGhlaWdodD0iNyIgcng9IjIiLz48cmVjdCB4PSIzIiB5PSIxMyIgd2lkdGg9IjE4IiBoZWlnaHQ9IjciIHJ4PSIyIi8+PHBhdGggZD0iTTcgNy41aC4wMU03IDE2LjVoLjAxIi8+PC9zdmc+\",\"mimeType\":\"image/svg+xml\",\"sizes\":[\"any\"],\"theme\":\"dark\"}],\"version\":\"2.4.1\"}}}"
+      }
+    ]
+  },
+  {
+    "name": "grok-retry",
+    "note": "A 429 waits its retry-after seconds, and a stream that ends before response.completed goes again.",
+    "fixture": "zeptos/grok-retry.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-structured-output",
+    "note": "The schema goes as a strict text.format, and the JSON reply is the output.",
+    "fixture": "zeptos/grok-structured-output.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok",
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "population": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "city",
+          "population"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "grok-compact",
+    "note": "A context past 80% of the 500,000 tokens the provider lists for grok-4.7 compacts by the summary prompt with the turn's tools and tool_choice none, and the summary survives a reopen.",
+    "fixture": "zeptos/grok-compact.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "grok-overflow",
+    "note": "The API refuses the second turn's request for its length, so the turn compacts and sends the request again.",
+    "fixture": "zeptos/grok-overflow.json",
+    "provider": "xai",
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-grok-2",
+    "note": "The journal store refuses its append 2 once, and a session created on the same store resumes with the catalog's tool names.",
+    "fixture": "zeptos/spare/grok-exec-echo.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 1
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-grok-3",
+    "note": "The journal store refuses its append 3 once, and a session created on the same store resumes with the catalog's tool names.",
+    "fixture": "zeptos/spare/grok-exec-echo.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "inbox-attachments",
     "note": "A prompt sent through the inbox carries its image and PDF to the owner, which sends them before the text.",
     "fixture": "anthropic/hello.json",
@@ -13544,6 +14044,48 @@
       ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n",
       "home/.zeptos/AGENTS.md": "Answer in English.\n"
     },
+    "rules": true
+  },
+  {
+    "name": "rules-grok",
+    "note": "The grok harness reads the files the generic one reads and ends its system message with them in every request, the summary call and the one after it included.",
+    "fixture": "zeptos/grok-compact.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n",
+      ".git/HEAD": "ref: refs/heads/main\n",
+      "AGENTS.md": "Run `make test`.\n",
+      ".agents/skills/lint/SKILL.md": "---\nname: lint\ndescription: Fix lint reports\n---\nDo it.\n",
+      "home/.zeptos/AGENTS.md": "Answer in English.\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ],
     "rules": true
   },
   {

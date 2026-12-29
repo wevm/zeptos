@@ -87,7 +87,8 @@ export type Workspace = {
   close(): void
   /**
    * Runs one call of the `harness`'s catalog: Read, Write, Edit, Bash, or TaskStop for `claude`,
-   * and the codex catalog, `exec_command` or `apply_patch`, for `codex` and `generic`. `input` is
+   * the first four with no background task for `grok`, and the codex catalog, `exec_command` or
+   * `apply_patch`, for `codex` and `generic`. `input` is
    * the JSON the model sent, `callId` its tool_use id, `sessionId` the session's, which names the
    * directory of Bash task files, and `model` the session's, which sets how a codex command's
    * output is cut. `budget` is a hand call's `output_token_budget`, which cuts a codex command's
@@ -98,7 +99,7 @@ export type Workspace = {
   run(options: {
     budget?: bigint | undefined
     callId: string
-    harness: 'claude' | 'codex' | 'generic'
+    harness: 'claude' | 'codex' | 'generic' | 'grok'
     input: string
     model: string
     name: string
@@ -125,7 +126,7 @@ export type Workspace = {
    * Reads the rules and skills of the root and of the user's home directory, as `harness` sends
    * them. `HOME` and `CODEX_HOME` name the user's files.
    */
-  rules(harness: 'claude' | 'codex' | 'generic'): Plugin.Rules
+  rules(harness: 'claude' | 'codex' | 'generic' | 'grok'): Plugin.Rules
 }
 
 type Exports = {
@@ -242,8 +243,8 @@ const flag = { capped: 16, cwd: 8, stderrCut: 4, stdoutCut: 2, timedOut: 1 } as 
 /** `zw_result_kind` values. */
 const kind = { command: 4, plan: 1, reply: 0, retry: 2, stop: 3 } as const
 
-/** `zw_rules` harnesses. */
-const rulesHarness = { claude: 0, codex: 1, generic: 2 } as const
+/** `zw_rules` harnesses. `grok` reads the files `generic` does. */
+const rulesHarness = { claude: 0, codex: 1, generic: 2, grok: 2 } as const
 
 /** `zw_bash_finish` status kinds past those of a command that ran. */
 const status = { moved: 5, started: 4 } as const
@@ -539,7 +540,7 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
                   sessionPtr,
                   sessionLen,
                   crypto.getRandomValues(new BigUint64Array(1))[0]!,
-                  1,
+                  options.harness === 'grok' ? 0 : 1,
                 ),
               ),
             ),
@@ -801,7 +802,7 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
         const input = encoder.encode(options.input)
         // A command the brain's sandbox delegates runs alike in every catalog.
         if (options.name === 'sh.command') return delegate(options)
-        if (options.harness !== 'claude') return command(options)
+        if (options.harness !== 'claude' && options.harness !== 'grok') return command(options)
         if (options.name === 'Bash') return bash(options)
         if (options.name === 'TaskStop') return taskStop(input)
         const name = encoder.encode(options.name)

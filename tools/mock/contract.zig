@@ -396,6 +396,10 @@ const Checker = struct {
                 try c.push("DeepSeek takes no custom tool \"{s}\"", .{name});
         }
 
+        const model = get(body, "model");
+        if (model != null and model.? == .string and
+            std.mem.startsWith(u8, model.?.string, "grok-")) try c.xai(body);
+
         // An output answers a call in this input, or one the previous response made.
         var calls: std.StringHashMapUnmanaged(void) = .empty;
         const previous = truthy(get(body, "previous_response_id"));
@@ -423,6 +427,42 @@ const Checker = struct {
                     .{ index, id },
                 );
         }
+    }
+
+    /// What xAI's OpenAPI document and reasoning guide leave out of OpenAI's API, as read on
+    /// 2026-12-29 (`src/core/harness/grok/README.md`). No request to xAI confirmed the refusals.
+    fn xai(c: *Checker, body: Value) Error!void {
+        // The `ModelTool` schema's types. A freeform tool or a namespace is none.
+        const kinds = [_][]const u8{
+            "function",    "web_search",       "x_search", "image_generation",
+            "file_search", "code_interpreter", "mcp",      "shell",
+            "tool_search",
+        };
+        for (array(get(body, "tools")) orelse &.{}, 0..) |tool, index| {
+            const kind = get(tool, "type");
+            const served = for (kinds) |k| {
+                if (isString(kind, k)) break true;
+            } else false;
+            if (!served) try c.push(
+                "tools[{d}] has type {s}, which xAI does not document",
+                .{ index, try stringifyOptional(c.arena, kind) },
+            );
+        }
+        for (array(get(body, "input")) orelse &.{}, 0..) |item, index| {
+            const kind = get(item, "type");
+            const freeform = isString(kind, "custom_tool_call_output") or
+                isString(kind, "additional_tools");
+            if (freeform) try c.push(
+                "input[{d}] has type {s}, which xAI does not document",
+                .{ index, try stringifyOptional(c.arena, kind) },
+            );
+        }
+        // Only grok-4.3 takes `none`.
+        const model = try jsString(c.arena, get(body, "model"));
+        if (!std.mem.startsWith(u8, model, "grok-4.3") and
+            isString(get(get(body, "reasoning") orelse .null, "effort"), "none"))
+            try c.push("reasoning.effort none is refused by xAI", .{});
+        if (truthy(get(body, "metadata"))) try c.push("metadata is not supported by xAI", .{});
     }
 
     /// OpenAI-compatible Chat Completions.
@@ -818,6 +858,16 @@ test "chat completions and responses rules" {
     try expectRules("/chat/completions", &headers,
         \\{"model":"deepseek-flash","messages":[{"role":"assistant","content":"a"}]}
     , &.{});
+    try expectRules("/v1/responses", &headers,
+        \\{"model":"grok-4.7","metadata":{"a":"b"},"reasoning":{"effort":"none"},
+        \\ "tools":[{"type":"function","name":"f"},{"type":"custom","name":"exec"}],
+        \\ "input":[{"type":"additional_tools","tools":[]},{"role":"user","content":"hi"}]}
+    , &.{
+        "tools[1] has type \"custom\", which xAI does not document",
+        "input[0] has type \"additional_tools\", which xAI does not document",
+        "reasoning.effort none is refused by xAI",
+        "metadata is not supported by xAI",
+    });
 }
 
 test "a request to another path or method breaks no rule" {

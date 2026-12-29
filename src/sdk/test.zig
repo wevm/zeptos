@@ -2472,6 +2472,121 @@ test "a session opens on more rules than one load reads, and skips the files pas
     try testing.expect(std.mem.endsWith(u8, text, "\n\nUse tabs.\n</system-reminder>"));
 }
 
+test "xai runs a model on grok until the session names generic, and never on codex" {
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{ zeptos.providers.xai(.{}), zeptos.providers.groq(.{}) },
+    });
+    defer client.deinit();
+    for ([_]?zeptos.Session.Harness{ null, .generic }, [_]zeptos.Session.Harness{
+        .grok,
+        .generic,
+    }) |named, runs| {
+        const session = try client.session(.{ .model = "grok-4.7", .harness = named });
+        defer session.deinit();
+        try testing.expectEqual(runs, session.harness);
+    }
+    for ([_][]const u8{ "xai", "groq" }, [_]zeptos.Session.Harness{ .codex, .grok }) |id, harness|
+        try testing.expectError(error.HarnessUnavailable, client.session(.{
+            .provider = id,
+            .model = "grok-4.7",
+            .harness = harness,
+        }));
+}
+
+test "a session saved on generic at xai refuses to reopen on grok, and goes on when it names generic" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena_state.allocator());
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var mock: Mock = try .start("zeptos/generic-ping.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.xai(.{ .api_key = "test-key", .base_url = mock.url() })},
+        .store = memory.store(),
+    });
+    defer client.deinit();
+    const saved: zeptos.Session.Options = .{ .id = "s1", .model = "grok-4.7", .harness = .generic };
+    {
+        const session = try client.session(saved);
+        defer session.deinit();
+        const first = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try testing.expectEqualStrings("pong", first.result.?.ok.message);
+    }
+    var unnamed = saved;
+    unnamed.harness = null;
+    try testing.expectError(error.Conflict, client.session(unnamed));
+    // The refusal changes nothing in the store.
+    const again = try client.session(saved);
+    defer again.deinit();
+    try testing.expectEqual(.generic, again.harness);
+}
+
+test "a session that moves between the grok and codex harnesses sends neither vendor the other's reasoning or tool calls" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "xai", "openai", "back" }) |name|
+        try tmp.dir.createDir(io, name, .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const xai_record = try tmp.dir.realPathFileAlloc(io, "xai", arena);
+    const openai_record = try tmp.dir.realPathFileAlloc(io, "openai", arena);
+    const back_record = try tmp.dir.realPathFileAlloc(io, "back", arena);
+
+    var grok: Mock = try .start("zeptos/grok-host-tool.json", xai_record);
+    var gpt: Mock = try .start("zeptos/codex-ping.json", openai_record);
+    var again: Mock = try .start("zeptos/grok-ping.json", back_record);
+    {
+        defer for ([_]*Mock{ &grok, &gpt, &again }) |mock| mock.stop() catch |err|
+            std.debug.panic("zeptos-mock: {t}", .{err});
+        const back = zeptos.Provider.define(.{
+            .id = "back",
+            .base_url = "https://api.x.ai/v1",
+            .protocol = .@"openai-responses",
+            .responses_harness = .grok,
+        })(.{ .api_key = "test-key", .base_url = again.url() });
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{
+                zeptos.providers.xai(.{ .api_key = "test-key", .base_url = grok.url() }),
+                zeptos.providers.openai(.{ .api_key = "test-key", .base_url = gpt.url() }),
+                back,
+            },
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .orchestration = .direct,
+            .model = "grok-4.7",
+            .harness = .grok,
+        });
+        defer session.deinit();
+        _ = try session.wait((try session.send(.{ .prompt = "weather?" })).id);
+        try session.settings(.{ .model = "custom-gpt", .harness = .codex, .provider = "openai" });
+        _ = try session.wait((try session.send(.{ .prompt = "ping" })).id);
+        try session.settings(.{ .model = "grok-4.7", .harness = .grok, .provider = "back" });
+        const last = try session.wait((try session.send(.{ .prompt = "and again" })).id);
+        try testing.expectEqualStrings("pong", last.result.?.ok.message);
+    }
+
+    // Each request after a switch holds the earlier turns as text, and no item another vendor
+    // encrypted or a tool the harness does not offer.
+    for ([_][]const u8{ openai_record, back_record }, [_][]const u8{ "Sunny.", "pong" }) |dir, said| {
+        const input = (try recorded(arena, dir, 0)).object.get("input").?;
+        for (input.array.items) |item| {
+            const kind = item.object.get("type") orelse continue;
+            try testing.expectEqualStrings("message", kind.string);
+        }
+        const text = try std.json.Stringify.valueAlloc(arena, input, .{});
+        try testing.expect(std.mem.indexOf(u8, text, said) != null);
+        try testing.expect(std.mem.indexOf(u8, text, "weather?") != null);
+        try testing.expectEqual(null, std.mem.indexOf(u8, text, "encrypted_content"));
+    }
+}
+
 test "a request steered during a tool round goes into the next model call and ends steered" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

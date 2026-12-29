@@ -19,6 +19,7 @@ const Vendors = struct {
         chat_url: ?[]const u8 = null,
         responses_url: ?[]const u8 = null,
         chat: bool = false,
+        grok: bool = false,
         base_url_env: []const u8 = "",
         key_env: ?[]const []const u8 = null,
     },

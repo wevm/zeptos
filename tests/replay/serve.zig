@@ -1,5 +1,5 @@
 //! Replay checks of `zeptos serve`: what it refuses with which exit code, a prompt that its brain
-//! answers, the store after a SIGKILL whose last write a crash cut in the middle of a row,
+//! answers, one that it answers on the grok harness, the store after a SIGKILL whose last write a crash cut in the middle of a row,
 //! the rows of many devices that write at once, a turn whose server dies at each of its moments,
 //! and turns whose commands kill each server that runs them.
 const std = @import("std");
@@ -9,6 +9,8 @@ const assert = std.debug.assert;
 pub const Paths = struct {
     /// The base URL of a mock provider whose first eleven replies kill the server, and then `Done.`.
     crashing: []const u8,
+    /// A mock of xAI's API, whose only reply is `pong`.
+    grok: []const u8,
     /// The mock provider's base URL, whose first reply is `pong`.
     provider: []const u8,
     /// A provider that answers every session with a cell of two commands and then with text.
@@ -45,6 +47,17 @@ pub fn check(
         std.debug.print("  zeptos serve: {t}\n", .{err});
         return false;
     };
+    try env.put("ZEPTOS_XAI_BASE_URL", init.paths.grok);
+    try env.put("ZEPTOS_XAI_API_KEY", "xai-replay");
+    var grok = run;
+    grok.home = try std.fs.path.join(arena, &.{ base, "home-grok" });
+    grok.harness = "grok";
+    grok.model = "grok-4.7";
+    grok.orchestration = "direct";
+    answers(&grok) catch |err| {
+        std.debug.print("  zeptos serve --harness grok: {t}\n", .{err});
+        return false;
+    };
     try env.put("ZEPTOS_ANTHROPIC_BASE_URL", init.paths.storm);
     storm(&run) catch |err| {
         std.debug.print("  zeptos serve through crashes: {t}\n", .{err});
@@ -77,6 +90,8 @@ const Run = struct {
     zeptos: []const u8,
     home: []const u8,
     work: []const u8,
+    harness: []const u8 = "claude",
+    model: []const u8 = "custom-claude",
     /// How the model calls tools.
     orchestration: []const u8 = "code-mode",
 
@@ -110,9 +125,9 @@ const Server = struct {
     fn start(run: *const Run) !Server {
         var child = try std.process.spawn(run.io, .{
             .argv = &.{
-                run.zeptos,        "serve",           "--listen", "127.0.0.1:0", "--token", token,
-                "-m",              "custom-claude",   "--home",   run.home,      "-C",      run.work,
-                "--orchestration", run.orchestration,
+                run.zeptos,        "serve",           "--listen",  "127.0.0.1:0", "--token", token,
+                "-m",              run.model,         "--home",    run.home,      "-C",      run.work,
+                "--orchestration", run.orchestration, "--harness", run.harness,
             },
             .environ_map = run.env,
             .stdin = .ignore,
@@ -240,6 +255,22 @@ fn turn(run: *const Run) !void {
     if (std.mem.indexOf(u8, both.body, "\"abc\"]") == null) return error.RowLost;
     try race(run, &server);
     try server.crash(run.io);
+}
+
+/// Starts a server whose brain answers `ping` with `pong` on `run`'s harness.
+fn answers(run: *const Run) !void {
+    var server = try Server.start(run);
+    defer server.child.kill(run.io);
+    const sent = try server.ask(run, .{
+        .path = "/v1/sessions/s1/send",
+        .body = "{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"ping\"}",
+    });
+    if (sent.status != .ok) return error.SendRefused;
+    const log = try server.logWith(run, "run.completed");
+    if (std.mem.indexOf(u8, log, "pong") == null) return error.NoReply;
+    // 1,200 input tokens at $2 and 40 output tokens at $6 a million, by the price of `xai`, which
+    // another provider at the same URL does not list.
+    if (std.mem.indexOf(u8, log, "cost_usd\\\":0.00264") == null) return error.NoCost;
 }
 
 /// The delays before a crash, each longer than the last, until a turn ends before its first crash.

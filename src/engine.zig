@@ -157,7 +157,8 @@
 //! - The transcript leads history as a summary does, so a later compaction summarizes it.
 //! - With `journal` set a checkpoint stores the new history in one record and names the harness,
 //!   and a `resume` whose `settings` name another harness returns `Conflict`. A crash before the
-//!   checkpoint is stored leaves the old history, which the old harness resumes.
+//!   checkpoint is stored leaves the old history, which the old harness resumes. Without a
+//!   checkpoint, `grok` refuses the messages of a Chat Completions or Messages session the same way.
 //! - Agents, hooks, structured output, and Code Mode switch only to a harness that serves them.
 const std = @import("std");
 const core = @import("core");
@@ -168,6 +169,7 @@ const tools = core.tools;
 const messages = core.protocol.anthropic_messages;
 const claude = core.harness.claude;
 const codex = core.harness.codex;
+const grok = core.harness.grok;
 const responses = core.protocol.openai_responses;
 const generic = core.harness.generic;
 const chat = core.protocol.openai_chat;
@@ -189,7 +191,8 @@ const families = @import("families");
 /// `Engine.trace_dir`.
 const trace_to: ?[]const u8 = if (@hasDecl(families, "trace_dir")) families.trace_dir else null;
 const tracing = trace_to != null;
-/// Whether this build links more than one protocol family, so a switch can cross them.
+/// Whether this build links more than one protocol family, so a switch can cross them. The grok
+/// harness, whose history codex cannot send (`sharesHistory`), needs two.
 const many_families = @as(u8, @intFromBool(families.anthropic)) + @intFromBool(families.openai) +
     @intFromBool(families.chat) > 1;
 
@@ -736,7 +739,7 @@ const Summarizing = struct {
     usage: compaction.Usage = .{},
 };
 
-pub const Harness = enum { claude, plain, codex, generic };
+pub const Harness = enum { claude, plain, codex, generic, grok };
 
 /// Whether this build links `harness`. Code for a harness it does not link is never analyzed,
 /// so an embedder pays only for its own family.
@@ -744,6 +747,9 @@ pub fn serves(comptime harness: Harness) bool {
     return switch (harness) {
         .claude, .plain => families.anthropic,
         .codex => families.openai,
+        // It speaks Responses, and its tools are the workspace's Bash, Read, and Edit, which only a
+        // build of the anthropic family links.
+        .grok => families.openai and families.anthropic,
         .generic => families.chat,
     };
 }
@@ -1634,6 +1640,9 @@ pub const Engine = struct {
                 if (cmd.sandbox_tools) |d| try self.setSandbox(d.value);
                 try self.joinNested();
                 if (self.code_mode) try self.checkNested();
+                // xAI takes no freeform tool, so the grok harness has no Code Mode, and it offers
+                // no agent tools.
+                if (self.on(.grok) and (self.code_mode or self.agents)) return error.InvalidCommand;
                 // Agent nodes run the workspace's tools, and a Claude subscription expects
                 // Claude Code's prompt.
                 if (self.agents and !self.harness_tools) return error.InvalidCommand;
@@ -1646,10 +1655,10 @@ pub const Engine = struct {
                         try self.setOutputSchema(arena.allocator(), raw);
                     } else if (!std.mem.eql(u8, raw, "null")) return error.InvalidCommand;
                 }
-                // Only the claude and codex harnesses offer structured output.
+                // Only the claude, codex, and grok harnesses offer structured output.
                 if (self.output_schema.len > 0 and !self.on(
                     .claude,
-                ) and !self.on(.codex)) return error.InvalidCommand;
+                ) and !self.onResponses()) return error.InvalidCommand;
                 if (comptime serves(.codex)) if (cmd.hand_name) |name| try self.setHand(
                     name.value,
                     if (cmd.hand_workspace) |w| w.value else null,
@@ -2178,6 +2187,8 @@ pub const Engine = struct {
                     request.text,
                     files,
                 )
+            else if (self.on(.grok))
+                try grok.writeUser(&out, request.text, files)
             else if (self.on(.generic))
                 try chat.writeUserMessage(&out, request.text, files)
             else
@@ -2520,7 +2531,7 @@ pub const Engine = struct {
             return self.compact_limit;
         const rule: compaction.Rule = if (self.on(.codex))
             .codex
-        else if (self.on(.generic)) .fx else .claude;
+        else if (self.on(.generic) or self.on(.grok)) .fx else .claude;
         return compaction.threshold(window, self.compact_limit, rule);
     }
 
@@ -2645,7 +2656,7 @@ pub const Engine = struct {
         s.usage.cache_read +|= usage.cache_read_tokens;
         s.usage.cache_write +|= usage.cache_write_tokens;
         s.usage.output +|= usage.output_tokens;
-        if (self.on(.codex)) {
+        if (self.onResponses()) {
             // A remote summary holds exactly one `compaction` item (`collect_compaction_output`).
             if (s.server) {
                 const whole = s.blocks == 1 and std.mem.eql(u8, raw, "completed");
@@ -2949,11 +2960,14 @@ pub const Engine = struct {
     /// Writes the summary's history message into `segment`.
     fn writeSummary(self: *Engine, s: Summarizing) error{ OutOfMemory, Full }!void {
         const resumes = s.mode != .manual;
-        if (self.on(.codex)) {
+        if (self.onResponses()) {
             // The prompts the budget keeps, newest first, then back in order.
             var kept: std.ArrayList([]const u8) = .empty;
             defer kept.deinit(self.gpa);
-            var budget = codex.keptPromptTokens(s.server);
+            var budget = if (self.on(.grok))
+                grok.kept_prompt_tokens
+            else
+                codex.keptPromptTokens(s.server);
             var bytes: u32 = 0;
             var i = s.cut;
             newest: while (i > 0) {
@@ -2962,7 +2976,11 @@ pub const Engine = struct {
                 defer items.deinit(self.gpa);
                 var at: u32 = 0;
                 while (codex.nextItem(self.history.items[i], &at)) |item| {
-                    if (codex.keptPrompt(item)) try items.append(self.gpa, item);
+                    const keeps = if (self.on(.grok))
+                        grok.keptPrompt(item)
+                    else
+                        codex.keptPrompt(item);
+                    if (keeps) try items.append(self.gpa, item);
                 }
                 var k = items.items.len;
                 while (k > 0) {
@@ -2976,7 +2994,6 @@ pub const Engine = struct {
                 }
             }
             std.mem.reverse([]const u8, kept.items);
-            const options = self.codexOptions();
             const context = 16384 + self.workdir.len * 12 + self.timezone.len * 6 +
                 self.contextBytes();
             try self.segment.ensureTotalCapacity(
@@ -2985,9 +3002,14 @@ pub const Engine = struct {
                     (self.summary_text.items.len + self.summary_signature.items.len) * 6 + 2048,
             );
             var out: json.Out = .init(self.segment.allocatedSlice());
-            try codex.writeSummary(
+            if (self.on(.grok)) try grok.writeSummary(
                 &out,
-                options,
+                self.grokOptions(),
+                kept.items,
+                self.summary_text.items,
+            ) else try codex.writeSummary(
+                &out,
+                self.codexOptions(),
                 self.history.items.len + self.dropped,
                 kept.items,
                 s.server,
@@ -3047,14 +3069,18 @@ pub const Engine = struct {
     fn requestHistory(self: *Engine) error{OutOfMemory}![]const []const u8 {
         const s = self.summarizing orelse return self.history.items;
         const before = self.history.items[s.from..s.cut];
-        if (self.on(.codex) or self.on(.generic)) {
-            // The codex request ends with the trigger or the prompt, and the generic one with the
-            // notes request `startSummary` wrote.
-            if (self.on(.codex)) {
+        if (self.onResponses() or self.on(.generic)) {
+            // The codex and grok requests end with the trigger or the prompt, and the generic one
+            // with the notes request `startSummary` wrote.
+            if (self.onResponses()) {
                 self.compact_message.clearRetainingCapacity();
                 try self.compact_message.ensureTotalCapacity(self.gpa, 4096);
                 var out: json.Out = .init(self.compact_message.allocatedSlice());
-                codex.writeSummaryRequest(&out, s.server) catch unreachable;
+                const written = if (self.on(.grok))
+                    grok.writeSummaryRequest(&out)
+                else
+                    codex.writeSummaryRequest(&out, s.server);
+                written catch unreachable;
                 self.compact_message.items.len = out.len;
             }
             const parts = &self.summary_parts;
@@ -3254,6 +3280,12 @@ pub const Engine = struct {
                     self.attemptFailed(
                         .incomplete,
                         "Responses WebSocket closed without a close frame",
+                        .{},
+                    )
+                else if (self.on(.grok))
+                    self.attemptFailed(
+                        .incomplete,
+                        "Responses stream ended before response.completed",
                         .{},
                     )
                 else if (self.on(.generic))
@@ -3513,6 +3545,7 @@ pub const Engine = struct {
                 true,
                 false,
             ) != null or codex.toolInfo(tool.name.value, false, true) != null)) or
+                (serves(.grok) and grok.workspaceTool(tool.name.value) != null) or
                 (serves(
                     .generic,
                 ) and generic.toolInfo(tool.name.value) != null)) return error.InvalidCommand;
@@ -3981,6 +4014,7 @@ pub const Engine = struct {
             codex.known(self.model) != null,
             self.code_mode,
         )) |info| return info;
+        if (self.harness_tools and self.on(.grok)) if (grok.toolInfo(name)) |info| return info;
         if (self.harness_tools and self.on(.generic)) if (generic.toolInfo(name)) |info|
             return info;
         for (self.host_effects.items) |t| if (std.mem.eql(u8, t.name, name))
@@ -3994,6 +4028,11 @@ pub const Engine = struct {
         if (!serves(harness)) return false;
         if (comptime only(harness)) return true;
         return self.harness == harness;
+    }
+
+    /// Whether the session speaks Responses: the codex or the grok harness.
+    inline fn onResponses(self: *const Engine) bool {
+        return self.on(.codex) or self.on(.grok);
     }
 
     fn replace(self: *Engine, field: *[]u8, value: []const u8) Error!void {
@@ -4035,11 +4074,12 @@ pub const Engine = struct {
         if (self.phase != .idle) return error.Busy;
         // Agents run the root's settings, and a refused journal takes no more records.
         if (self.agents or (self.journal_on and self.broken != null)) return error.InvalidCommand;
-        // Hooks are Claude Code's, and only the claude and codex harnesses offer structured
-        // output and Code Mode.
+        // Hooks are Claude Code's. Only the claude and codex harnesses offer Code Mode, and they
+        // and the grok harness offer structured output.
         if (self.hook_set.bits != 0 and harness != .claude) return error.InvalidCommand;
-        if ((self.output_schema.len > 0 or self.code_mode) and harness != .claude and
-            harness != .codex) return error.InvalidCommand;
+        const direct = harness != .claude and harness != .codex;
+        if (self.code_mode and direct) return error.InvalidCommand;
+        if (self.output_schema.len > 0 and direct and harness != .grok) return error.InvalidCommand;
         const model_copy = try self.gpa.dupe(u8, model);
         errdefer self.gpa.free(model_copy);
         const provider_copy = try self.gpa.dupe(u8, provider orelse self.provider);
@@ -4071,7 +4111,7 @@ pub const Engine = struct {
         // build of one family links no transcript code.
         const segment: ?[]u8 = if (comptime !many_families)
             null
-        else if (self.history.items.len == 0 or protocolOf(old_harness) == protocolOf(harness))
+        else if (self.history.items.len == 0 or sharesHistory(old_harness, harness))
             null
         else
             try self.transcriptSegment(old_harness);
@@ -4147,6 +4187,8 @@ pub const Engine = struct {
                 &.{},
                 true,
             )
+        else if (self.on(.grok))
+            grok.writePrompt(&out, self.grokOptions(), text.items, &.{}, true)
         else if (self.on(.generic))
             chat.writeTextMessage(&out, .user, text.items)
         else if (self.on(.claude))
@@ -4162,9 +4204,15 @@ pub const Engine = struct {
     fn protocolOf(harness: Harness) transcript.Protocol {
         return switch (harness) {
             .claude, .plain => .messages,
-            .codex => .responses,
+            .codex, .grok => .responses,
             .generic => .chat,
         };
+    }
+
+    /// Whether `b` can send the history `a` wrote as it is. Codex and grok both write Responses
+    /// items, but each vendor alone decrypts its reasoning, and xAI takes no freeform call.
+    fn sharesHistory(a: Harness, b: Harness) bool {
+        return protocolOf(a) == protocolOf(b) and (a == .grok) == (b == .grok);
     }
 
     fn harnessOptions(self: *const Engine) claude.Options {
@@ -4276,6 +4324,28 @@ pub const Engine = struct {
     fn chatTag(self: *const Engine) chat.Tag {
         std.debug.assert(self.on(.generic));
         return chat.tagOf(self.provider, self.model);
+    }
+
+    fn grokOptions(self: *const Engine) grok.Options {
+        return .{
+            .model = self.model,
+            .effort = if (self.effort_set) self.effort else "",
+            .max_tokens = if (self.max_tokens_set) self.max_tokens else null,
+            .env = .{
+                .workdir = self.workdir,
+                .shell = self.shell,
+                .date = self.date,
+                .timezone = self.timezone,
+            },
+            .session_id = self.session_id,
+            .host_tools = self.host_tools,
+            .mcp_servers = self.mcp_servers,
+            .output_schema = self.output_schema,
+            .instructions = self.instructions,
+            .skills = self.skills,
+            .system = self.system,
+            .tools = self.harness_tools,
+        };
     }
 
     fn genericOptions(self: *const Engine) generic.Options {
@@ -4656,7 +4726,7 @@ pub const Engine = struct {
     }
 
     fn appendPrompt(self: *Engine) error{ OutOfMemory, Full }!void {
-        const harness_bytes = if (self.on(.codex))
+        const harness_bytes = if (self.onResponses())
             16384 + self.workdir.len * 12 + self.timezone.len * 6 + self.contextBytes()
         else if (self.on(.claude))
             8192 + self.session_context.items.len + self.prompt_context.items.len
@@ -4682,7 +4752,9 @@ pub const Engine = struct {
                 files,
                 self.prompts == 0,
             );
-        } else if (self.on(.generic))
+        } else if (self.on(.grok))
+            try grok.writePrompt(&out, self.grokOptions(), self.prompt, files, self.prompts == 0)
+        else if (self.on(.generic))
             try chat.writeUserMessage(&out, self.prompt, files)
         else if (self.on(.claude))
             try claude.writePrompt(
@@ -4793,6 +4865,17 @@ pub const Engine = struct {
             var out: json.Out = .init(room[0..@min(room.len, self.limits.request_bytes)]);
             write: {
                 const history = try self.requestHistory();
+                if (self.on(.grok)) {
+                    var options = self.grokOptions();
+                    options.summary = self.summarizing != null;
+                    out.raw(grok.head) catch break :write;
+                    grok.writeBody(&out, options, history) catch break :write;
+                    self.request.items.len = out.len;
+                    if (self.summarizing == null) {
+                        self.request_overhead = @intCast(out.len -| segmentBytes(history));
+                    }
+                    return;
+                }
                 if (self.on(.codex) or self.on(.generic)) {
                     if (self.on(.codex)) {
                         // The request goes to `{base}/responses`, so the host's base URL names the
@@ -4970,7 +5053,7 @@ pub const Engine = struct {
     }
 
     fn onEvent(self: *Engine, name: []const u8, data: []const u8) void {
-        if (self.on(.codex)) return self.onResponsesEvent(name, data);
+        if (self.onResponses()) return self.onResponsesEvent(name, data);
         if (self.on(.generic)) return self.onChatEvent(data);
         // Each name is a comptime string of the reducer's own error set, so the build carries
         // those few names and not the table of every error name in the program.
@@ -5145,7 +5228,7 @@ pub const Engine = struct {
     /// protocols count them in the input too.
     fn uncached(self: *const Engine, usage: messages.Usage) messages.Usage {
         var apart = usage;
-        if (self.on(.codex) or self.on(.generic)) apart.input_tokens -|= usage.cache_read_tokens;
+        if (self.onResponses() or self.on(.generic)) apart.input_tokens -|= usage.cache_read_tokens;
         return apart;
     }
 
@@ -5176,9 +5259,7 @@ pub const Engine = struct {
         // The codex harness's output is its last reply's text, which `text.format` made JSON.
         if (comptime serves(
             .codex,
-        )) if (self.on(
-            .codex,
-        ) and self.output_schema.len > 0) self.textOutput() catch return self.fail(
+        )) if (self.onResponses() and self.output_schema.len > 0) self.textOutput() catch return self.fail(
             "out of memory for the structured output",
             .{},
         );
@@ -5187,7 +5268,7 @@ pub const Engine = struct {
         const message = if (self.on(.generic)) self.reply.hasChatMessage() else !self.reply.empty();
         if (message) {
             self.segment.clearRetainingCapacity();
-            const written = if (self.on(.codex)) self.reply.writeItems(
+            const written = if (self.onResponses()) self.reply.writeItems(
                 &self.segment,
             ) else if (self.on(.generic)) self.reply.writeChatMessage(
                 &self.segment,
@@ -5347,9 +5428,9 @@ pub const Engine = struct {
         // A failure below ends the batch, which answers each of its calls (T5).
         @memset(self.calls[0..n], .{ .gated = false });
         self.tool_reply = .init(self.calls[0..n], self.parallel_tools);
-        if (self.on(.codex)) {
-            self.resolveNamespaces() catch
-                return self.fail("out of memory for a tool call", .{});
+        if (self.onResponses()) {
+            const named = if (self.on(.grok)) self.resolveCatalog() else self.resolveNamespaces();
+            named catch return self.fail("out of memory for a tool call", .{});
             self.checkArguments() catch
                 return self.fail("out of memory for a tool call", .{});
         }
@@ -5392,6 +5473,17 @@ pub const Engine = struct {
         }
     }
 
+    /// Names the workspace tool each call of the grok harness's catalog runs. History keeps the
+    /// name the model called.
+    fn resolveCatalog(self: *Engine) error{OutOfMemory}!void {
+        for (self.reply.calls.items, 0..) |call, index| {
+            const tool = grok.workspaceTool(self.reply.text(call.name)) orelse continue;
+            // A reply holds at most `max_calls` calls, a u16.
+            try self.reply.setKey(@intCast(index), &.{tool});
+            std.debug.assert(self.reply.calls.items[index].key != null);
+        }
+    }
+
     /// Names the host tool each namespaced call of the reply runs. A call no MCP tool matches runs
     /// as its namespace and name joined, which the host answers as an unknown tool, as Codex CLI
     /// answers `unsupported call: mcp__alphano_such_tool` (`tests/oracle/codex/mcp.json`).
@@ -5422,7 +5514,7 @@ pub const Engine = struct {
     /// engine asked a permit for. Messages inputs are checked with their reply (`onFinished`), and
     /// a freeform input is always a string.
     fn checkArguments(self: *Engine) error{OutOfMemory}!void {
-        std.debug.assert(self.on(.codex));
+        std.debug.assert(self.onResponses());
         var input: std.ArrayList(u8) = .empty;
         defer input.deinit(self.gpa);
         for (self.reply.calls.items) |*call| {
@@ -5758,10 +5850,10 @@ pub const Engine = struct {
         call: reply_mod.Call,
         out: *std.ArrayList(u8),
     ) error{OutOfMemory}!void {
-        if (!self.on(.codex)) return out.appendSlice(self.gpa, self.reply.text(call.input));
+        if (!self.onResponses()) return out.appendSlice(self.gpa, self.reply.text(call.input));
         // A freeform call's input is text, which goes as a JSON string. The reply holds it
         // escaped already.
-        if (call.malformed or self.reply.isFreeform(call)) {
+        if (call.malformed or (self.on(.codex) and self.reply.isFreeform(call))) {
             try out.append(self.gpa, '"');
             try out.appendSlice(self.gpa, self.reply.text(call.input));
             return out.append(self.gpa, '"');
@@ -6271,10 +6363,10 @@ pub const Engine = struct {
     fn appendResults(self: *Engine) error{OutOfMemory}!void {
         const n = self.reply.calls.items.len;
         self.segment.clearRetainingCapacity();
-        if (self.on(.codex))
+        if (self.onResponses())
             try self.reply.writeOutputs(
                 &self.segment,
-                self.session_id,
+                if (self.on(.grok)) "" else self.session_id,
                 @intCast(self.history.items.len + self.dropped),
             )
         else if (self.on(.generic))
@@ -7581,7 +7673,7 @@ pub const Engine = struct {
         // A request refused for its size compacts and goes again, and a summary request that is
         // refused with one segment left fails as any refusal does.
         if (self.summarizing == null and contextOverflow(self.http_status, body)) {
-            if (self.on(.codex)) return self.overflow(
+            if (self.onResponses()) return self.overflow(
                 .provider,
                 "Responses HTTPS request was rejected with HTTP {d}: {s}",
                 .{ self.http_status, body },
@@ -7608,7 +7700,7 @@ pub const Engine = struct {
             if (std.mem.indexOf(u8, body, "compaction") != null) self.summary_refused = true;
             return self.fallback();
         };
-        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{
+        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{
             .status = self.http_status,
             .body = body,
             .should_retry = headerValue(head, "x-should-retry"),
@@ -7631,7 +7723,7 @@ pub const Engine = struct {
     /// `HttpRequest` text.
     fn transportFailed(self: *Engine, cause: retry.Cause, bytes: []const u8) void {
         std.debug.assert(cause == .transport or cause == .offline);
-        if (self.on(.codex)) return self.attemptFailed(
+        if (self.onResponses()) return self.attemptFailed(
             cause,
             "Responses HTTPS request failed: {s}",
             .{bytes},
@@ -7662,7 +7754,7 @@ pub const Engine = struct {
                 // R6: the host sees the retrying event before the wait starts.
                 self.emit(.{ .model_attempt_retrying = .{
                     .model_call_index = self.call_index,
-                    .error_class = errorClass(cause, self.on(.codex)),
+                    .error_class = errorClass(cause, self.onResponses()),
                     .attempt = wait.attempt,
                     .next_attempt = wait.next_attempt,
                     .max_attempts = wait.max_attempts,
@@ -9117,7 +9209,7 @@ pub const Engine = struct {
         if (version >= 2) {
             const harness = std.enums.fromInt(Harness, fixed[30]) orelse return error.Corrupt;
             // History holds the recorded harness's wire shape, which a harness of another protocol never sends.
-            if (protocolOf(harness) != protocolOf(self.harness)) return error.Conflict;
+            if (!sharesHistory(harness, self.harness)) return error.Conflict;
         }
         var h: reply_mod.Reader = .{ .bytes = fixed };
         self.dropped = @intCast(try h.int(u64));
@@ -9262,7 +9354,12 @@ pub const Engine = struct {
                         const prompt = try r.field();
                         if (prompt.len == 0 and record.kind != .compact) return error.Corrupt;
                     }
-                    while (r.at < r.bytes.len) _ = try r.field();
+                    // No record before a checkpoint names a harness. A grok message starts with its
+                    // type, so one that starts with its role is of another harness's history.
+                    while (r.at < r.bytes.len) {
+                        const other = std.mem.startsWith(u8, try r.field(), "{\"role\":");
+                        if (self.on(.grok) and other) return error.Conflict;
+                    }
                 },
                 .result => switch (record.kind) {
                     // 0 is no reply, 1 a reply, and 2 a refusal for the request's size.
@@ -9479,7 +9576,7 @@ pub const Engine = struct {
                         .generic,
                     )) !self.reply.hasChatMessage() else self.reply.empty()) continue;
                     self.segment.clearRetainingCapacity();
-                    try if (self.on(.codex)) self.reply.writeItems(
+                    try if (self.onResponses()) self.reply.writeItems(
                         &self.segment,
                     ) else if (self.on(.generic)) self.reply.writeChatMessage(
                         &self.segment,
@@ -9938,7 +10035,7 @@ const StoredEnd = struct {
         end.message.clearRetainingCapacity();
         if (end.last == .stopped)
             try end.message.print(gpa, "model stopped with {s}", .{stored.raw});
-        if (engine.on(.codex) and engine.output_schema.len > 0) {
+        if (engine.onResponses() and engine.output_schema.len > 0) {
             try engine.textOutput();
             end.output.clearRetainingCapacity();
             try end.output.appendSlice(gpa, engine.output.items);

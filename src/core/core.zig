@@ -35,6 +35,7 @@ pub const harness = struct {
     pub const claude = @import("harness/claude.zig");
     pub const codex = @import("harness/codex.zig");
     pub const generic = @import("harness/generic.zig");
+    pub const grok = @import("harness/grok.zig");
 };
 
 test {
@@ -68,4 +69,5 @@ test {
     _ = harness.claude;
     _ = harness.codex;
     _ = harness.generic;
+    _ = harness.grok;
 }

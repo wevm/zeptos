@@ -223,7 +223,7 @@ import Foundation
             Self.withBytes(session) { sessionPtr, sessionLen in
               zw_bash_prepare(
                 handle, ptr, len, callIdPtr, callIdLen, tempPtr, tempLen, sessionPtr, sessionLen,
-                random, 1)
+                random, call.harness == "grok" ? 0 : 1)
             }
           }
         }
@@ -378,7 +378,9 @@ import Foundation
   {
     // A command the brain's sandbox delegates runs alike in every catalog.
     if call.name == "sh.command" { return try await delegate(call) }
-    if call.harness != "claude" { return try await command(call, budget: budget) }
+    if call.harness != "claude" && call.harness != "grok" {
+      return try await command(call, budget: budget)
+    }
     if call.name == "Bash" { return try await bash(call) }
     if call.name == "TaskStop" { return try await taskStop(Array(call.input.utf8)) }
     zw_read_room(handle, budget ?? Self.noBudget)
@@ -431,7 +433,8 @@ import Foundation
   /// them. `HOME` and `CODEX_HOME` name the user's files.
   func rules(_ harness: String) throws -> Plugin.Workspace.Rules {
     let env = ProcessInfo.processInfo.environment
-    let harnesses: [String: UInt32] = ["claude": 0, "codex": 1, "generic": 2]
+    // The grok harness reads the files the generic one does.
+    let harnesses: [String: UInt32] = ["claude": 0, "codex": 1, "generic": 2, "grok": 2]
     guard let kind = harnesses[harness] else { return Plugin.Workspace.Rules() }
     let text = try Self.reply(
       Self.withBytes(Array((env["HOME"] ?? "").utf8)) { homePtr, homeLen in

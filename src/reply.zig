@@ -503,7 +503,8 @@ pub const Reply = struct {
 
     /// The Responses `function_call_output` items, one per call in call order, comma-joined:
     /// `{"type":"function_call_output","id":...,"call_id":...,"output":...}`, with
-    /// `custom_tool_call_output` and a `ctco_` id for a freeform call.
+    /// `custom_tool_call_output` and a `ctco_` id for a freeform call. An empty `session_id` is
+    /// the grok harness, whose outputs carry no id and whose catalog holds no freeform tool.
     pub fn writeOutputs(
         self: *const Reply,
         out: *std.ArrayList(u8),
@@ -513,22 +514,28 @@ pub const Reply = struct {
         for (self.calls.items, 0..) |call, i| {
             if (i > 0) try out.append(self.gpa, ',');
             // A freeform call answers with `custom_tool_call_output` (`ResponseItem`), and in Code
-            // Mode an `exec` call's output is a string or an item array.
-            const custom = self.isFreeform(call);
+            // Mode an `exec` call's output is a string or an item array. The grok harness has none.
+            const custom = session_id.len > 0 and self.isFreeform(call);
             try out.appendSlice(
                 self.gpa,
-                if (custom) "{\"type\":\"custom_tool_call_output\",\"id\":" else "{\"type\":\"function_call_output\",\"id\":",
+                if (custom) "{\"type\":\"custom_tool_call_output\"" else "{\"type\":\"function_call_output\"",
             );
-            try out.ensureUnusedCapacity(self.gpa, session_id.len * 6 + 48);
-            var id: json.Out = .{ .buffer = out.allocatedSlice(), .len = @intCast(out.items.len) };
-            core.harness.codex.writeOutputId(
-                &id,
-                if (custom) "ctco_" else "fco_",
-                session_id,
-                segment,
-                i,
-            ) catch unreachable;
-            out.items.len = id.len;
+            if (session_id.len > 0) {
+                try out.ensureUnusedCapacity(self.gpa, session_id.len * 6 + 56);
+                var id: json.Out = .{
+                    .buffer = out.allocatedSlice(),
+                    .len = @intCast(out.items.len),
+                };
+                id.raw(",\"id\":") catch unreachable;
+                core.harness.codex.writeOutputId(
+                    &id,
+                    if (custom) "ctco_" else "fco_",
+                    session_id,
+                    segment,
+                    i,
+                ) catch unreachable;
+                out.items.len = id.len;
+            }
             try out.appendSlice(self.gpa, ",\"call_id\":\"");
             try out.appendSlice(self.gpa, call.id.of(self.content.items));
             if (call.raw) {

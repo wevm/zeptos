@@ -66,6 +66,8 @@ const Own = struct {
     responses_url: ?[]const u8 = null,
     /// `base_url` serves Chat Completions, and the list's own URL stays for its protocol.
     chat: bool = false,
+    /// `base_url` serves a Responses API that takes the grok harness's requests.
+    grok: bool = false,
     base_url_env: []const u8 = "",
     key_env: ?[]const []const u8 = null,
 };
@@ -160,6 +162,8 @@ fn define(
     const package = packageProtocol(listed.npm, null);
     const default: catalog.Protocol = if (own != null and own.?.chat)
         .@"openai-chat-completions"
+    else if (own != null and own.?.grok)
+        .@"openai-responses"
     else if (package) |p| p else
         // The vendor's own package speaks its own API, and vendors.zon names the chat one.
         if (own != null) .@"openai-chat-completions" else {
@@ -195,6 +199,9 @@ fn define(
         .protocol = .@"openai-responses",
         .base_url = responses,
     });
+    if (own) |o| if (o.grok) {
+        definition.responses_harness = .grok;
+    };
     var models: std.ArrayList(catalog.Model) = .empty;
     for (listed.models.map.values()) |m| {
         try plain(listed.id, m.id);
@@ -376,6 +383,8 @@ fn render(arena: std.mem.Allocator, definitions: []const catalog.Definition) ![]
             );
             try w.writeAll("},\n");
         }
+        if (d.responses_harness != .codex)
+            try w.print(".responses_harness = .{t},\n", .{d.responses_harness});
         if (d.key_env.len > 0) {
             try w.writeAll(".key_env = &.{");
             for (d.key_env, 0..) |name, i| {

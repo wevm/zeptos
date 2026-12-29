@@ -24,6 +24,7 @@ const routes = [
   { env: 'ZEPTOS_OLLAMA_BASE_URL', from: 'http://localhost:11434' },
   // The engine names `/responses`, after the version the base URL holds.
   { env: 'ZEPTOS_OPENAI_BASE_URL', from: 'https://api.openai.com/v1' },
+  { env: 'ZEPTOS_XAI_BASE_URL', from: 'https://api.x.ai' },
 ] as const
 if (!routes.some((route) => process.env[route.env]))
   throw new Error('Set a ZEPTOS_<VENDOR>_BASE_URL to the replay server.')

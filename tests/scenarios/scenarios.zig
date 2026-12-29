@@ -860,6 +860,8 @@ fn run(
         zeptos.providers.openaiCompatible(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "acme"))
         acme(.{ .api_key = key, .base_url = try arena.print("{s}/v1", .{mock.url}) })
+    else if (std.mem.eql(u8, scenario.provider, "xai"))
+        zeptos.providers.xai(.{ .api_key = key, .base_url = mock.url })
     else
         return error.UnknownProvider;
 

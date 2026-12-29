@@ -155,6 +155,9 @@ import Testing
       name: "Providers", args: ["ollama", "qwen2.5:0.5b", "ping"],
       env: ("OLLAMA_BASE_URL", "/v1"), fixture: "ollama/ping.json", stdout: "pong\n"),
     Row(
+      name: "Providers", args: ["xai", "grok-4.7", "ping"], env: ("XAI_BASE_URL", "/v1"),
+      fixture: "zeptos/grok-ping.json", stdout: "pong\n"),
+    Row(
       name: "Vendors", args: ["groq", "openai/gpt-oss-120b", "ping"],
       env: ("GROQ_BASE_URL", "/openai/v1"), fixture: "zeptos/generic-ping.json", stdout: "pong\n"),
     Row(

@@ -171,6 +171,7 @@ Each upstream is pinned in `oracle.lock` and has one job:
 - **Claude Code** (`@anthropic-ai/claude-code`): the `claude` harness's system prompt, tool definitions, bash-first steers, summary prompt, and the Messages request shape.
 - **Codex CLI** (`@openai/codex`, openai/codex at the same tag): the `codex` harness's base prompts, tool definitions, Code Mode's `exec` and `wait`, permission texts, and the Responses request shape. The `generic` harness sends its unknown-model prompt, permission texts, environment, and `exec_command` over Chat Completions.
 - **Generic harness** (pinned in `oracle.lock`): Chat Completions, pure-core module shape, TLA+ lab mechanics, login refresh, and size baselines.
+- **Grok Build** (`xai-org/grok-build`, the public source): the `grok` harness's tool names, message shape, and compaction threshold. The harness's texts are zeptos's own.
 
 Claude Code's source is not public. `zig build capture` (`tools/capture.zig`) runs both clients headless against `zeptos-mock` and writes the texts they send into `src/core/harness`, with each file's sha256 in an `upstream.json`.
 

@@ -230,13 +230,15 @@ fn brainProvider(
         "ZEPTOS_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY", "ZEPTOS_ANTHROPIC_BASE_URL", "ANTHROPIC_BASE_URL",
     } else if (options.harness == .codex) .{
         "ZEPTOS_OPENAI_API_KEY", "OPENAI_API_KEY", "ZEPTOS_OPENAI_BASE_URL", "OPENAI_BASE_URL",
+    } else if (options.harness == .grok) .{
+        "ZEPTOS_XAI_API_KEY", "XAI_API_KEY", "ZEPTOS_XAI_BASE_URL", "ZEPTOS_XAI_BASE_URL",
     } else .{
         "ZEPTOS_CHAT_API_KEY", "OPENAI_API_KEY", "ZEPTOS_CHAT_BASE_URL", "OPENAI_BASE_URL",
     };
     const key = env.get(names[0]) orelse env.get(names[1]);
     const url = env.get(names[2]) orelse env.get(names[3]);
     var plan: ?zeptos.providers.Plan = null;
-    if (key == null and options.harness != .generic) {
+    if (key == null and options.harness != .generic and options.harness != .grok) {
         const file = if (anthropic) "claude.json" else "chatgpt.json";
         var buffer: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ at.home, file }) catch return null;
@@ -252,6 +254,9 @@ fn brainProvider(
         var provider = zeptos.providers.openai(.{ .api_key = key, .plan = plan });
         if (url) |base| provider.base_url = base;
         return provider;
+    }
+    if (options.harness == .grok) {
+        return zeptos.providers.xai(.{ .api_key = key, .base_url = url });
     }
     return zeptos.providers.openaiCompatible(.{
         .api_key = key,

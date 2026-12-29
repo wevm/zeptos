@@ -26,6 +26,8 @@
 //!
 //! The `generic` harness follows fx at `1ed36ddd`, `src/builtins/context.zig`: `~/.zeptos/AGENTS.md`
 //! where fx reads `~/.fx/AGENTS.md`, each directory below the home directory, and the workspace.
+//! The `grok` harness is zeptos's own, and the hosts read the same files for it. Grok Build also
+//! reads `CLAUDE.md` and rules directories, which zeptos leaves to the `claude` harness.
 //!
 //! Differences from the upstreams, each zeptos's choice:
 //! - Claude Code loads a skill with its `Skill` tool, which substitutes arguments. zeptos has no

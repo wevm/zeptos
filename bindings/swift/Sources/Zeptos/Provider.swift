@@ -13,8 +13,9 @@ public struct Provider: Sendable {
   /// Holds this provider's requests after a throttled answer. Nil shares one per client.
   public let limiter: Limiter?
   /// Picks the harness, base URL, and context window of a model, on a harness when the caller names
-  /// one. Returns nil when the provider does not serve the harness's protocol. A session on a
-  /// provider with it needs a model. Nil runs the `claude` harness at `baseUrl`.
+  /// one. Returns nil when the provider does not serve the harness's protocol, or serves it to
+  /// another harness. A session on a provider with it needs a model. Nil runs the `claude`
+  /// harness at `baseUrl`.
   public let route: (@Sendable (_ model: String, _ harness: String?) -> Route?)?
   /// A model's list price, as `Model.price` writes it, or nil when it is unknown. Each finished
   /// request's usage then holds its cost.
@@ -50,19 +51,10 @@ public struct Provider: Sendable {
     case openaiChatCompletions = "openai-chat-completions"
     case openaiResponses = "openai-responses"
 
-    /// The harness that runs a model on the protocol.
-    var harness: String {
-      switch self {
-      case .anthropicMessages: return "claude"
-      case .openaiChatCompletions: return "generic"
-      case .openaiResponses: return "codex"
-      }
-    }
-
     /// The protocol `harness` speaks.
     init(harness: String) {
       switch harness {
-      case "codex": self = .openaiResponses
+      case "codex", "grok": self = .openaiResponses
       case "generic": self = .openaiChatCompletions
       default: self = .anthropicMessages
       }
@@ -118,6 +110,8 @@ public struct Provider: Sendable {
     public var wireProtocol: WireProtocol
     /// The base URLs of the other protocols the provider serves.
     public var endpoints: [WireProtocol: String]
+    /// The harness whose requests the provider's Responses API takes, `codex` or `grok`.
+    public var responsesHarness: String
     /// What is known of the models, by id.
     public var models: [String: Model]
     /// More models, one a line, as the generated providers list them: the id, the context window,
@@ -128,21 +122,35 @@ public struct Provider: Sendable {
     /// Creates the definition.
     public init(
       id: String, baseUrl: String, wireProtocol: WireProtocol = .openaiChatCompletions,
-      endpoints: [WireProtocol: String] = [:], models: [String: Model] = [:]
+      endpoints: [WireProtocol: String] = [:], responsesHarness: String = "codex",
+      models: [String: Model] = [:]
     ) {
       self.id = id
       self.baseUrl = baseUrl
       self.wireProtocol = wireProtocol
       self.endpoints = endpoints
+      self.responsesHarness = responsesHarness
       self.models = models
     }
 
     init(
       id: String, baseUrl: String, wireProtocol: WireProtocol = .openaiChatCompletions,
-      endpoints: [WireProtocol: String] = [:], modelLines: String
+      endpoints: [WireProtocol: String] = [:], responsesHarness: String = "codex",
+      modelLines: String
     ) {
-      self.init(id: id, baseUrl: baseUrl, wireProtocol: wireProtocol, endpoints: endpoints)
+      self.init(
+        id: id, baseUrl: baseUrl, wireProtocol: wireProtocol, endpoints: endpoints,
+        responsesHarness: responsesHarness)
       self.modelLines = modelLines
+    }
+
+    /// The harness that runs a model on `spoken`.
+    func harness(_ spoken: WireProtocol) -> String {
+      switch spoken {
+      case .anthropicMessages: return "claude"
+      case .openaiChatCompletions: return "generic"
+      case .openaiResponses: return responsesHarness
+      }
     }
 
     /// What the definition knows of the model `id`.
@@ -246,9 +254,11 @@ public struct Provider: Sendable {
             let served = spoken == definition.wireProtocol
               ? definition.baseUrl : definition.endpoints[spoken]
           else { return nil }
+          let own = definition.harness(spoken)
+          if spoken == .openaiResponses, let harness, harness != own { return nil }
           return Route(
             baseUrl: options.baseUrl.map { definition.rebase($0, served) } ?? served,
-            contextWindow: known?.contextWindow, harness: harness ?? spoken.harness)
+            contextWindow: known?.contextWindow, harness: harness ?? own)
         })
     }
   }

@@ -3,14 +3,14 @@
  * `anthropic` with the Claude Code harness, `plain` on Anthropic with a system prompt and no
  * tools, `openai` with the Codex harness over Responses, `compatible` with the generic harness,
  * Codex's prompt and tools over Chat Completions, `ollama` with the same harness on a local
- * server, and `gateway`, a provider built with `Provider.from`.
+ * server, `xai` with the grok harness, and `gateway`, a provider built with `Provider.from`.
  *
  * Usage: `pnpm example examples/providers.ts PROVIDER MODEL PROMPT`
  * @module
  */
-// Five providers on one client, and a session on any of them.
+// Six providers on one client, and a session on any of them.
 import { Client, Provider } from 'zeptos'
-import { anthropic, ollama, openai, openaiCompatible } from 'zeptos/providers'
+import { anthropic, ollama, openai, openaiCompatible, xai } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 
 const client = Client.create({
@@ -20,6 +20,7 @@ const client = Client.create({
     // Any server that speaks Chat Completions, such as vLLM or llama.cpp.
     openaiCompatible({ baseUrl: 'http://localhost:8080/v1' }),
     ollama(),
+    xai({ apiKey: process.env.XAI_API_KEY }),
     // A gateway in front of Anthropic, with its own credential.
     Provider.from({
       baseUrl: 'https://gateway.example',
@@ -49,6 +50,7 @@ const session = await (() => {
     return client.session.create({ harness: 'generic', model, provider: 'openaiCompatible' })
   if (name === 'ollama')
     return client.session.create({ harness: 'generic', model, provider: 'ollama' })
+  if (name === 'xai') return client.session.create({ harness: 'grok', model, provider: 'xai' })
   if (name === 'gateway') return client.session.create({ model, provider: 'gateway' })
   throw new Error(`unknown provider ${name}`)
 })()

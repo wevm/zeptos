@@ -11,7 +11,7 @@ import * as Path from 'node:path'
 import { Client, type Event, type Hook, Provider, type Session, Store } from 'zeptos/lite'
 import * as ChildProcess from 'node:child_process'
 import { codeMode, hand, mcp, sandbox, trajectory, workspace } from 'zeptos/plugins'
-import { anthropic, deepseek, openai, openaiCompatible } from 'zeptos/providers'
+import { anthropic, deepseek, openai, openaiCompatible, xai } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 import { Image } from 'zembed'
 import * as Replay from './Replay.js'
@@ -90,13 +90,13 @@ export type Scenario = {
    */
   permit?: 'allow' | undefined
   /** The provider the client sends to, `anthropic` when undefined. */
-  provider?: 'acme' | 'anthropic' | 'deepseek' | 'openai' | 'openaiCompatible' | undefined
+  provider?: 'acme' | 'anthropic' | 'deepseek' | 'openai' | 'openaiCompatible' | 'xai' | undefined
   /** The options of the scenario's first session. */
   session: {
     compaction?: { windowTokens: number } | undefined
     hand?: string | undefined
     effort?: 'high' | 'low' | 'max' | 'medium' | 'minimal' | 'none' | 'xhigh' | undefined
-    harness?: 'claude' | 'codex' | 'generic' | 'plain' | undefined
+    harness?: 'claude' | 'codex' | 'generic' | 'grok' | 'plain' | undefined
     id: string
     /** The session holds its lease and serves `inbox` steps. @default true, since it has a store */
     inbox?: boolean | undefined
@@ -284,6 +284,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
     if (scenario.provider === 'acme') return acme({ ...options, baseUrl: `${server.url}/v1` })
     if (scenario.provider === 'deepseek') return deepseek(options)
     if (scenario.provider === 'openaiCompatible') return openaiCompatible(options)
+    if (scenario.provider === 'xai') return xai(options)
     return anthropic(options)
   })()
 

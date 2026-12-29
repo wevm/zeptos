@@ -802,12 +802,12 @@ Examples: [`cost.ts`](./bindings/ts/examples/cost.ts), [`cost.zig`](./examples/c
 
 #### Custom endpoints
 
-`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own, and a session on the last three names its harness. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
+`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own, and a session on the last three names its harness. `xai()` runs `grok`, zeptos's own harness on xAI's Responses API, which keeps the model's reasoning across tool calls. No live turn has checked it yet, and a session that names `generic` stays on Chat Completions. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
 
 ```ts
-// Five providers on one client, and a session on any of them.
+// Six providers on one client, and a session on any of them.
 import { Client, Provider } from 'zeptos'
-import { anthropic, ollama, openai, openaiCompatible } from 'zeptos/providers'
+import { anthropic, ollama, openai, openaiCompatible, xai } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 
 const client = Client.create({
@@ -817,6 +817,7 @@ const client = Client.create({
     // Any server that speaks Chat Completions, such as vLLM or llama.cpp.
     openaiCompatible({ baseUrl: 'http://localhost:8080/v1' }),
     ollama(),
+    xai({ apiKey: process.env.XAI_API_KEY }),
     // A gateway in front of Anthropic, with its own credential.
     Provider.from({
       baseUrl: 'https://gateway.example',

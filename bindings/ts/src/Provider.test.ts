@@ -145,9 +145,33 @@ describe('define', () => {
     await expect(
       client.session.create({ harness: 'codex', model: 'any' }),
     ).rejects.toThrowErrorMatchingInlineSnapshot(
-      `[Session.InvalidOptionError: The option \`harness\` speaks a protocol that the \`chat\` provider does not serve.]`,
+      `[Session.InvalidOptionError: The option \`harness\` names a harness that the \`chat\` provider does not serve.]`,
     )
     await client.dispose()
+  })
+
+  test('codex and grok share a protocol, and a provider serves the one its definition names', async () => {
+    const urls = {
+      baseUrl: 'https://api.test/v1',
+      endpoints: { 'openai-responses': 'https://api.test/responses/v1' },
+    } as const
+    const codex = Provider.define({ ...urls, id: 'codex' })()
+    const grok = Provider.define({ ...urls, id: 'grok', responsesHarness: 'grok' })()
+    const routed = [codex, grok].flatMap((provider) =>
+      ([undefined, 'codex', 'grok'] as const).map((harness) => {
+        const route = provider.route?.({ harness, model: 'any' })
+        return route && `${route.harness} ${route.baseUrl}`
+      }),
+    )
+
+    expect(routed).toStrictEqual([
+      'generic https://api.test/v1',
+      'codex https://api.test/responses/v1',
+      undefined,
+      'generic https://api.test/v1',
+      undefined,
+      'grok https://api.test/responses/v1',
+    ])
   })
 })
 

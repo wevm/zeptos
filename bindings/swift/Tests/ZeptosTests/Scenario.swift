@@ -287,6 +287,7 @@ enum Scenario {
       case "openai": return openai(.init(apiKey: "test-key", baseUrl: baseUrl))
       case "openaiCompatible":
         return openaiCompatible(.init(apiKey: "test-key", baseUrl: baseUrl))
+      case "xai": return xai(.init(apiKey: "test-key", baseUrl: baseUrl))
       default:
         return anthropic(.init(apiKey: "test-key", baseUrl: baseUrl, transport: transport))
       }

@@ -31,8 +31,12 @@ unknown. The protocol picks the harness, the path and the header of the key:
 | Protocol | Harness | Path after the base URL | Key |
 | --- | --- | --- | --- |
 | `anthropic-messages` | `claude` | `/v1/messages` | `x-api-key` |
-| `openai-responses` | `codex` | `/responses` | `authorization: Bearer` |
+| `openai-responses` | `codex`, or `grok` at xAI | `/responses` | `authorization: Bearer` |
 | `openai-chat-completions` | `generic` | `/chat/completions` | `authorization: Bearer` |
+
+A caller may name another harness, and its protocol then picks the endpoint. `codex` and `grok` both
+speak Responses, but their requests differ, so a definition names the one its Responses API takes.
+xAI's models run on `grok` until the caller names `generic`.
 
 A model the definition does not list still has a route, because vendors add models faster than any
 list. Only its context window stays unknown, and the session then compacts when the vendor refuses a

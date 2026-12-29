@@ -405,6 +405,13 @@ const examples: readonly {
     stdout: 'pong\n',
   },
   {
+    args: ['xai', 'grok-4.7', 'ping'],
+    env: 'ZEPTOS_XAI_BASE_URL',
+    file: 'examples/providers.ts',
+    fixture: 'zeptos/grok-ping.json',
+    stdout: 'pong\n',
+  },
+  {
     args: ['follow'],
     file: 'examples/queue.ts',
     fixture: 'zeptos/claude-cell-queue-follow.json',

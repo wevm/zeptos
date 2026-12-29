@@ -203,6 +203,8 @@ fn typescript(w: *Writer) Writer.Error!void {
         if (d.model_lines.len > 0) try w.print("  models: `\n{s}\n`,\n", .{d.model_lines});
         if (d.protocol != .@"openai-chat-completions")
             try w.print("  protocol: '{s}',\n", .{@tagName(d.protocol)});
+        if (d.responses_harness != .codex)
+            try w.print("  responsesHarness: '{t}',\n", .{d.responses_harness});
         try w.writeAll("})\n");
     }
 }
@@ -260,6 +262,8 @@ fn swift(w: *Writer) Writer.Error!void {
             );
             try w.writeAll("      ],\n");
         }
+        if (d.responses_harness != .codex)
+            try w.print("      responsesHarness: \"{t}\",\n", .{d.responses_harness});
         try w.writeAll("      modelLines: \"\"\"\n");
         var lines = std.mem.splitScalar(u8, d.model_lines, '\n');
         while (lines.next()) |line| if (line.len > 0) try w.print("        {s}\n", .{line});

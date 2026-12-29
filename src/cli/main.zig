@@ -33,6 +33,9 @@
 //! - `--harness generic` sends Chat Completions requests to `ZEPTOS_CHAT_BASE_URL`, and it is chosen
 //!   without the flag when `ZEPTOS_CHAT_BASE_URL` is the only one of the three base URLs set. It
 //!   sends Codex CLI's prompt and tools (`src/core/harness/generic.zig`).
+//! - `--harness grok` runs a Grok model on xAI's Responses API, as `--provider xai` with it does.
+//!   It is chosen only by name, runs direct calls, and offers no agent tools, hand, or background
+//!   task.
 //! - `--provider NAME` routes `--model` through the provider catalog (`src/core/catalog.zig`): it
 //!   picks the harness, the endpoint, its auth rule, and the provider's base URL and key
 //!   variables, and `--harness` picks the endpoint of that harness's protocol instead. A provider
@@ -98,13 +101,14 @@ const usage =
     \\                            or max (default: the harness's for the model)
     \\      --system TEXT         system prompt
     \\      --output-schema FILE  answer with JSON that follows the JSON Schema in FILE,
-    \\                            printed on its own line (claude or codex harness)
+    \\                            printed on its own line (not plain or generic)
     \\      --mcp-config FILE     offer the tools of the MCP servers FILE names, as
     \\                            {"mcpServers": {name: {command, args, env} or {type: "http", url}}}
     \\      --json                print events as JSON lines instead of text
     \\      --trajectory FILE     also write the session as a Harbor ATIF trajectory to FILE
     \\      --harness NAME        claude (default), plain, codex (OpenAI Responses, needs -m),
-    \\                            or generic (Chat Completions, needs -m)
+    \\                            generic (Chat Completions, needs -m), or grok (xAI
+    \\                            Responses, needs -m, on --provider xai)
     \\      --provider NAME       run -m on the provider NAME of `zeptos providers`, on its
     \\                            harness for the model unless --harness names one
     \\      --permission-mode M   bypass (default) or ask, which asks on the terminal before
@@ -121,7 +125,7 @@ const usage =
     \\                            (needs --max-depth)
     \\      --orchestration MODE  code-mode (default) or direct: how the model calls tools.
     \\                            Direct without code mode's reach: --max-depth and the
-    \\                            generic and plain harnesses
+    \\                            generic, plain, and grok harnesses
     \\      -r, --resume ID       resume the saved session ID, then run PROMPT. Without
     \\                            PROMPT, continue the session's open turn
     \\      --salvage             with --resume, keep the records before a corrupt one,
@@ -540,8 +544,8 @@ const Host = struct {
     queue: host_mod.drive.Queue,
     failed: ?[]u8 = null,
     completed: bool = false,
-    /// Text mode prints a run's structured output on its own line. The codex harness's output is
-    /// its reply, which already showed.
+    /// Text mode prints a run's structured output on its own line. The codex and grok
+    /// harnesses' output is their reply, which already showed.
     print_output: bool = false,
     wrote_text: bool = false,
     /// An assistant message with text ended, so the next text starts a new line. Each assistant
@@ -888,7 +892,14 @@ fn exec(
         return false;
     };
     const env = init.environ_map;
-    const routed = if (options.provider) |id| (try providers.route(init, homePath(init, options), id, .{
+    const named_grok = if (options.harness) |h| std.mem.eql(u8, h, "grok") else false;
+    if (named_grok and options.model == null) {
+        std.debug.print("zeptos: the grok harness needs --model\n", .{});
+        return false;
+    }
+    // Only xAI's definition has an endpoint for the grok harness.
+    const provider_id: ?[]const u8 = options.provider orelse if (named_grok) "xai" else null;
+    const routed = if (provider_id) |id| (try providers.route(init, homePath(init, options), id, .{
         .harness = options.harness,
         .model = options.model,
     }) orelse return false) else null;
@@ -925,8 +936,9 @@ fn exec(
         h,
         "generic",
     ) else !engine.serves(.claude) and !engine.serves(.codex);
+    const grok = if (harness) |h| std.mem.eql(u8, h, "grok") else false;
     // The claude and codex harnesses offer the agent tools.
-    if (generic and options.max_depth > 0) {
+    if ((generic or grok) and options.max_depth > 0) {
         std.debug.print("zeptos: --max-depth needs the claude or codex harness\n", .{});
         return false;
     }
@@ -944,20 +956,24 @@ fn exec(
             std.debug.print("zeptos: this build does not link the hand for {s}\n", .{flag});
             return false;
         }
-        if (generic or plain) {
+        if (generic or plain or grok) {
             std.debug.print("zeptos: {s} needs the codex or claude harness\n", .{flag});
             return false;
         }
     }
     if (options.output_schema != null and (generic or plain)) {
-        std.debug.print("zeptos: --output-schema needs the claude or codex harness\n", .{});
+        std.debug.print("zeptos: --output-schema needs the claude, codex, or grok harness\n", .{});
         return false;
     }
     // Code Mode is the default for both harnesses, agent trees included. zeptos runs direct calls on
-    // the generic and plain harnesses, which have no Code Mode.
+    // the generic, plain, and grok harnesses, which have no Code Mode.
     // The brain runs the cell and sends the hand only its workspace calls.
     const orchestration: ?[]const u8 = options.orchestration orelse
-        if (generic or plain) null else "code-mode";
+        if (generic or plain or grok) null else "code-mode";
+    if (grok and orchestration != null and std.mem.eql(u8, orchestration.?, "code-mode")) {
+        std.debug.print("zeptos: the grok harness has no code mode\n", .{});
+        return false;
+    }
     if ((codex or generic) and options.model == null) {
         std.debug.print(
             "zeptos: the {s} harness needs --model\n",
@@ -1070,7 +1086,8 @@ fn exec(
     // The workspace builds its sanitized child environment from ours.
     workspace.environ = init.environ_map;
     // The drive loop pushes background notices, holds the turn for them, and the turn end reaps.
-    workspace.background = true;
+    // The grok harness has no background tasks, so its commands run to their end.
+    workspace.background = !grok;
     // Only the `zeptos` that replay builds counts its task ids.
     workspace.counted_task_ids = build_options.counted_task_ids;
     // The generic harness offers the codex catalog too.
@@ -1305,7 +1322,7 @@ fn exec(
     };
     // A hand's workspace may be on another machine, where these files are not.
     const rules_harness: ?host_mod.workspace.rules.Harness =
-        if (codex) .codex else if (generic) .generic else if (plain) null else .claude;
+        if (codex) .codex else if (generic or grok) .generic else if (plain) null else .claude;
     const rules: host_mod.workspace.rules.Rules = if (rules_harness != null and options.rules and
         hand == null) try workspace.loadRules(init.arena.allocator(), rules_harness.?) else .{};
     try std.json.Stringify.value(.{
@@ -1361,7 +1378,7 @@ fn exec(
             std.debug.print("zeptos: cannot read {s}: {s}\n", .{ path, @errorName(err) });
             return false;
         } else "";
-    host.print_output = output_schema.len > 0 and !codex;
+    host.print_output = output_schema.len > 0 and !codex and !grok;
     const settings = try init.arena.allocator().print(
         "{s},\"session_id\":\"{s}\",\"journal\":{}{s}{s}}}",
         .{
@@ -2150,7 +2167,10 @@ fn run(
         defer command.deinit();
         try host_mod.journal.writeResume(&command.writer, entries);
         e.command(command.written()) catch |err| {
-            std.debug.print(
+            if (err == error.Conflict) std.debug.print(
+                "zeptos: the saved session {s} ran on another harness, which --harness names\n",
+                .{workspace.session},
+            ) else std.debug.print(
                 "zeptos: the saved session {s} cannot resume: {s}\n",
                 .{ workspace.session, @errorName(err) },
             );

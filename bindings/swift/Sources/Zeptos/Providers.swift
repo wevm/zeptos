@@ -12124,6 +12124,11 @@ public func xai(_ options: Provider.Options = .init()) -> Provider {
   Provider.define(
     .init(
       id: "xai", baseUrl: "https://api.x.ai/v1",
+      wireProtocol: .openaiResponses,
+      endpoints: [
+        .openaiChatCompletions: "https://api.x.ai/v1",
+      ],
+      responsesHarness: "grok",
       modelLines: """
         grok-4.20-0309-non-reasoning 1000000 1.25/2.5/0.2>200000:2.5/5/0.4
         grok-4.20-0309-reasoning 1000000 1.25/2.5/0.2>200000:2.5/5/0.4

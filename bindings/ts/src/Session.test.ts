@@ -9,7 +9,7 @@ import * as Os from 'node:os'
 import * as Path from 'node:path'
 import { Client, type Event, Plugin, Session, Store } from 'zeptos'
 import { hand, sandbox, workspace } from 'zeptos/plugins'
-import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
+import { anthropic, openai, openaiCompatible, xai } from 'zeptos/providers'
 import * as Differential from '../test/Differential.js'
 import * as Replay from '../test/Replay.js'
 import * as Scenario from '../test/Scenario.js'
@@ -122,6 +122,28 @@ describe('create', () => {
       ['content', 'role', 'tool_calls'],
       ['content', 'role'],
     ])
+  })
+
+  test('refuses to reopen on grok a session saved on generic, until it names generic', async () => {
+    const server = await Replay.start({ fixture: 'zeptos/generic-ping.json' })
+    const client = Client.create({
+      providers: [xai({ apiKey: 'fixture', baseUrl: server.url })],
+      store: Store.memory(),
+    })
+    const saved = { harness: 'generic', id: 's', model: 'grok-4.7' } as const
+    const session = await client.session.create(saved)
+    const finished = await session.wait(await session.send({ prompt: 'ping' }))
+    expect(finished.status).toBe('completed')
+    await session.dispose()
+
+    await expect(client.session.create({ id: 's', model: 'grok-4.7' })).rejects.toMatchObject({
+      code: 'conflict',
+      name: 'Session.CommandError',
+    })
+    // The refusal changes nothing in the store.
+    const again = await client.session.create(saved)
+    expect(again.id).toBe('s')
+    await client.dispose()
   })
 
   test("frames a plugin's rules as Codex does, and a reopened session sends only a change", async () => {

@@ -32,6 +32,13 @@ const harnesses = [
     path: '/responses',
     prefix: 'Bearer ',
   },
+  {
+    fixture: 'zeptos/grok-ping.json',
+    harness: 'grok',
+    header: 'authorization',
+    path: '/responses',
+    prefix: 'Bearer ',
+  },
 ] as const
 
 /** The functions `Provider.define` made, by the name an application imports. */

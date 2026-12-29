@@ -50,7 +50,7 @@ export type HostedOptions = DefinedOptions & {
 }
 
 /** The harnesses a session runs a model on. */
-export type Harness = 'claude' | 'codex' | 'generic' | 'plain'
+export type Harness = 'claude' | 'codex' | 'generic' | 'grok' | 'plain'
 
 /** The model ids a provider lists, and any other string, since a provider may add models. */
 export type ModelId<provider extends Provider> =
@@ -98,8 +98,9 @@ export type Provider<id extends string = string, model extends string = string> 
   readonly price?: ((model: string) => string | undefined) | undefined
   /**
    * Picks the harness, base URL, and context window of a model, on `harness` when the caller names
-   * one. Returns undefined when the provider does not serve the harness's protocol. A session on a
-   * provider with it needs a `model`. @default the `claude` harness at `baseUrl`
+   * one. Returns undefined when the provider does not serve the harness's protocol, or serves it to
+   * another harness. A session on a provider with it needs a `model`.
+   * @default the `claude` harness at `baseUrl`
    */
   readonly route?:
     | ((options: { harness: Harness | undefined; model: string }) => Route | undefined)
@@ -112,7 +113,7 @@ export type Provider<id extends string = string, model extends string = string> 
  * Returns a provider's function from its definition: its id, its base URL, and the protocols and
  * models it serves. `zeptos/providers` holds one for each vendor zeptos knows. A session on such a
  * provider runs a model on the harness of the protocol its definition names: `generic` over Chat
- * Completions, `claude` over Messages, and `codex` over Responses.
+ * Completions, `claude` over Messages, and `responsesHarness` over Responses.
  *
  * @example
  * ```ts
@@ -136,7 +137,13 @@ export function define<
   options extends DefinedOptions = DefinedOptions,
 >(definition: define.Options<id>): Definition<id, model, options>
 export function define(definition: define.Options): Definition {
-  const { endpoints, id, keyEnv = [], protocol = 'openai-chat-completions' } = definition
+  const {
+    endpoints,
+    id,
+    keyEnv = [],
+    protocol = 'openai-chat-completions',
+    responsesHarness = 'codex',
+  } = definition
 
   function create(options: DefinedOptions = {}): Provider {
     const baseUrl = options.baseUrl ?? definition.baseUrl
@@ -156,13 +163,16 @@ export function define(definition: define.Options): Definition {
         const spoken = target.harness ? protocols[target.harness] : (known?.protocol ?? protocol)
         const served = spoken === protocol ? definition.baseUrl : endpoints?.[spoken]
         if (served === undefined) return undefined
+        const own = spoken === 'openai-responses' ? responsesHarness : harnesses[spoken]
+        if (spoken === 'openai-responses' && target.harness && target.harness !== own)
+          return undefined
         return {
           baseUrl:
             options.baseUrl === undefined
               ? served
               : rebase(options.baseUrl, { default: definition.baseUrl, served }),
           contextWindow: known?.contextWindow || undefined,
-          harness: target.harness ?? harnesses[spoken],
+          harness: target.harness ?? own,
         }
       },
       transport: options.transport ?? http(),
@@ -193,6 +203,8 @@ export declare namespace define {
     models?: Readonly<Record<string, Model>> | string | undefined
     /** The protocol `baseUrl` serves. @default 'openai-chat-completions' */
     protocol?: Protocol | undefined
+    /** The harness whose requests the provider's Responses API takes. @default 'codex' */
+    responsesHarness?: 'codex' | 'grok' | undefined
   }
 
   /** What a definition knows of one model. */
@@ -215,15 +227,15 @@ const protocols = {
   claude: 'anthropic-messages',
   codex: 'openai-responses',
   generic: 'openai-chat-completions',
+  grok: 'openai-responses',
   plain: 'anthropic-messages',
 } as const satisfies Record<Harness, Protocol>
 
-/** The harness that runs a model on each protocol. */
+/** The harness that runs a model on each protocol, beside Responses' `responsesHarness`. */
 const harnesses = {
   'anthropic-messages': 'claude',
   'openai-chat-completions': 'generic',
-  'openai-responses': 'codex',
-} as const satisfies Record<Protocol, Harness>
+} as const satisfies Partial<Record<Protocol, Harness>>
 
 /**
  * The URL that serves `urls.served` when `own` replaces `urls.default`. With defaults of

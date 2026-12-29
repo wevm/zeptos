@@ -2,7 +2,7 @@
 //! with the Claude Code harness, `plain` on Anthropic with a system prompt and no tools,
 //! `openai` with the Codex harness over Responses, `compatible` with the generic harness, Codex's
 //! prompt and tools over Chat Completions, `ollama` with the same harness on a local server,
-//! and `gateway`, a provider built from parts with `providers.from`.
+//! `xai` with the grok harness, and `gateway`, a provider built from parts with `providers.from`.
 //!
 //! providers PROVIDER MODEL PROMPT
 //!
@@ -15,7 +15,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 4) {
         std.debug.print(
-            "usage: providers anthropic|plain|openai|compatible|ollama|gateway MODEL PROMPT\n",
+            "usage: providers anthropic|plain|openai|compatible|ollama|xai|gateway MODEL PROMPT\n",
             .{},
         );
         std.process.exit(2);
@@ -49,6 +49,11 @@ pub fn main(init: std.process.Init) !void {
             ),
             .generic,
         }
+    else if (std.mem.eql(u8, name, "xai"))
+        .{ zeptos.providers.xai(.{
+            .api_key = env.get("ZEPTOS_XAI_API_KEY"),
+            .base_url = env.get("ZEPTOS_XAI_BASE_URL"),
+        }), .grok }
     else if (std.mem.eql(u8, name, "gateway"))
         // A gateway in front of Anthropic: Messages takes the key as `x-api-key`.
         .{ zeptos.providers.from(.{

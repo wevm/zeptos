@@ -1,0 +1,1 @@
+The earlier part of this session was replaced by the handover below, written by the agent that worked on it. Continue from its state. Check the files where it may be out of date, and do not repeat work it lists as done.

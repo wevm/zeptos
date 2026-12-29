@@ -11,14 +11,14 @@
     {
       "id": "codex_header_dropped",
       "breaks": "the Responses lane obeys x-should-retry (R11)",
-      "find": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
-      "replace": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = null,\n"
+      "find": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
+      "replace": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = null,\n"
     },
     {
       "id": "codex_body_dropped",
       "breaks": "a used-up quota ends a Responses call (R11)",
-      "find": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
-      "replace": "        if (self.on(.codex)) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = \"\",\n            .should_retry = headerValue(head, \"x-should-retry\"),\n"
+      "find": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = body,\n            .should_retry = headerValue(head, \"x-should-retry\"),\n",
+      "replace": "        if (self.onResponses()) return self.attemptFailed(.{ .responses_http = .{\n            .status = self.http_status,\n            .body = \"\",\n            .should_retry = headerValue(head, \"x-should-retry\"),\n"
     },
     {
       "id": "chat_body_dropped",

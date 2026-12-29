@@ -14,6 +14,10 @@
 //! so a provider that does not serve it has no route. An unknown model id has a route, since a
 //! provider may add models at any time.
 //!
+//! xAI's Responses API takes the `grok` harness's requests in place of `codex`'s, whose freeform
+//! and namespaced tools its schema leaves out (`responses_harness`). Its models run on `grok`, and
+//! on `generic` over Chat Completions by name.
+//!
 //! Zeptos never claims more for a provider than it has checked. `Definition.checked` says whether
 //! zeptos itself completed a recorded turn there, or only reads its recorded replies.
 const std = @import("std");
@@ -29,13 +33,14 @@ pub const Harness = enum {
     claude,
     codex,
     generic,
+    grok,
     plain,
 
     /// The protocol the harness speaks.
     pub fn protocol(self: Harness) Protocol {
         return switch (self) {
             .claude, .plain => .@"anthropic-messages",
-            .codex => .@"openai-responses",
+            .codex, .grok => .@"openai-responses",
             .generic => .@"openai-chat-completions",
         };
     }
@@ -85,6 +90,8 @@ pub const Definition = struct {
     protocol: Protocol = .@"openai-chat-completions",
     /// The other protocols the provider serves.
     endpoints: []const Endpoint = &.{},
+    /// The harness whose requests the provider's Responses API takes, `codex` or `grok`.
+    responses_harness: Harness = .codex,
     /// The variables that usually hold the key, first set wins. Empty for a provider without one.
     key_env: []const []const u8 = &.{},
     /// The vendor's own variable that replaces the base URL. Empty for most vendors.
@@ -120,7 +127,7 @@ pub const Definition = struct {
     }
 
     /// Where a session sends the model `id`, on `harness` when the caller names one. Null when the
-    /// provider does not serve the harness's protocol.
+    /// provider does not serve the harness's protocol, or serves it to another harness.
     pub fn route(self: *const Definition, id: []const u8, harness: ?Harness) ?Route {
         std.debug.assert(self.id.len > 0);
         const known = self.model(id);
@@ -128,12 +135,15 @@ pub const Definition = struct {
             k.protocol orelse self.protocol
         else
             self.protocol;
+        std.debug.assert(self.responses_harness.protocol() == .@"openai-responses");
+        if (harness) |h| if (protocol == .@"openai-responses" and h != self.responses_harness)
+            return null;
         return .{
             .base_url = self.baseUrl(protocol) orelse return null,
             .context_window = if (known) |k| k.context_window else 0,
             .harness = harness orelse switch (protocol) {
                 .@"anthropic-messages" => .claude,
-                .@"openai-responses" => .codex,
+                .@"openai-responses" => self.responses_harness,
                 .@"openai-chat-completions" => .generic,
             },
         };

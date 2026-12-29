@@ -120,6 +120,14 @@ const cases = [_]Case{
         .stdout = "pong\n",
     },
     .{
+        .example = "providers",
+        .args = &.{ "xai", "grok-4.7", "ping" },
+        .fixture = "zeptos/grok-ping.json",
+        .base_env = "ZEPTOS_XAI_BASE_URL",
+        .base_path = "/v1",
+        .stdout = "pong\n",
+    },
+    .{
         .example = "transport",
         .args = &.{"ping"},
         .fixture = "anthropic/hello.json",

@@ -12159,6 +12159,11 @@ pub const xai: Definition = .{
     .name = "SpaceXSI",
     .docs = "https://docs.x.ai/docs/models",
     .base_url = "https://api.x.ai/v1",
+    .protocol = .@"openai-responses",
+    .endpoints = &.{
+        .{ .protocol = .@"openai-chat-completions", .base_url = "https://api.x.ai/v1" },
+    },
+    .responses_harness = .grok,
     .key_env = &.{"XAI_API_KEY"},
     .model_lines =
     \\grok-4.20-0309-non-reasoning 1000000 1.25/2.5/0.2>200000:2.5/5/0.4

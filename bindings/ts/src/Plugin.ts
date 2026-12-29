@@ -165,7 +165,7 @@ export type Workspace = {
    * Reads the rules and skills written for coding agents, as `harness` sends them. A session
    * calls it once, when it opens.
    */
-  rules?: ((harness: 'claude' | 'codex' | 'generic') => Promise<Rules>) | undefined
+  rules?: ((harness: 'claude' | 'codex' | 'generic' | 'grok') => Promise<Rules>) | undefined
   /**
    * Runs one workspace action. `input` holds its JSON and `callId` identifies a direct call
    * by its provider id or a nested action by `zeptos/code-` and its Zembed operation id.
@@ -177,7 +177,7 @@ export type Workspace = {
     cell?: boolean | undefined
     /** @internal Check the owner's lease after a hand waits for the wire. */
     dispatch?: () => Promise<boolean>
-    harness: 'claude' | 'codex' | 'generic'
+    harness: 'claude' | 'codex' | 'generic' | 'grok'
     input: string
     model: string
     name: string

@@ -1,0 +1,143 @@
+{
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/responses",
+   "body": {
+    "model": "grok-4.7",
+    "input": [
+     {
+      "role": "system",
+      "content": "Answer \"pong\"."
+     },
+     {
+      "type": "message",
+      "role": "user",
+      "content": [
+       {
+        "type": "input_text",
+        "text": "ping"
+       }
+      ]
+     }
+    ],
+    "reasoning": {
+     "effort": "xhigh"
+    },
+    "max_output_tokens": 2048,
+    "store": false,
+    "stream": true,
+    "include": [
+     "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "s"
+   }
+  }
+ ],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "completed",
+   "message": "pong",
+   "model": "grok-4.7",
+   "inputTokens": 1200,
+   "outputTokens": 40,
+   "costUsd": 0.00264
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "r1",
+     "ping",
+     "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"ping\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "completed"
+    ]
+   },
+   {
+    "record": "0100000003000000",
+    "fields": []
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "ping"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "grok-4.7"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "po"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 3,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "ng"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 4,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "pong"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 5,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "grok-4.7",
+     "usage": {
+      "input_tokens": 1200,
+      "output_tokens": 40,
+      "cost_usd": 0.00264
+     }
+    }
+   }
+  ]
+ }
+}

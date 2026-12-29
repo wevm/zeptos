@@ -55,6 +55,7 @@ const Custom = struct {
     baseUrl: []const u8,
     protocol: catalog.Protocol = .@"openai-chat-completions",
     endpoints: std.json.ArrayHashMap([]const u8) = .{},
+    responsesHarness: enum { codex, grok } = .codex,
     keyEnv: []const []const u8 = &.{},
     /// An object of `CustomModel` by id, or text with a model on each line.
     models: std.json.Value = .null,
@@ -95,7 +96,11 @@ pub fn route(
         null;
     var found = definition.route(model, harness) orelse {
         // Without a harness the model named the protocol, as an entry of `providers.json` can.
-        if (harness) |h| std.debug.print(
+        if (harness) |h| if (h.protocol() == .@"openai-responses" and
+            definition.baseUrl(h.protocol()) != null) std.debug.print(
+            "zeptos: the Responses API of {s} takes the {t} harness, not {t}\n",
+            .{ id, definition.responses_harness, h },
+        ) else std.debug.print(
             "zeptos: {s} does not serve {t}, which the {t} harness speaks\n",
             .{ id, h.protocol(), h },
         ) else std.debug.print(
@@ -369,6 +374,10 @@ fn define(arena: Allocator, id: []const u8, custom: Custom) !?Definition {
         .base_url = custom.baseUrl,
         .protocol = custom.protocol,
         .endpoints = endpoints,
+        .responses_harness = switch (custom.responsesHarness) {
+            .codex => .codex,
+            .grok => .grok,
+        },
         // zeptos's own variable stands for a key that names none, so a saved key works too.
         .key_env = if (custom.keyEnv.len > 0) custom.keyEnv else try arena.dupe(
             []const u8,

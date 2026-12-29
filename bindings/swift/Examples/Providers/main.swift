@@ -1,4 +1,4 @@
-// Five providers on one client, and a session on any of them, as
+// Six providers on one client, and a session on any of them, as
 // `bindings/ts/examples/providers.ts` does. Each `<VENDOR>_BASE_URL` points one at another origin.
 import Foundation
 import Zeptos
@@ -18,6 +18,9 @@ let client = try await Client.create(
     openaiCompatible(
       .init(baseUrl: environment["COMPATIBLE_BASE_URL"] ?? "http://localhost:8080/v1")),
     ollama(.init(baseUrl: environment["OLLAMA_BASE_URL"])),
+    xai(
+      .init(
+        apiKey: environment["XAI_API_KEY"].map { .value($0) }, baseUrl: environment["XAI_BASE_URL"])),
     // A gateway in front of Anthropic, with its own credential.
     Provider.from(
       baseUrl: environment["GATEWAY_BASE_URL"] ?? "https://gateway.example", id: "gateway",
@@ -50,6 +53,9 @@ case "compatible":
 case "ollama":
   session = try await client.session.create(
     .init(harness: "generic", model: model, provider: "ollama"))
+case "xai":
+  session = try await client.session.create(
+    .init(harness: "grok", model: model, provider: "xai"))
 case "gateway":
   session = try await client.session.create(.init(model: model, provider: "gateway"))
 default:

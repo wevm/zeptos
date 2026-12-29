@@ -4,6 +4,7 @@
 // which each `.chat` row's server answered on 2026-12-25 with a request for a key.
 // `responses_url` adds the Responses API of a provider whose models stay on Chat Completions, for a
 // session that names the `codex` harness. `src/core/harness/codex.zig` knows its models.
+// `.grok` marks a provider whose models run over Responses on the grok harness, not Codex CLI's.
 // `skip` names each provider that a base URL and a key do not reach, and what it needs.
 .{
     .own = .{
@@ -52,7 +53,12 @@
         .{ .id = "venice", .base_url = "https://api.venice.ai/api/v1" },
         .{ .id = "vercel", .base_url = "https://ai-gateway.vercel.sh/v1" },
         .{ .id = "vivgrid", .base_url = "https://api.vivgrid.com/v1", .chat = true },
-        .{ .id = "xai", .base_url = "https://api.x.ai/v1" },
+        .{
+            .id = "xai",
+            .base_url = "https://api.x.ai/v1",
+            .chat_url = "https://api.x.ai/v1",
+            .grok = true,
+        },
     },
     .skip = .{
         .{ .id = "amazon-bedrock", .needs = "AWS request signing and event streams" },
