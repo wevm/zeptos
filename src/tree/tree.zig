@@ -1563,8 +1563,8 @@ pub const Table = struct {
         var errors: std.ArrayList(u8) = .empty;
         var count: u32 = 0;
         if (!try validate(arena, schema, output, "", "", &errors, &count)) decoded: {
-            // `validate_submitted_output`: a string holding an object or array that matches is
-            // decoded once.
+            // A string holding JSON that matches is decoded once. The xAI and Chat Completions
+            // forms of the tool take a number, a boolean, or null only this way.
             if (output == .string) if (std.json.parseFromSliceLeaky(
                 Value,
                 arena,
@@ -1573,15 +1573,7 @@ pub const Table = struct {
             )) |inner| {
                 var ignored: std.ArrayList(u8) = .empty;
                 var none: u32 = 0;
-                if ((inner == .object or inner == .array) and try validate(
-                    arena,
-                    schema,
-                    inner,
-                    "",
-                    "",
-                    &ignored,
-                    &none,
-                )) {
+                if (try validate(arena, schema, inner, "", "", &ignored, &none)) {
                     accepted = inner;
                     break :decoded;
                 }

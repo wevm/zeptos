@@ -4084,9 +4084,12 @@ pub const Engine = struct {
             return info;
         if (self.harness_tools and self.on(.gemini)) if (gemini.toolInfo(name)) |info|
             return info;
-        if (self.agents and self.on(.plain)) for (claude.agent_names) |known| {
-            if (std.mem.eql(u8, known, name)) return claude.toolInfo(name, false);
-        };
+        // A plain request offers the agent tools alone, so no host tool may answer a call.
+        if (self.agents and self.on(.plain)) {
+            for (claude.agent_names) |known| if (std.mem.eql(u8, known, name))
+                return claude.toolInfo(name, false);
+            return null;
+        }
         for (self.host_effects.items) |t| if (std.mem.eql(u8, t.name, name))
             return .{ .name = t.name, .effect = t.effect, .gated = false };
         return null;
@@ -8042,8 +8045,8 @@ pub const Engine = struct {
         return null;
     }
 
-    /// Whether a plain session with agent tools never offered the tool `call` names. The host has a
-    /// workspace, which would run a `Bash` call the model made up.
+    /// Whether a plain session with agent tools never offered the tool `call` names. The host would
+    /// run a `Bash` call the model made up, or a call to a plugin's tool.
     fn unoffered(self: *const Engine, call: reply_mod.Call) bool {
         if (!self.agents or !self.on(.plain)) return false;
         return self.toolInfo(self.reply.toolName(call)) == null;

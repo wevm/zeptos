@@ -12247,6 +12247,50 @@
     ]
   },
   {
+    "name": "grok-text-calls",
+    "note": "xAI ends a message after the calls that follow it. The text and both calls stay in order in history.",
+    "fixture": "xai/text-calls.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "tools": [
+      {
+        "name": "look",
+        "description": "Looks up a city",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "effect": "none",
+        "result": "sunny"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Oslo and Rome?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "grok-mcp",
     "note": "An MCP tool goes as a plain function under its full name, and its server's instructions end the system message. Its result goes back as a list of input_text and input_image items, or as one string for structured content.",
     "fixture": "zeptos/grok-mcp.json",
@@ -12422,6 +12466,22 @@
     ]
   },
   {
+    "name": "grok-agents-count",
+    "note": "A child whose contract asks for an integer submits it as a string, which the tree decodes.",
+    "fixture": "zeptos/grok-agents-count.json",
+    "mode": "script",
+    "provider": "xai",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "grok-4.7", "harness": "grok", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "grok-agents-interrupt",
     "note": "A Grok session starts a child at the effort the call names and interrupts its command.",
     "fixture": "zeptos/grok-agents-interrupt.json",
@@ -12542,7 +12602,7 @@
   },
   {
     "name": "plain-agents-compact",
-    "note": "A plain session with agent tools compacts a history that holds a call to one, so the summary request offers them too. Its reply calls a tool, and the second request forbids that with tool_choice none. The call after it outlasts three 500s, as a call with tools does (R1).",
+    "note": "A plain session with agent tools compacts a history that holds a call to one, so the summary request offers them too. Its first reply also calls the host's weather tool, which no request offers, so the host never runs it. Its reply calls a tool, and the second request forbids that with tool_choice none. The call after it outlasts three 500s, as a call with tools does (R1).",
     "fixture": "zeptos/plain-agents-compact.json",
     "workspace": {
       "README.md": "# demo\n"
@@ -12554,6 +12614,14 @@
       "maxDepth": 1,
       "compaction": { "windowTokens": 100000 }
     },
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": { "properties": { "city": { "type": "string" } }, "type": "object" },
+        "result": "Sunny, 21 C"
+      }
+    ],
     "steps": [
       { "send": { "prompt": "Which agents run?", "requestId": "r1" } },
       { "wait": "r1" },
