@@ -436,6 +436,17 @@ pub const Reply = struct {
                     try self.raw("}");
                 }
                 try self.raw("]");
+                // Codex CLI sends `content` back only when it holds a `reasoning_text` part
+                // (`should_serialize_reasoning_content`, `codex-rs/protocol/src/models.rs`).
+                if (r.content.len > 0) {
+                    for (r.content, 0..) |part, i| {
+                        try self.raw(if (i > 0) "," else ",\"content\":[");
+                        try self.raw("{\"type\":\"reasoning_text\",\"text\":");
+                        try self.string(part.value);
+                        try self.raw("}");
+                    }
+                    try self.raw("]");
+                }
                 if (r.encrypted_content) |e| {
                     try self.raw(",\"encrypted_content\":");
                     try self.string(e);
@@ -501,12 +512,9 @@ pub const Reply = struct {
     ) error{OutOfMemory}!void {
         for (self.calls.items, 0..) |call, i| {
             if (i > 0) try out.append(self.gpa, ',');
-            // A freeform call answers with `custom_tool_call_output` (`ResponseItem`). The
-            // codex catalog's one freeform tool is `apply_patch`, and a host tool cannot take a
-            // catalog name, so the name tells, also for a reply restored from the journal.
-            // In Code Mode, `exec` is freeform too, and its output a string or an item array.
-            const name = call.name.of(self.content.items);
-            const custom = std.mem.eql(u8, name, "apply_patch") or std.mem.eql(u8, name, "exec");
+            // A freeform call answers with `custom_tool_call_output` (`ResponseItem`), and in Code
+            // Mode an `exec` call's output is a string or an item array.
+            const custom = self.isFreeform(call);
             try out.appendSlice(
                 self.gpa,
                 if (custom) "{\"type\":\"custom_tool_call_output\",\"id\":" else "{\"type\":\"function_call_output\",\"id\":",
@@ -750,6 +758,14 @@ pub const Reply = struct {
         const range: Range = .{ .start = try r.int(u32), .end = try r.int(u32) };
         if (range.start > range.end or range.end > bound) return error.Corrupt;
         return range;
+    }
+
+    /// Whether a Responses call is a `custom_tool_call`, whose input is text and not JSON
+    /// arguments. `acceptResponses` writes that input right after the call's name, where this also
+    /// finds it in a reply the journal restores.
+    pub fn isFreeform(self: *const Reply, call: Call) bool {
+        std.debug.assert(call.name.end <= self.content.items.len);
+        return std.mem.startsWith(u8, self.content.items[call.name.end..], "\",\"input\":\"");
     }
 
     /// A Responses call's `namespace`, escaped, or empty. `acceptResponses` writes it right after

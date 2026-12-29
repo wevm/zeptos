@@ -283,6 +283,7 @@ enum Scenario {
     let provider: Provider = {
       switch scenario["provider"]?.string {
       case "acme": return acme(.init(apiKey: "test-key", baseUrl: "\(baseUrl)/v1"))
+      case "deepseek": return deepseek(.init(apiKey: "test-key", baseUrl: baseUrl))
       case "openai": return openai(.init(apiKey: "test-key", baseUrl: baseUrl))
       case "openaiCompatible":
         return openaiCompatible(.init(apiKey: "test-key", baseUrl: baseUrl))

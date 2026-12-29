@@ -390,6 +390,10 @@ const Checker = struct {
             const name = try jsString(c.arena, get(tool, "name"));
             if (names.contains(name)) try c.push("tool \"{s}\" is declared twice", .{name});
             try names.put(c.arena, name, {});
+            // https://api-docs.deepseek.com/guides/responses_api, Tools.
+            if (isDeepSeek(body) and isString(kind, "custom") and
+                !std.mem.eql(u8, name, "apply_patch"))
+                try c.push("DeepSeek takes no custom tool \"{s}\"", .{name});
         }
 
         // An output answers a call in this input, or one the previous response made.
@@ -429,6 +433,11 @@ const Checker = struct {
 
         // `Set.has(String(x))` never matches a call id that is not a string, so only strings enter.
         var calls: std.StringHashMapUnmanaged(void) = .empty;
+        // DeepSeek thinks by default, and then refuses a request with tools that leaves out the
+        // `reasoning_content` of an earlier reply
+        // (https://api-docs.deepseek.com/guides/thinking_mode).
+        const thinks = isDeepSeek(body) and
+            if (array(get(body, "tools"))) |tools| tools.len > 0 else false;
         for (list orelse &.{}, 0..) |message, index| {
             const role = get(message, "role");
             const known = for ([_][]const u8{
@@ -445,6 +454,9 @@ const Checker = struct {
                     "messages[{d}] has role {s}",
                     .{ index, try stringifyOptional(c.arena, role) },
                 );
+            if (thinks and isString(role, "assistant") and
+                !nonEmptyString(get(message, "reasoning_content")))
+                try c.push("messages[{d}] needs its reasoning_content", .{index});
             for (array(get(message, "tool_calls")) orelse &.{}) |call| {
                 if (get(call, "id")) |id| if (id == .string) try calls.put(c.arena, id.string, {});
             }
@@ -456,6 +468,12 @@ const Checker = struct {
         }
     }
 };
+
+/// Whether the request names a DeepSeek model, whose API refuses more than OpenAI's does.
+fn isDeepSeek(body: Value) bool {
+    const model = get(body, "model") orelse return false;
+    return model == .string and std.mem.startsWith(u8, model.string, "deepseek-");
+}
 
 /// `object[key]`, or null when `object` is not an object or has no such key.
 fn get(object: Value, key: []const u8) ?Value {
@@ -782,6 +800,23 @@ test "chat completions and responses rules" {
     , &.{"input[0] answers c1, which no call in the request made"});
     try expectRules("/v1/responses", &headers,
         \\{"model":"m","previous_response_id":"r","input":[{"type":"function_call_output","call_id":"c1"}]}
+    , &.{});
+    // DeepSeek refuses what OpenAI takes: a custom tool besides `apply_patch`, and with tools a
+    // reply without its reasoning.
+    try expectRules("/responses", &headers,
+        \\{"model":"deepseek-flash","input":[{"type":"message"}],"tools":[
+        \\{"type":"custom","name":"apply_patch"},{"type":"custom","name":"exec"},
+        \\{"type":"function","name":"wait"}]}
+    , &.{"DeepSeek takes no custom tool \"exec\""});
+    try expectRules("/v1/responses", &headers,
+        \\{"model":"m","input":[{"type":"message"}],"tools":[{"type":"custom","name":"exec"}]}
+    , &.{});
+    try expectRules("/chat/completions", &headers,
+        \\{"model":"deepseek-flash","tools":[{}],"messages":[{"role":"user"},
+        \\{"role":"assistant","reasoning_content":"r"},{"role":"assistant","content":"a"}]}
+    , &.{"messages[2] needs its reasoning_content"});
+    try expectRules("/chat/completions", &headers,
+        \\{"model":"deepseek-flash","messages":[{"role":"assistant","content":"a"}]}
     , &.{});
 }
 

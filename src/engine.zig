@@ -970,6 +970,9 @@ pub const Engine = struct {
     /// `host_functions` holds the same tools as Responses function objects.
     host_tools: []u8 = &.{},
     host_functions: []u8 = &.{},
+    /// `host_functions` with each MCP tool as a function under its host name, for a model whose
+    /// API reads no namespace tool (`codex.Known.lite`).
+    host_flat: []u8 = &.{},
     /// The same tools as Chat Completions function tool objects, for the generic harness.
     host_chat: []u8 = &.{},
     host_effects: std.ArrayList(HostTool) = .empty,
@@ -1386,6 +1389,7 @@ pub const Engine = struct {
             "timezone",
             "host_tools",
             "host_functions",
+            "host_flat",
             "host_chat",
             "host_nested",
             "sandbox_nested",
@@ -2494,10 +2498,13 @@ pub const Engine = struct {
 
     /// C18: the block at history's head belongs to a model the current one cannot read. Both
     /// declare a compaction hash and the hashes differ, as `comp_hash_changed` in
-    /// `codex-rs/core/src/session/turn.rs` at rust-v0.174.0 decides. A missing hash never counts.
+    /// `codex-rs/core/src/session/turn.rs` at rust-v0.174.0 decides. A missing hash counts only for
+    /// a model without the lite shape, whose API ignores a block.
     fn headForeign(self: *const Engine) bool {
         std.debug.assert(self.on(.codex));
         if (!self.cstate.summary or self.block_model.len == 0) return false;
+        // Another vendor's model reads no block, and writes none itself (`providerCompacts`).
+        if (codex.known(self.model)) |k| if (!k.lite) return true;
         const was = codex.compHash(self.block_model) orelse return false;
         const now = codex.compHash(self.model) orelse return false;
         return !std.mem.eql(u8, was, now);
@@ -2522,7 +2529,9 @@ pub const Engine = struct {
     /// 34-55`), and the Messages API for a known Claude model until it refuses one. Chat
     /// Completions has none.
     fn providerCompacts(self: *const Engine) bool {
-        if (self.on(.codex)) return true;
+        // A known model without the lite shape is another vendor's, whose API ignores
+        // `compaction_trigger`, as DeepSeek's does.
+        if (self.on(.codex)) return if (codex.known(self.model)) |k| k.lite else true;
         return self.on(.claude) and claude.knownModel(self.model) and !self.summary_refused;
     }
 
@@ -3482,6 +3491,8 @@ pub const Engine = struct {
         // request writes only bytes.
         var nested: std.ArrayList(u8) = .empty;
         defer nested.deinit(self.gpa);
+        var flat: std.ArrayList(u8) = .empty;
+        defer flat.deinit(self.gpa);
         var nested_mcp: std.ArrayList(u8) = .empty;
         defer nested_mcp.deinit(self.gpa);
         var all_tools: std.ArrayList(AllTool) = .empty;
@@ -3566,11 +3577,17 @@ pub const Engine = struct {
                 var function: std.ArrayList(u8) = .empty;
                 try function.appendSlice(a, "{\"type\":\"function\",\"name\":");
                 try appendJsonString(a, &function, function_name);
+                const name_end = function.items.len;
                 try function.appendSlice(a, ",\"description\":");
                 try appendJsonString(a, &function, tool.description.value);
                 try function.appendSlice(a, ",\"strict\":false,\"parameters\":");
                 try function.appendSlice(a, encoded.items[schema_start .. encoded.items.len - 1]);
                 try function.append(a, '}');
+                // The same object, with the host's name in place of the namespaced one.
+                if (flat.items.len > 0) try flat.append(self.gpa, ',');
+                try flat.appendSlice(self.gpa, "{\"type\":\"function\",\"name\":");
+                try appendJsonString(self.gpa, &flat, tool.name.value);
+                try flat.appendSlice(self.gpa, function.items[name_end..]);
                 if (mcp_server.len > 0) {
                     try mcp_functions.append(a, .{ .tool = @intCast(i), .json = function.items });
                 } else {
@@ -3660,6 +3677,7 @@ pub const Engine = struct {
             mcp_functions.items,
         );
         try self.replace(&self.host_functions, functions.items);
+        try self.replace(&self.host_flat, flat.items);
         try self.replace(&self.host_chat, chat_tools.items);
         try self.replace(&self.host_tools, encoded.items);
         // The entries come from the host's command, so a length past 4 GiB is refused.
@@ -4221,7 +4239,10 @@ pub const Engine = struct {
             },
             .session_id = self.session_id,
             .turn = self.turns,
-            .host_tools = self.host_functions,
+            .host_tools = if (known != null and !known.?.lite)
+                self.host_flat
+            else
+                self.host_functions,
             .host_nested = self.code_nested[0..self.code_nested_direct],
             .hands = self.hands_note,
             .instructions = self.instructions,
@@ -5740,19 +5761,45 @@ pub const Engine = struct {
         if (!self.on(.codex)) return out.appendSlice(self.gpa, self.reply.text(call.input));
         // A freeform call's input is text, which goes as a JSON string. The reply holds it
         // escaped already.
-        // `exec` is freeform also outside Code Mode, where a model that names it gets the
-        // catalog's unknown tool text, as `Reply.writeOutputs` answers it as freeform.
-        const name = self.reply.toolName(call);
-        if (call.malformed or std.mem.eql(u8, name, "apply_patch") or std.mem.eql(u8, name, "exec")) {
+        if (call.malformed or self.reply.isFreeform(call)) {
             try out.append(self.gpa, '"');
             try out.appendSlice(self.gpa, self.reply.text(call.input));
             return out.append(self.gpa, '"');
         }
+        const start: u32 = @intCast(out.items.len);
         self.reply.inputOf(call, out) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             // `json.Out` wrote every escape, so a stored call always reads back.
             error.InvalidStream => unreachable,
         };
+        if (self.isCellCall(call) and std.mem.eql(u8, self.reply.toolName(call), "exec"))
+            try self.sourceOf(out, start);
+    }
+
+    /// Replaces the arguments of an `exec` function call (`codex.Known.lite`), which start at
+    /// `start` of `out`, with their `code` as a JSON string. Cells, hands, and events then read
+    /// one input, whichever way the model sent it. Arguments without a `code` string, or that are
+    /// not JSON, become the source themselves, so the call is journaled as any other and the model
+    /// reads the cell's syntax error.
+    fn sourceOf(
+        self: *Engine,
+        out: *std.ArrayList(u8),
+        start: u32,
+    ) error{OutOfMemory}!void {
+        std.debug.assert(start < out.items.len);
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        const arguments = try arena.allocator().dupe(u8, out.items[start..]);
+        const Arguments = struct { code: json.String };
+        const code = if (json.parse(Arguments, arena.allocator(), arguments)) |a|
+            a.code.value
+        else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => arguments,
+        };
+        out.shrinkRetainingCapacity(start);
+        try appendJsonString(self.gpa, out, code);
+        std.debug.assert(out.items[start] == '"');
     }
 
     fn dispatch(self: *Engine, index: u16, kind: OpKind) void {

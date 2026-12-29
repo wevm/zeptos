@@ -27,6 +27,11 @@
 //! - `exec_command` offers only the parameters the workspace serves, and `exec`'s description
 //!   keeps only the nested tools zeptos serves (`tools/capture.zig`).
 //! - glm, kimi, and mimo run this harness with the unknown-model prompt.
+//! - `deepseek-flash` and `deepseek-v4-pro` do too, without the lite shape (`Known.lite`), since
+//!   DeepSeek's API takes only the tools it documents
+//!   (https://api-docs.deepseek.com/guides/responses_api). It refuses every custom tool but
+//!   `apply_patch`, so Code Mode's `exec` is a function, and it ignores a namespace, so an MCP tool
+//!   goes under its host name.
 //! - Item ids are `msg_{session}`, `msg_{session}-{segment}-{n}`, and
 //! `fco_{session}-{segment}-{n}`,
 //!   where Codex draws a UUID for each. They are unique within a session and stable across a
@@ -173,6 +178,11 @@ pub const Known = struct {
     /// Whether the model takes effort updates: the first prompt is followed by a
     /// `configuration_update` with the effort.
     effort_updates: bool,
+    /// Whether the request takes the Responses lite shape of OpenAI's backend. Without it the
+    /// model is another vendor's, whose API takes only documented tools: they go in `tools`, as
+    /// for a model Codex does not know, with Code Mode's `exec` a function (`code_function`), and
+    /// the harness writes its summaries itself.
+    lite: bool = true,
 
     /// The base prompt, Codex's for the model, or the unknown-model prompt for a model Codex
     /// does not know.
@@ -355,6 +365,28 @@ pub fn known(slug: []const u8) ?Known {
                 .effort = "low",
                 .summary = true,
                 .effort_updates = false,
+            },
+        },
+        .{
+            .slugs = &.{"deepseek-flash"},
+            .model = .{
+                .name = "deepseek-flash",
+                .base = .unknown,
+                .effort = "high",
+                .summary = false,
+                .effort_updates = false,
+                .lite = false,
+            },
+        },
+        .{
+            .slugs = &.{"deepseek-v4-pro"},
+            .model = .{
+                .name = "deepseek-v4-pro",
+                .base = .unknown,
+                .effort = "high",
+                .summary = false,
+                .effort_updates = false,
+                .lite = false,
             },
         },
         .{
@@ -791,7 +823,9 @@ pub fn writeHeaders(out: *json.Out, options: Options) json.Error!void {
     try out.raw(
         "x-codex-exclude-stream-fields: delta.sequence_number,reasoning.added.encrypted_content\n",
     );
-    if (options.known != null) try out.raw("x-openai-internal-codex-responses-lite: true\n");
+    if (options.known) |k| if (k.lite) try out.raw(
+        "x-openai-internal-codex-responses-lite: true\n",
+    );
     inline for (.{ "session-id: ", "thread-id: ", "x-client-request-id: " }) |name| {
         try out.raw(name);
         try out.raw(options.session_id);
@@ -802,7 +836,7 @@ pub fn writeHeaders(out: *json.Out, options: Options) json.Error!void {
 /// The full request body. `history` items are serialized input items, or comma-joined groups of
 /// them, written verbatim after the base instructions.
 pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) json.Error!void {
-    if (options.known) |k| return writeKnownBody(out, options, k, history);
+    if (options.known) |k| if (k.lite) return writeKnownBody(out, options, k, history);
     try responses.writeHead(out, options.model);
     try out.raw("{\"type\":\"message\",\"id\":\"msg_");
     try out.escaped(options.session_id);
@@ -817,16 +851,24 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     const local = if (options.summary) |s| !s.remote else false;
     // Agent nodes run the workspace's tools, so the agent tools come with Codex's.
     if (options.agents) std.debug.assert(options.tools);
+    const cells = options.code_mode and !local;
+    // `exec` as a function: another head, and its parameters in place of its format.
+    const function = cells and options.known != null;
+    const skipped: u32 = if (function) code_function.skipped else 0;
     const tools: []const u8 = if (local) "" else if (options.code_mode)
-        code_catalog
-    else if (options.tools) catalog else "";
+        code_catalog[skipped..]
+    else if (!options.tools) "" else if (options.known != null) known_catalog else catalog;
     try responses.writeTail(out, .{
         .model = options.model,
         .tools = tools,
-        .insert = if (options.code_mode and !local) options.host_nested else "",
-        .insert_at = if (options.tools) code_exec_end else code_nested_start,
+        .before = if (function) code_function.head else "",
+        .insert = if (cells) options.host_nested else "",
+        .insert_at = (if (options.tools) code_exec_end else code_nested_start) - skipped,
+        .after = if (function) code_function.parameters else "",
         // Without Codex's tools, `exec` skips its nested tools and resumes at its format.
-        .resume_at = if (options.code_mode and !local) code_exec_end else null,
+        .resume_at = if (function)
+            code_function.end - skipped
+        else if (cells) code_exec_end else null,
         .more = if (options.agents and !local) .{
             .nested = options.code_mode,
             .write = agentWriter(options),
@@ -836,6 +878,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         .effort = options.effort,
         .session_id = options.session_id,
         .turn = options.turn,
+        .summary = if (options.known) |k| k.summary else true,
         .output_schema = options.output_schema,
         .compaction = compactionMetadata(options.summary),
     });
@@ -1111,6 +1154,33 @@ const code_exec_end: u32 = blk: {
         "\",\"format\":",
     ) orelse @compileError("code-tools.json lacks exec's format after its description");
     break :blk at;
+};
+/// `exec` as a function tool, for an API that takes no custom tool of that name, such as
+/// DeepSeek's: `head`, `code_catalog` from `skipped` to `code_exec_end`, `parameters`, and
+/// `code_catalog` from `end`, which is `wait`. The parameters are zeptos's own text, since Codex
+/// CLI sends `exec` only as a custom tool, and name the argument as the claude harness does.
+const code_function: struct {
+    head: []const u8,
+    skipped: u32,
+    parameters: []const u8,
+    end: u32,
+} = blk: {
+    @setEvalBranchQuota(100_000);
+    const custom = "{\"type\":\"custom\"";
+    if (!std.mem.startsWith(u8, code_catalog, custom)) @compileError(
+        "code-tools.json starts with a custom exec",
+    );
+    const wait = ",{\"type\":\"function\",\"name\":\"wait\"";
+    break :blk .{
+        .head = "{\"type\":\"function\"",
+        .skipped = custom.len,
+        .parameters = "\",\"strict\":false,\"parameters\":{\"type\":\"object\"," ++
+            "\"properties\":{\"code\":{\"type\":\"string\",\"description\":" ++
+            "\"The raw JavaScript source text to run.\"}},\"required\":[\"code\"]," ++
+            "\"additionalProperties\":false}}",
+        .end = std.mem.indexOf(u8, code_catalog, wait) orelse
+            @compileError("code-tools.json lacks wait after exec"),
+    };
 };
 /// Where `exec`'s first nested tool's section starts in `code_catalog`. A request without
 /// Codex's tools sends the description up to here, then the host's entries.

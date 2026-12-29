@@ -14,7 +14,8 @@
 //!   `namespace` names the namespace tool a call belongs to, such as `mcp__docs` for an MCP
 //!   server's tools (Codex CLI 0.174.0, `tests/oracle/codex/mcp.json`), a custom tool call's
 //!   `input`, whose pieces come in `response.custom_tool_call_input.delta`, and a reasoning
-//!   item's `summary` and `encrypted_content`, which the engine sends back in later requests.
+//!   item's `summary`, `content`, and `encrypted_content`, which the engine sends back in later
+//!   requests.
 //! - The request field order, which the writer keeps because replay compares bodies with the
 //!   recorded goldens under `tests/golden` byte for byte, and the client metadata.
 //!
@@ -24,8 +25,9 @@
 //!   what `assistant.delta` shows.
 //! - A message item's text parts join into one `output_text` part, and its `annotations` are
 //!   always written empty.
-//! - Reasoning items keep their summary texts and encrypted content, but no `content` and no
-//!   `status`.
+//! - Reasoning items keep their summary texts, their `reasoning_text` content, and their encrypted
+//!   content, but no `status`. The texts come from `output_item.done` alone, so their deltas
+//!   (`response.reasoning_text.delta`) are ignored.
 //! - `response.incomplete` ends the reply cut off (`max_output_tokens`) or filtered
 //!   (`content_filter`), as the Messages `max_tokens` and `refusal` do.
 const std = @import("std");
@@ -67,6 +69,9 @@ pub const Output = union(enum) {
         index: u32,
         id: []const u8,
         summary: []const json.String,
+        /// The `reasoning_text` parts of its `content`, which a server without encrypted
+        /// reasoning sends, such as DeepSeek's.
+        content: []const json.String = &.{},
         encrypted_content: ?[]const u8,
     },
     /// A remote compaction's `compaction` item, whole, as `output_item.done` carries it. Codex
@@ -198,9 +203,15 @@ pub const Reducer = struct {
                     return .{ .reasoning = .{
                         .index = indexOf(event),
                         .id = value(item.id) orelse "",
-                        .summary = if (item.summary) |parts| try summaryTexts(
+                        .summary = if (item.summary) |parts| try partTexts(
                             fba.allocator(),
                             parts,
+                            null,
+                        ) else &.{},
+                        .content = if (item.content) |parts| try partTexts(
+                            fba.allocator(),
+                            parts,
+                            "reasoning_text",
                         ) else &.{},
                         .encrypted_content = value(item.encrypted_content),
                     } };
@@ -383,12 +394,18 @@ fn usageOf(wire: ?WireUsage) Usage {
     };
 }
 
-/// The `summary_text` parts of a reasoning item, in order.
-fn summaryTexts(gpa: std.mem.Allocator, parts: anytype) Error![]const json.String {
+/// The texts of a reasoning item's summary or content parts, in order. `kind` keeps only the
+/// parts of that type.
+fn partTexts(
+    gpa: std.mem.Allocator,
+    parts: []const Part,
+    kind: ?[]const u8,
+) Error![]const json.String {
     const texts = gpa.alloc(json.String, parts.len) catch return error.ScratchTooSmall;
     var list: std.ArrayList(json.String) = .initBuffer(texts);
     for (parts) |part| {
         const text = part.text orelse continue;
+        if (kind) |k| if (!std.mem.eql(u8, k, value(part.type) orelse "")) continue;
         list.appendAssumeCapacity(text);
     }
     std.debug.assert(list.items.len <= parts.len);
@@ -401,9 +418,13 @@ pub const Tail = struct {
     model: []const u8,
     /// Comma-joined tool objects: the harness catalog, then the host's.
     tools: []const u8,
+    /// Bytes written before `tools`, such as the head of its first tool.
+    before: []const u8 = "",
     /// Bytes written inside `tools` at `insert_at`, such as entries in a tool's description.
     insert: []const u8 = "",
     insert_at: u32 = 0,
+    /// Bytes written after `insert`, in place of the ones `resume_at` skips.
+    after: []const u8 = "",
     /// Where `tools` resumes after the insert, which skips the bytes between `insert_at` and it.
     /// Null resumes at `insert_at`.
     resume_at: ?u32 = null,
@@ -477,9 +498,11 @@ pub fn writeTail(out: *json.Out, tail: Tail) json.Error!void {
     if (tail.lite) try out.raw("],\"tool_choice\":\"auto\",\"parallel_tool_calls\":") else {
         try out.raw("],\"tools\":[");
         const at = if (placed) tail.insert_at else tail.tools.len;
+        try out.raw(tail.before);
         try out.raw(tail.tools[0..at]);
         if (nested) try tail.more.?.write(out);
         try out.raw(tail.insert);
+        try out.raw(tail.after);
         const resume_at = tail.resume_at orelse at;
         std.debug.assert(resume_at >= at);
         std.debug.assert(resume_at <= tail.tools.len);

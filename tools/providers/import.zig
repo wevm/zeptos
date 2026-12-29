@@ -63,6 +63,7 @@ const Own = struct {
     id: []const u8,
     base_url: []const u8,
     chat_url: ?[]const u8 = null,
+    responses_url: ?[]const u8 = null,
     /// `base_url` serves Chat Completions, and the list's own URL stays for its protocol.
     chat: bool = false,
     base_url_env: []const u8 = "",
@@ -189,6 +190,10 @@ fn define(
     if (own) |o| if (o.chat_url) |chat| try endpoints.append(arena, .{
         .protocol = .@"openai-chat-completions",
         .base_url = chat,
+    });
+    if (own) |o| if (o.responses_url) |responses| try endpoints.append(arena, .{
+        .protocol = .@"openai-responses",
+        .base_url = responses,
     });
     var models: std.ArrayList(catalog.Model) = .empty;
     for (listed.models.map.values()) |m| {

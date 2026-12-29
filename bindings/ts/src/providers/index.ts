@@ -4428,6 +4428,9 @@ export const deepseek: Provider.Definition<
   | 'deepseek-v4-pro'
  > = /* #__PURE__ */ Provider.define({
   baseUrl: 'https://api.deepseek.com',
+  endpoints: {
+    'openai-responses': 'https://api.deepseek.com',
+  },
   id: 'deepseek',
   keyEnv: ['DEEPSEEK_API_KEY'],
   models: `

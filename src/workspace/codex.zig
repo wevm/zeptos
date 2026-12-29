@@ -337,6 +337,8 @@ fn customModel(model: []const u8) bool {
         "kimi",
         "mimo-v2.6-pro",
         "mimo",
+        "deepseek-flash",
+        "deepseek-v4-pro",
         "gpt-daybreak-blue-latest",
         "daybreak-blue",
     };

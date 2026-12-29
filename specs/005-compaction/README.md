@@ -199,9 +199,11 @@ A block belongs to the model that wrote it, and another model may not read it. C
 compaction hash. If the hashes of the writer and the new model differ, the next turn compacts before
 its first call. The writer summarizes, and the new model owns the result.
 
-A model without a hash never triggers this, and neither does the Claude harness. It sends the text of
-a foreign block, and history keeps the block for its own model. A switch to another harness turns the
-whole history into a transcript, which later compactions treat as a summary.
+A model of another vendor whose API ignores a block, such as DeepSeek's, has no hash. A switch to one
+always compacts first, and its own summaries are text. Any other model without a hash never triggers
+this, and neither does the Claude harness. It sends the text of a foreign block, and history keeps
+the block for its own model. A switch to another harness turns the whole history into a transcript,
+which later compactions treat as a summary.
 
 ### Manual compaction
 

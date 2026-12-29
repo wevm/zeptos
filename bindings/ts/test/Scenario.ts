@@ -11,7 +11,7 @@ import * as Path from 'node:path'
 import { Client, type Event, type Hook, Provider, type Session, Store } from 'zeptos/lite'
 import * as ChildProcess from 'node:child_process'
 import { codeMode, hand, mcp, sandbox, trajectory, workspace } from 'zeptos/plugins'
-import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
+import { anthropic, deepseek, openai, openaiCompatible } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 import { Image } from 'zembed'
 import * as Replay from './Replay.js'
@@ -90,7 +90,7 @@ export type Scenario = {
    */
   permit?: 'allow' | undefined
   /** The provider the client sends to, `anthropic` when undefined. */
-  provider?: 'acme' | 'anthropic' | 'openai' | 'openaiCompatible' | undefined
+  provider?: 'acme' | 'anthropic' | 'deepseek' | 'openai' | 'openaiCompatible' | undefined
   /** The options of the scenario's first session. */
   session: {
     compaction?: { windowTokens: number } | undefined
@@ -282,6 +282,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
   const provider = (() => {
     if (scenario.provider === 'openai') return openai(options)
     if (scenario.provider === 'acme') return acme({ ...options, baseUrl: `${server.url}/v1` })
+    if (scenario.provider === 'deepseek') return deepseek(options)
     if (scenario.provider === 'openaiCompatible') return openaiCompatible(options)
     return anthropic(options)
   })()

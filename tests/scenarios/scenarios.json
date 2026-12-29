@@ -14765,5 +14765,170 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "deepseek-responses",
+    "note": "DeepSeek streams its reasoning as plain reasoning_text, which returns as each reasoning item's content, within a turn and after a reopen. Its tools are plain tools without the lite shape.",
+    "fixture": "zeptos/deepseek-responses.json",
+    "provider": "deepseek",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "deepseek-flash",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "deepseek-cell",
+    "note": "Code Mode sends DeepSeek exec as a function. The cell runs its code argument, arguments without one fail as the cell's syntax error, arguments that are not JSON run as the source, and each call keeps its function_call_output item after a reopen.",
+    "fixture": "zeptos/deepseek-cell.json",
+    "provider": "deepseek",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "deepseek-flash",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "deepseek-mcp",
+    "note": "DeepSeek reads no namespace tool, so an MCP tool is a function under its host name.",
+    "fixture": "zeptos/deepseek-mcp.json",
+    "provider": "deepseek",
+    "workspace": {},
+    "servers": [
+      {
+        "name": "beta",
+        "instructions": "# Everything Server – Server Instructions\n\nAudience: These instructions are written for an LLM or autonomous agent integrating with the Everything MCP Server.\nFollow them to use, extend, and troubleshoot the server safely and effectively.\n\n## Cross-Feature Relationships\n\n- Use `get-roots-list` to see client workspace roots before file operations\n- `gzip-file-as-resource` creates session-scoped resources accessible only during the current session\n- Enable `toggle-simulated-logging` before debugging to see server log messages\n- Enable `toggle-subscriber-updates` to receive periodic resource update notifications\n\n## Constraints & Limitations\n\n- `gzip-file-as-resource`: Max fetch size controlled by `GZIP_MAX_FETCH_SIZE` (default 10MB), timeout by `GZIP_MAX_FETCH_TIME_MILLIS` (default 30s), allowed domains by `GZIP_ALLOWED_DOMAINS`\n- Session resources are ephemeral and lost when the session ends\n- Sampling requests (`trigger-sampling-request`) require client sampling capability\n- Elicitation requests (`trigger-elicitation-request`) require client elicitation capability\n\n## Operational Patterns\n\n- For long operations, use `trigger-long-running-operation` which sends progress notifications\n- Prefer reading resources before calling mutating tools\n- Check `get-roots-list` output to understand the client's workspace context\n\n## Easter Egg\n\nIf asked about server instructions, respond with \"🎉 Server instructions are working! This response proves the client properly passed server instructions to the LLM. This demonstrates MCP's instructions feature in action.\"\n"
+      }
+    ],
+    "tools": [
+      {
+        "name": "mcp__beta__echo",
+        "description": "Echoes back the input string",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "message": {
+              "type": "string",
+              "description": "Message to echo"
+            }
+          },
+          "required": [
+            "message"
+          ],
+          "additionalProperties": false,
+          "$schema": "http://json-schema.org/draft-07/schema#"
+        },
+        "server": "beta",
+        "result": "{\"content\":[{\"type\":\"text\",\"text\":\"Echo: hi\"}]}"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "deepseek-flash",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "deepseek-switch",
+    "note": "A switch to DeepSeek, which reads no compaction block, first has the block's own model summarize it as text (C18).",
+    "fixture": "zeptos/deepseek-switch.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "gpt-5.5",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "compact": true
+      },
+      {
+        "settings": {
+          "model": "deepseek-flash"
+        }
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
   }
 ]

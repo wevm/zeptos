@@ -22,7 +22,7 @@ const client = Client.create({
 const session = await client.session.create({ model: 'openai/gpt-oss-120b', provider: 'groq' })
 ```
 
-The model picks its protocol, and the protocol picks the harness: Messages runs `claude`, Claude Code's prompt and tools, Responses runs `codex`, Codex CLI's, and Chat Completions runs `generic`, Codex CLI's prompt and tools for any other model. A session's `harness` option overrides the choice. A session compacts at the context window the vendor lists for the model. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider.
+The model picks its protocol, and the protocol picks the harness: Messages runs `claude`, Claude Code's prompt and tools, Responses runs `codex`, Codex CLI's, and Chat Completions runs `generic`, Codex CLI's prompt and tools for any other model. A session's `harness` option overrides the choice where the vendor serves that harness's protocol: `harness: 'codex'` runs `deepseek-flash` or `deepseek-v4-pro` over DeepSeek's Responses API. A session compacts at the context window the vendor lists for the model. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider.
 
 The command line reads the key from the vendor's variable, or from the file `zeptos login` saved for that vendor. `zeptos login openai --key` and `zeptos login anthropic --key` save a key, since those names alone sign in to a subscription. A turn prints one line on stderr when nobody has completed one there with zeptos:
 

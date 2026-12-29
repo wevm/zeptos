@@ -2459,6 +2459,9 @@ pub const deepseek: Definition = .{
     .name = "DeepSeek",
     .docs = "https://api-docs.deepseek.com/quick_start/pricing",
     .base_url = "https://api.deepseek.com",
+    .endpoints = &.{
+        .{ .protocol = .@"openai-responses", .base_url = "https://api.deepseek.com" },
+    },
     .key_env = &.{"DEEPSEEK_API_KEY"},
     .model_lines =
     \\deepseek-flash 1048576 0.15/0.6/0.003

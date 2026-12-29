@@ -854,6 +854,8 @@ fn run(
         zeptos.providers.anthropic(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "openai"))
         zeptos.providers.openai(.{ .api_key = key, .base_url = mock.url })
+    else if (std.mem.eql(u8, scenario.provider, "deepseek"))
+        zeptos.providers.deepseek(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "openaiCompatible"))
         zeptos.providers.openaiCompatible(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "acme"))

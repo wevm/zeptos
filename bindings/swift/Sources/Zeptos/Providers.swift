@@ -2475,6 +2475,9 @@ public func deepseek(_ options: Provider.Options = .init()) -> Provider {
   Provider.define(
     .init(
       id: "deepseek", baseUrl: "https://api.deepseek.com",
+      endpoints: [
+        .openaiResponses: "https://api.deepseek.com",
+      ],
       modelLines: """
         deepseek-flash 1048576 0.15/0.6/0.003
         deepseek-v4-pro 1048576 0.66/1.98/0.022

@@ -2,6 +2,8 @@
 // a base URL or key variable that the list leaves out, from each vendor's documentation. For a
 // provider listed on another protocol that also serves Chat Completions, the base URL is that one's,
 // which each `.chat` row's server answered on 2026-12-25 with a request for a key.
+// `responses_url` adds the Responses API of a provider whose models stay on Chat Completions, for a
+// session that names the `codex` harness. `src/core/harness/codex.zig` knows its models.
 // `skip` names each provider that a base URL and a key do not reach, and what it needs.
 .{
     .own = .{
@@ -16,6 +18,12 @@
         .{ .id = "cohere", .base_url = "https://api.cohere.ai/compatibility/v1" },
         .{ .id = "concentrate", .base_url = "https://api.concentrate.ai/v1", .chat = true },
         .{ .id = "deepinfra", .base_url = "https://api.deepinfra.com/v1/openai" },
+        // https://api-docs.deepseek.com/guides/responses_api
+        .{
+            .id = "deepseek",
+            .base_url = "https://api.deepseek.com",
+            .responses_url = "https://api.deepseek.com",
+        },
         .{
             .id = "google",
             .base_url = "https://generativelanguage.googleapis.com/v1beta/openai",

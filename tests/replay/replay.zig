@@ -3470,6 +3470,29 @@ const route_cases = [_]RouteCase{
         .stdout = "Hello from zeptos.\n",
         .stderr = "zeptos: minimax is checked against recorded replies, not a live turn\n",
     },
+    // DeepSeek's models stay on Chat Completions, and a caller names Codex CLI's harness.
+    .{
+        .provider = "deepseek",
+        .model = "deepseek-flash",
+        .fixture = "zeptos/generic-ping.json",
+        .base_url = .{ "ZEPTOS_DEEPSEEK_BASE_URL", "" },
+        .key = "DEEPSEEK_API_KEY",
+        .path = "/chat/completions",
+        .header = "authorization",
+        .stderr = "zeptos: nobody has checked deepseek with zeptos yet\n",
+    },
+    // The mock refuses the custom `exec` that DeepSeek does.
+    .{
+        .provider = "deepseek",
+        .model = "deepseek-flash",
+        .harness = "codex",
+        .fixture = "zeptos/codex-ping.json",
+        .base_url = .{ "ZEPTOS_DEEPSEEK_BASE_URL", "" },
+        .key = "DEEPSEEK_API_KEY",
+        .path = "/responses",
+        .header = "authorization",
+        .stderr = "zeptos: nobody has checked deepseek with zeptos yet\n",
+    },
     // The catalog's URL names the variable, and the model runs on Responses.
     .{
         .provider = "neon",
@@ -3522,11 +3545,12 @@ fn routes(
         cwd.readFileAlloc(io, try arena.print("{s}/req-0.json", .{base}), arena, .limited(16 << 20)) catch "{}",
         .{ .ignore_unknown_fields = true },
     ) catch Head{ .path = "", .headers = .{ .object = .empty } };
-    // The key travels in one header, never in both.
+    // The key travels in one header, never in both. Only OpenAI's backend takes the lite shape.
     const other = if (std.mem.eql(u8, case.header, "x-api-key")) "authorization" else "x-api-key";
     if (result.term.success() and std.mem.eql(u8, result.stdout, case.stdout) and
         std.mem.eql(u8, result.stderr, case.stderr) and std.mem.eql(u8, sent.path, case.path) and
-        sent.headers.object.get(case.header) != null and sent.headers.object.get(other) == null)
+        sent.headers.object.get(case.header) != null and sent.headers.object.get(other) == null and
+        sent.headers.object.get("x-openai-internal-codex-responses-lite") == null)
         return true;
     std.debug.print(
         "  zeptos ({any}) sent {s}: stdout {s}\n  stderr {s}\n",
