@@ -15,7 +15,7 @@ cp src/reply.zig "$out/reply.zig"
 cp src/schema.zig "$out/schema.zig"
 cp src/summary.zig "$out/summary.zig"
 cp src/transcript.zig "$out/transcript.zig"
-printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = true;\n' > "$out/families.zig"
+printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = true;\npub const gemini = true;\n' > "$out/families.zig"
 # Exit 3, a mutant that does not build, which mutate counts as missed, not caught.
 "$zig" build-exe -O ReleaseSafe --cache-dir "$out/cache" --dep engine --dep graph -Mroot=tests/labs/hooks_lab.zig --dep core --dep families --dep cells -Mengine="$out/engine.zig" -Mcore=src/core/core.zig -Mfamilies="$out/families.zig" --dep core -Mcells=src/cells/cells.zig -Mgraph=tools/graph.zig -femit-bin="$out/lab" >/dev/null 2>&1 || exit 3
 "$out/lab" "$2" >/dev/null 2>&1

@@ -32,12 +32,14 @@ enum Scenario {
   }
 
   /// The provider every runner defines for the `defined-*` scenarios, with one model on each
-  /// protocol and Messages at a path of its own.
+  /// protocol and Messages at a path of its own. Its `gemini-helium` has the id of a model of
+  /// `google`.
   static let acme = Provider.define(
     .init(
       id: "acme", baseUrl: "https://api.acme.example/v1",
       endpoints: [
         .anthropicMessages: "https://api.acme.example/anthropic",
+        .geminiInteractions: "https://api.acme.example/v1beta",
         .openaiResponses: "https://api.acme.example/v1",
       ],
       models: [
@@ -48,6 +50,7 @@ enum Scenario {
         "acme-gpt": .init(wireProtocol: .openaiResponses),
         "acme-long": .init(contextWindow: 1_000_000),
         "acme-priced": .init(price: "2/10/0.2>1000:4/15/0.4"),
+        "gemini-helium": .init(wireProtocol: .geminiInteractions),
       ]))
 
   static let zeptos = root.appendingPathComponent("zig-out/bin/zeptos").path
@@ -280,10 +283,12 @@ enum Scenario {
           counts.refused += 1
           throw Refused(offline: offline)
         }))
+    let second = acme(.init(apiKey: "test-key", baseUrl: "\(baseUrl)/v1"))
     let provider: Provider = {
       switch scenario["provider"]?.string {
-      case "acme": return acme(.init(apiKey: "test-key", baseUrl: "\(baseUrl)/v1"))
+      case "acme": return second
       case "deepseek": return deepseek(.init(apiKey: "test-key", baseUrl: baseUrl))
+      case "google": return google(.init(apiKey: "test-key", baseUrl: baseUrl))
       case "openai": return openai(.init(apiKey: "test-key", baseUrl: baseUrl))
       case "openaiCompatible":
         return openaiCompatible(.init(apiKey: "test-key", baseUrl: baseUrl))
@@ -413,12 +418,12 @@ enum Scenario {
         parallelTools: scenario["parallelTools"]?.bool ?? false,
         permissionMode: scenario["permissionMode"]?.string ?? "bypass",
         permit: scenario["permit"]?.string == "allow" ? allow : nil, plugins: plugins,
-        providers: [provider],
+        providers: scenario["provider"]?.string == "acme" ? [provider] : [provider, second],
         // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
         retrySeed: 0, store: recording.store(scenario["storeFails"])))
 
     let s = scenario["session"] ?? .object([])
-    let sessionOptions = Session.CreateOptions(
+    var sessionOptions = Session.CreateOptions(
       compaction: s["compaction"].map { Session.Compaction(windowTokens: $0["windowTokens"]?.int) },
       effort: s["effort"]?.string, hand: s["hand"]?.string,
       harness: s["harness"]?.string, id: s["id"]?.string,
@@ -514,6 +519,9 @@ enum Scenario {
             let lease = #"{"lease":"gone","until":1,"crashes":\#(crashes),"open":[]}"#
             try await recording.memory.append(scope, rows.count, [lease])
           }
+          // `acme` is the client's second provider.
+          if let model = step["model"]?.string { sessionOptions.model = model }
+          if let provider = step["provider"]?.string { sessionOptions.provider = provider }
           session = try await open()
         }
       } catch {
@@ -737,8 +745,11 @@ enum Scenario {
       {
         // Control characters read as spaces, as the Zig runner writes them. A cell's snapshot
         // differs between engines, so it reads `<snapshot>`.
+        // A writer's tag hashes the mock's port, so it reads `<tag>` (`untagged`).
+        let untagged = text.replacingOccurrences(
+          of: "\u{3}[0-9a-f]{16}", with: " <tag>", options: .regularExpression)
         let field = String(
-          String.UnicodeScalarView(text.unicodeScalars.map { $0.value < 0x20 ? " " : $0 }))
+          String.UnicodeScalarView(untagged.unicodeScalars.map { $0.value < 0x20 ? " " : $0 }))
         let snapshot =
           field.utf16.count >= 256
           && field.range(of: "^[A-Za-z0-9+/]+=*$", options: .regularExpression) != nil
@@ -771,7 +782,9 @@ enum Scenario {
     "/tmp/zeptos-", "\"seed\":", "\"started_at\":", "\"now\":", "\"clock\":", "\"chunk_id\":\"",
     "\"wall_time_seconds\":", "time\\\":1", "remote frame of ",
   ]
-  static let facts = ["OS Version: ", "operating_system: ", "Platform: ", "<timezone>"]
+  static let facts = [
+    "OS Version: ", "operating_system: ", "Platform: ", "Time zone: ", "<timezone>",
+  ]
 
   // Each quote in a spawn result has the same escape depth inside a cell or journal.
   static func spawnSessions(_ text: String) -> String {

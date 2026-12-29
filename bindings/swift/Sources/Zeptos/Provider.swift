@@ -48,6 +48,7 @@ public struct Provider: Sendable {
   /// The wire protocols the engine speaks.
   public enum WireProtocol: String, Sendable {
     case anthropicMessages = "anthropic-messages"
+    case geminiInteractions = "gemini-interactions"
     case openaiChatCompletions = "openai-chat-completions"
     case openaiResponses = "openai-responses"
 
@@ -55,6 +56,7 @@ public struct Provider: Sendable {
     init(harness: String) {
       switch harness {
       case "codex", "grok": self = .openaiResponses
+      case "gemini": self = .geminiInteractions
       case "generic": self = .openaiChatCompletions
       default: self = .anthropicMessages
       }
@@ -103,8 +105,8 @@ public struct Provider: Sendable {
   public struct Definition: Sendable {
     /// The name a session picks the provider by.
     public var id: String
-    /// The URL the engine's request path is appended to: `/chat/completions`, `/responses`, or
-    /// `/v1/messages`.
+    /// The URL the engine's request path is appended to: `/chat/completions`, `/responses`,
+    /// `/v1/messages`, or `/interactions`.
     public var baseUrl: String
     /// The protocol `baseUrl` serves.
     public var wireProtocol: WireProtocol
@@ -115,8 +117,8 @@ public struct Provider: Sendable {
     /// What is known of the models, by id.
     public var models: [String: Model]
     /// More models, one a line, as the generated providers list them: the id, the context window,
-    /// `chat`, `messages`, or `responses` when it is not the provider's `wireProtocol`, and the
-    /// price.
+    /// `chat`, `interactions`, `messages`, or `responses` when it is not the provider's
+    /// `wireProtocol`, and the price.
     var modelLines = ""
 
     /// Creates the definition.
@@ -148,6 +150,7 @@ public struct Provider: Sendable {
     func harness(_ spoken: WireProtocol) -> String {
       switch spoken {
       case .anthropicMessages: return "claude"
+      case .geminiInteractions: return "gemini"
       case .openaiChatCompletions: return "generic"
       case .openaiResponses: return responsesHarness
       }
@@ -177,8 +180,8 @@ public struct Provider: Sendable {
     }
 
     private static let words: [String: WireProtocol] = [
-      "chat": .openaiChatCompletions, "messages": .anthropicMessages,
-      "responses": .openaiResponses,
+      "chat": .openaiChatCompletions, "interactions": .geminiInteractions,
+      "messages": .anthropicMessages, "responses": .openaiResponses,
     ]
 
     /// The URL that serves `served` when `own` replaces `baseUrl`. A protocol the vendor serves at
@@ -196,7 +199,8 @@ public struct Provider: Sendable {
 
   /// The options of a function `define` returns.
   public struct Options: Sendable {
-    /// The API key, sent as a bearer token, or as `x-api-key` on the Messages protocol.
+    /// The API key, sent as a bearer token, as `x-api-key` on the Messages protocol, or as
+    /// `x-goog-api-key` on Interactions.
     public var apiKey: Credential?
     /// Replaces the base URL of the provider's default protocol, such as a proxy.
     public var baseUrl: String?
@@ -213,7 +217,8 @@ public struct Provider: Sendable {
 
   /// `Options` for a base URL that names a value of the caller's account.
   public struct HostedOptions: Sendable {
-    /// The API key, sent as a bearer token, or as `x-api-key` on the Messages protocol.
+    /// The API key, sent as a bearer token, as `x-api-key` on the Messages protocol, or as
+    /// `x-goog-api-key` on Interactions.
     public var apiKey: Credential?
     /// The base URL with the account's values in place of its `${NAME}` parts.
     public var baseUrl: String
@@ -240,10 +245,12 @@ public struct Provider: Sendable {
         transport: options.transport ?? http(),
         headers: { request in
           guard let key = try await apiKey?.resolve(), !key.isEmpty else { return [] }
-          // Only the Messages protocol has this path, and it alone takes the key in its own header.
+          // Only Messages and Interactions have these paths, and each takes the key in its own
+          // header.
           let path = request.url.prefix { $0 != "?" }
-          return path.hasSuffix("/v1/messages")
-            ? [("x-api-key", key)] : [("authorization", "Bearer \(key)")]
+          if path.hasSuffix("/v1/messages") { return [("x-api-key", key)] }
+          if path.hasSuffix("/interactions") { return [("x-goog-api-key", key)] }
+          return [("authorization", "Bearer \(key)")]
         },
         price: { model in definition.model(model)?.price },
         route: { model, harness in

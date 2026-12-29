@@ -88,6 +88,7 @@ fn add(
         .@"anthropic-messages" => "/v1/messages",
         .@"openai-chat-completions" => "/chat/completions",
         .@"openai-responses" => "/responses",
+        .@"gemini-interactions" => "/interactions",
     };
     const url = try std.mem.concat(arena, u8, &.{ endpoint.base_url, path });
     try addresses.append(arena, .{ .id = id, .url = url });

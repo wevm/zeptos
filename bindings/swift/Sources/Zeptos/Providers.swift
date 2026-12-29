@@ -3462,6 +3462,9 @@ public func google(_ options: Provider.Options = .init()) -> Provider {
   Provider.define(
     .init(
       id: "google", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      endpoints: [
+        .geminiInteractions: "https://generativelanguage.googleapis.com/v1beta",
+      ],
       modelLines: """
         deep-research-max-preview-04-2026 1048576 2/12/0.2>200000:4/18/0.4
         deep-research-preview-04-2026 1048576 2/12/0.2>200000:4/18/0.4

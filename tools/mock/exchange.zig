@@ -311,10 +311,11 @@ pub fn stripQuery(path: []const u8) []const u8 {
     return path[0 .. std.mem.findScalar(u8, path, '?') orelse path.len];
 }
 
-/// A POST path that script mode answers: a Messages, Chat Completions, or Responses endpoint.
+/// A POST path that script mode answers: a Messages, Chat Completions, Responses, or
+/// Interactions endpoint.
 pub fn providerPath(path: []const u8) bool {
     const bare = stripQuery(path);
-    for ([_][]const u8{ "/messages", "/chat/completions", "/responses" }) |suffix|
+    for ([_][]const u8{ "/messages", "/chat/completions", "/responses", "/interactions" }) |suffix|
         if (std.mem.endsWith(u8, bare, suffix)) return true;
     return false;
 }

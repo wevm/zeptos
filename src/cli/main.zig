@@ -36,6 +36,8 @@
 //! - `--harness grok` runs a Grok model on xAI's Responses API, as `--provider xai` with it does.
 //!   It is chosen only by name, runs direct calls, and offers no agent tools, hand, or background
 //!   task.
+//! - `--harness gemini` sends Gemini Interactions requests, through `--provider google` unless the
+//!   flag names another. The prompt and tool are zeptos's own (`src/core/harness/gemini.zig`).
 //! - `--provider NAME` routes `--model` through the provider catalog (`src/core/catalog.zig`): it
 //!   picks the harness, the endpoint, its auth rule, and the provider's base URL and key
 //!   variables, and `--harness` picks the endpoint of that harness's protocol instead. A provider
@@ -107,8 +109,9 @@ const usage =
     \\      --json                print events as JSON lines instead of text
     \\      --trajectory FILE     also write the session as a Harbor ATIF trajectory to FILE
     \\      --harness NAME        claude (default), plain, codex (OpenAI Responses, needs -m),
-    \\                            generic (Chat Completions, needs -m), or grok (xAI
-    \\                            Responses, needs -m, on --provider xai)
+    \\                            generic (Chat Completions, needs -m), grok (xAI
+    \\                            Responses, needs -m, on --provider xai), or gemini
+    \\                            (Interactions on google, needs -m)
     \\      --provider NAME       run -m on the provider NAME of `zeptos providers`, on its
     \\                            harness for the model unless --harness names one
     \\      --permission-mode M   bypass (default) or ask, which asks on the terminal before
@@ -125,7 +128,7 @@ const usage =
     \\                            (needs --max-depth)
     \\      --orchestration MODE  code-mode (default) or direct: how the model calls tools.
     \\                            Direct without code mode's reach: --max-depth and the
-    \\                            generic, plain, and grok harnesses
+    \\                            generic, grok, gemini, and plain harnesses
     \\      -r, --resume ID       resume the saved session ID, then run PROMPT. Without
     \\                            PROMPT, continue the session's open turn
     \\      --salvage             with --resume, keep the records before a corrupt one,
@@ -897,10 +900,17 @@ fn exec(
         std.debug.print("zeptos: the grok harness needs --model\n", .{});
         return false;
     }
+    // The gemini harness has one vendor, so without `--provider` it runs on the catalog's google.
+    const asks_gemini = if (options.harness) |h|
+        std.mem.eql(u8, h, "gemini")
+    else
+        !engine.serves(.claude) and !engine.serves(.codex) and !engine.serves(.generic);
     // Only xAI's definition has an endpoint for the grok harness.
-    const provider_id: ?[]const u8 = options.provider orelse if (named_grok) "xai" else null;
+    const provider_id: ?[]const u8 = options.provider orelse if (named_grok)
+        "xai"
+    else if (asks_gemini and options.model != null) "google" else null;
     const routed = if (provider_id) |id| (try providers.route(init, homePath(init, options), id, .{
-        .harness = options.harness,
+        .harness = if (asks_gemini) "gemini" else options.harness,
         .model = options.model,
     }) orelse return false) else null;
     const harness: ?[]const u8 = if (routed) |r| r.harness else options.harness orelse
@@ -924,8 +934,8 @@ fn exec(
             return false;
         },
     };
-    // Without `--harness`, a build without the anthropic family runs codex, or generic when it
-    // links only the chat family.
+    // Without `--harness`, a build without the anthropic family runs codex, else generic, else
+    // gemini, whichever it links first.
     const codex = if (harness) |h| std.mem.eql(
         u8,
         h,
@@ -935,10 +945,11 @@ fn exec(
         u8,
         h,
         "generic",
-    ) else !engine.serves(.claude) and !engine.serves(.codex);
+    ) else !engine.serves(.claude) and !engine.serves(.codex) and engine.serves(.generic);
     const grok = if (harness) |h| std.mem.eql(u8, h, "grok") else false;
+    const gemini = if (harness) |h| std.mem.eql(u8, h, "gemini") else asks_gemini;
     // The claude and codex harnesses offer the agent tools.
-    if ((generic or grok) and options.max_depth > 0) {
+    if ((generic or grok or gemini) and options.max_depth > 0) {
         std.debug.print("zeptos: --max-depth needs the claude or codex harness\n", .{});
         return false;
     }
@@ -956,28 +967,28 @@ fn exec(
             std.debug.print("zeptos: this build does not link the hand for {s}\n", .{flag});
             return false;
         }
-        if (generic or plain or grok) {
+        if (generic or grok or gemini or plain) {
             std.debug.print("zeptos: {s} needs the codex or claude harness\n", .{flag});
             return false;
         }
     }
-    if (options.output_schema != null and (generic or plain)) {
+    if (options.output_schema != null and (generic or gemini or plain)) {
         std.debug.print("zeptos: --output-schema needs the claude, codex, or grok harness\n", .{});
         return false;
     }
     // Code Mode is the default for both harnesses, agent trees included. zeptos runs direct calls on
-    // the generic, plain, and grok harnesses, which have no Code Mode.
+    // the generic, grok, gemini, and plain harnesses, which have no Code Mode.
     // The brain runs the cell and sends the hand only its workspace calls.
     const orchestration: ?[]const u8 = options.orchestration orelse
-        if (generic or plain or grok) null else "code-mode";
+        if (generic or grok or gemini or plain) null else "code-mode";
     if (grok and orchestration != null and std.mem.eql(u8, orchestration.?, "code-mode")) {
         std.debug.print("zeptos: the grok harness has no code mode\n", .{});
         return false;
     }
-    if ((codex or generic) and options.model == null) {
+    if ((codex or generic or gemini) and options.model == null) {
         std.debug.print(
             "zeptos: the {s} harness needs --model\n",
-            .{if (codex) "codex" else "generic"},
+            .{if (codex) "codex" else if (gemini) "gemini" else "generic"},
         );
         return false;
     }
@@ -1090,9 +1101,9 @@ fn exec(
     workspace.background = !grok;
     // Only the `zeptos` that replay builds counts its task ids.
     workspace.counted_task_ids = build_options.counted_task_ids;
-    // The generic harness offers the codex catalog too.
-    workspace.codex = codex or generic;
-    if (codex or generic) workspace.model = options.model.?;
+    // The generic and gemini harnesses offer the codex catalog too.
+    workspace.codex = codex or generic or gemini;
+    if (workspace.codex) workspace.model = options.model.?;
     // A session id per run, or the id of the session resumed.
     var id_bytes: [16]u8 = undefined;
     init.io.random(&id_bytes);
@@ -1322,7 +1333,7 @@ fn exec(
     };
     // A hand's workspace may be on another machine, where these files are not.
     const rules_harness: ?host_mod.workspace.rules.Harness =
-        if (codex) .codex else if (generic or grok) .generic else if (plain) null else .claude;
+        if (codex) .codex else if (generic or grok or gemini) .generic else if (plain) null else .claude;
     const rules: host_mod.workspace.rules.Rules = if (rules_harness != null and options.rules and
         hand == null) try workspace.loadRules(init.arena.allocator(), rules_harness.?) else .{};
     try std.json.Stringify.value(.{
@@ -1331,7 +1342,7 @@ fn exec(
         .model = options.model,
         .provider = try init.arena.allocator().print(
             "{s} {s}",
-            .{ options.provider orelse "", provider.base_url },
+            .{ provider_id orelse "", provider.base_url },
         ),
         .max_tokens = options.max_tokens,
         .retry_seed = retry_seed,

@@ -15309,6 +15309,811 @@
     ]
   },
   {
+    "name": "gemini-ping",
+    "note": "The gemini harness sends its prompt and one tool as a stateless Interactions request, and reads cached and thought tokens.",
+    "fixture": "zeptos/gemini-ping.json",
+    "provider": "google",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-system",
+    "note": "The gemini harness without a workspace sends the host's system prompt in place of zeptos's, no tool, and no lines about the machine, and the session's effort and token limit.",
+    "fixture": "zeptos/gemini-ping.json",
+    "provider": "google",
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini",
+      "system": "You compose music for a game.",
+      "effort": "low",
+      "maxTokens": 2048
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-tools",
+    "note": "Each later request sends back every step with its signature unchanged: a thought with a summary, a call with a signature of its own, and two calls under one signature. A failed command and a slow one answer in call order.",
+    "fixture": "zeptos/gemini-tools.json",
+    "provider": "google",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "do it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-resume",
+    "note": "A session reopened after a tool round sends the signatures of the first turn from its journal.",
+    "fixture": "zeptos/gemini-resume.json",
+    "provider": "google",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "gemini-switch",
+    "note": "Another Gemini model, and another provider with the same model id, read no thought and no signature that `gemini-helium` on Google wrote, and Google's model reads all of its own again after each move, also from the journal.",
+    "fixture": "zeptos/gemini-switch.json",
+    "provider": "google",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "more",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "settings": {
+          "model": "gemini-3.8-flash"
+        }
+      },
+      {
+        "send": {
+          "prompt": "flash",
+          "requestId": "r3"
+        }
+      },
+      {
+        "wait": "r3"
+      },
+      {
+        "settings": {
+          "model": "gemini-helium"
+        }
+      },
+      {
+        "send": {
+          "prompt": "back",
+          "requestId": "r4"
+        }
+      },
+      {
+        "wait": "r4"
+      },
+      {
+        "reopen": true,
+        "provider": "acme"
+      },
+      {
+        "send": {
+          "prompt": "acme",
+          "requestId": "r5"
+        }
+      },
+      {
+        "wait": "r5"
+      },
+      {
+        "reopen": true,
+        "provider": "google"
+      },
+      {
+        "send": {
+          "prompt": "google",
+          "requestId": "r6"
+        }
+      },
+      {
+        "wait": "r6"
+      }
+    ]
+  },
+  {
+    "name": "gemini-cut-switch",
+    "note": "A turn cut at its tool result resumes on another Gemini model, whose request holds the first model's call without its thought or signature. Google may refuse that request.",
+    "fixture": "zeptos/gemini-cut.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true,
+        "model": "gemini-3.8-flash"
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-cut-queued-switch",
+    "note": "A switch made while the turn runs is kept, so the turn that a crash cut resumes on the new model, without the first model's thought or signature.",
+    "fixture": "zeptos/gemini-cut.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "tool.call"
+        }
+      },
+      {
+        "settings": {
+          "model": "gemini-3.8-flash"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+
+  {
+    "name": "gemini-large",
+    "note": "One event holds 66,600 bytes of escaped text, more than the 64 KiB scratch opens with, and the reply after it still reads.",
+    "fixture": "zeptos/gemini-large.json",
+    "provider": "google",
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "count",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-errors",
+    "note": "A 503, a 429 with retry-after, a stream cut after its first text, and an error event are each retried with the same request, and no step of a failed attempt goes back.",
+    "fixture": "zeptos/gemini-errors.json",
+    "provider": "google",
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-quota",
+    "note": "A daily quota that is used up fails the turn without a retry.",
+    "fixture": "zeptos/gemini-quota.json",
+    "provider": "google",
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-incomplete",
+    "note": "A reply that ends as incomplete.",
+    "fixture": "zeptos/gemini-incomplete.json",
+    "provider": "google",
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-compact",
+    "note": "The gemini harness summarizes past 90% of a 200,000 token window with tool_choice none, and the next request sends the prompt and the summary.",
+    "fixture": "zeptos/gemini-compact.json",
+    "provider": "google",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini",
+      "compaction": {
+        "windowTokens": 200000
+      }
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "go",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-attachments",
+    "note": "The gemini harness sends an image and a PDF as content of the prompt, before the text.",
+    "fixture": "zeptos/gemini-ping.json",
+    "provider": "google",
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "what is in these?",
+          "requestId": "r1",
+          "attachments": [
+            {
+              "mediaType": "image/png",
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+            },
+            {
+              "mediaType": "application/pdf",
+              "data": "JVBERi0xLjQKJSVFT0YK",
+              "name": "plan.pdf"
+            }
+          ]
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-0",
+    "note": "The journal store refuses its append 0 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 0,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-1",
+    "note": "The journal store refuses its append 1 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 1,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-2",
+    "note": "The journal store refuses its append 2 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-3",
+    "note": "The journal store refuses its append 3 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-4",
+    "note": "The journal store refuses its append 4 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 4,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-5",
+    "note": "The journal store refuses its append 5 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 5,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-6",
+    "note": "The journal store refuses its append 6 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 6,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-gemini-7",
+    "note": "The journal store refuses its append 7 once, and a session created on the same store resumes with the signatures it wrote.",
+    "fixture": "zeptos/gemini-exec.json",
+    "provider": "google",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 7,
+      "times": 1
+    },
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-ask",
+    "note": "The gemini harness offers a host's tool beside its own, tells the model that the user approves each command, and sends each refused call's result with is_error.",
+    "fixture": "zeptos/gemini-weather.json",
+    "provider": "google",
+    "permissionMode": "ask",
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Weather in Paris?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "gemini-steer",
+    "note": "A steer during a tool round follows the results as user input.",
+    "fixture": "zeptos/gemini-tools.json",
+    "provider": "google",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "do it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "tool.call",
+          "count": 2
+        }
+      },
+      {
+        "send": {
+          "prompt": "also this",
+          "requestId": "r2"
+        }
+      },
+      {
+        "steer": "r2"
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "deepseek-responses",
     "note": "DeepSeek streams its reasoning as plain reasoning_text, which returns as each reasoning item's content, within a turn and after a reopen. Its tools are plain tools without the lite shape.",
     "fixture": "zeptos/deepseek-responses.json",

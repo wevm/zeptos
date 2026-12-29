@@ -644,8 +644,12 @@ export async function create<
           callId: call.operation_id ? `zeptos/code-${call.operation_id}` : call.id,
           cell: call.cell,
           dispatch,
-          harness:
-            chosenHarness === undefined || chosenHarness === 'plain' ? 'claude' : chosenHarness,
+          harness: (() => {
+            // The gemini harness's one tool is the codex catalog's `exec_command`.
+            if (chosenHarness === 'gemini') return 'codex'
+            if (chosenHarness === undefined || chosenHarness === 'plain') return 'claude'
+            return chosenHarness
+          })(),
           input: call.raw,
           model: state.model,
           name: call.name,
@@ -808,12 +812,15 @@ export async function create<
   const rules =
     harness === 'plain' || defaultHand !== undefined
       ? undefined
-      : await configured.workspace?.rules?.(harness).catch(async (error: unknown) => {
-          // The session never opens, so no later dispose releases its lease.
-          emit('status', 'closed')
-          await owner?.release({ cut: true })
-          throw error
-        })
+      : // The gemini harness's texts are zeptos's own too, so it reads the generic one's files.
+        await configured.workspace
+          ?.rules?.(harness === 'gemini' ? 'generic' : harness)
+          .catch(async (error: unknown) => {
+            // The session never opens, so no later dispose releases its lease.
+            emit('status', 'closed')
+            await owner?.release({ cut: true })
+            throw error
+          })
   // What every node of the session's tree shares, its session id and journal flag aside.
   const opening = {
     type: 'settings' as const,
@@ -831,10 +838,10 @@ export async function create<
     parallel_tools: shared.options.parallelTools,
     eager_calls: shared.options.eagerCalls,
     date: new Date().toISOString().slice(0, 10),
-    // The time zone the codex, generic, and grok harnesses tell the model, as the native host reads
-    // it. Only they read it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so the claude
-    // and plain harnesses skip it.
-    ...(harness === 'codex' || harness === 'generic' || harness === 'grok'
+    // The time zone the codex, gemini, generic, and grok harnesses tell the model, as the native
+    // host reads it. Only they read it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so
+    // the claude and plain harnesses skip it.
+    ...(harness === 'codex' || harness === 'gemini' || harness === 'generic' || harness === 'grok'
       ? { timezone: Environment.timezone() }
       : {}),
     context_window_tokens: compaction?.windowTokens,
@@ -2123,8 +2130,8 @@ export declare namespace create {
   type Compaction = {
     /**
      * The context window, in tokens. The `claude` harness compacts once a request's estimate
-     * reaches it less 33,000 tokens, the `codex` harness at 90% of it, and the `generic` and
-     * `grok` harnesses at 80%.
+     * reaches it less 33,000 tokens, the `codex` and `gemini` harnesses at 90% of it, and the
+     * `generic` and `grok` harnesses at 80%.
      * @default the window the provider lists for the model, else the Claude model's
      */
     windowTokens?: number | undefined
@@ -2154,9 +2161,10 @@ export declare namespace create {
     /**
      * The reasoning effort the model spends, as Claude Code's `--effort` and Codex CLI's
      * `model_reasoning_effort` set it. The claude harness sends it as `output_config.effort`,
-     * codex and grok as `reasoning.effort`, and generic as `reasoning_effort`, so the provider
-     * decides which levels a model takes. Agents the model starts use it unless it names another.
-     * @default each harness's default for the model, and on generic the provider's
+     * codex and grok as `reasoning.effort`, generic as `reasoning_effort`, and gemini as
+     * `generation_config.thinking_level`, so the provider decides which levels a model takes.
+     * Agents the model starts use it unless it names another.
+     * @default each harness's default for the model, and on generic and gemini the provider's
      */
     effort?: Effort | undefined
     /**
@@ -2168,14 +2176,15 @@ export declare namespace create {
      * `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex` Codex
      * CLI's prompt and tools as OpenAI Responses requests, for a provider such as `openai()` and
      * a model Codex CLI does not know, and `generic` Codex CLI's prompt and tools as Chat
-     * Completions requests, for `openaiCompatible()` and any other model.
+     * Completions requests, for `openaiCompatible()` and any other model. `gemini` sends zeptos's
+     * own prompt and shell tool as Interactions requests, for `google()`.
      * `grok` sends zeptos's own prompt and tools as xAI Responses requests, and is the default of
      * `xai()`. It calls its tools directly and offers no agent tools,
      * hand, or background task. Throws {@link InvalidOptionError} for a harness the provider does
      * not serve. @default the harness the provider names for the model, such as `generic` on
      * `groq()`, else 'claude'
      */
-    harness?: 'claude' | 'codex' | 'generic' | 'grok' | 'plain' | undefined
+    harness?: 'claude' | 'codex' | 'gemini' | 'generic' | 'grok' | 'plain' | undefined
     /**
      * When the session yields as {@link yieldSession} does, as a `Date` or ms since the epoch: the
      * running request stops at its next safe point, and the session disposes. Set it before the
@@ -2238,10 +2247,10 @@ export declare namespace create {
     provider?: providers[number]['id'] | undefined
     /**
      * The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's base
-     * prompt on `codex` and `generic`, and zeptos's own on `grok`. The harness keeps its wire
-     * format, Code Mode texts, and summary prompt. Throws {@link CommandError} with code
-     * `invalid-command` on `claude` with a Claude subscription, which expects Claude Code's prompt.
-     * @default the harness's prompt
+     * prompt on `codex` and `generic`, and zeptos's own on `grok` and `gemini`. The harness keeps
+     * its wire format, Code Mode texts, and summary prompt. Throws {@link CommandError} with code
+     * `invalid-command` on `claude` with a Claude subscription, which expects Claude Code's
+     * prompt. @default the harness's prompt
      */
     system?: string | undefined
     /**

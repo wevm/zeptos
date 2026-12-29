@@ -527,6 +527,82 @@ test "a session reopened on another server of openaiCompatible leaves the first 
     try testing.expectEqual(2, replies);
 }
 
+test "a google session sends its key as x-goog-api-key, and its steps cross a harness switch" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    // A Gemini tool round and its answer, a Claude reply, then a Gemini reply.
+    const gemini = try arena.print("{s}/google", .{record});
+    const claude = try arena.print("{s}/anthropic", .{record});
+    for ([_][]const u8{ gemini, claude }) |dir| try std.Io.Dir.cwd().createDirPath(io, dir);
+    var google: Mock = try .start("zeptos/gemini-resume.json", gemini);
+    defer google.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var anthropic: Mock = try .start("anthropic/hello.json", claude);
+    defer anthropic.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const provider = zeptos.providers.google(.{
+        .api_key = "test-key",
+        // The default base URL's path, which Interactions requests leave for `/v1beta`.
+        .base_url = try arena.print("{s}/v1beta/openai", .{google.url()}),
+    });
+    // Google's origin and version, written by hand from its documents.
+    try testing.expectEqualStrings(
+        "https://generativelanguage.googleapis.com/v1beta",
+        zeptos.providers.google(.{}).route("gemini-3.8-flash", .gemini).?.base_url,
+    );
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            provider,
+            zeptos.providers.anthropic(.{ .api_key = "test-key", .base_url = anthropic.url() }),
+        },
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "gemini-3.8-flash", .harness = .gemini });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+    try testing.expectEqualStrings("Done.", (try session.wait("r1")).result.?.ok.message);
+    const sent = try head(arena, gemini, 1);
+    try testing.expectEqualStrings("/v1beta/interactions", sent.path);
+    try testing.expectEqualStrings("<redacted>", sent.headers.get("x-goog-api-key").?.string);
+    try testing.expectEqual(null, sent.headers.get("x-api-key"));
+    try testing.expectEqual(null, sent.headers.get("authorization"));
+
+    try session.settings(.{
+        .model = "claude-opus-5-5",
+        .harness = .claude,
+        .provider = "anthropic",
+    });
+    _ = try session.send(.{ .prompt = "and you?", .request_id = "r2" });
+    try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    // Claude reads the Gemini turn as text: no thought and no signature.
+    const crossed = try std.json.parseFromSliceLeaky(
+        struct { body: []const u8 },
+        arena,
+        try tmp.dir.readFileAlloc(io, "anthropic/req-0.json", arena, .limited(1 << 22)),
+        .{ .ignore_unknown_fields = true },
+    );
+    for ([_][]const u8{
+        "User: say hi\\n\\nTool call exec_command: {\\\"cmd\\\":\\\"echo hi\\\"}\\n\\nTool result: ",
+        "\\nOutput:\\nhi\\n\\nAssistant: Done.\\n",
+    }) |text| try testing.expect(std.mem.indexOf(u8, crossed.body, text) != null);
+    try testing.expectEqual(null, std.mem.indexOf(u8, crossed.body, "c2lnLUE="));
+
+    try session.settings(.{
+        .model = "gemini-3.8-flash",
+        .harness = .gemini,
+        .provider = "google",
+    });
+    _ = try session.send(.{ .prompt = "again", .request_id = "r3" });
+    try testing.expectEqualStrings("Hello again.", (try session.wait("r3")).result.?.ok.message);
+    const back = try head(arena, gemini, 2);
+    try testing.expectEqualStrings("<redacted>", back.headers.get("x-goog-api-key").?.string);
+    const returned = try tmp.dir.readFileAlloc(io, "google/req-2.json", arena, .limited(1 << 22));
+    try testing.expect(std.mem.indexOf(u8, returned, "Assistant: Hello from zeptos.") != null);
+}
+
 /// The path and headers of the `index`th request the mock recorded in `dir`.
 fn head(
     arena: std.mem.Allocator,

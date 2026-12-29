@@ -9,7 +9,7 @@ trap 'rm -rf "$out"' EXIT
 # The file imports its neighbors, so a copy sits in a copy of its directory.
 cp -r src/host "$out/host"
 [ -z "${ZEPTOS_MUTANT:-}" ] || cp "$ZEPTOS_MUTANT" "$out/host/login.zig"
-printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = true;\n' > "$out/families.zig"
+printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = true;\npub const gemini = true;\n' > "$out/families.zig"
 # A Debug build compiles in seconds where ReleaseSafe takes minutes, and keeps every safety check.
 # Exit 3, a mutant that does not build, which mutate counts as missed, not caught.
 "$zig" build-exe -O Debug --cache-dir "$out/cache" --dep login -Mroot=src/sim/login.zig --dep core --dep engine -Mlogin="$out/host/login.zig" --dep core --dep families --dep cells -Mengine=src/engine.zig -Mcore=src/core/core.zig -Mfamilies="$out/families.zig" --dep core -Mcells=src/cells/cells.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3

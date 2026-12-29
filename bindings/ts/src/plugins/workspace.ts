@@ -1,7 +1,8 @@
 /**
  * The workspace: the harness's own tools in one directory, Read, Write, Edit, Bash, and TaskStop
- * for the claude harness, and `exec_command` and `apply_patch` for codex and generic, run by
- * `zeptos-workspace.wasm` from the same Zig code `zeptos` runs natively (`src/workspace/`).
+ * for the claude harness, `exec_command` and `apply_patch` for codex and generic, and
+ * `exec_command` for gemini, run by `zeptos-workspace.wasm` from the same Zig code `zeptos` runs
+ * natively (`src/workspace/`).
  * @module
  */
 import * as Environment from '../internal/Environment.js'

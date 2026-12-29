@@ -194,6 +194,21 @@ The `codex-` scripts derive from the OpenAI Responses event shapes that Codex CL
 - `generic-output-latin1.json`: an `exec_command` that writes `one`, the byte `0xff`, and `one` on three lines to `latin1.txt`, then one that prints it with `cat`, then `Done.`.
 - `generic-errors.json`: HTTP 500, then HTTP 429 with `retry-after: 1`, then a stream with `Partial` and an error chunk, then `Done.`. zeptos never asks for `Done.`: the error chunk ends the turn.
 
+- `gemini-ping.json`: a Gemini Interactions stream of a signed thought and `pong` in two text deltas, with 30 input tokens of which 10 are cached, 5 output, and 7 thought. Every `gemini-` script streams `interaction.created`, `interaction.status_update`, each step's `step.start`, deltas, and `step.stop`, then `interaction.completed` and `[DONE]`. Its calls split their arguments into two deltas.
+- `gemini-tools.json`: a signed thought with a summary in two deltas, text, and `cat notes.txt` whose call carries a signature of its own. Then one signed thought and two calls, `sleep 0.3; echo café` and `echo out; echo err >&2; exit 3`, then `Done.`.
+- `gemini-resume.json`: a signed `echo hi` call, `Done.`, then `Hello again.` for a second prompt.
+- `gemini-large.json`: a signed thought, 1,800 numbered lines (66,600 bytes) in one text delta, then `Done.` in the next.
+- `gemini-exec.json`: the same call, then `Done.` three times, for a turn that resumes at any journal append.
+- `gemini-switch.json`: two signed thoughts in a row, the first with a summary, a signed call, and an unsigned one. Then `Done.` between two thoughts, a reply of one thought alone, and four short answers, one for each model or provider the session moves to.
+- `gemini-cut.json`: a signed thought and a signed `echo hi` call, then `Done.` twice, for a turn that resumes on another model.
+- `gemini-errors.json`: HTTP 503, HTTP 429 with `retry-after: 1`, a stream cut inside its text, an `error` event `gateway_timeout`, then `Done.`.
+- `gemini-weather.json`: one signed thought and two calls, a host's `weather` tool and `echo hi`, then `Done.`.
+- `gemini-quota.json`: HTTP 429 `quota_exceeded`.
+- `gemini-incomplete.json`: text that ends with status `incomplete`.
+- `gemini-compact.json`: `seq 1 3000`, then `echo two` in a reply that reports 185,000 input tokens, then a summary and `Done.` twice.
+
+The `gemini-` scripts are hand-written, not recorded. No live reply stands behind them. Their event shapes and error codes come from Google's documents, read on 2026-12-28: `/streaming`, `/function-calling`, `/thinking`, and `/api-errors` under https://ai.google.dev/gemini-api/docs. The signatures are made up.
+
 The `generic-` scripts follow the chunk shapes of the OpenAI Chat Completions streaming API. `.amp/in/orb-backup/gen_generic_fixtures.py` in the recording orb wrote `generic-tools.json` and `generic-tool-edges.json`.
 - `edit-crlf-quotes.json`: one reply with three `Edit` calls, then a Bash that prints the three files with each `\r` as `R`, then `Done.` twice. The calls change `one\ntwo` to `one\n2` in a CRLF `notes.txt`, and `say "hi" and it's` to `say "hello" and it's` in a `quotes.txt` with curly quotes. The third changes `b` to `B` in a `mixed.txt` with more LF than CRLF endings. Built with `.amp/in/orb-backup/gen_tools.py`.
 - `tool-float-numbers.json`: one reply with a Bash `echo float` whose `timeout` is `5000.0`, a `Read` of `lines.txt` with `offset` `2.0` and `limit` `1.0`, and a Bash `echo frac` whose `timeout` is `4999.5`, then `Done.` twice. Built the same way.

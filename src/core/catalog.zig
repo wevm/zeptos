@@ -10,9 +10,9 @@
 //!
 //! The routing rule: a model runs over the protocol its definition lists for it, or else the
 //! provider's default, and the protocol picks the harness: Messages runs `claude`, Responses runs
-//! `codex`, and Chat Completions runs `generic`. A caller's own harness picks the protocol instead,
-//! so a provider that does not serve it has no route. An unknown model id has a route, since a
-//! provider may add models at any time.
+//! `codex`, Chat Completions runs `generic`, and Gemini's Interactions runs `gemini`. A caller's
+//! own harness picks the protocol instead, so a provider that does not serve it has no route. An
+//! unknown model id has a route, since a provider may add models at any time.
 //!
 //! xAI's Responses API takes the `grok` harness's requests in place of `codex`'s, whose freeform
 //! and namespaced tools its schema leaves out (`responses_harness`). Its models run on `grok`, and
@@ -24,8 +24,25 @@ const std = @import("std");
 
 pub const providers = @import("providers.zig");
 
-pub const Protocol =
-    enum { @"anthropic-messages", @"openai-responses", @"openai-chat-completions" };
+pub const Protocol = enum {
+    @"anthropic-messages",
+    @"openai-responses",
+    @"openai-chat-completions",
+    @"gemini-interactions",
+
+    /// Whether the key travels as `authorization: Bearer KEY`, not in `keyHeader`.
+    pub fn bearer(self: Protocol) bool {
+        return switch (self) {
+            .@"anthropic-messages", .@"gemini-interactions" => false,
+            .@"openai-responses", .@"openai-chat-completions" => true,
+        };
+    }
+
+    /// The header that carries a key which is no bearer token.
+    pub fn keyHeader(self: Protocol) []const u8 {
+        return if (self == .@"gemini-interactions") "x-goog-api-key" else "x-api-key";
+    }
+};
 
 /// The harnesses a session runs a model on. `plain` sends Messages with no tools of its own, and
 /// is chosen only by name.
@@ -35,6 +52,7 @@ pub const Harness = enum {
     generic,
     grok,
     plain,
+    gemini,
 
     /// The protocol the harness speaks.
     pub fn protocol(self: Harness) Protocol {
@@ -42,6 +60,7 @@ pub const Harness = enum {
             .claude, .plain => .@"anthropic-messages",
             .codex, .grok => .@"openai-responses",
             .generic => .@"openai-chat-completions",
+            .gemini => .@"gemini-interactions",
         };
     }
 };
@@ -83,8 +102,9 @@ pub const Definition = struct {
     name: []const u8 = "",
     /// The page that documents the vendor's models.
     docs: []const u8 = "",
-    /// The URL the engine's request path is appended to: `/chat/completions`, `/responses`, or
-    /// `/v1/messages`. A `${NAME}` in it stands for a value of the caller's account.
+    /// The URL the engine's request path is appended to: `/chat/completions`, `/responses`,
+    /// `/v1/messages`, or `/interactions`. A `${NAME}` in it stands for a value of the caller's
+    /// account.
     base_url: []const u8,
     /// The protocol `base_url` serves.
     protocol: Protocol = .@"openai-chat-completions",
@@ -145,6 +165,7 @@ pub const Definition = struct {
                 .@"anthropic-messages" => .claude,
                 .@"openai-responses" => self.responses_harness,
                 .@"openai-chat-completions" => .generic,
+                .@"gemini-interactions" => .gemini,
             },
         };
     }
@@ -174,11 +195,6 @@ pub const Route = struct {
         self.base_url = own[0 .. own.len - ending.len];
         self.path = path;
     }
-
-    /// Whether the key travels as `authorization: Bearer KEY`, not as `x-api-key`.
-    pub fn bearer(self: Route) bool {
-        return self.harness.protocol() != .@"anthropic-messages";
-    }
 };
 
 /// The length of the path segments two URLs start with in common.
@@ -198,6 +214,7 @@ pub fn word(protocol: Protocol) []const u8 {
         .@"anthropic-messages" => "messages",
         .@"openai-responses" => "responses",
         .@"openai-chat-completions" => "chat",
+        .@"gemini-interactions" => "interactions",
     };
 }
 

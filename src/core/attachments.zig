@@ -175,6 +175,22 @@ pub fn writeChat(out: *json.Out, list: []const Attachment) json.Error!void {
     }
 }
 
+/// Each attachment as an Interactions content part, followed by a comma. `DocumentContent` has no
+/// file name, so a PDF's is left out.
+pub fn writeInteractions(out: *json.Out, list: []const Attachment) json.Error!void {
+    for (list) |a| {
+        std.debug.assert(validBase64(a.data));
+        try out.raw(if (a.kind.image())
+            "{\"type\":\"image\",\"mime_type\":\""
+        else
+            "{\"type\":\"document\",\"mime_type\":\"");
+        try out.raw(a.kind.mediaType());
+        try out.raw("\",\"data\":\"");
+        try out.raw(a.data);
+        try out.raw("\"},");
+    }
+}
+
 /// The most bytes any writer writes for `list`.
 pub fn overhead(list: []const Attachment) usize {
     var n: usize = 0;

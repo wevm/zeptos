@@ -64,6 +64,8 @@ const Own = struct {
     base_url: []const u8,
     chat_url: ?[]const u8 = null,
     responses_url: ?[]const u8 = null,
+    /// Serves Gemini's Interactions, which the list does not name. No model runs on it by default.
+    interactions_url: ?[]const u8 = null,
     /// `base_url` serves Chat Completions, and the list's own URL stays for its protocol.
     chat: bool = false,
     /// `base_url` serves a Responses API that takes the grok harness's requests.
@@ -202,6 +204,10 @@ fn define(
     if (own) |o| if (o.grok) {
         definition.responses_harness = .grok;
     };
+    if (own) |o| if (o.interactions_url) |interactions| try endpoints.append(arena, .{
+        .protocol = .@"gemini-interactions",
+        .base_url = interactions,
+    });
     var models: std.ArrayList(catalog.Model) = .empty;
     for (listed.models.map.values()) |m| {
         try plain(listed.id, m.id);
@@ -225,7 +231,7 @@ fn define(
             .@"openai-responses" => if (openaiOwn(m)) named else default,
             .@"anthropic-messages" => if (m.provider.npm != null or
                 std.mem.startsWith(u8, m.canonical_model_id, "anthropic/")) named else default,
-            .@"openai-chat-completions" => named,
+            .@"openai-chat-completions", .@"gemini-interactions" => named,
         };
         const model_url = baseUrl(protocol, m.provider.api orelse
             if (protocol == default) url else listed.api orelse url);

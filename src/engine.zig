@@ -172,7 +172,9 @@ const codex = core.harness.codex;
 const grok = core.harness.grok;
 const responses = core.protocol.openai_responses;
 const generic = core.harness.generic;
+const gemini = core.harness.gemini;
 const chat = core.protocol.openai_chat;
+const interactions = core.protocol.gemini_interactions;
 const retry = core.retry;
 const queue = core.queue;
 const cells_mod = @import("cells");
@@ -185,8 +187,8 @@ const summary_mod = @import("summary.zig");
 const transcript = @import("transcript.zig");
 const json_schema = @import("schema.zig");
 /// The protocol families this build links (`-Dfamilies` in `build.zig`): `anthropic` serves the
-/// claude and plain harnesses over Messages, `openai` the codex harness over Responses, and
-/// `chat` the generic harness over Chat Completions.
+/// claude and plain harnesses over Messages, `openai` the codex harness over Responses, `chat` the
+/// generic harness over Chat Completions, and `gemini` the gemini harness over Interactions.
 const families = @import("families");
 /// `Engine.trace_dir`.
 const trace_to: ?[]const u8 = if (@hasDecl(families, "trace_dir")) families.trace_dir else null;
@@ -194,7 +196,7 @@ const tracing = trace_to != null;
 /// Whether this build links more than one protocol family, so a switch can cross them. The grok
 /// harness, whose history codex cannot send (`sharesHistory`), needs two.
 const many_families = @as(u8, @intFromBool(families.anthropic)) + @intFromBool(families.openai) +
-    @intFromBool(families.chat) > 1;
+    @intFromBool(families.chat) + @intFromBool(families.gemini) > 1;
 
 /// Every operation the engine asks a host to perform. Values are part of the ABI and never
 /// change meaning. Later milestones add store, file, shell, and cell operations.
@@ -739,7 +741,7 @@ const Summarizing = struct {
     usage: compaction.Usage = .{},
 };
 
-pub const Harness = enum { claude, plain, codex, generic, grok };
+pub const Harness = enum { claude, plain, codex, generic, grok, gemini };
 
 /// Whether this build links `harness`. Code for a harness it does not link is never analyzed,
 /// so an embedder pays only for its own family.
@@ -751,6 +753,7 @@ pub fn serves(comptime harness: Harness) bool {
         // build of the anthropic family links.
         .grok => families.openai and families.anthropic,
         .generic => families.chat,
+        .gemini => families.gemini,
     };
 }
 
@@ -766,7 +769,8 @@ fn only(comptime harness: Harness) bool {
 pub const serves_mcp = serves(.claude) or serves(.codex);
 
 comptime {
-    if (!families.anthropic and !families.openai and !families.chat) @compileError(
+    const linked = families.anthropic or families.openai or families.chat or families.gemini;
+    if (!linked) @compileError(
         "a build links at least one protocol family",
     );
 }
@@ -899,7 +903,10 @@ pub const Engine = struct {
     limits: Limits,
 
     // Settings, owned.
-    harness: Harness = if (serves(.claude)) .claude else if (serves(.codex)) .codex else .generic,
+    harness: Harness = if (serves(.claude)) .claude else if (serves(.codex)) .codex else if (serves(.generic))
+        .generic
+    else
+        .gemini,
     model: []u8 = &.{},
     /// The model a `switch` named, owned, which the next run starts on.
     next_model: ?[]u8 = null,
@@ -981,6 +988,8 @@ pub const Engine = struct {
     host_flat: []u8 = &.{},
     /// The same tools as Chat Completions function tool objects, for the generic harness.
     host_chat: []u8 = &.{},
+    /// And as Interactions function tools.
+    host_interactions: []u8 = &.{},
     host_effects: std.ArrayList(HostTool) = .empty,
     /// The same tools' names, borrowed from `host_effects`, which Code Mode's cells may call.
     host_names: [][]const u8 = &.{},
@@ -1114,6 +1123,8 @@ pub const Engine = struct {
     chat_reducer: chat.Reducer = undefined,
     chat_calls: []chat.Call = &.{},
     chat_log: []u8 = &.{},
+    /// The gemini harness's reducer, over the same scratch.
+    interactions_reducer: interactions.Reducer = undefined,
     /// One event. Grows only between reads, never per token.
     event: std.ArrayList(u8) = .empty,
     /// The request every attempt of the current call sends. A turn's end frees it, since the next
@@ -1397,6 +1408,7 @@ pub const Engine = struct {
             "host_functions",
             "host_flat",
             "host_chat",
+            "host_interactions",
             "host_nested",
             "sandbox_nested",
             "code_nested",
@@ -2191,6 +2203,8 @@ pub const Engine = struct {
                 try grok.writeUser(&out, request.text, files)
             else if (self.on(.generic))
                 try chat.writeUserMessage(&out, request.text, files)
+            else if (self.on(.gemini))
+                try interactions.writeUserInput(&out, request.text, files)
             else
                 try messages.writeUserMessage(&out, request.text, files);
             if (request.context.len > 0) try claude.writeSteerContext(&out, request.context);
@@ -2529,7 +2543,7 @@ pub const Engine = struct {
             claude.defaultWindow(self.model)
         else
             return self.compact_limit;
-        const rule: compaction.Rule = if (self.on(.codex))
+        const rule: compaction.Rule = if (self.on(.codex) or self.on(.gemini))
             .codex
         else if (self.on(.generic) or self.on(.grok)) .fx else .claude;
         return compaction.threshold(window, self.compact_limit, rule);
@@ -2639,6 +2653,8 @@ pub const Engine = struct {
                     "Chat Completions stream error {s}: {s}",
                     .{ f.raw, f.message },
                 )
+            else if (self.on(.gemini))
+                self.interactionFailed(f.raw, f.message)
             else
                 self.attemptFailed(
                     .{ .stream_error = .{ .kind = f.raw, .message = f.message } },
@@ -2675,8 +2691,9 @@ pub const Engine = struct {
             }
             return self.commitSummary();
         }
-        if (self.on(.generic)) {
-            if (!std.mem.eql(u8, raw, "stop")) return self.failWith(
+        if (self.on(.generic) or self.on(.gemini)) {
+            const whole = if (self.on(.gemini)) "completed" else "stop";
+            if (!std.mem.eql(u8, raw, whole)) return self.failWith(
                 "compaction summary did not end normally",
             );
             if (s.tools) return self.failWith("compaction returned a tool block");
@@ -2960,7 +2977,7 @@ pub const Engine = struct {
     /// Writes the summary's history message into `segment`.
     fn writeSummary(self: *Engine, s: Summarizing) error{ OutOfMemory, Full }!void {
         const resumes = s.mode != .manual;
-        if (self.onResponses()) {
+        if (self.onResponses() or self.on(.gemini)) {
             // The prompts the budget keeps, newest first, then back in order.
             var kept: std.ArrayList([]const u8) = .empty;
             defer kept.deinit(self.gpa);
@@ -2976,11 +2993,13 @@ pub const Engine = struct {
                 defer items.deinit(self.gpa);
                 var at: u32 = 0;
                 while (codex.nextItem(self.history.items[i], &at)) |item| {
-                    const keeps = if (self.on(.grok))
+                    const keep = if (self.on(.grok))
                         grok.keptPrompt(item)
+                    else if (self.on(.gemini))
+                        gemini.keptPrompt(item)
                     else
                         codex.keptPrompt(item);
-                    if (keeps) try items.append(self.gpa, item);
+                    if (keep) try items.append(self.gpa, item);
                 }
                 var k = items.items.len;
                 while (k > 0) {
@@ -2994,6 +3013,16 @@ pub const Engine = struct {
                 }
             }
             std.mem.reverse([]const u8, kept.items);
+            if (self.on(.gemini)) {
+                try self.segment.ensureTotalCapacity(
+                    self.gpa,
+                    bytes + self.summary_text.items.len * 6 + 2048,
+                );
+                var out: json.Out = .init(self.segment.allocatedSlice());
+                try gemini.writeSummary(&out, kept.items, self.summary_text.items);
+                self.segment.items.len = out.len;
+                return;
+            }
             const context = 16384 + self.workdir.len * 12 + self.timezone.len * 6 +
                 self.contextBytes();
             try self.segment.ensureTotalCapacity(
@@ -3069,15 +3098,17 @@ pub const Engine = struct {
     fn requestHistory(self: *Engine) error{OutOfMemory}![]const []const u8 {
         const s = self.summarizing orelse return self.history.items;
         const before = self.history.items[s.from..s.cut];
-        if (self.onResponses() or self.on(.generic)) {
-            // The codex and grok requests end with the trigger or the prompt, and the generic one
-            // with the notes request `startSummary` wrote.
-            if (self.onResponses()) {
+        if (self.onResponses() or self.on(.generic) or self.on(.gemini)) {
+            // The codex and grok requests end with the trigger or the prompt, the gemini one with
+            // the prompt, and the generic one with the notes request `startSummary` wrote.
+            if (!self.on(.generic)) {
                 self.compact_message.clearRetainingCapacity();
                 try self.compact_message.ensureTotalCapacity(self.gpa, 4096);
                 var out: json.Out = .init(self.compact_message.allocatedSlice());
                 const written = if (self.on(.grok))
                     grok.writeSummaryRequest(&out)
+                else if (self.on(.gemini))
+                    gemini.writeSummaryRequest(&out)
                 else
                     codex.writeSummaryRequest(&out, s.server);
                 written catch unreachable;
@@ -3153,6 +3184,16 @@ pub const Engine = struct {
         for (self.notices.items) |notice| capacity += notice.len * 6 + 1024;
         self.segment.clearRetainingCapacity();
         try self.segment.ensureTotalCapacity(self.gpa, capacity);
+        if (self.on(.gemini)) {
+            std.debug.assert(hook_parts.len == 0);
+            for (self.notices.items) |notice| {
+                var out: json.Out = .init(self.segment.allocatedSlice());
+                try gemini.writeNotice(&out, notice);
+                try self.appendSegment(out.written());
+                self.appended(1, estimateTokens(out.written()));
+            }
+            return;
+        }
         switch (at) {
             .round => {
                 var out: json.Out = .init(self.segment.allocatedSlice());
@@ -3291,6 +3332,12 @@ pub const Engine = struct {
                 else if (self.on(.generic))
                     // A stream that ends before its finish reason ends the turn without a retry.
                     self.attemptFailed(.invalid, "Chat Completions stream ended before [DONE]", .{})
+                else if (self.on(.gemini))
+                    self.attemptFailed(
+                        .incomplete,
+                        "Interactions stream ended before interaction.completed",
+                        .{},
+                    )
                 else
                     self.attemptFailed(
                         .incomplete,
@@ -3511,6 +3558,8 @@ pub const Engine = struct {
         defer functions.deinit(self.gpa);
         var chat_tools: std.ArrayList(u8) = .empty;
         defer chat_tools.deinit(self.gpa);
+        var steps_tools: std.ArrayList(u8) = .empty;
+        defer steps_tools.deinit(self.gpa);
         var effects: std.ArrayList(HostTool) = .empty;
         errdefer freeHostTools(self.gpa, &effects);
         // The codex harness's MCP functions, each with its namespace and name (`HostTool.codex`),
@@ -3548,7 +3597,10 @@ pub const Engine = struct {
                 (serves(.grok) and grok.workspaceTool(tool.name.value) != null) or
                 (serves(
                     .generic,
-                ) and generic.toolInfo(tool.name.value) != null)) return error.InvalidCommand;
+                ) and generic.toolInfo(tool.name.value) != null) or
+                (serves(
+                    .gemini,
+                ) and gemini.toolInfo(tool.name.value) != null)) return error.InvalidCommand;
             const effect = std.meta.stringToEnum(
                 claude.Effect,
                 tool.effect.value,
@@ -3644,6 +3696,19 @@ pub const Engine = struct {
                 );
                 try chat_tools.appendSlice(self.gpa, "}}");
             }
+            // The Interactions function tool, `FunctionT` of `@google/genai` 3.12.0.
+            if (serves(.gemini)) {
+                try steps_tools.appendSlice(
+                    self.gpa,
+                    if (i > 0) ",{\"type\":\"function\",\"name\":" else "{\"type\":\"function\",\"name\":",
+                );
+                try appendJsonString(self.gpa, &steps_tools, tool.name.value);
+                try steps_tools.appendSlice(self.gpa, ",\"description\":");
+                try appendJsonString(self.gpa, &steps_tools, tool.description.value);
+                try steps_tools.appendSlice(self.gpa, ",\"parameters\":");
+                // The minified schema, and the brace that closes the Messages tool closes this one.
+                try steps_tools.appendSlice(self.gpa, encoded.items[schema_start..]);
+            }
             if (serves(.codex) or serves(.claude)) {
                 var arena: std.heap.ArenaAllocator = .init(self.gpa);
                 defer arena.deinit();
@@ -3712,6 +3777,7 @@ pub const Engine = struct {
         try self.replace(&self.host_functions, functions.items);
         try self.replace(&self.host_flat, flat.items);
         try self.replace(&self.host_chat, chat_tools.items);
+        if (serves(.gemini)) try self.replace(&self.host_interactions, steps_tools.items);
         try self.replace(&self.host_tools, encoded.items);
         // The entries come from the host's command, so a length past 4 GiB is refused.
         const direct = std.math.cast(u32, nested.items.len) orelse return error.InvalidCommand;
@@ -4017,6 +4083,8 @@ pub const Engine = struct {
         if (self.harness_tools and self.on(.grok)) if (grok.toolInfo(name)) |info| return info;
         if (self.harness_tools and self.on(.generic)) if (generic.toolInfo(name)) |info|
             return info;
+        if (self.harness_tools and self.on(.gemini)) if (gemini.toolInfo(name)) |info|
+            return info;
         for (self.host_effects.items) |t| if (std.mem.eql(u8, t.name, name))
             return .{ .name = t.name, .effect = t.effect, .gated = false };
         return null;
@@ -4191,6 +4259,8 @@ pub const Engine = struct {
             grok.writePrompt(&out, self.grokOptions(), text.items, &.{}, true)
         else if (self.on(.generic))
             chat.writeTextMessage(&out, .user, text.items)
+        else if (self.on(.gemini))
+            interactions.writeUserInput(&out, text.items, &.{})
         else if (self.on(.claude))
             claude.writePrompt(&out, self.harnessOptions(), text.items, &.{}, .first)
         else
@@ -4206,6 +4276,7 @@ pub const Engine = struct {
             .claude, .plain => .messages,
             .codex, .grok => .responses,
             .generic => .chat,
+            .gemini => .interactions,
         };
     }
 
@@ -4322,7 +4393,7 @@ pub const Engine = struct {
 
     /// The tag of the provider and model the session runs on.
     fn chatTag(self: *const Engine) chat.Tag {
-        std.debug.assert(self.on(.generic));
+        std.debug.assert(self.on(.generic) or self.on(.gemini));
         return chat.tagOf(self.provider, self.model);
     }
 
@@ -4345,6 +4416,28 @@ pub const Engine = struct {
             .skills = self.skills,
             .system = self.system,
             .tools = self.harness_tools,
+        };
+    }
+
+    fn geminiOptions(self: *const Engine) gemini.Options {
+        return .{
+            .model = self.model,
+            .reader = self.chatTag(),
+            .env = .{
+                .workdir = self.workdir,
+                .shell = self.shell,
+                .date = self.date,
+                .timezone = self.timezone,
+            },
+            .ask = self.permission_mode == .ask,
+            .host_tools = self.host_interactions,
+            .instructions = self.instructions,
+            .skills = self.skills,
+            .system = self.system,
+            .tools = self.harness_tools,
+            .effort = if (self.effort_set) self.effort else "",
+            .max_tokens = if (self.max_tokens_set) self.max_tokens else null,
+            .summary = self.summarizing != null,
         };
     }
 
@@ -4756,6 +4849,8 @@ pub const Engine = struct {
             try grok.writePrompt(&out, self.grokOptions(), self.prompt, files, self.prompts == 0)
         else if (self.on(.generic))
             try chat.writeUserMessage(&out, self.prompt, files)
+        else if (self.on(.gemini))
+            try interactions.writeUserInput(&out, self.prompt, files)
         else if (self.on(.claude))
             try claude.writePrompt(
                 &out,
@@ -4808,12 +4903,14 @@ pub const Engine = struct {
         self.framer = .init(self.frame_buffer);
         self.reducer = .init(self.scratch);
         self.responses_reducer = .init(self.scratch);
+        if (self.on(.gemini)) self.interactions_reducer = .init(self.scratch);
         if (self.on(.generic)) self.chat_reducer = .init(
             .{ .scratch = self.scratch, .calls = self.chat_calls, .log = self.chat_log },
             .auto,
         );
         self.reply.reset();
         self.reply.drop_blank = !self.on(.generic);
+        if (self.on(.gemini)) self.reply.writer = self.chatTag();
         self.error_body.clearRetainingCapacity();
         self.error_head_len = 0;
         if (self.summarizing) |*s| {
@@ -4876,7 +4973,7 @@ pub const Engine = struct {
                     }
                     return;
                 }
-                if (self.on(.codex) or self.on(.generic)) {
+                if (self.on(.codex) or self.on(.generic) or self.on(.gemini)) {
                     if (self.on(.codex)) {
                         // The request goes to `{base}/responses`, so the host's base URL names the
                         // version, as `https://api.openai.com/v1`.
@@ -4905,6 +5002,14 @@ pub const Engine = struct {
                         ) catch break :write;
                         out.raw("\n") catch break :write;
                         codex.writeBody(&out, options, history) catch break :write;
+                    } else if (self.on(.gemini)) {
+                        // The host's base URL names the version, as
+                        // `https://generativelanguage.googleapis.com/v1beta`.
+                        out.raw(
+                            "POST /interactions\ncontent-type: application/json\n" ++
+                                "accept: text/event-stream\n\n",
+                        ) catch break :write;
+                        gemini.writeBody(&out, self.geminiOptions(), history) catch break :write;
                     } else {
                         // A post to `{base_url}/chat/completions` with these two headers.
                         out.raw(
@@ -5050,11 +5155,12 @@ pub const Engine = struct {
         self.reducer.scratch = self.scratch;
         self.responses_reducer.scratch = self.scratch;
         if (self.on(.generic)) self.chat_reducer.buffers.scratch = self.scratch;
+        if (self.on(.gemini)) self.interactions_reducer.scratch = self.scratch;
     }
 
     fn onEvent(self: *Engine, name: []const u8, data: []const u8) void {
         if (self.onResponses()) return self.onResponsesEvent(name, data);
-        if (self.on(.generic)) return self.onChatEvent(data);
+        if (self.on(.generic) or self.on(.gemini)) return self.onChatEvent(data);
         // Each name is a comptime string of the reducer's own error set, so the build carries
         // those few names and not the table of every error name in the program.
         const output = self.reducer.accept(
@@ -5132,10 +5238,15 @@ pub const Engine = struct {
         }
     }
 
-    /// One data payload of a Chat Completions stream. The reducer returns several outputs for one
-    /// payload, and `[DONE]` returns every tool call and the finish.
+    /// One data payload of a Chat Completions or an Interactions stream, whose reducers return
+    /// several outputs for one payload. A Chat Completions `[DONE]` returns every tool call and
+    /// the finish.
     fn onChatEvent(self: *Engine, data: []const u8) void {
-        const outputs = self.chat_reducer.accept(
+        const outputs = if (self.on(.gemini)) self.interactions_reducer.accept(
+            data,
+        ) catch |err| return self.fail("invalid model stream: {s}", .{switch (err) {
+            inline else => |e| comptime @errorName(e),
+        }}) else self.chat_reducer.accept(
             data,
         ) catch |err| return self.fail("invalid model stream: {s}", .{switch (err) {
             inline else => |e| comptime @errorName(e),
@@ -5147,7 +5258,11 @@ pub const Engine = struct {
                 if (output == .finished or output == .failed) return;
                 continue;
             }
-            const delta = self.reply.accept(output) catch |err| return switch (err) {
+            const accepted = if (self.on(.gemini))
+                self.reply.acceptStep(output)
+            else
+                self.reply.accept(output);
+            const delta = accepted catch |err| return switch (err) {
                 error.TooManyCalls => self.fail(
                     "the reply made more than {d} tool calls",
                     .{self.limits.tool_calls},
@@ -5166,12 +5281,15 @@ pub const Engine = struct {
             if (self.tool_input_deltas) self.toolInput(output);
             switch (output) {
                 .finished => |f| return self.onFinished(f.reason, f.raw, f.usage),
-                // An `error` chunk ends the turn, and the attempt is not retried.
-                .failed => |f| return self.attemptFailed(
-                    .invalid,
-                    "Chat Completions stream error {s}: {s}",
-                    .{ f.raw, f.message },
-                ),
+                // An `error` chunk of Chat Completions ends the turn, and is not retried.
+                .failed => |f| return if (self.on(.gemini))
+                    self.interactionFailed(f.raw, f.message)
+                else
+                    self.attemptFailed(
+                        .invalid,
+                        "Chat Completions stream error {s}: {s}",
+                        .{ f.raw, f.message },
+                    ),
                 else => {},
             }
         }
@@ -5269,6 +5387,8 @@ pub const Engine = struct {
         if (message) {
             self.segment.clearRetainingCapacity();
             const written = if (self.onResponses()) self.reply.writeItems(
+                &self.segment,
+            ) else if (self.on(.gemini)) self.reply.writeSteps(
                 &self.segment,
             ) else if (self.on(.generic)) self.reply.writeChatMessage(
                 &self.segment,
@@ -6371,6 +6491,8 @@ pub const Engine = struct {
             )
         else if (self.on(.generic))
             try self.reply.writeToolMessages(&self.segment)
+        else if (self.on(.gemini))
+            try self.reply.writeStepResults(&self.segment)
         else
             try self.reply.writeResults(&self.segment);
         try self.appendSegment(self.segment.items);
@@ -7683,6 +7805,11 @@ pub const Engine = struct {
                 "Chat Completions HTTP {d}: {s}",
                 .{ self.http_status, body },
             );
+            if (self.on(.gemini)) return self.overflow(
+                .provider,
+                "Interactions HTTP {d}: {s}",
+                .{ self.http_status, body },
+            );
             return self.overflow(.provider, "Messages HTTP {d}: {s}", .{ self.http_status, body });
         }
         if (self.on(.generic)) return self.attemptFailed(.{ .chat_http = .{
@@ -7691,6 +7818,11 @@ pub const Engine = struct {
             .retry_after_ms = headerValue(head, "retry-after-ms"),
             .retry_after = headerValue(head, "retry-after"),
         } }, "Chat Completions HTTP {d}: {s}", .{ self.http_status, body });
+        if (self.on(.gemini)) return self.attemptFailed(.{ .interactions_http = .{
+            .status = self.http_status,
+            .body = body,
+            .retry_after = headerValue(head, "retry-after"),
+        } }, "Interactions HTTP {d}: {s}", .{ self.http_status, body });
         // The API refuses a server summary
         // as an invalid request, so `compact.md` asks for one, and from then on when it names
         // compaction.
@@ -7733,7 +7865,22 @@ pub const Engine = struct {
             "Chat Completions transport: {s}",
             .{bytes},
         );
+        if (self.on(.gemini)) return self.attemptFailed(
+            cause,
+            "Interactions transport: {s}",
+            .{bytes},
+        );
         self.attemptFailed(cause, "Messages transport: {s}", .{bytes});
+    }
+
+    /// An Interactions `error` event, or an interaction that ended as failed or cancelled.
+    fn interactionFailed(self: *Engine, code: []const u8, message: []const u8) void {
+        std.debug.assert(self.on(.gemini));
+        self.attemptFailed(
+            .{ .interactions_error = code },
+            "Interactions stream error {s}: {s}",
+            .{ code, message },
+        );
     }
 
     /// One attempt of the model call failed. `core.retry` decides whether the engine waits and
@@ -9578,6 +9725,8 @@ pub const Engine = struct {
                     self.segment.clearRetainingCapacity();
                     try if (self.onResponses()) self.reply.writeItems(
                         &self.segment,
+                    ) else if (self.on(.gemini)) self.reply.writeSteps(
+                        &self.segment,
                     ) else if (self.on(.generic)) self.reply.writeChatMessage(
                         &self.segment,
                     ) else self.reply.writeMessage(&self.segment);
@@ -10188,6 +10337,12 @@ fn classify(cause: retry.Cause) retry.Failure {
             event,
         ) else unreachable,
         .chat_http => |http| if (serves(.generic)) retry.classifyChatHttp(http) else unreachable,
+        .interactions_http => |http| if (serves(.gemini)) retry.classifyInteractionsHttp(
+            http,
+        ) else unreachable,
+        .interactions_error => |code| if (serves(.gemini)) retry.classifyInteractionsError(
+            code,
+        ) else unreachable,
         .http, .stream_error => if (serves(.claude)) retry.classifyMessages(cause) else unreachable,
         .transport, .offline, .incomplete, .invalid => retry.classifyMessages(cause),
     };
@@ -10235,7 +10390,11 @@ fn errorClass(cause: retry.Cause, responses_lane: bool) []const u8 {
             event,
         ) orelse "api_failed" else unreachable,
         // The recovery causes for a retried HTTP failure.
-        .chat_http => |http| if (http.status == 429) "rate_limited" else "provider_unavailable",
+        .chat_http, .interactions_http => |http| if (http.status == 429)
+            "rate_limited"
+        else
+            "provider_unavailable",
+        .interactions_error => "stream_error",
     };
 }
 
@@ -10257,6 +10416,7 @@ fn resultsSegment(segment: []const u8) bool {
         "{\"type\":\"function_call_output\"",
         "{\"type\":\"custom_tool_call_output\"",
         "{\"role\":\"tool\"",
+        "{\"type\":\"function_result\"",
     };
     for (prefixes) |prefix| if (std.mem.startsWith(u8, segment, prefix)) return true;
     return false;
@@ -10288,6 +10448,9 @@ fn contextOverflow(status: u16, body: []const u8) bool {
         "maximum context length",  "maximum prompt length",
         "input is too long",       "prompt is too long",
         "too many input tokens",
+        // Gemini's `generateContent` text: "The input token count (N) exceeds the maximum number
+        // of tokens allowed (M)". The Interactions documents give none.
+          "exceeds the maximum number of tokens",
     };
     for (phrases) |phrase| if (std.ascii.findIgnoreCase(body, phrase) != null) return true;
     return false;

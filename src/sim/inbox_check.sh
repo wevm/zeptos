@@ -7,7 +7,7 @@ zig=$1
 file=${ZEPTOS_MUTANT:-src/host/inbox.zig}
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = true;\n' > "$out/families.zig"
+printf 'pub const anthropic = true;\npub const openai = true;\npub const chat = true;\npub const gemini = true;\n' > "$out/families.zig"
 # A Debug build compiles in seconds where ReleaseSafe takes minutes, and keeps every safety check.
 # Exit 3, a mutant that does not build, which mutate counts as missed, not caught.
 # inbox.zig imports its neighbors, so the copy sits in a copy of src/host.

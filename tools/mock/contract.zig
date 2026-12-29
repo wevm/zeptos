@@ -2,8 +2,8 @@
 //! 400, checked on every request the mock receives, so that a request a live provider would refuse
 //! fails a test even though the mock answers it.
 //!
-//! The checks are `check`, `json`, `messages`, `completions`, and `responses`, each with a fixed
-//! rule text so that failures compare across hosts. Notes on the rules:
+//! The checks are `check`, `json`, `messages`, `completions`, `responses`, and `interactions`, each
+//! with a fixed rule text so that failures compare across hosts. Notes on the rules:
 //!
 //! 1. A Messages request is any POST whose path ends in `/messages`, not only `/v1/messages`,
 //!    because a client with a bare base URL sends `/messages`. Without this the rules would skip
@@ -42,6 +42,8 @@ pub fn check(
         .completions
     else if (std.mem.endsWith(u8, bare, "/responses"))
         .responses
+    else if (std.mem.endsWith(u8, bare, "/interactions"))
+        .interactions
     else if (std.mem.endsWith(u8, bare, "/live/sessions"))
         .live
     else if (std.mem.endsWith(u8, bare, "/auth_tokens"))
@@ -69,6 +71,7 @@ pub fn check(
         .messages => try c.messages(parsed.?),
         .completions => try c.completions(parsed.?),
         .responses => try c.responses(parsed.?),
+        .interactions => try c.interactions(parsed.?),
         .live => try c.live(parsed.?),
         .auth_tokens => try c.authTokens(parsed.?),
     }
@@ -81,7 +84,7 @@ pub fn free(gpa: Allocator, rules: []const []const u8) void {
     gpa.free(rules);
 }
 
-const Api = enum { messages, completions, responses, live, auth_tokens };
+const Api = enum { messages, completions, responses, interactions, live, auth_tokens };
 
 const Checker = struct {
     gpa: Allocator,
@@ -463,6 +466,112 @@ const Checker = struct {
             isString(get(get(body, "reasoning") orelse .null, "effort"), "none"))
             try c.push("reasoning.effort none is refused by xAI", .{});
         if (truthy(get(body, "metadata"))) try c.push("metadata is not supported by xAI", .{});
+    }
+
+    /// Google's Interactions API, for a model. The rules come from its documents, not from a live
+    /// refusal: https://ai.google.dev/gemini-api/docs/function-calling, "Stateless function
+    /// calling", for the steps a request sends back, /api-errors for `parameter_unknown`, and the
+    /// types of `@google/genai` 3.12.0 for the members each object takes.
+    fn interactions(c: *Checker, body: Value) Error!void {
+        const key = (try c.header("x-goog-api-key")) orelse "";
+        if (key.len == 0) try c.push("x-goog-api-key must be set", .{});
+        if (!nonEmptyString(get(body, "model"))) try c.push("model must be a string", .{});
+        try c.members("body", body, &.{
+            "background",      "cache_control",           "cached_content",     "continuation_token",
+            "environment",     "generation_config",       "input",              "input_mode",
+            "labels",          "model",                   "response_format",    "response_mime_type",
+            "safety_settings", "response_modalities",     "service_tier",       "store",
+            "stream",          "previous_interaction_id", "system_instruction", "tools",
+            "webhook_config",
+        });
+        const config = get(body, "generation_config") orelse Value{ .object = .empty };
+        try c.members("generation_config", config, &.{
+            "audio_config",         "image_config",       "max_output_tokens",              "seed",
+            "speech_config",        "stop_sequences",     "proactivity_config",             "temperature",
+            "thinking_level",       "thinking_summaries", "tool_choice",                    "top_p",
+            "transcription_config", "video_config",       "stream_function_call_arguments",
+        });
+
+        var names: std.StringHashMapUnmanaged(void) = .empty;
+        for (array(get(body, "tools")) orelse &.{}, 0..) |tool, index| {
+            if (!isString(get(tool, "type"), "function")) continue;
+            const where = try c.arena.print("tools[{d}]", .{index});
+            try c.members(where, tool, &.{
+                "defer_loading",     "description", "name", "parameters",
+                "short_description", "type",
+            });
+            const name = try jsString(c.arena, get(tool, "name"));
+            if (!validToolName(name)) try c.push("tool name \"{s}\" is invalid", .{name});
+            if (names.contains(name)) try c.push("tool \"{s}\" is declared twice", .{name});
+            try names.put(c.arena, name, {});
+        }
+
+        const input = array(get(body, "input"));
+        if (input == null or input.?.len == 0) try c.push("input must not be empty", .{});
+        // A stateless request holds each call before its result, and each result before the next
+        // step that is not one.
+        const stored = truthy(get(body, "previous_interaction_id"));
+        var open: std.ArrayList([]const u8) = .empty;
+        var results = false;
+        for (input orelse &.{}, 0..) |step, index| {
+            const where = try c.arena.print("input[{d}]", .{index});
+            const kind = std.meta.stringToEnum(
+                enum { user_input, thought, model_output, function_call, function_result },
+                try jsString(c.arena, get(step, "type")),
+            ) orelse {
+                try c.push("{s} has type {s}", .{
+                    where,
+                    try stringifyOptional(c.arena, get(step, "type")),
+                });
+                continue;
+            };
+            if (kind == .user_input or (results and kind != .function_result)) {
+                for (open.items) |id| try c.push("{s} comes before the result of {s}", .{ where, id });
+                open.clearRetainingCapacity();
+            }
+            results = kind == .function_result;
+            switch (kind) {
+                .user_input => try c.members(where, step, &.{ "type", "content" }),
+                .model_output => try c.members(where, step, &.{ "type", "content", "error" }),
+                .thought => {
+                    try c.members(where, step, &.{ "type", "summary", "signature" });
+                    if (!nonEmptyString(get(step, "signature")))
+                        try c.push("{s} is a thought without its signature", .{where});
+                },
+                .function_call => {
+                    // The type has no `signature`, which the function calling page shows.
+                    try c.members(where, step, &.{ "type", "id", "name", "arguments", "signature" });
+                    const arguments = get(step, "arguments");
+                    if (arguments == null or arguments.? != .object)
+                        try c.push("{s} has arguments that are not an object", .{where});
+                    try open.append(c.arena, try jsString(c.arena, get(step, "id")));
+                },
+                .function_result => {
+                    try c.members(where, step, &.{ "type", "call_id", "name", "result", "is_error" });
+                    const id = try jsString(c.arena, get(step, "call_id"));
+                    const at = for (open.items, 0..) |o, i| {
+                        if (std.mem.eql(u8, o, id)) break i;
+                    } else null;
+                    if (at) |i| _ = open.orderedRemove(i) else if (!stored)
+                        try c.push("{s} answers {s}, which no open call made", .{ where, id });
+                },
+            }
+        }
+        for (open.items) |id| try c.push("input ends before the result of {s}", .{id});
+    }
+
+    /// Reports each member of `object` that `known` lacks, which the API refuses.
+    fn members(
+        c: *Checker,
+        where: []const u8,
+        object: Value,
+        known: []const []const u8,
+    ) Error!void {
+        std.debug.assert(where.len > 0);
+        std.debug.assert(known.len > 0);
+        if (object != .object) return c.push("{s} is not an object", .{where});
+        for (object.object.keys()) |name| if (!contains(known, name))
+            try c.push("{s} has the unknown member {s}", .{ where, name });
     }
 
     /// OpenAI-compatible Chat Completions.
@@ -867,6 +976,39 @@ test "chat completions and responses rules" {
         "input[0] has type \"additional_tools\", which xAI does not document",
         "reasoning.effort none is refused by xAI",
         "metadata is not supported by xAI",
+    });
+}
+
+test "interactions rules" {
+    const headers = [_]Header{
+        golden_headers[2],
+        .{ .name = "x-goog-api-key", .value = "k" },
+    };
+    // Two calls and their results, then a prompt: the shape of a second stateless turn.
+    try expectRules("/v1beta/interactions", &headers,
+        \\{"model":"m","store":false,"input":[{"type":"user_input","content":[]},
+        \\{"type":"thought","signature":"s"},
+        \\{"type":"function_call","id":"a","name":"f","arguments":{},"signature":"t"},
+        \\{"type":"function_call","id":"b","name":"f","arguments":{}},
+        \\{"type":"function_result","call_id":"a","result":"x"},
+        \\{"type":"function_result","call_id":"b","result":"y"},
+        \\{"type":"model_output","content":[]},{"type":"user_input","content":[]}]}
+    , &.{});
+    try expectRules("/v1beta/interactions", headers[0..1],
+        \\{"model":"m","strict":true,"tools":[{"type":"function","name":"f","strict":false}],
+        \\"input":[{"type":"thought"},{"type":"function_call","id":"a","name":"f","arguments":"{}"},
+        \\{"type":"function_result","call_id":"z","result":"x"},{"type":"user_input","content":[]},
+        \\{"type":"message"},{"type":"function_call","id":"c","name":"f","arguments":{}}]}
+    , &.{
+        "x-goog-api-key must be set",
+        "body has the unknown member strict",
+        "tools[0] has the unknown member strict",
+        "input[0] is a thought without its signature",
+        "input[1] has arguments that are not an object",
+        "input[2] answers z, which no open call made",
+        "input[3] comes before the result of a",
+        "input[4] has type \"message\"",
+        "input ends before the result of c",
     });
 }
 

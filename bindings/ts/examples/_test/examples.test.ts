@@ -412,6 +412,13 @@ const examples: readonly {
     stdout: 'pong\n',
   },
   {
+    args: ['google', 'gemini-3.8-flash', 'ping'],
+    env: 'ZEPTOS_GEMINI_BASE_URL',
+    file: 'examples/providers.ts',
+    fixture: 'zeptos/gemini-ping.json',
+    stdout: 'pong\n',
+  },
+  {
     args: ['follow'],
     file: 'examples/queue.ts',
     fixture: 'zeptos/claude-cell-queue-follow.json',
@@ -583,6 +590,7 @@ describe('examples', () => {
         env: {
           ...process.env,
           ANTHROPIC_API_KEY: 'sk-test',
+          GEMINI_API_KEY: 'sk-example',
           OPENAI_API_KEY: 'sk-example',
           // Seed 0 pins each retry's jitter, so a printed wait holds.
           ZEPTOS_RETRY_SEED: '0',

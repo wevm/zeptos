@@ -33,6 +33,7 @@ unknown. The protocol picks the harness, the path and the header of the key:
 | `anthropic-messages` | `claude` | `/v1/messages` | `x-api-key` |
 | `openai-responses` | `codex`, or `grok` at xAI | `/responses` | `authorization: Bearer` |
 | `openai-chat-completions` | `generic` | `/chat/completions` | `authorization: Bearer` |
+| `gemini-interactions` | `gemini` | `/interactions` | `x-goog-api-key` |
 
 A caller may name another harness, and its protocol then picks the endpoint. `codex` and `grok` both
 speak Responses, but their requests differ, so a definition names the one its Responses API takes.
@@ -74,6 +75,21 @@ the values the vendor sent, and leaves them out of the others. The text and the 
 reply always go out. The journal stores the tag and the parts, so a resumed session decides as the
 first one did.
 
+Gemini's Interactions replies follow the same rule. For another provider or model, a request leaves
+out each whole thought step, with its summary, and the signature of a tool call. The pair that wrote
+them reads every step unchanged.
+
+A turn that a crash cut during a tool call may resume on another model. The first model's call is then
+in the current turn, and it goes out without its signature.
+
+**No live call has checked what Google does with such a request.** Its
+[thinking page](https://ai.google.dev/gemini-api/docs/thinking) says that thought steps must always go
+back, also after a switch of models, and does not say what follows without them. Its page for the
+older API says that [earlier turns are not
+checked](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures), and that a call
+in the current turn without its signature fails with a 400. So Google may refuse the resumed turn. The
+journal keeps every signature, so the model that wrote them can still read them.
+
 No vendor needs a flag. A vendor that returns nothing beyond text gets nothing back. The reducer
 knows the places where vendors put reasoning and signatures, and it drops a field it does not know.
 
@@ -91,7 +107,7 @@ calls run. A missing `[DONE]` after the finish reason changes nothing.
 `V` names the laws of a **vendor's** share. All four are state invariants.
 
 - **V1. A key goes only to the base URL of the provider it was given for.** Inv `KeyToItsVendor`. Mutation `spec:key_of_the_first`, `code:key_of_another`. Test `replay:zeptos login groq saves the key a turn sends`.
-- **V2. A reply's echo goes only to the provider and model that wrote the reply.** Inv `EchoToItsWriter`. Mutation `spec:echo_to_all`, `code:echo_to_all`. Test `scenario:generic-reasoning`.
+- **V2. A reply's echo goes only to the provider and model that wrote the reply.** Inv `EchoToItsWriter`. Mutation `spec:echo_to_all`, `code:echo_to_all`, `code:echo_to_all_after_a_cut`, `code:echo_by_model`. Test `scenario:generic-reasoning`, `scenario:gemini-switch`, `scenario:gemini-cut-switch`.
 - **V3. A request holds the echo of each earlier reply that its provider and model wrote.** Inv `EchoReturns`. Mutation `spec:echo_dropped_on_resume`, `code:echo_dropped`. Test `scenario:generic-reasoning`.
 - **V4. A tool call runs only from a complete reply.** Inv `WholeCallsRun`. Mutation `spec:run_a_cut_call`, `code:run_a_cut_call`. Test `scenario:generic-cut-call`.
 

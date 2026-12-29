@@ -1,0 +1,135 @@
+{
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/interactions",
+   "body": {
+    "model": "gemini-helium",
+    "store": false,
+    "stream": true,
+    "system_instruction": "You compose music for a game.",
+    "input": [
+     {
+      "type": "user_input",
+      "content": [
+       {
+        "type": "text",
+        "text": "ping"
+       }
+      ]
+     }
+    ],
+    "generation_config": {
+     "max_output_tokens": 2048,
+     "thinking_level": "low"
+    }
+   }
+  }
+ ],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "completed",
+   "message": "pong",
+   "model": "gemini-helium",
+   "inputTokens": 20,
+   "outputTokens": 12,
+   "costUsd": 0.00012075
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "r1",
+     "ping",
+     "{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"ping\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "completed"
+    ]
+   },
+   {
+    "record": "0100000003000000",
+    "fields": []
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "ping"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "gemini-helium"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "po"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 3,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "ng"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 4,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "pong"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 5,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "gemini-helium",
+     "usage": {
+      "input_tokens": 20,
+      "output_tokens": 12,
+      "cost_usd": 0.00012075
+     }
+    }
+   }
+  ]
+ }
+}

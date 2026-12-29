@@ -1,0 +1,16 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 429,
+   "headers": {
+    "content-type": "application/json"
+   },
+   "body": "{\"error\": {\"code\": \"quota_exceeded\", \"message\": \"Daily quota exceeded.\"}}"
+  }
+ }
+]

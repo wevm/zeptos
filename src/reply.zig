@@ -10,6 +10,7 @@
 //! is present on an error and on every Bash result, and absent otherwise.
 const std = @import("std");
 const core = @import("core");
+const families = @import("families");
 const json = core.json;
 const messages = core.protocol.anthropic_messages;
 const responses = core.protocol.openai_responses;
@@ -42,8 +43,8 @@ pub const Call = struct {
     /// A call the engine answers itself on its next `poll`: `StructuredOutput`, or a malformed
     /// one.
     local: bool = false,
-    /// A Responses call whose arguments are not one JSON value, or a Messages or Chat Completions
-    /// call whose input is not a JSON object, which `close` wrote as `{}`.
+    /// A Responses call whose arguments are not one JSON value, or another protocol's call whose
+    /// input is not a JSON object, which `closeInput` wrote as `{}`.
     malformed: bool = false,
     /// The result is a JSON value, a Code Mode `exec` call's output, not escaped text.
     raw: bool = false,
@@ -110,6 +111,10 @@ const Block = enum {
     message,
     function_call,
     custom_tool_call,
+    /// The steps of an Interactions reply (`acceptStep`).
+    thought_step,
+    output_step,
+    function_step,
 };
 
 /// The Messages result of a tool call that failed without a text. The API answers 400 to an empty
@@ -142,6 +147,13 @@ pub const Reply = struct {
     block_start: u32 = 0,
     /// The open Responses function call's `call_id`, written after its arguments.
     call_id: std.ArrayList(u8) = .empty,
+    /// The open Interactions step's signature, written after its summary or arguments.
+    signature: std.ArrayList(u8) = .empty,
+    /// The open Interactions step has a text part open.
+    text_open: bool = false,
+    /// The provider and model that write an Interactions reply. Its thoughts and signatures go
+    /// back only to them (`openStep`).
+    writer: chat.Tag = @splat('0'),
 
     pub fn deinit(self: *Reply) void {
         self.content.deinit(self.gpa);
@@ -150,6 +162,7 @@ pub const Reply = struct {
         self.results.deinit(self.gpa);
         self.keys.deinit(self.gpa);
         self.call_id.deinit(self.gpa);
+        self.signature.deinit(self.gpa);
     }
 
     pub fn reset(self: *Reply) void {
@@ -158,6 +171,8 @@ pub const Reply = struct {
         self.calls.clearRetainingCapacity();
         self.results.clearRetainingCapacity();
         self.keys.clearRetainingCapacity();
+        self.signature.clearRetainingCapacity();
+        self.text_open = false;
         self.block = .none;
         self.blocks = 0;
     }
@@ -257,46 +272,201 @@ pub const Reply = struct {
             .thinking => try self.raw("\",\"signature\":\"\"}"),
             .thinking_signature => try self.raw("\"}"),
             .tool_use => {
-                // A tool with no input streams no delta: its input is the empty object.
-                if (self.len() == self.input_start) try self.raw("{}");
-                // The input goes back compact, as a JSON writer prints the parsed value, so
-                // whitespace the model streamed between tokens goes.
-                var end = self.input_start;
-                var quoted = false;
-                var escape = false;
-                for (self.content.items[self.input_start..]) |c| {
-                    if (!quoted and std.ascii.isWhitespace(c)) continue;
-                    if (quoted) {
-                        if (escape) escape = false else if (c == '\\') escape =
-                            true else if (c == '"') quoted = false;
-                    } else if (c == '"') quoted = true;
-                    self.content.items[end] = c;
-                    end += 1;
-                }
-                self.content.items.len = end;
-                const input = self.content.items[self.input_start..];
-                const call = &self.calls.items[self.calls.items.len - 1];
-                // The input goes into history as JSON, not text, so a reply cut off inside it
-                // would break every later request.
-                if (!std.mem.startsWith(u8, input, "{") or
-                    !try std.json.validate(self.gpa, input))
-                {
-                    self.content.items.len = self.input_start;
-                    try self.raw("{}");
-                    call.malformed = true;
-                }
-                call.input = .{
-                    .start = self.input_start,
-                    .end = self.len(),
-                };
+                try self.closeInput();
                 try self.raw("}");
             },
+            // Only `acceptStep` opens these, which no other build links.
+            .thought_step, .output_step, .function_step => if (comptime families.gemini)
+                try self.closeStep()
+            else
+                unreachable,
             // A Responses item cut off by `response.incomplete` closes with what streamed.
             .message, .function_call, .custom_tool_call => _ = try self.acceptResponses(
                 .{ .item_done = .{ .index = 0, .rest = "" } },
             ),
         }
         self.block = .none;
+    }
+
+    /// Ends the open call's input.
+    fn closeInput(self: *Reply) Error!void {
+        std.debug.assert(self.calls.items.len > 0);
+        // A tool with no input streams no delta: its input is the empty object.
+        if (self.len() == self.input_start) try self.raw("{}");
+        // The input goes back compact, as a JSON writer prints the parsed value, so
+        // whitespace the model streamed between tokens goes.
+        var end = self.input_start;
+        var quoted = false;
+        var escape = false;
+        for (self.content.items[self.input_start..]) |c| {
+            if (!quoted and std.ascii.isWhitespace(c)) continue;
+            if (quoted) {
+                if (escape) escape = false else if (c == '\\') escape =
+                    true else if (c == '"') quoted = false;
+            } else if (c == '"') quoted = true;
+            self.content.items[end] = c;
+            end += 1;
+        }
+        self.content.items.len = end;
+        const input = self.content.items[self.input_start..];
+        const call = &self.calls.items[self.calls.items.len - 1];
+        // The input goes into history as JSON, not text, so a reply cut off inside it
+        // would break every later request.
+        if (!std.mem.startsWith(u8, input, "{") or
+            !try std.json.validate(self.gpa, input))
+        {
+            self.content.items.len = self.input_start;
+            try self.raw("{}");
+            call.malformed = true;
+        }
+        call.input = .{
+            .start = self.input_start,
+            .end = self.len(),
+        };
+        std.debug.assert(self.len() > self.input_start);
+    }
+
+    /// Opens an Interactions step. A thought lies between `chat.only_begin` and `chat.only_end`
+    /// with its comma, so a request for another provider or model leaves both out. The comma of a
+    /// step that follows only thoughts is the writer's alone too.
+    fn openStep(self: *Reply, head: []const u8, thought: bool) Error!void {
+        std.debug.assert(self.block == .none);
+        std.debug.assert(head[0] == '{');
+        // Each step but a thought has a text or a call.
+        const shared = self.texts.items.len + self.calls.items.len > 0;
+        const comma = self.blocks > 0;
+        const own = thought or (comma and !shared);
+        if (own) try self.beginOnly();
+        if (comma) try self.raw(",");
+        if (own and !thought) try self.raw(&.{chat.only_end});
+        try self.raw(head);
+        self.blocks += 1;
+    }
+
+    /// Starts bytes that only `writer` reads.
+    fn beginOnly(self: *Reply) Error!void {
+        try self.raw(&.{chat.only_begin});
+        try self.raw(&self.writer);
+    }
+
+    /// Closes an Interactions step with the signature it came with, which only `writer` reads.
+    fn closeStep(self: *Reply) Error!void {
+        std.debug.assert(self.block != .none);
+        const thought = self.block == .thought_step;
+        // `texts` of an output step end where its text does.
+        if (self.block == .function_step) try self.closeInput() else if (self.text_open)
+            try self.raw("\"}]");
+        if (self.signature.items.len > 0) {
+            if (!thought) try self.beginOnly();
+            try self.raw(",\"signature\":");
+            try self.string(self.signature.items);
+            if (!thought) try self.raw(&.{chat.only_end});
+        }
+        try self.raw("}");
+        if (thought) try self.raw(&.{chat.only_end});
+        self.signature.clearRetainingCapacity();
+        self.text_open = false;
+    }
+
+    /// Feeds one Interactions reducer output, into the steps a stateless request sends back
+    /// (`core.protocol.gemini_interactions`):
+    /// `{"type":"thought","summary":[{"type":"text","text":...}],"signature":...}`,
+    /// `{"type":"model_output","content":[{"type":"text","text":...}]}`, and
+    /// `{"type":"function_call","id":...,"name":...,"arguments":{...},"signature":...}`, each
+    /// without the members the model left out. The thoughts and signatures carry the tag of
+    /// `writer`. The journal keeps these bytes, so a resumed session decides as the first one did
+    /// who reads them. Returns the escaped text a text output added, or null.
+    pub fn acceptStep(self: *Reply, output: messages.Output) Error!?[]const u8 {
+        switch (output) {
+            .thinking => |t| {
+                if (self.block == .none) {
+                    try self.openStep("{\"type\":\"thought\"", true);
+                    self.block = .thought_step;
+                }
+                if (self.block != .thought_step) return error.InvalidStream;
+                if (t.text.len == 0) return null;
+                if (!self.text_open) {
+                    try self.raw(",\"summary\":[{\"type\":\"text\",\"text\":\"");
+                    self.text_open = true;
+                }
+                try self.escaped(t.text);
+            },
+            .text => |t| {
+                // A step with no text sends none back.
+                if (t.text.len == 0) return null;
+                if (self.block == .none) try self.openOutput();
+                if (self.block != .output_step) return error.InvalidStream;
+                const before = self.len();
+                try self.escaped(t.text);
+                self.texts.items[self.texts.items.len - 1].end = self.len();
+                return self.content.items[before..];
+            },
+            .signature => |s| {
+                // Only an output step waits for its text to open.
+                if (self.block == .none) try self.openOutput();
+                std.debug.assert(self.signature.items.len == 0);
+                if (s.signature.len > self.max_bytes) return error.TooLarge;
+                try self.signature.appendSlice(self.gpa, s.signature);
+            },
+            .tool_start => |t| {
+                if (self.block != .none) return error.InvalidStream;
+                if (self.calls.items.len == self.max_calls) return error.TooManyCalls;
+                try self.openStep("{\"type\":\"function_call\",\"id\":\"", false);
+                const id_start = self.len();
+                try self.escaped(t.id);
+                const id_end = self.len();
+                try self.raw("\",\"name\":\"");
+                const name_start = self.len();
+                try self.escaped(t.name);
+                const name_end = self.len();
+                try self.raw("\",\"arguments\":");
+                self.input_start = self.len();
+                try self.calls.append(self.gpa, .{
+                    .id = .{ .start = id_start, .end = id_end },
+                    .name = .{ .start = name_start, .end = name_end },
+                    .input = undefined,
+                });
+                self.block = .function_step;
+            },
+            .tool_input => |t| {
+                if (self.block != .function_step) return error.InvalidStream;
+                try self.raw(t.partial_json);
+            },
+            .block_stop => try self.close(),
+            .none, .finished, .failed => {},
+            // The Interactions reducer makes neither.
+            .redacted_thinking, .compaction => unreachable,
+        }
+        return null;
+    }
+
+    /// Opens an Interactions `model_output` step at its text.
+    fn openOutput(self: *Reply) Error!void {
+        std.debug.assert(self.block == .none);
+        std.debug.assert(!self.text_open);
+        try self.openStep(
+            "{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":\"",
+            false,
+        );
+        self.block = .output_step;
+        self.text_open = true;
+        try self.texts.append(self.gpa, .{ .start = self.len(), .end = self.len() });
+    }
+
+    /// The `function_result` steps, one per call in call order, comma-joined.
+    pub fn writeStepResults(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        std.debug.assert(self.calls.items.len > 0);
+        for (self.calls.items, 0..) |call, i| {
+            std.debug.assert(!call.raw);
+            if (i > 0) try out.append(self.gpa, ',');
+            try out.appendSlice(self.gpa, "{\"type\":\"function_result\",\"call_id\":\"");
+            try out.appendSlice(self.gpa, call.id.of(self.content.items));
+            try out.appendSlice(self.gpa, "\",\"name\":\"");
+            try out.appendSlice(self.gpa, call.name.of(self.content.items));
+            try out.appendSlice(self.gpa, "\",\"result\":[{\"type\":\"text\",\"text\":\"");
+            try out.appendSlice(self.gpa, call.result.of(self.results.items));
+            try out.appendSlice(self.gpa, if (call.is_error) "\"}],\"is_error\":true}" else "\"}]}");
+        }
     }
 
     /// Feeds one Responses reducer output, into output items as Codex CLI sends them back
@@ -552,6 +722,14 @@ pub const Reply = struct {
 
     /// The reply's Responses output items, comma-joined, for history.
     pub fn writeItems(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        try out.appendSlice(self.gpa, self.content.items);
+    }
+
+    /// The reply's Interactions steps, comma-joined, for history. `chat.writeSegment` leaves the
+    /// thoughts and signatures out for a reader that did not write them.
+    pub fn writeSteps(self: *const Reply, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+        std.debug.assert(!self.empty());
+        try out.append(self.gpa, chat.echo_mark);
         try out.appendSlice(self.gpa, self.content.items);
     }
 

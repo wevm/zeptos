@@ -1,5 +1,5 @@
 //! The native host's Claude harness tools `Bash`, `TaskStop`, `Read`, `Write`, and `Edit`, and
-//! the codex catalog (`codexCall`), which the codex and generic harnesses share.
+//! the codex catalog (`codexCall`), which the codex, generic, and gemini harnesses share.
 //!
 //! The tool semantics live in `src/workspace/workspace.zig`, shared with JavaScript hosts. This
 //! file supplies what they cannot do themselves: the filesystem interface on `std.Io`, and the
@@ -47,7 +47,8 @@ const core = @import("core");
 const engine = @import("engine");
 
 /// Whether this build links a harness that offers the codex catalog.
-const serves_codex = engine.serves(.codex) or engine.serves(.generic);
+const serves_codex = engine.serves(.codex) or engine.serves(.generic) or
+    engine.serves(.gemini);
 const spawn = @import("spawn.zig");
 const fs = tools.fs;
 const tasks = tools.tasks;
@@ -86,8 +87,8 @@ pub const Workspace = struct {
     /// replay and the TypeScript workspace test run (`build.zig`, `counted_task_ids`).
     counted_task_ids: bool = false,
     draws: u8 = 0,
-    /// The calls are the codex catalog (`codexCall`), which the codex and generic harnesses
-    /// offer, not the Claude harness's.
+    /// The calls are the codex catalog (`codexCall`), which the codex, generic, and gemini
+    /// harnesses offer, not the Claude harness's.
     codex: bool = false,
     /// The session's model, which sets how `exec_command` output is cut.
     model: []const u8 = "",
@@ -216,8 +217,8 @@ pub const Workspace = struct {
     ) error{OutOfMemory}!Begun {
         // A command the brain's sandbox delegates runs alike in every catalog.
         if (std.mem.eql(u8, name, "sh.command")) return .{ .done = try self.delegateCall(input) };
-        // A build without the anthropic family serves only the codex catalog, which the codex
-        // and generic harnesses share.
+        // A build without the anthropic family serves only the codex catalog, which the codex,
+        // generic, and gemini harnesses share.
         if (serves_codex and (self.codex or !engine.serves(.claude))) return self.beginCodex(
             name,
             input,

@@ -14,9 +14,9 @@
 //! skipping a check. The wasm steps need Binaryen's `wasm-opt`: `-Dwasm-opt=`, the `WASM_OPT`
 //! environment variable, or `wasm-opt` on `PATH`. They fail without it.
 //!
-//! `-Dfamilies=anthropic`, `-Dfamilies=openai`, or `-Dfamilies=chat` builds the engine, `zeptos`, and
-//! the wasm module with one protocol family and its harnesses. The default links all three, and
-//! `bench` measures each alone.
+//! `-Dfamilies=` with `anthropic`, `openai`, `chat`, or `gemini` builds the engine, `zeptos`,
+//! and the wasm module with one protocol family and its harnesses. The default links all four,
+//! and `bench` measures each alone.
 const std = @import("std");
 
 const zig_version: std.SemanticVersion = .{ .major = 0, .minor = 17, .patch = 1 };
@@ -289,7 +289,7 @@ pub fn build(b: *std.Build) void {
 
     // The protocol families the engine links, so an embedder pays for one protocol and its
     // harnesses.
-    const families = parseFamilies(b, b.option([]const u8, "families", "Protocol families to link: anthropic, openai, chat, or several comma-separated (default all)") orelse "anthropic,openai,chat");
+    const families = parseFamilies(b, b.option([]const u8, "families", "Protocol families to link: anthropic, openai, chat, gemini, or several comma-separated (default all)") orelse "anthropic,openai,chat,gemini");
 
     // The Code Mode cell loop, which the engine and the hand run (src/cells).
     const cells = cellsModule(b, core, target, optimize);
@@ -1247,7 +1247,7 @@ pub fn build(b: *std.Build) void {
     var bench_query = target.query;
     bench_query.cpu_model = .baseline;
     const bench_target = b.resolveTargetQuery(bench_query);
-    const all: Families = .{ .anthropic = true, .openai = true, .chat = true };
+    const all: Families = .{ .anthropic = true, .openai = true, .chat = true, .gemini = true };
     const bench_zeptos = zeptosFor(b, bench_target, .ReleaseSafe, all);
     const bench_mock = mockFor(b, "zeptos-mock", target, .ReleaseSafe, true);
     const bench_exe = hostTool(b, "bench", "bench/bench.zig", &.{});
@@ -1280,9 +1280,10 @@ pub fn build(b: *std.Build) void {
     bench_run.addFileArg(voice_wasm_opt_out);
     // One build per protocol family, for embedders that link one: size rows only.
     const one = [_]struct { []const u8, Families }{
-        .{ "anthropic", .{ .anthropic = true, .openai = false, .chat = false } },
-        .{ "openai", .{ .anthropic = false, .openai = true, .chat = false } },
-        .{ "chat", .{ .anthropic = false, .openai = false, .chat = true } },
+        .{ "anthropic", .{ .anthropic = true, .openai = false, .chat = false, .gemini = false } },
+        .{ "openai", .{ .anthropic = false, .openai = true, .chat = false, .gemini = false } },
+        .{ "chat", .{ .anthropic = false, .openai = false, .chat = true, .gemini = false } },
+        .{ "gemini", .{ .anthropic = false, .openai = false, .chat = false, .gemini = true } },
     };
     for (one) |family| {
         bench_run.addArg(b.fmt("--zeptos-{s}", .{family[0]}));
@@ -1400,7 +1401,7 @@ pub fn build(b: *std.Build) void {
     const fuzz_only = b.option([]const u8, "fuzz-only", "Fuzz only these parsers, comma separated, such as sse,schema");
     // One binary per fuzz test, since the fuzzer searches only the first fuzz test it meets in a
     // binary. Each builds from the cores' root, so a reducer reaches the framer.
-    for ([_][]const u8{ "sse", "websocket", "anthropic_messages", "openai_responses", "openai_chat", "remote", "digest", "retry", "json", "attachments", "codemode", "declaration" }) |name| {
+    for ([_][]const u8{ "sse", "websocket", "anthropic_messages", "openai_responses", "openai_chat", "gemini_interactions", "remote", "digest", "retry", "json", "attachments", "codemode", "declaration" }) |name| {
         if (!selected(fuzz_only, name)) continue;
         const t = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/core/core.zig"), .target = target, .optimize = .ReleaseSafe }), .filters = &.{b.fmt("{s}.test.fuzz:", .{name})} });
         fuzz_step.dependOn(&b.addRunArtifact(t).step);
@@ -1592,17 +1593,17 @@ fn zeptosFor(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
 }
 
 /// The protocol families a build links: `anthropic` is Messages with the claude and plain
-/// harnesses, `openai` is Responses with the codex harness, and `chat` is Chat Completions with
-/// the generic harness.
-const Families = struct { anthropic: bool, openai: bool, chat: bool };
+/// harnesses, `openai` is Responses with the codex harness, `chat` is Chat Completions with the
+/// generic harness, and `gemini` is Interactions with the gemini harness.
+const Families = struct { anthropic: bool, openai: bool, chat: bool, gemini: bool };
 
 fn parseFamilies(b: *std.Build, list: []const u8) Families {
-    var families: Families = .{ .anthropic = false, .openai = false, .chat = false };
+    var families: Families = .{ .anthropic = false, .openai = false, .chat = false, .gemini = false };
     var names = std.mem.tokenizeScalar(u8, list, ',');
     while (names.next()) |name| {
-        if (std.mem.eql(u8, name, "anthropic")) families.anthropic = true else if (std.mem.eql(u8, name, "openai")) families.openai = true else if (std.mem.eql(u8, name, "chat")) families.chat = true else std.debug.panic("-Dfamilies: unknown family {s}", .{name});
+        if (std.mem.eql(u8, name, "anthropic")) families.anthropic = true else if (std.mem.eql(u8, name, "openai")) families.openai = true else if (std.mem.eql(u8, name, "chat")) families.chat = true else if (std.mem.eql(u8, name, "gemini")) families.gemini = true else std.debug.panic("-Dfamilies: unknown family {s}", .{name});
     }
-    if (!families.anthropic and !families.openai and !families.chat) std.debug.panic("-Dfamilies names no family", .{});
+    if (!families.anthropic and !families.openai and !families.chat and !families.gemini) std.debug.panic("-Dfamilies names no family", .{});
     _ = b;
     return families;
 }
@@ -1612,6 +1613,7 @@ fn familiesModule(b: *std.Build, families: Families) *std.Build.Module {
     options.addOption(bool, "anthropic", families.anthropic);
     options.addOption(bool, "openai", families.openai);
     options.addOption(bool, "chat", families.chat);
+    options.addOption(bool, "gemini", families.gemini);
     return options.createModule();
 }
 
@@ -1622,6 +1624,7 @@ fn tracedFamilies(b: *std.Build, families: Families, dir: []const u8) *std.Build
     options.addOption(bool, "anthropic", families.anthropic);
     options.addOption(bool, "openai", families.openai);
     options.addOption(bool, "chat", families.chat);
+    options.addOption(bool, "gemini", families.gemini);
     options.addOption(?[]const u8, "trace_dir", dir);
     return options.createModule();
 }
@@ -1641,7 +1644,7 @@ fn labEngine(b: *std.Build) *std.Build.Module {
         .optimize = .ReleaseSafe,
         .imports = &.{
             .{ .name = "core", .module = core },
-            .{ .name = "families", .module = familiesModule(b, .{ .anthropic = true, .openai = true, .chat = true }) },
+            .{ .name = "families", .module = familiesModule(b, .{ .anthropic = true, .openai = true, .chat = true, .gemini = true }) },
             .{ .name = "cells", .module = cellsModule(b, core, host, .ReleaseSafe) },
         },
     });

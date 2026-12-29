@@ -6263,6 +6263,9 @@ export const google: Provider.Definition<
   | 'lyria-3-pro-preview'
  > = /* #__PURE__ */ Provider.define({
   baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  endpoints: {
+    'gemini-interactions': 'https://generativelanguage.googleapis.com/v1beta',
+  },
   id: 'google',
   keyEnv: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
   models: `

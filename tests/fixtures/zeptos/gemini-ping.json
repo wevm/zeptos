@@ -1,0 +1,16 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\":{\"id\":\"zeptos-interaction-1\",\"status\":\"in_progress\",\"object\":\"interaction\",\"model\":\"gemini-helium\"},\"event_type\":\"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\":\"zeptos-interaction-1\",\"status\":\"in_progress\",\"event_type\":\"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\":0,\"step\":{\"type\":\"thought\",\"signature\":\"\"},\"event_type\":\"step.start\"}\n\nevent: step.delta\ndata: {\"index\":0,\"delta\":{\"type\":\"thought_signature\",\"signature\":\"c2lnLXBvbmc=\"},\"event_type\":\"step.delta\"}\n\nevent: step.stop\ndata: {\"index\":0,\"event_type\":\"step.stop\"}\n\nevent: step.start\ndata: {\"index\":1,\"step\":{\"type\":\"model_output\"},\"event_type\":\"step.start\"}\n\nevent: step.delta\ndata: {\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"po\"},\"event_type\":\"step.delta\"}\n\nevent: step.delta\ndata: {\"index\":1,\"delta\":{\"type\":\"text\",\"text\":\"ng\"},\"event_type\":\"step.delta\"}\n\nevent: step.stop\ndata: {\"index\":1,\"event_type\":\"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\":{\"id\":\"zeptos-interaction-1\",\"status\":\"completed\",\"object\":\"interaction\",\"model\":\"gemini-helium\",\"usage\":{\"total_tokens\":42,\"total_input_tokens\":30,\"total_cached_tokens\":10,\"total_output_tokens\":5,\"total_thought_tokens\":7}},\"event_type\":\"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  }
+ }
+]

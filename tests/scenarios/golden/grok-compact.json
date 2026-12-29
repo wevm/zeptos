@@ -16,7 +16,7 @@
       "content": [
        {
         "type": "input_text",
-        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: Etc/UTC\n</environment_context>"
+        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: <fact>\n</environment_context>"
        }
       ]
      },
@@ -143,7 +143,7 @@
       "content": [
        {
         "type": "input_text",
-        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: Etc/UTC\n</environment_context>"
+        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: <fact>\n</environment_context>"
        }
       ]
      },
@@ -289,7 +289,7 @@
       "content": [
        {
         "type": "input_text",
-        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: Etc/UTC\n</environment_context>"
+        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: <fact>\n</environment_context>"
        }
       ]
      },
@@ -445,7 +445,7 @@
       "content": [
        {
         "type": "input_text",
-        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: Etc/UTC\n</environment_context>"
+        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: <fact>\n</environment_context>"
        }
       ]
      },
@@ -601,7 +601,7 @@
       "content": [
        {
         "type": "input_text",
-        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: Etc/UTC\n</environment_context>"
+        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: <fact>\n</environment_context>"
        }
       ]
      },
@@ -798,7 +798,7 @@
     "fields": [
      "r1",
      "say hi",
-     "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>\\nWorking directory: <root>\\nShell: bash\\nDate: <date>\\nTime zone: Etc/UTC\\n</environment_context>\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"say hi\"}]}"
+     "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>\\nWorking directory: <root>\\nShell: bash\\nDate: <date>\\nTime zone: <fact>\\n</environment_context>\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"say hi\"}]}"
     ]
    },
    {

@@ -30,8 +30,9 @@ export type Definition<
 /** The options of a function {@link define} returns. */
 export type DefinedOptions = {
   /**
-   * The API key, or a function that returns it for each request. It travels as a bearer token, or
-   * as `x-api-key` on the Messages protocol. Omit it for a server that needs none.
+   * The API key, or a function that returns it for each request. It travels as a bearer token, as
+   * `x-api-key` on the Messages protocol, or as `x-goog-api-key` on Interactions. Omit it for a
+   * server that needs none.
    */
   apiKey?: string | (() => string | Promise<string>) | undefined
   /**
@@ -50,7 +51,7 @@ export type HostedOptions = DefinedOptions & {
 }
 
 /** The harnesses a session runs a model on. */
-export type Harness = 'claude' | 'codex' | 'generic' | 'grok' | 'plain'
+export type Harness = 'claude' | 'codex' | 'gemini' | 'generic' | 'grok' | 'plain'
 
 /** The model ids a provider lists, and any other string, since a provider may add models. */
 export type ModelId<provider extends Provider> =
@@ -58,7 +59,11 @@ export type ModelId<provider extends Provider> =
   | (string & {})
 
 /** The wire protocols the engine speaks. */
-export type Protocol = 'anthropic-messages' | 'openai-chat-completions' | 'openai-responses'
+export type Protocol =
+  | 'anthropic-messages'
+  | 'gemini-interactions'
+  | 'openai-chat-completions'
+  | 'openai-responses'
 
 /** Where a session sends a model's requests. */
 export type Route = {
@@ -113,7 +118,8 @@ export type Provider<id extends string = string, model extends string = string> 
  * Returns a provider's function from its definition: its id, its base URL, and the protocols and
  * models it serves. `zeptos/providers` holds one for each vendor zeptos knows. A session on such a
  * provider runs a model on the harness of the protocol its definition names: `generic` over Chat
- * Completions, `claude` over Messages, and `responsesHarness` over Responses.
+ * Completions, `claude` over Messages, `responsesHarness` over Responses, and `gemini` over
+ * Interactions.
  *
  * @example
  * ```ts
@@ -152,8 +158,10 @@ export function define(definition: define.Options): Definition {
       async headers(request) {
         const key = typeof options.apiKey === 'function' ? await options.apiKey() : options.apiKey
         if (!key) return {}
-        // Only the Messages protocol has this path, and it alone takes the key in its own header.
-        if (new URL(request.url).pathname.endsWith('/v1/messages')) return { 'x-api-key': key }
+        // Only Messages and Interactions have these paths, each with a key header of its own.
+        const path = new URL(request.url).pathname
+        if (path.endsWith('/v1/messages')) return { 'x-api-key': key }
+        if (path.endsWith('/interactions')) return { 'x-goog-api-key': key }
         return { authorization: `Bearer ${key}` }
       },
       id,
@@ -185,8 +193,8 @@ export function define(definition: define.Options): Definition {
 export declare namespace define {
   type Options<id extends string = string> = {
     /**
-     * The URL the engine's request path is appended to: `/chat/completions`, `/responses`, or
-     * `/v1/messages`.
+     * The URL the engine's request path is appended to: `/chat/completions`, `/responses`,
+     * `/v1/messages`, or `/interactions`.
      */
     baseUrl: string
     /** The base URLs of the other protocols the provider serves. */
@@ -197,8 +205,8 @@ export declare namespace define {
     keyEnv?: readonly string[] | undefined
     /**
      * What is known of the models, by id. A string holds one a line, as `zeptos/providers` writes
-     * them: the id, the context window, `chat`, `messages`, or `responses` when it is not the
-     * provider's `protocol`, and the price.
+     * them: the id, the context window, `chat`, `interactions`, `messages`, or `responses` when it
+     * is not the provider's `protocol`, and the price.
      */
     models?: Readonly<Record<string, Model>> | string | undefined
     /** The protocol `baseUrl` serves. @default 'openai-chat-completions' */
@@ -226,6 +234,7 @@ export declare namespace define {
 const protocols = {
   claude: 'anthropic-messages',
   codex: 'openai-responses',
+  gemini: 'gemini-interactions',
   generic: 'openai-chat-completions',
   grok: 'openai-responses',
   plain: 'anthropic-messages',
@@ -234,6 +243,7 @@ const protocols = {
 /** The harness that runs a model on each protocol, beside Responses' `responsesHarness`. */
 const harnesses = {
   'anthropic-messages': 'claude',
+  'gemini-interactions': 'gemini',
   'openai-chat-completions': 'generic',
 } as const satisfies Partial<Record<Protocol, Harness>>
 

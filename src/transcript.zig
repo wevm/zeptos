@@ -1,7 +1,8 @@
 //! The text of a history that a session carries across a switch of harness: the user prompts,
 //! the assistant's text, each tool call with its input and result, and the readable summary of
 //! an earlier compaction, oldest first, as one user message the new harness's model reads.
-//! History holds its protocol's wire shape (Messages blocks, Responses items, or Chat messages),
+//! History holds its protocol's wire shape (Messages blocks, Responses items, Chat messages, or
+//! Interactions steps),
 //! and no model reads another protocol's shape, so a switch replaces history with this text.
 //!
 //! The text leaves out:
@@ -20,7 +21,7 @@ const core = @import("core");
 const json = core.json;
 
 /// The wire shape of the history a transcript reads.
-pub const Protocol = enum { messages, responses, chat };
+pub const Protocol = enum { messages, responses, chat, interactions };
 
 /// The bytes of a tool result's head and of its tail that a transcript keeps.
 pub const result_bytes = 2000;
@@ -50,6 +51,7 @@ pub fn write(
             .messages => readMessages(arena, &entries, list),
             .responses => readResponses(arena, &entries, list),
             .chat => readChat(arena, &entries, list),
+            .interactions => readInteractions(arena, &entries, list),
         };
         read catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
@@ -89,6 +91,7 @@ const Node = struct {
     input: json.Raw = .{},
     arguments: json.Raw = .{},
     output: json.Raw = .{},
+    result: json.Raw = .{},
     function: json.Raw = .{},
     tool_calls: json.Raw = .{},
     is_error: ?bool = null,
@@ -221,6 +224,28 @@ fn readResponses(
             std.mem.eql(u8, kind, "custom_tool_call_output"))
         {
             try addResult(arena, entries, false, try contentText(arena, item.output));
+        }
+    }
+}
+
+fn readInteractions(
+    arena: std.mem.Allocator,
+    entries: *std.ArrayList([]const u8),
+    list: []const u8,
+) ParseError!void {
+    for (try json.parse([]const Node, arena, list)) |step| {
+        const kind = value(step.type);
+        if (std.mem.eql(u8, kind, "user_input")) {
+            const body = try contentText(arena, step.content);
+            if (std.mem.startsWith(u8, body, "<system-reminder>")) continue;
+            try add(arena, entries, "User", body);
+        } else if (std.mem.eql(u8, kind, "model_output")) {
+            try add(arena, entries, "Assistant", try contentText(arena, step.content));
+        } else if (std.mem.eql(u8, kind, "function_call")) {
+            try addCall(arena, entries, value(step.name), try text(arena, step.arguments));
+        } else if (std.mem.eql(u8, kind, "function_result")) {
+            const failed = step.is_error orelse false;
+            try addResult(arena, entries, failed, try contentText(arena, step.result));
         }
     }
 }

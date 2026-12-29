@@ -115,7 +115,7 @@ import Foundation
     public var effort: String?
     /// The default hand id. Required when the client offers multiple named hands.
     public var hand: String?
-    /// `claude`, `plain`, `codex`, `generic`, or `grok`. @default 'claude'
+    /// `claude`, `plain`, `codex`, `generic`, `grok`, or `gemini`. @default 'claude'
     public var harness: String?
     /// The session id. @default a random UUID
     public var id: String?
@@ -150,7 +150,8 @@ import Foundation
     /// Stable resource and API version for recovery, for example `room/42/v1`.
     public var resourceId: String?
     /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's base
-    /// prompt on `codex` and `generic`, and zeptos's own on `grok`. @default the harness's prompt
+    /// prompt on `codex` and `generic`, and zeptos's own on `grok` and `gemini`. @default the harness's
+    /// prompt
     public var system: String?
 
     /// Creates the options.
@@ -555,7 +556,8 @@ import Foundation
             Plugin.Workspace.Call(
               callId: call.operationId.map { "zeptos/code-\($0)" } ?? call.id, cell: call.cell,
               dispatch: dispatch,
-              harness: harness == "plain" ? "claude" : harness,
+              // The gemini harness's one tool is the codex catalog's `exec_command`.
+              harness: harness == "gemini" ? "codex" : harness == "plain" ? "claude" : harness,
               input: call.raw, model: session.model, name: call.name, receipt: call.receipt,
               resumed: resumed, sessionId: sessionId,
               signal: signal,
@@ -691,7 +693,9 @@ import Foundation
     let reads = harness != "plain" && defaultHand == nil
     let rules: Plugin.Workspace.Rules?
     do {
-      rules = reads ? try await configured.workspace?.rules?(harness) : nil
+      rules = reads ? try await configured.workspace?.rules?(
+        // The gemini harness's texts are zeptos's own too, so it reads the generic one's files.
+        harness == "gemini" ? "generic" : harness) : nil
     } catch {
       // The session never opens, so no later dispose releases its lease.
       session.emit(.status, .closed)
@@ -716,13 +720,10 @@ import Foundation
         ("parallel_tools", client.options.parallelTools.map { .bool($0) }),
         ("eager_calls", client.options.eagerCalls == true ? .bool(true) : nil),
         ("date", .string(Session.today())),
-        // The time zone the codex, generic, and grok harnesses tell the model, as the native host
+        // The time zone every harness but claude and plain tells the model, as the native host
         // reads it.
-        (
-          "timezone",
-          ["codex", "generic", "grok"].contains(options.harness ?? "")
-            ? .string(Session.timezone()) : nil
-        ),
+        ("timezone", ["codex", "gemini", "generic", "grok"].contains(options.harness ?? "")
+          ? .string(Session.timezone()) : nil),
         ("context_window_tokens", compaction?.windowTokens.map { .number(Double($0)) }),
         ("max_depth", maxDepth > 0 ? .number(Double(maxDepth)) : nil),
         ("relative_addressing", options.relativeAddressing == true ? .bool(true) : nil),

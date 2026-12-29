@@ -11,8 +11,8 @@
     {
       "id": "partial_input_kept",
       "breaks": "history is JSON after a reply cut off inside a call",
-      "find": "                if (!std.mem.startsWith(u8, input, \"{\") or\n                    !try std.json.validate(self.gpa, input))",
-      "replace": "                if (input.len == 0)"
+      "find": "        if (!std.mem.startsWith(u8, input, \"{\") or\n            !try std.json.validate(self.gpa, input))",
+      "replace": "        if (input.len == 0)"
     },
     {
       "id": "spaces_in_strings_dropped",

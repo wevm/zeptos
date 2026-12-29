@@ -128,6 +128,14 @@ const cases = [_]Case{
         .stdout = "pong\n",
     },
     .{
+        .example = "providers",
+        .args = &.{ "google", "gemini-3.8-flash", "ping" },
+        .fixture = "zeptos/gemini-ping.json",
+        .base_env = "ZEPTOS_GOOGLE_BASE_URL",
+        .base_path = "/v1beta",
+        .stdout = "pong\n",
+    },
+    .{
         .example = "transport",
         .args = &.{"ping"},
         .fixture = "anthropic/hello.json",
@@ -540,6 +548,7 @@ fn run(
     try env.put("ZEPTOS_OPENAI_API_KEY", "sk-example");
     try env.put("GEMINI_API_KEY", "gemini-example");
     try env.put("ZEPTOS_GEMINI_API_KEY", "gemini-example");
+    try env.put("ZEPTOS_GOOGLE_API_KEY", "gemini-example");
     try env.put(
         case.base_env,
         try arena.print("http://127.0.0.1:{s}{s}", .{ port, case.base_path }),

@@ -1,7 +1,7 @@
 /**
  * The bridge to `zeptos-workspace.wasm`, which holds the Read, Write, Edit, Bash, and
- * TaskStop semantics, and the codex catalog (`exec_command` and `apply_patch`) that the codex and
- * generic harnesses share (`src/workspace/`). This module performs the filesystem primitives the
+ * TaskStop semantics, and the codex catalog (`exec_command` and `apply_patch`) that the codex,
+ * generic, and gemini harnesses share (`src/workspace/`). This module performs the filesystem primitives the
  * wasm imports with Node's synchronous `fs` calls, and runs the Bash commands the wasm plans. The
  * ABI is documented at the top of `src/workspace/wasm.zig`.
  *

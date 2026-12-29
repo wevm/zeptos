@@ -47,7 +47,7 @@ pub const rapid_limit: u8 = 2;
 pub const summary_kind: journal.Kind = .compact;
 
 /// Whose rule sets the threshold: Claude Code's for the claude and plain harnesses, Codex CLI's
-/// for the codex harness, and the generic harness's own for the generic harness.
+/// for the codex and gemini harnesses, and the generic harness's own for the generic harness.
 pub const Rule = enum(u8) { claude, codex, fx };
 
 /// The estimate at which automatic compaction is due. C10: never above the window.

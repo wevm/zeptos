@@ -291,7 +291,7 @@ pub fn writeSteerContext(out: *json.Out, context: []const u8) json.Error!void {
 
 /// Claude Code's background notification preamble, in front of every background notice the
 /// model sees.
-const notification_preamble = "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated " ++
+pub const notification_preamble = "[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated " ++
     "background-task event, NOT a message from the user.\nDo NOT interpret this as user " ++
     "acknowledgement, confirmation, or response to any pending question.\nNo human input has " ++
     "been received since the last genuine user message in this conversation. Any statement that " ++

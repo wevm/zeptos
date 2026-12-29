@@ -23,7 +23,8 @@
 //! node, input, request metadata and spawn result, and on the codex harness everywhere in its own
 //! requests and scopes, whose item ids, cache key, and client metadata name it. A journal field that holds a cell's snapshot
 //! reads `<snapshot>`, since native
-//! and wasm cells write different bytes (`isSnapshot`).
+//! and wasm cells write different bytes (`isSnapshot`), and the tag of the provider and model that
+//! wrote a thought or a signature reads `<tag>`, since it hashes the mock's port (`untagged`).
 //!
 //! A step the session refuses with `Closed`, `RequestNotFound`, or `CompactionFailed` reads as
 //! `{"error": name}` in the results, and the next step runs. `storeFails` makes the store refuse
@@ -48,12 +49,13 @@ const zeptos = @import("zeptos");
 const sweep = @import("sweep.zig");
 
 /// The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
-/// and Messages at a path of its own.
+/// and Messages at a path of its own. Its `gemini-helium` has the id of a model of `google`.
 const acme = zeptos.Provider.define(.{
     .id = "acme",
     .base_url = "https://api.acme.example/v1",
     .endpoints = &.{
         .{ .protocol = .@"anthropic-messages", .base_url = "https://api.acme.example/anthropic" },
+        .{ .protocol = .@"gemini-interactions", .base_url = "https://api.acme.example/v1beta" },
         .{ .protocol = .@"openai-responses", .base_url = "https://api.acme.example/v1" },
     },
     .models = &.{
@@ -72,6 +74,7 @@ const acme = zeptos.Provider.define(.{
         .{ .id = "acme-gpt", .protocol = .@"openai-responses" },
         .{ .id = "acme-long", .context_window = 1_000_000 },
         .{ .id = "acme-priced", .price = "2/10/0.2>1000:4/15/0.4" },
+        .{ .id = "gemini-helium", .protocol = .@"gemini-interactions" },
     },
 });
 
@@ -210,6 +213,10 @@ const Step = struct {
     settings: ?struct { model: []const u8 } = null,
     until: ?struct { event: []const u8, count: u32 = 1 } = null,
     reopen: ?bool = null,
+    /// With `reopen`, the model and the provider the session opens on in place of its own. `acme` is
+    /// the client's second provider.
+    model: ?[]const u8 = null,
+    provider: ?[]const u8 = null,
     /// With `reopen`, how many holders stopped in the open turn before the one that just closed. The
     /// lease then reads as one that ran out, as after a crash.
     crashes: ?u32 = null,
@@ -850,16 +857,19 @@ fn run(
     defer if (!mock_stopped) mock.stop(io, arena) catch {};
 
     const key = "test-key";
+    const second = acme(.{ .api_key = key, .base_url = try arena.print("{s}/v1", .{mock.url}) });
     const provider: zeptos.Provider = if (std.mem.eql(u8, scenario.provider, "anthropic"))
         zeptos.providers.anthropic(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "openai"))
         zeptos.providers.openai(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "deepseek"))
         zeptos.providers.deepseek(.{ .api_key = key, .base_url = mock.url })
+    else if (std.mem.eql(u8, scenario.provider, "google"))
+        zeptos.providers.google(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "openaiCompatible"))
         zeptos.providers.openaiCompatible(.{ .api_key = key, .base_url = mock.url })
     else if (std.mem.eql(u8, scenario.provider, "acme"))
-        acme(.{ .api_key = key, .base_url = try arena.print("{s}/v1", .{mock.url}) })
+        second
     else if (std.mem.eql(u8, scenario.provider, "xai"))
         zeptos.providers.xai(.{ .api_key = key, .base_url = mock.url })
     else
@@ -1004,7 +1014,10 @@ fn run(
         probe,
     ) else .{};
     var client: zeptos.Client = try .init(gpa, Network.over(io, scenario.refused), .{
-        .providers = &.{provider},
+        .providers = if (std.mem.eql(u8, provider.id, second.id))
+            &.{provider}
+        else
+            &.{ provider, second },
         .plugins = plugins.items,
         .defaults = &.{},
         .permission_mode = std.meta.stringToEnum(
@@ -1511,6 +1524,8 @@ const Run = struct {
             if (self.probe) |p| if (p.refused != null)
                 try restartMock(self.io, self.client.gpa, self.mock_url);
             if (s.crashes) |n| try self.leaveCrashed(n);
+            if (s.model) |model| self.options.model = model;
+            if (s.provider) |provider| self.options.provider = provider;
             self.session = try self.client.session(self.options);
             self.open = true;
         } else return error.EmptyStep;
@@ -1729,7 +1744,7 @@ fn journalRow(arena: std.mem.Allocator, row: []const u8) !std.json.Value {
             payload[i + 4 .. end],
             0,
         ) == null and std.unicode.utf8ValidateSlice(payload[i + 4 .. end])) {
-            const text = try arena.dupe(u8, payload[i + 4 .. end]);
+            const text = try untagged(arena, payload[i + 4 .. end]);
             for (text) |*c| if (c.* < 0x20) {
                 c.* = ' ';
             };
@@ -1741,6 +1756,22 @@ fn journalRow(arena: std.mem.Allocator, row: []const u8) !std.json.Value {
     try o.put(arena, "record", .{ .string = record });
     try o.put(arena, "fields", .{ .array = fields });
     return .{ .object = o };
+}
+
+/// `field` with each writer's tag as `<tag>`: the 16 hex digits after `only_begin`, byte 3
+/// (`src/core/protocol/openai_chat.zig`). They hash the provider's base URL, which holds the
+/// mock's port.
+fn untagged(arena: std.mem.Allocator, field: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var rest = field;
+    while (std.mem.indexOfScalar(u8, rest, 3)) |at| {
+        if (rest.len - at <= 16) break;
+        try out.appendSlice(arena, rest[0 .. at + 1]);
+        try out.appendSlice(arena, "<tag>");
+        rest = rest[at + 17 ..];
+    }
+    try out.appendSlice(arena, rest);
+    return out.items;
 }
 
 /// Whether a journal field is a cell's snapshot: base64 of at least 256 bytes, which no other
@@ -1787,7 +1818,13 @@ const markers = [_][]const u8{
 /// Text that names a fact of the machine the bindings run on: after each, the run up to a line
 /// break, a backslash, `<`, or a quote reads `<fact>`. The kernel version, the platform, and the
 /// zone a host reads differ between this orb and the Linux and macOS CI runners.
-const facts = [_][]const u8{ "OS Version: ", "operating_system: ", "Platform: ", "<timezone>" };
+const facts = [_][]const u8{
+    "OS Version: ",
+    "operating_system: ",
+    "Platform: ",
+    "Time zone: ",
+    "<timezone>",
+};
 
 /// `value` with the machine facts replaced in every string: `root` by `<root>`, `date` by
 /// `<date>`, each run after a marker by `<n>`, and each UUID by `<uuid>`.

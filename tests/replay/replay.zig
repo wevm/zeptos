@@ -2486,6 +2486,8 @@ const CodexCase = struct {
     again: ?[]const u8 = null,
     again_stdout: []const u8 = "",
     model: []const u8 = "custom-gpt",
+    /// zeptos runs with `--harness gemini` and the mock at `ZEPTOS_GOOGLE_BASE_URL`.
+    gemini: bool = false,
     /// zeptos runs with no key and a saved ChatGPT login, `acct-1`, so the request's path and its
     /// `content-encoding` and `chatgpt-account-id` are compared too.
     chatgpt: bool = false,
@@ -2529,6 +2531,18 @@ const codex_cases = [_]CodexCase{
         .model = "grok-4.7",
         .grok = true,
         .schema = "schemas/structured-output.json",
+    },
+    // The gemini harness through `zeptos`: its key header, its prompt, and a tool round that sends
+    // each signature back, then a resumed prompt.
+    .{
+        .golden = "gemini-tools",
+        .fixture = "zeptos/gemini-resume.json",
+        .prompt = "say hi",
+        .requests = &.{ "req-0.json", "req-1.json", "req-2.json" },
+        .again = "again",
+        .again_stdout = "Hello again.\n",
+        .model = "gemini-3.8-flash",
+        .gemini = true,
     },
     .{
         .golden = "codex-direct-ping",
@@ -2937,6 +2951,11 @@ fn matchesCodex(
         try env.put("ZEPTOS_XAI_BASE_URL", try arena.print("http://127.0.0.1:{d}/v1", .{mock.port}));
         try env.put("ZEPTOS_XAI_API_KEY", "xai-replay");
     }
+    if (case.gemini) {
+        const google_url = try arena.print("http://127.0.0.1:{d}/v1beta", .{mock.port});
+        try env.put("ZEPTOS_GOOGLE_BASE_URL", google_url);
+        try env.put("ZEPTOS_GOOGLE_API_KEY", "goog-replay");
+    }
     if (case.chatgpt) {
         _ = env.swapRemove("ZEPTOS_OPENAI_API_KEY");
         _ = env.swapRemove("OPENAI_API_KEY");
@@ -3084,15 +3103,17 @@ fn matchesCodex(
         };
     var servers: McpServers = try .start(io, case.mcp, mock_path, fixtures, arena);
     defer servers.stop(io);
+    const harness: []const []const u8 = if (case.gemini) &.{ "--harness", "gemini" } else &.{};
+    const named = try std.mem.concat(arena, []const u8, &.{ first[0..2], harness, first[2..] });
     const argv = if (case.mcp != .none) try servers.args(
         arena,
         io,
         case.mcp,
-        first,
+        named,
         base,
         mock_path,
         fixtures,
-    ) else first;
+    ) else named;
     const result = try std.process.run(
         arena,
         io,
@@ -3134,9 +3155,7 @@ fn matchesCodex(
             arena,
             io,
             .{
-                .argv = &.{
-                    zeptos_abs,
-                    "exec",
+                .argv = try std.mem.concat(arena, []const u8, &.{ &.{ zeptos_abs, "exec" }, harness, &.{
                     "--orchestration",
                     "direct",
                     "--home",
@@ -3146,7 +3165,7 @@ fn matchesCodex(
                     "--resume",
                     id,
                     again,
-                },
+                } }),
                 .cwd = .{ .path = work },
                 .environ_map = &env,
             },
@@ -3370,6 +3389,10 @@ fn canonicalCodex(
         // The grok harness's environment.
         .{ .open = "\\nDate: ", .close = "\\n", .name = "<date>" },
         .{ .open = "\\nTime zone: ", .close = "\\n", .name = "<tz>" },
+        // The gemini harness's lines about the machine.
+        .{ .open = "- Shell: ", .close = "\\n", .name = "<shell>" },
+        .{ .open = "- Date: ", .close = "\\n", .name = "<date>" },
+        .{ .open = "- Time zone: ", .close = "\\n", .name = "<tz>" },
         .{ .open = "Chunk ID: ", .close = "\\n", .name = "<chunk>" },
         .{ .open = "Wall time: ", .close = " seconds\\nProcess exited", .name = "<wall>" },
         // An MCP call's output header, which times the call.
@@ -3557,6 +3580,19 @@ const route_cases = [_]RouteCase{
         .header = "authorization",
         .stderr = "zeptos: nobody has checked deepseek with zeptos yet\n",
     },
+    // Interactions leaves the `/openai` of Chat Completions, takes the key in a header of its own,
+    // and has no recording.
+    .{
+        .provider = "google",
+        .model = "gemini-3.8-flash",
+        .harness = "gemini",
+        .fixture = "zeptos/gemini-ping.json",
+        .base_url = .{ "ZEPTOS_GOOGLE_BASE_URL", "/v1beta/openai" },
+        .key = "GEMINI_API_KEY",
+        .path = "/v1beta/interactions",
+        .header = "x-goog-api-key",
+        .stderr = "zeptos: nobody has checked google with the gemini harness yet\n",
+    },
     // The catalog's URL names the variable, and the model runs on Responses.
     .{
         .provider = "neon",
@@ -3609,11 +3645,15 @@ fn routes(
         cwd.readFileAlloc(io, try arena.print("{s}/req-0.json", .{base}), arena, .limited(16 << 20)) catch "{}",
         .{ .ignore_unknown_fields = true },
     ) catch Head{ .path = "", .headers = .{ .object = .empty } };
-    // The key travels in one header, never in both. Only OpenAI's backend takes the lite shape.
-    const other = if (std.mem.eql(u8, case.header, "x-api-key")) "authorization" else "x-api-key";
+    // The key travels in one header, never in two. Only OpenAI's backend takes the
+    // lite shape.
+    var keys: u32 = 0;
+    for ([_][]const u8{ "authorization", "x-api-key", "x-goog-api-key" }) |name| {
+        if (sent.headers.object.get(name) != null) keys += 1;
+    }
     if (result.term.success() and std.mem.eql(u8, result.stdout, case.stdout) and
         std.mem.eql(u8, result.stderr, case.stderr) and std.mem.eql(u8, sent.path, case.path) and
-        sent.headers.object.get(case.header) != null and sent.headers.object.get(other) == null and
+        sent.headers.object.get(case.header) != null and keys == 1 and
         sent.headers.object.get("x-openai-internal-codex-responses-lite") == null)
         return true;
     std.debug.print(
@@ -8055,6 +8095,19 @@ const refusals = [_]Refusal{
     .{
         .argv = &.{ "exec", "--provider", "openai", "--harness", "grok", "-m", "m", "hi" },
         .stderr = "zeptos: the Responses API of openai takes the codex harness, not grok\n",
+    },
+    .{
+        .argv = &.{ "exec", "--harness", "gemini", "hi" },
+        .stderr = "zeptos: the gemini harness needs --model\n",
+    },
+    // The gemini harness runs on google without `--provider`, and groq does not serve its protocol.
+    .{
+        .argv = &.{ "exec", "--harness", "gemini", "-m", "gemini-3.8-flash", "hi" },
+        .stderr = "zeptos: google needs a key in GEMINI_API_KEY, or saved with zeptos login google\n",
+    },
+    .{
+        .argv = &.{ "exec", "--provider", "groq", "--harness", "gemini", "-m", "m", "hi" },
+        .stderr = "zeptos: groq does not serve gemini-interactions, which the gemini harness speaks\n",
     },
     .{
         .argv = &.{ "exec", "--provider", "openai", "hi" },

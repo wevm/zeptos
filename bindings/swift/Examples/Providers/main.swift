@@ -14,6 +14,10 @@ let client = try await Client.create(
       .init(
         apiKey: environment["OPENAI_API_KEY"].map { .value($0) },
         baseUrl: environment["OPENAI_BASE_URL"])),
+    google(
+      .init(
+        apiKey: environment["GEMINI_API_KEY"].map { .value($0) },
+        baseUrl: environment["GOOGLE_BASE_URL"])),
     // Any server that speaks Chat Completions, such as vLLM or llama.cpp.
     openaiCompatible(
       .init(baseUrl: environment["COMPATIBLE_BASE_URL"] ?? "http://localhost:8080/v1")),
@@ -56,6 +60,9 @@ case "ollama":
 case "xai":
   session = try await client.session.create(
     .init(harness: "grok", model: model, provider: "xai"))
+case "google":
+  session = try await client.session.create(
+    .init(harness: "gemini", model: model, provider: "google"))
 case "gateway":
   session = try await client.session.create(.init(model: model, provider: "gateway"))
 default:

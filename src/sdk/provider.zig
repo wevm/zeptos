@@ -30,9 +30,11 @@ pub const Provider = struct {
     id: []const u8,
     /// Scheme and host. The engine's path is appended.
     base_url: []const u8,
-    /// Sent as `x-api-key`, or with `bearer` as `authorization: Bearer KEY`. Empty sends none.
+    /// Sent as `key_header`, or with `bearer` as `authorization: Bearer KEY`. Empty sends none.
     api_key: []const u8,
     bearer: bool = false,
+    /// The header that carries `api_key` without `bearer`.
+    key_header: []const u8 = "x-api-key",
     /// The subscription login that authorizes the requests in place of `api_key`.
     plan: ?Plan = null,
     /// The limiter the provider's sessions share, which a host may share across clients too.
@@ -74,7 +76,8 @@ pub const Provider = struct {
                     .base_url = base_url orelse held.base_url,
                     .base_url_set = base_url != null,
                     .api_key = options.api_key orelse "",
-                    .bearer = held.protocol != .@"anthropic-messages",
+                    .bearer = held.protocol.bearer(),
+                    .key_header = held.protocol.keyHeader(),
                     .definition = &held,
                     .transport = options.transport,
                 };
@@ -110,14 +113,16 @@ pub const Provider = struct {
 pub fn DefinedOptions(comptime definition: Provider.Definition) type {
     @setEvalBranchQuota(10_000);
     return if (std.mem.find(u8, definition.base_url, "${") != null) struct {
-        /// The key, sent as a bearer token, or as `x-api-key` with Messages. Null sends none.
+        /// The key, sent as a bearer token, as `x-api-key` with Messages, or as `x-goog-api-key`
+        /// with Interactions. Null sends none.
         api_key: ?[]const u8 = null,
         /// The vendor's base URL with the account's values in place of its `${NAME}` parts.
         base_url: []const u8,
         /// Sends the requests in place of `std.http`. Null sends them with `std.http`.
         transport: ?Transport = null,
     } else struct {
-        /// The key, sent as a bearer token, or as `x-api-key` with Messages. Null sends none.
+        /// The key, sent as a bearer token, as `x-api-key` with Messages, or as `x-goog-api-key`
+        /// with Interactions. Null sends none.
         api_key: ?[]const u8 = null,
         /// Replaces the vendor's base URL, such as a proxy or a test server.
         base_url: ?[]const u8 = null,
@@ -247,7 +252,7 @@ pub const FromOptions = struct {
     /// The key. Null sends none.
     api_key: ?[]const u8 = null,
     /// The wire protocol the endpoint speaks. Messages takes the key as `x-api-key`, as Anthropic
-    /// does, and the OpenAI protocols as a bearer token.
+    /// does, Interactions as `x-goog-api-key`, and the OpenAI protocols as a bearer token.
     protocol: catalog.Protocol,
     /// Sends the requests in place of `std.http`. Null sends them with `std.http`.
     transport: ?Transport = null,
@@ -260,7 +265,8 @@ pub fn from(options: FromOptions) Provider {
         .id = options.id,
         .base_url = options.base_url,
         .api_key = options.api_key orelse "",
-        .bearer = options.protocol != .@"anthropic-messages",
+        .bearer = options.protocol.bearer(),
+        .key_header = options.protocol.keyHeader(),
         .transport = options.transport,
     };
 }

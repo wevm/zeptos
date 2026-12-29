@@ -158,6 +158,9 @@ import Testing
       name: "Providers", args: ["xai", "grok-4.7", "ping"], env: ("XAI_BASE_URL", "/v1"),
       fixture: "zeptos/grok-ping.json", stdout: "pong\n"),
     Row(
+      name: "Providers", args: ["google", "gemini-3.8-flash", "ping"],
+      env: ("GOOGLE_BASE_URL", "/v1beta"), fixture: "zeptos/gemini-ping.json", stdout: "pong\n"),
+    Row(
       name: "Vendors", args: ["groq", "openai/gpt-oss-120b", "ping"],
       env: ("GROQ_BASE_URL", "/openai/v1"), fixture: "zeptos/generic-ping.json", stdout: "pong\n"),
     Row(
@@ -209,7 +212,8 @@ import Testing
     process.currentDirectoryURL = work
     // Seed 0 pins each retry's jitter, so a printed wait holds.
     process.environment = [
-      "ANTHROPIC_API_KEY": "test-key", "HOME": work.path, "OPENAI_API_KEY": "sk-example",
+      "ANTHROPIC_API_KEY": "test-key", "GEMINI_API_KEY": "test-key", "HOME": work.path,
+      "OPENAI_API_KEY": "sk-example",
       "PATH": Scenario.root.path + "/zig-out/bin:/usr/bin:/bin", "ZEPTOS_RETRY_SEED": "0",
       row.env.0: mock.url + row.env.1,
     ]

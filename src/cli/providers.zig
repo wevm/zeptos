@@ -126,7 +126,11 @@ pub fn route(
         );
         return null;
     }
-    if (!holds(customs, id)) switch (definition.checked) {
+    // No Interactions reply is recorded, so a vendor's other recordings do not cover it.
+    if (!holds(customs, id) and found.harness == .gemini) std.debug.print(
+        "zeptos: nobody has checked {s} with the gemini harness yet\n",
+        .{id},
+    ) else if (!holds(customs, id)) switch (definition.checked) {
         .listed => std.debug.print("zeptos: nobody has checked {s} with zeptos yet\n", .{id}),
         .replies => std.debug.print(
             "zeptos: {s} is checked against recorded replies, not a live turn\n",
@@ -140,7 +144,8 @@ pub fn route(
             .base_url = found.base_url,
             .base_path = found.path,
             .api_key = key,
-            .bearer = found.bearer(),
+            .bearer = found.harness.protocol().bearer(),
+            .key_header = found.harness.protocol().keyHeader(),
         },
         .definition = definition,
     };

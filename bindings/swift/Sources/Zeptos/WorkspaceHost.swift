@@ -2,8 +2,8 @@ import CZeptos
 import Foundation
 
 /// The bridge to the workspace exports of the static library, which hold the Read, Write, Edit,
-/// Bash, and TaskStop semantics, and the codex catalog the codex and generic harnesses share
-/// (`src/workspace/`), as `internal/Workspace.ts` bridges `zeptos-workspace.wasm`. The library calls the filesystem
+/// Bash, and TaskStop semantics, and the codex catalog the codex, generic, and gemini
+/// harnesses share (`src/workspace/`), as `internal/Workspace.ts` bridges `zeptos-workspace.wasm`. The library calls the filesystem
 /// primitives of `WorkspaceFs.swift`, and this file runs the Bash commands it plans. The ABI is
 /// documented at the top of `src/workspace/wasm.zig`.
 ///

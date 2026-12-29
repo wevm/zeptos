@@ -3447,6 +3447,9 @@ pub const google: Definition = .{
     .name = "Google",
     .docs = "https://ai.google.dev/gemini-api/docs/models",
     .base_url = "https://generativelanguage.googleapis.com/v1beta/openai",
+    .endpoints = &.{
+        .{ .protocol = .@"gemini-interactions", .base_url = "https://generativelanguage.googleapis.com/v1beta" },
+    },
     .key_env = &.{ "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY" },
     .checked = .replies,
     .model_lines =

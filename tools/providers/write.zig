@@ -276,6 +276,7 @@ fn swiftProtocol(protocol: catalog.Protocol) []const u8 {
         .@"anthropic-messages" => ".anthropicMessages",
         .@"openai-responses" => ".openaiResponses",
         .@"openai-chat-completions" => ".openaiChatCompletions",
+        .@"gemini-interactions" => ".geminiInteractions",
     };
 }
 

@@ -33,6 +33,9 @@
 //! The generic harness's Chat Completions HTTP failures are classified by `classifyChatHttp`, and
 //! `step` plans their attempts as it does for the other lanes. The generic lane's waits and
 //! budget are the Claude loop's.
+//!
+//! The gemini harness's Interactions failures follow Google's API errors page
+//! (`classifyInteractionsHttp`, `classifyInteractionsError`), with the Claude loop's waits.
 const std = @import("std");
 
 /// The backoff, jitter, and attempt constants of the Claude loop.
@@ -360,6 +363,10 @@ pub const Cause = union(enum) {
     responses_event: []const u8,
     /// A Chat Completions HTTP response with an error status.
     chat_http: Http,
+    /// An Interactions HTTP response with an error status.
+    interactions_http: Http,
+    /// The code of an Interactions `error` event, or a final status that is a failure.
+    interactions_error: []const u8,
 };
 
 pub fn classify(cause: Cause) Failure {
@@ -367,6 +374,8 @@ pub fn classify(cause: Cause) Failure {
         .responses_http => |http| classifyResponsesHttp(http),
         .responses_event => |event| classifyResponsesEvent(event),
         .chat_http => |http| classifyChatHttp(http),
+        .interactions_http => |http| classifyInteractionsHttp(http),
+        .interactions_error => |code| classifyInteractionsError(code),
         else => classifyMessages(cause),
     };
 }
@@ -434,7 +443,12 @@ pub fn classifyMessages(cause: Cause) Failure {
         // A stream that ended before its last event is a server failure.
         .incomplete => return .{ .kind = .server, .opened = true },
         .invalid => return .{ .kind = .rejected },
-        .responses_http, .responses_event, .chat_http => unreachable,
+        .responses_http,
+        .responses_event,
+        .chat_http,
+        .interactions_http,
+        .interactions_error,
+        => unreachable,
     }
 }
 
@@ -486,6 +500,55 @@ pub fn classifyChatHttp(http: Http) Failure {
     else
         .server;
     return .{ .kind = kind, .retry_after_ms = retryAfter(http.retry_after_ms, http.retry_after) };
+}
+
+/// An Interactions HTTP error status, by https://ai.google.dev/gemini-api/docs/api-errors and
+/// the retry strategy of /troubleshooting (read on 2026-12-28): 408, 429, and 5xx are transient,
+/// but not a used-up daily quota (`quota_exceeded`) or an unimplemented feature (501). The wait
+/// is the `retry-after` header when the server sends one, which neither page names.
+pub fn classifyInteractionsHttp(http: Http) Failure {
+    const server_status = http.status >= 500 and http.status <= 599 and http.status != 501;
+    const transient = server_status or http.status == 408 or
+        (http.status == 429 and !dailyQuota(http.body));
+    const kind: Kind = if (!transient)
+        .rejected
+    else if (http.status == 429)
+        .throttled
+    else if (http.status == 502 or http.status == 503 or http.status == 504)
+        .unavailable
+    else
+        .server;
+    return .{ .kind = kind, .retry_after_ms = retryAfter(null, http.retry_after) };
+}
+
+/// An Interactions `error` event's code. The page's 429 codes but `quota_exceeded` wait as a
+/// throttled stream, and its 5xx codes retry, with `gateway_timeout`, which the streaming page
+/// shows. A blocked reply (`safety`), a malformed call, or any other code is not retried.
+pub fn classifyInteractionsError(code: []const u8) Failure {
+    const kinds = [_]struct { []const u8, Kind }{
+        .{ "rate_limit_exceeded", .stream_throttled },
+        .{ "too_many_requests", .stream_throttled },
+        .{ "api_error", .server },
+        .{ "deadline_exceeded", .server },
+        .{ "gateway_timeout", .server },
+        .{ "service_unavailable", .server },
+    };
+    for (kinds) |entry| if (std.mem.eql(u8, code, entry[0]))
+        return .{ .kind = entry[1], .opened = true };
+    return .{ .kind = .rejected, .opened = true };
+}
+
+/// Whether an Interactions error body's `error.code` is `quota_exceeded`.
+fn dailyQuota(body: []const u8) bool {
+    var scratch: [json_scratch_bytes]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&scratch);
+    const parsed = parseLoose(
+        struct { @"error": ?struct { code: AnyString = .{} } = null },
+        fba.allocator(),
+        body,
+    ) orelse return false;
+    const object = parsed.@"error" orelse return false;
+    return std.mem.eql(u8, nonEmpty(object.code) orelse return false, "quota_exceeded");
 }
 
 /// Whether the body's code is `insufficient_quota`. The code is the top-level `code`, else that

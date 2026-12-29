@@ -16,7 +16,7 @@
       "content": [
        {
         "type": "input_text",
-        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: Etc/UTC\n</environment_context>"
+        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: <fact>\n</environment_context>"
        }
       ]
      },
@@ -159,7 +159,7 @@
       "content": [
        {
         "type": "input_text",
-        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: Etc/UTC\n</environment_context>"
+        "text": "<environment_context>\nWorking directory: <root>\nShell: bash\nDate: <date>\nTime zone: <fact>\n</environment_context>"
        }
       ]
      },
@@ -325,7 +325,7 @@
      "\"\"\"\"\"\"6d142aac4182ed66",
      "r1",
      "weather?",
-     "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>\\nWorking directory: <root>\\nShell: bash\\nDate: <date>\\nTime zone: Etc/UTC\\n</environment_context>\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"weather?\"}]}"
+     "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"<environment_context>\\nWorking directory: <root>\\nShell: bash\\nDate: <date>\\nTime zone: <fact>\\n</environment_context>\"}]},{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"weather?\"}]}"
     ]
    },
    {

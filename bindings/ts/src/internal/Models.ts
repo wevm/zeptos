@@ -7,6 +7,7 @@ import type * as Provider from '../Provider.js'
 /** The protocol each word of a model's line stands for. */
 const words: Readonly<Record<string, Provider.Protocol>> = {
   chat: 'openai-chat-completions',
+  interactions: 'gemini-interactions',
   messages: 'anthropic-messages',
   responses: 'openai-responses',
 }

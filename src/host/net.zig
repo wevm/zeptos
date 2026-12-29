@@ -34,10 +34,13 @@ pub const Provider = struct {
     /// Follows `base_url`, before the engine's path, such as `/anthropic` on a caller's own base
     /// URL (`catalog.Route.rebase`).
     base_path: []const u8 = "",
-    /// Sent as `x-api-key`, Anthropic's API key header, or with `bearer` as
-    /// `authorization: Bearer KEY`, as OpenAI takes it. Empty sends none.
+    /// Sent as `key_header`, or with `bearer` as `authorization: Bearer KEY`, as OpenAI takes it.
+    /// Empty sends none.
     api_key: []const u8,
     bearer: bool = false,
+    /// The header that carries `api_key` without `bearer`: Anthropic's, or Google's
+    /// `x-goog-api-key`.
+    key_header: []const u8 = "x-api-key",
     /// Sends the requests in place of `std.http`. Null sends them with `std.http`.
     transport: ?Transport = null,
 };
@@ -580,7 +583,7 @@ pub const Net = struct {
                     ) catch return error.InvalidHead,
                 }
             else
-                .{ .name = "x-api-key", .value = self.provider.api_key };
+                .{ .name = self.provider.key_header, .value = self.provider.api_key };
             count = 1;
         }
         var content_type: []const u8 = "application/json";

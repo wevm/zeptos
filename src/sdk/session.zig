@@ -447,9 +447,9 @@ pub const Session = struct {
     /// Context compaction.
     pub const Compaction = struct {
         /// The context window, in tokens. The `claude` harness compacts once a request's estimate
-        /// reaches it less 33,000 tokens, the `codex` harness at 90% of it, and the `generic`
-        /// and `grok` harnesses at 80%. Null keeps the window the provider lists for the model or
-        /// the Claude model's, and none for other models.
+        /// reaches it less 33,000 tokens, the `codex` and `gemini` harnesses at 90% of it, and
+        /// the `generic` and `grok` harnesses at 80%. Null keeps the window the provider lists for
+        /// the model or the Claude model's, and none for other models.
         window_tokens: ?u64 = null,
     };
 
@@ -470,17 +470,19 @@ pub const Session = struct {
         model: ?[]const u8 = null,
         /// `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex`
         /// Codex CLI's prompt and tools as Responses requests, for `providers.openai`,
-        /// and `generic` Codex CLI's prompt and tools as Chat Completions requests, for
-        /// `providers.openaiCompatible`. Null takes the harness the provider names for the model,
-        /// such as `generic` on `providers.groq`, and `claude` when it names none. `grok` sends
-        /// zeptos's own prompt and tools as xAI Responses requests, and is the default of
-        /// `providers.xai`. It calls its tools directly and offers no agent
-        /// tools, hand, or background task.
+        /// `generic` Codex CLI's prompt and tools as Chat Completions requests, for
+        /// `providers.openaiCompatible`, and `gemini` zeptos's own prompt and shell tool as
+        /// Interactions requests, for `providers.google`. Null takes the harness the provider
+        /// names for the model, such as `generic` on `providers.groq`, and `claude` when it names
+        /// none. `grok` sends zeptos's own prompt and tools as xAI Responses requests, and is the
+        /// default of `providers.xai`. It calls its tools directly and offers no agent tools, hand,
+        /// or background task.
         harness: ?Harness = null,
         /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's
-        /// base prompt on `codex` and `generic`, and zeptos's own on `grok`. The harness keeps its wire
-        /// format, Code Mode texts, and summary prompt. A Claude subscription refuses it, since it
-        /// expects Claude Code's prompt. Null keeps the harness's. TypeScript's `system` is the same.
+        /// base prompt on `codex` and `generic`, and zeptos's own on `grok` and `gemini`. The harness keeps
+        /// its wire format, Code Mode texts, and summary prompt. A Claude subscription refuses
+        /// it, since it expects Claude Code's prompt. Null keeps the harness's. TypeScript's
+        /// `system` is the same.
         system: ?[]const u8 = null,
         /// The most tokens one model response may hold. Null keeps the engine's, 32,768.
         max_tokens: ?u32 = null,
@@ -699,6 +701,7 @@ pub const Session = struct {
                     .base_url = provider.base_url,
                     .api_key = provider.api_key,
                     .bearer = provider.bearer,
+                    .key_header = provider.key_header,
                     .transport = provider.transport,
                 },
                 .harness = harness orelse .claude,
@@ -713,7 +716,8 @@ pub const Session = struct {
             ) orelse return error.HarnessUnavailable;
             target.net.base_url = route.base_url;
             target.net.base_path = route.path;
-            target.net.bearer = route.bearer();
+            target.net.bearer = route.harness.protocol().bearer();
+            target.net.key_header = route.harness.protocol().keyHeader();
             target.context_window = route.context_window;
             target.harness = switch (route.harness) {
                 inline else => |named| @field(Harness, @tagName(named)),
@@ -895,8 +899,7 @@ pub const Session = struct {
             self.workspace.?.session = self.id;
             self.workspace.?.background = options.harness != .grok;
             self.rules = client.workspace.?.workspace.?.rules;
-            // The generic harness offers the codex catalog too.
-            const codex = options.harness == .codex or options.harness == .generic;
+            const codex = offersCodex(options.harness orelse .claude);
             self.workspace.?.codex = codex;
             if (codex) self.workspace.?.model = try data.dupe(u8, options.model orelse "");
         }
@@ -985,6 +988,7 @@ pub const Session = struct {
                 .base_path = runs.net.base_path,
                 .api_key = runs.net.api_key,
                 .bearer = runs.net.bearer,
+                .key_header = runs.net.key_header,
                 .transport = runs.net.transport,
             },
             .login = login,
@@ -2563,7 +2567,7 @@ pub const Session = struct {
             self.plan = plan;
         }
         if (self.workspace) |*w| {
-            w.codex = harness == .codex or harness == .generic;
+            w.codex = offersCodex(harness);
             w.background = harness != .grok;
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
@@ -2624,7 +2628,8 @@ pub const Session = struct {
         return self.workspace.?.loadRules(arena, switch (harness) {
             .claude => .claude,
             .codex => .codex,
-            .generic, .grok => .generic,
+            // The grok and gemini harnesses' texts are zeptos's own, so they read the same files.
+            .generic, .grok, .gemini => .generic,
             .plain => return .{},
         });
     }
@@ -3740,6 +3745,14 @@ fn parseCall(
         .request_id = request_id,
         .session_id = session_id,
         .arena = arena,
+    };
+}
+
+/// Whether the harness's workspace tools are the codex catalog's (`src/workspace/codex.zig`).
+fn offersCodex(harness: Session.Harness) bool {
+    return switch (harness) {
+        .claude, .plain, .grok => false,
+        .codex, .generic, .gemini => true,
     };
 }
 

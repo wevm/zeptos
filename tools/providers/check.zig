@@ -18,6 +18,7 @@ const Vendors = struct {
         base_url: []const u8,
         chat_url: ?[]const u8 = null,
         responses_url: ?[]const u8 = null,
+        interactions_url: ?[]const u8 = null,
         chat: bool = false,
         grok: bool = false,
         base_url_env: []const u8 = "",
@@ -178,6 +179,9 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
     };
     var failures: u32 = 0;
     const out = base ++ "/providers.zig";
+    // The list never names this endpoint, so only `vendors.zon` keeps it through an import.
+    const interactions = ".protocol = .@\"gemini-interactions\", " ++
+        ".base_url = \"https://generativelanguage.googleapis.com/v1beta\"";
     for (cases) |case| {
         const cwd = std.Io.Dir.cwd();
         cwd.deleteFile(io, out) catch {};
@@ -196,7 +200,8 @@ fn imports(arena: Allocator, io: std.Io, tool: []const u8) !u32 {
         const ok = if (case.refusal) |refusal| !result.term.success() and written.len == 0 and
             std.mem.find(u8, result.stderr, refusal) != null else result.term.success() and
             std.mem.find(u8, written, line) != null and
-            std.mem.find(u8, written, model) != null;
+            std.mem.find(u8, written, model) != null and
+            std.mem.find(u8, written, interactions) != null;
         failures += expect(ok, case.name, result.stderr);
     }
     return failures;

@@ -11,7 +11,7 @@ import * as Path from 'node:path'
 import { Client, type Event, type Hook, Provider, type Session, Store } from 'zeptos/lite'
 import * as ChildProcess from 'node:child_process'
 import { codeMode, hand, mcp, sandbox, trajectory, workspace } from 'zeptos/plugins'
-import { anthropic, deepseek, openai, openaiCompatible, xai } from 'zeptos/providers'
+import { anthropic, deepseek, google, openai, openaiCompatible, xai } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 import { Image } from 'zembed'
 import * as Replay from './Replay.js'
@@ -90,13 +90,21 @@ export type Scenario = {
    */
   permit?: 'allow' | undefined
   /** The provider the client sends to, `anthropic` when undefined. */
-  provider?: 'acme' | 'anthropic' | 'deepseek' | 'openai' | 'openaiCompatible' | 'xai' | undefined
+  provider?:
+    | 'acme'
+    | 'anthropic'
+    | 'deepseek'
+    | 'google'
+    | 'openai'
+    | 'openaiCompatible'
+    | 'xai'
+    | undefined
   /** The options of the scenario's first session. */
   session: {
     compaction?: { windowTokens: number } | undefined
     hand?: string | undefined
     effort?: 'high' | 'low' | 'max' | 'medium' | 'minimal' | 'none' | 'xhigh' | undefined
-    harness?: 'claude' | 'codex' | 'generic' | 'grok' | 'plain' | undefined
+    harness?: 'claude' | 'codex' | 'gemini' | 'generic' | 'grok' | 'plain' | undefined
     id: string
     /** The session holds its lease and serves `inbox` steps. @default true, since it has a store */
     inbox?: boolean | undefined
@@ -184,6 +192,10 @@ type Step = {
         steer?: boolean | undefined
       }
     | undefined
+  /** With `reopen`, the model the session opens on in place of its own. */
+  model?: string | undefined
+  /** With `reopen`, the provider the session opens on. `acme` is the client's second provider. */
+  provider?: 'acme' | 'google' | undefined
   reopen?: true | undefined
   send?:
     | {
@@ -221,12 +233,13 @@ export async function write(name: string, transcript: string): Promise<void> {
 
 /**
  * The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
- * and Messages at a path of its own.
+ * and Messages at a path of its own. Its `gemini-helium` has the id of a model of `google`.
  */
 const acme = Provider.define({
   baseUrl: 'https://api.acme.example/v1',
   endpoints: {
     'anthropic-messages': 'https://api.acme.example/anthropic',
+    'gemini-interactions': 'https://api.acme.example/v1beta',
     'openai-responses': 'https://api.acme.example/v1',
   },
   id: 'acme',
@@ -238,6 +251,7 @@ const acme = Provider.define({
     'acme-gpt': { protocol: 'openai-responses' },
     'acme-long': { contextWindow: 1_000_000 },
     'acme-priced': { price: '2/10/0.2>1000:4/15/0.4' },
+    'gemini-helium': { protocol: 'gemini-interactions' },
   },
 })
 
@@ -279,9 +293,11 @@ export async function run(scenario: Scenario): Promise<unknown> {
     baseUrl: server.url,
     ...(scenario.refused ? { transport } : {}),
   }
+  const second = acme({ ...options, baseUrl: `${server.url}/v1` })
   const provider = (() => {
+    if (scenario.provider === 'google') return google(options)
     if (scenario.provider === 'openai') return openai(options)
-    if (scenario.provider === 'acme') return acme({ ...options, baseUrl: `${server.url}/v1` })
+    if (scenario.provider === 'acme') return second
     if (scenario.provider === 'deepseek') return deepseek(options)
     if (scenario.provider === 'openaiCompatible') return openaiCompatible(options)
     if (scenario.provider === 'xai') return xai(options)
@@ -429,7 +445,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
           ]
         : []),
     ],
-    providers: [provider],
+    providers: provider === second ? [provider] : [provider, second],
     store,
   })
 
@@ -446,6 +462,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
     model: scenario.session.model,
     nestedEvents: scenario.session.nestedEvents,
     outputSchema: scenario.session.outputSchema,
+    provider: undefined as 'acme' | undefined,
     relativeAddressing: scenario.session.relativeAddressing,
     system: scenario.session.system,
   }
@@ -504,6 +521,9 @@ export async function run(scenario: Scenario): Promise<unknown> {
           const lease = { crashes: step.crashes, lease: 'gone', open: [], until: 1 }
           await memory.append(scope, length, [JSON.stringify(lease)])
         }
+        if (step.model) sessionOptions.model = step.model
+        // Without a provider the session opens on the client's first, which is `google` here.
+        if (step.provider) sessionOptions.provider = step.provider === 'acme' ? 'acme' : undefined
         session = await open()
       } else throw new Error(`empty step in ${scenario.name}`)
     } catch (error) {
@@ -724,7 +744,11 @@ function journalRow(row: string) {
     if (text !== undefined) {
       // Control characters read as spaces, as the Zig runner writes them. A cell's snapshot
       // differs between the native and wasm engines, so it reads `<snapshot>` (`isSnapshot`).
-      const field = Array.from(text, (c) => (c.charCodeAt(0) < 0x20 ? ' ' : c)).join('')
+      // A writer's tag hashes the mock's port, so it reads `<tag>` (`untagged`).
+      const parts = text.split('\u0003').map((part, at) => {
+        return at > 0 && part.length >= 16 ? `<tag>${part.slice(16)}` : part
+      })
+      const field = Array.from(parts.join(' '), (c) => (c.charCodeAt(0) < 0x20 ? ' ' : c)).join('')
       fields.push(field.length >= 256 && /^[A-Za-z0-9+/]+=*$/.test(field) ? '<snapshot>' : field)
       i = end
     } else i++
@@ -771,7 +795,7 @@ const markers = [
 ]
 
 /** The facts of `tests/scenarios/scenarios.zig`, each followed by a fact of the machine. */
-const facts = ['OS Version: ', 'operating_system: ', 'Platform: ', '<timezone>']
+const facts = ['OS Version: ', 'operating_system: ', 'Platform: ', 'Time zone: ', '<timezone>']
 
 /**
  * `value` with `workdir` read as `<root>`, `date` as `<date>`, the temporary directory as `/tmp`,

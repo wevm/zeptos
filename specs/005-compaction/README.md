@@ -84,11 +84,12 @@ window $W$, an optional limit $L$ and the harness:
 | Harness | $L$ is set | $L$ is not set |
 | --- | --- | --- |
 | Claude, plain | $\min(L, W)$ | $W - 33{,}000$ if $W > 33{,}000$, else $\lfloor 95W/100 \rfloor$ |
-| Codex | $\min(L, \lfloor 9W/10 \rfloor)$ | $\lfloor 9W/10 \rfloor$ |
+| Codex, Gemini | $\min(L, \lfloor 9W/10 \rfloor)$ | $\lfloor 9W/10 \rfloor$ |
 | Generic | $\min(L, W)$ | $\lfloor 80W/100 \rfloor$ |
 
 Every entry is at most $W$, as C10 requires. The first two rows follow Claude Code and Codex CLI. The
-generic harness keeps more free, since the engine has no output limit for its models.
+gemini harness takes the second by zeptos's choice, since Google publishes no threshold. The generic
+harness keeps more free, since the engine has no output limit for its models.
 
 The first row jumps at its own edge. A window of 33,000 tokens yields 31,350, and one of 33,001
 yields 1. A host should not name a window near that size.
@@ -112,16 +113,18 @@ when the provider offers one, and otherwise for a local summary.
 | Claude | Known Claude models | `compact.md` | Nothing |
 | Plain | None | `compact.md` | Nothing |
 | Codex | Always | `compact-prompt.md` | The newest user prompts: 64,000 tokens with a block, 20,000 without |
+| Gemini | None | `gemini/compact.md` | The newest user prompts: 20,000 tokens |
 | Generic | None | Notes request in [summary.zig](../../src/summary.zig) | Every user message and final reply |
 
 A local summary must end normally and hold text. The Claude and plain harnesses disable the tools
-and ask once more if the reply calls one. They remove its `<analysis>` part. Codex replaces an empty
+and ask once more if the reply calls one. They remove its `<analysis>` part. The gemini harness sends
+`tool_choice` `none`, and a reply that calls a tool anyway fails. Codex replaces an empty
 summary with `(no summary available)`.
 
 The generic request reads at most 256 turns and 1,024 tool calls. A longer history fails the
 compaction.
 
-The codex budget runs from the newest prompt back. The first prompt that does not fit ends it, so an
+The codex and gemini budget runs from the newest prompt back. The first prompt that does not fit ends it, so an
 older and shorter one is dropped too.
 
 A block that fails leads to a local summary over the same cut. If a Claude refusal names compaction,

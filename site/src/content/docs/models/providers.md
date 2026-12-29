@@ -22,7 +22,7 @@ const client = Client.create({
 const session = await client.session.create({ model: 'openai/gpt-oss-120b', provider: 'groq' })
 ```
 
-The model picks its protocol, and the protocol picks the harness: Messages runs `claude`, Claude Code's prompt and tools, Responses runs `codex`, Codex CLI's, and Chat Completions runs `generic`, Codex CLI's prompt and tools for any other model. A session's `harness` option overrides the choice where the vendor serves that harness's protocol: `harness: 'codex'` runs `deepseek-flash` or `deepseek-v4-pro` over DeepSeek's Responses API. A session compacts at the context window the vendor lists for the model. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider.
+The model picks its protocol, and the protocol picks the harness: Messages runs `claude`, Claude Code's prompt and tools, Responses runs `codex`, Codex CLI's, and Chat Completions runs `generic`, Codex CLI's prompt and tools for any other model. A session's `harness` option overrides the choice where the vendor serves that harness's protocol: `harness: 'codex'` runs `deepseek-flash` or `deepseek-v4-pro` over DeepSeek's Responses API, and `harness: 'gemini'` on `google()` runs zeptos's own prompt and shell tool over Google's Interactions API. A session compacts at the context window the vendor lists for the model. A `generic` session sends a model the reasoning it wrote, and never sends it to another model or provider.
 
 The command line reads the key from the vendor's variable, or from the file `zeptos login` saved for that vendor. `zeptos login openai --key` and `zeptos login anthropic --key` save a key, since those names alone sign in to a subscription. A turn prints one line on stderr when nobody has completed one there with zeptos:
 
@@ -33,6 +33,9 @@ zeptos providers
 # Save Groq's key in ~/.zeptos/keys/groq, read from one line of stdin, and run a request on it
 zeptos login groq
 zeptos exec --provider groq -m openai/gpt-oss-120b 'Fix the failing test'
+
+# Run Gemini over Interactions with the key in GEMINI_API_KEY
+zeptos exec --harness gemini -m gemini-3.8-flash 'Fix the failing test'
 ```
 
 `~/.zeptos/providers.json` adds providers to the command line, by id, each with the fields of `Provider.define`. `ACME_API_KEY` or `zeptos login acme` holds this one's key:
@@ -79,13 +82,14 @@ Examples: [`cost.ts`](https://github.com/wevm/zeptos/blob/main/bindings/ts/examp
 ```ts
 // Six providers on one client, and a session on any of them.
 import { Client, Provider } from 'zeptos'
-import { anthropic, ollama, openai, openaiCompatible, xai } from 'zeptos/providers'
+import { anthropic, google, ollama, openai, openaiCompatible, xai } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 
 const client = Client.create({
   providers: [
     anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }),
     openai({ apiKey: process.env.OPENAI_API_KEY }),
+    google({ apiKey: process.env.GEMINI_API_KEY }),
     // Any server that speaks Chat Completions, such as vLLM or llama.cpp.
     openaiCompatible({ baseUrl: 'http://localhost:8080/v1' }),
     ollama(),

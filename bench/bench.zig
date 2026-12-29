@@ -6,12 +6,12 @@
 //! PATH] [--hand-wasm PATH] [--hand-server-wasm PATH] [--inbox-wasm PATH] [--remote-wasm
 //! PATH] [--mcp-wasm PATH] [--claude-code-wasm PATH] [--voice-wasm PATH]
 //!       [--zeptos-anthropic PATH] [--zeptos-openai PATH] [--zeptos-chat PATH] [--wasm-anthropic PATH]
-//!       [--wasm-openai PATH] [--wasm-chat PATH]
+//!       [--wasm-openai PATH] [--wasm-chat PATH] [--zeptos-gemini PATH] [--wasm-gemini PATH]
 //!       [--fx PATH] [--rounds N] [--budgets bench/budgets.zon]
 //!       [--long-fixture PATH --long-steps N]
 //!
-//! The `-anthropic`, `-openai`, and `-chat` files are builds that link one protocol family,
-//! measured for size only.
+//! The `-anthropic`, `-openai`, `-chat`, and `-gemini` files are builds that link one protocol
+//! family, measured for size only.
 //!
 //! With `--long-fixture`, a long turn runs too: the fixture's first exchange, a tool call, is sent
 //! `N - 1` times with a fresh tool use id each time, then its second exchange ends the turn, so
@@ -68,6 +68,8 @@ pub const Budgets = struct {
     wasm_anthropic_bytes: u64,
     wasm_openai_bytes: u64,
     wasm_chat_bytes: u64,
+    zeptos_gemini_bytes: u64,
+    wasm_gemini_bytes: u64,
     zeptos_startup_rss_kb: u64,
     zeptos_turn_rss_kb: u64,
     zeptos_long_turn_rss_kb: u64,
@@ -592,6 +594,8 @@ fn run(init: std.process.Init) !bool {
             .{ "wasm_anthropic_bytes", family_bytes[3], budgets.wasm_anthropic_bytes },
             .{ "wasm_openai_bytes", family_bytes[4], budgets.wasm_openai_bytes },
             .{ "wasm_chat_bytes", family_bytes[5], budgets.wasm_chat_bytes },
+            .{ "zeptos_gemini_bytes", family_bytes[6], budgets.zeptos_gemini_bytes },
+            .{ "wasm_gemini_bytes", family_bytes[7], budgets.wasm_gemini_bytes },
             .{ "zeptos_startup_rss_kb", medians.startup_rss, budgets.zeptos_startup_rss_kb },
             .{ "zeptos_turn_rss_kb", medians.turn_rss, budgets.zeptos_turn_rss_kb },
             .{ "zeptos_long_turn_rss_kb", medians.long_rss, budgets.zeptos_long_turn_rss_kb },
@@ -620,6 +624,8 @@ const family_files = [_]struct { []const u8, []const u8 }{
     .{ "wasm-anthropic", "wasm (anthropic only)" },
     .{ "wasm-openai", "wasm (openai only)" },
     .{ "wasm-chat", "wasm (chat only)" },
+    .{ "zeptos-gemini", "binary (gemini only)" },
+    .{ "wasm-gemini", "wasm (gemini only)" },
 };
 
 /// A `zeptos-mock script` child and the origin it listens on.
@@ -914,7 +920,8 @@ fn usage() noreturn {
             "[--inbox-wasm PATH] [--remote-wasm PATH] [--mcp-wasm PATH] " ++
             "[--claude-code-wasm PATH] [--voice-wasm PATH] " ++
             "[--zeptos-anthropic PATH] [--zeptos-openai PATH] [--zeptos-chat PATH] [--wasm-anthropic PATH] " ++
-            "[--wasm-openai PATH] [--wasm-chat PATH] [--fx PATH] [--rounds N] [--budgets FILE] " ++
+            "[--wasm-openai PATH] [--wasm-chat PATH] [--zeptos-gemini PATH] [--wasm-gemini PATH] " ++
+            "[--fx PATH] [--rounds N] [--budgets FILE] " ++
             "[--long-fixture PATH --long-steps N] [--codex-fixture PATH] [--tree-agents N]\n",
         .{},
     );

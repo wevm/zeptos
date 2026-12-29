@@ -28,12 +28,14 @@ pub const hooks = @import("hooks.zig");
 pub const attachments = @import("attachments.zig");
 pub const protocol = struct {
     pub const anthropic_messages = @import("protocol/anthropic_messages.zig");
+    pub const gemini_interactions = @import("protocol/gemini_interactions.zig");
     pub const openai_chat = @import("protocol/openai_chat.zig");
     pub const openai_responses = @import("protocol/openai_responses.zig");
 };
 pub const harness = struct {
     pub const claude = @import("harness/claude.zig");
     pub const codex = @import("harness/codex.zig");
+    pub const gemini = @import("harness/gemini.zig");
     pub const generic = @import("harness/generic.zig");
     pub const grok = @import("harness/grok.zig");
 };
@@ -66,8 +68,10 @@ test {
     _ = protocol.anthropic_messages;
     _ = protocol.openai_responses;
     _ = protocol.openai_chat;
+    _ = protocol.gemini_interactions;
     _ = harness.claude;
     _ = harness.codex;
     _ = harness.generic;
     _ = harness.grok;
+    _ = harness.gemini;
 }
