@@ -433,7 +433,8 @@ const Checker = struct {
     }
 
     /// What xAI's OpenAPI document and reasoning guide leave out of OpenAI's API, as read on
-    /// 2026-12-29 (`src/core/harness/grok/README.md`). No request to xAI confirmed the refusals.
+    /// 2026-12-29 (`src/core/harness/grok/README.md`). On that day the live API refused a property
+    /// schema of `false`, and the effort `none` on `grok-4.7`. No request tried the other rules.
     fn xai(c: *Checker, body: Value) Error!void {
         // The `ModelTool` schema's types. A freeform tool or a namespace is none.
         const kinds = [_][]const u8{

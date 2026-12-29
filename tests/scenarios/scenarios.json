@@ -12247,6 +12247,50 @@
     ]
   },
   {
+    "name": "grok-text-calls",
+    "note": "xAI ends a message after the calls that follow it. The text and both calls stay in order in history.",
+    "fixture": "xai/text-calls.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "tools": [
+      {
+        "name": "look",
+        "description": "Looks up a city",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "effect": "none",
+        "result": "sunny"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Oslo and Rome?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "grok-mcp",
     "note": "An MCP tool goes as a plain function under its full name, and its server's instructions end the system message. Its result goes back as a list of input_text and input_image items, or as one string for structured content.",
     "fixture": "zeptos/grok-mcp.json",

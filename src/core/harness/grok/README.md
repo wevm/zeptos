@@ -21,4 +21,4 @@ The public source is older than the shipped client. On 2026-12-28 npm served `@x
 
 ## The request
 
-The request shape comes from xAI's documentation and its OpenAPI document (`https://docs.x.ai/openapi.json`, read on 2026-12-29), not from a recorded exchange. No request of this harness has reached xAI's API.
+The request shape comes from xAI's documentation and its OpenAPI document (`https://docs.x.ai/openapi.json`, read on 2026-12-29). On 2026-12-29 the harness ran live turns, tools, resumes, and agent trees on `grok-4.7`, and `tests/fixtures/xai` holds a reply recorded then.
