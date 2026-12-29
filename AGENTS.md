@@ -59,7 +59,7 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 - `-Dfull` runs each simulation over its full `seeds` in ReleaseSafe, and adds the `check.tsv` rows and lab walks marked `deep`. `-Dpackets=` limits `spec`, `lab`, `mutate`, `mutants`, and `trace` to some packets, with `sim-NAME` for a simulation's planted bugs. `-Drows=` limits `spec` and `lab` to some configs, and `-Dsim=` takes a list.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=` and `-Dwasm-opt=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it, since a 4-core orb runs it about twice as fast.
-- **Run only the tests relevant to the change, then open a pull request and merge it.** A thread never runs the whole suite, such as `zig build verify`. Verify and Main run it on `main`. Run `zig build spec lab mutate -Dpackets=...` for each packet or simulation the change touches.
+- **Run only the tests relevant to the change, then open a pull request and merge it.** A thread never runs the whole suite, such as `zig build verify`. CI runs it on the pull request and on `main`. Run `zig build spec lab mutate -Dpackets=...` for each packet or simulation the change touches.
 - **Show the change in screenshots and videos.** Put them in the thread's final answer and in the pull request. A screenshot shows a page, a state, or the output of `zeptos`, and a video shows motion or an interaction. Capture the real program, not a mockup. If a change has nothing to show, such as a comment or a workflow, say so.
 - **Write the tests.** Every behavior change adds or edits a test, and every new check plants a bug that it catches.
 
@@ -69,20 +69,20 @@ Three workflows split the checks, a fourth deploys the site, and a fifth updates
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
-| Verify (`verify.yml`) | each push to `main` | `bench`, `verify` in nine parts on Linux and four on macOS, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
+| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts on Linux and four on macOS, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
 | Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the crash sweep, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
 | Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
 | Providers (`providers.yml`) | Mondays at 05:23 UTC, and dispatch | the import of the newest provider list, `addresses`, and a pull request when the index changed |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |
 
-Verify runs on each push to `main` and never on a pull request. Each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
+Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
 
 - **Release publishes each push to `main`, and waits for no tests.** Commits of type `docs`, `test`, and `ci` alone start no release. If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
-- **Fix a failure on `main` after the merge, in a thread of its own.** The thread that merged reports the failing run and continues its task. The new thread does only the fix. A newer push replaces a Verify or Main run that has not started, so the newest run covers both commits.
+- **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they report it, and a separate thread fixes `main`. A newer push replaces a Verify or Main run that has not started, so the newest run covers both commits.
 - **Replay a failed Seed search on the previous commit first.** Each Main run searches new seeds, so a failure can predate the merge. If the seed also fails there, report it as an older bug. Otherwise the merge caused it.
-- **Verify runs its macOS jobs on `main`, where both platforms must pass.** The organization runs five macOS jobs at a time, and Release waits for one. Before merging a change to platform code or the Swift package, run its relevant checks on macOS. Without a Mac, push a temporary branch with a workflow that runs only those jobs on GitHub's macOS runners, which are free for this public repository. Leave that workflow out of the merge.
+- **A pull request runs no macOS job.** The organization runs five macOS jobs at a time, and Release waits for one. Verify runs the macOS suites on `main`, where both platforms must pass. Before merging a change to platform code, run its checks on a Mac.
 - **Main searches new seeds on macOS only in its daily run and on dispatch.** The search needs over 90 minutes of macOS jobs.
 
 ```sh
@@ -98,7 +98,7 @@ A dry run builds every asset without tagging or publishing.
 
 Do not say the work is ready, done, or complete until every item holds:
 
-1. The change adds or edits the tests that cover it, `zig build spec lab mutate -Dpackets=...` passes for every packet or simulation it touches, and the other tests relevant to the change pass. Verify and Main run after the merge, and the work does not wait for them.
+1. The change adds or edits the tests that cover it, `zig build spec lab mutate -Dpackets=...` passes for every packet or simulation it touches, and Verify and Main pass, which they may do after the merge.
 2. You ran the freshly built `./zig-out/bin/zeptos`, or the packed tarball through `pnpm test:pack`, on the changed path, and its output is in the commit body.
 3. Every new check has a planted bug that it catches, and you saw it fail.
 4. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
@@ -648,7 +648,7 @@ Apply its writing rules, not its dictionary.
 - **Keep a pull request title conventional and accurate as the branch grows,** since a squash merge makes it the commit on `main`. Keep the body short: the problem, the resulting behavior, one small example, and one validation line.
 - **A pull request that changes the public API has an API changes section:** each change in its own `ts` fence as used, followed by one sentence. Mark a breaking change with **Breaking**, the old shape, and the migration.
 - **Open a pull request for each change, and merge it without waiting for CI.** First run the checks in **Verification** for what the change touches. Keep each pull request to one logical change, not a record of iterations.
-- **Address every open automated review comment before merging, for up to five rounds.** Codex comments on a pull request's lines. A Socket alert counts as a comment too. Fix each problem, or reply with the reason it stays. A round is one push and the reviews it brings. After the fifth round, merge and list what remains open in a comment.
+- **Address every open automated review comment before merging, for up to five rounds.** Codex comments on a pull request's lines. A lower Uphill score or a Socket alert counts as a comment too. Fix each problem, or reply with the reason it stays. A round is one push and the reviews it brings. After the fifth round, merge and list what remains open in a comment.
 - **Merge without waiting for a review that has not arrived.** Whoever merged the pull request still handles its late comments, in a follow-up pull request. A follow-up continues the same count of rounds.
 - **Push every commit.** jxom's rule: no work stays unpushed.
 - **Preserve work you did not make.** Never revert, clean, or overwrite changes in the tree unless asked.

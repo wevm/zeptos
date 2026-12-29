@@ -2064,7 +2064,7 @@ zig build sim -Dsim=sandbox -Dseed=9
 
 [Uphill](https://github.com/wevm/uphill) scores `zeptos`, the Zig SDK, the TypeScript package, and other harnesses on speed, footprint, durability, robustness, and scale, through `zig build metrics` against `zeptos-mock` and the targets in [`.agents/uphill/uphill.baseline.yaml`](.agents/uphill/uphill.baseline.yaml).
 
-Uphill's packs also score the source against TigerStyle and the TypeScript, commit, and prose conventions, configured in [`.agents/uphill/uphill.yaml`](.agents/uphill/uphill.yaml). CI publishes main's latest report to [wevm.github.io/zeptos/uphill/main](https://wevm.github.io/zeptos/uphill/main/):
+Uphill's packs also score the source against TigerStyle and the TypeScript, commit, and prose conventions, configured in [`.agents/uphill/uphill.yaml`](.agents/uphill/uphill.yaml). CI publishes main's latest report to [wevm.github.io/zeptos/uphill/main](https://wevm.github.io/zeptos/uphill/main/), and each pull request's report under `uphill/pr-<number>/`:
 
 ```sh
 # Install Uphill, then score this repository's harnesses
