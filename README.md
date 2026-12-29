@@ -1589,7 +1589,7 @@ for (const child of session.child.list()) {
 
 `child.create` starts a background child with a `prompt` under `parentId` (default 0). Set `mode: 'foreground'` to open a conversation, optionally without a prompt. `child.retain` brings a background child to the foreground without changing its ID or pending completion.
 
-Claude can call `spawn_agent({ mode: 'foreground' })` directly or through Code Mode. The receipt contains `agent_id`, `session_id`, `mode` and `status`. `send_agent_message({ agent_id, prompt, completion: 'parent' })` starts another turn on a direct child. Use `message` instead of `prompt` to coordinate across the tree.
+Claude can call `spawn_agent({ mode: 'foreground' })` directly or through Code Mode. The receipt contains `agent_id`, `session_id`, `mode` and `status`. `send_agent_message({ agent_id, prompt, completion: 'parent' })` starts another turn on a direct child. Its receipt says whether the result comes to the caller. Use `message` instead of `prompt` to coordinate across the tree.
 
 An initial prompt reports to the parent in either mode. Later sends default to the host alone. Pass `completion: ['parent', peer.id]` to notify both once, or `'host'` to start no other turn. Routes accept up to 16 entries within one tree. Routing does not restrict access.
 

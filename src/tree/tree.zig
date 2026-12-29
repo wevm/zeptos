@@ -1794,6 +1794,13 @@ pub const Table = struct {
         return .{ .created = id };
     }
 
+    /// What a prompt's receipt says of its result, in zeptos's own words. A result starts a private
+    /// turn (`deliverReport`), so it never reaches a caller that waits for it inside its turn.
+    const receipt_own = "The result starts a new turn of yours after this turn ends. End this " ++
+        "turn to receive it. It cannot arrive while you wait or poll.";
+    const receipt_other = "The result does not come to you. Set completion to parent on a prompt " ++
+        "whose result you need.";
+
     const invalid_completion = "Use host, parent or an open agent ID, alone or in a list of 1 to 16.";
 
     fn message(
@@ -1834,7 +1841,11 @@ pub const Table = struct {
             );
             if (try t.submit(to, prompt, false, key, route)) |r|
                 return .{ .err = try refusal(w, r, to) };
-            return .{ .text = try arena.print("{{\"agent_id\":{d},\"status\":\"queued\"}}", .{to}) };
+            const own = std.mem.indexOfScalar(Id, recipients.slice(), caller) != null;
+            return .{ .text = try arena.print(
+                "{{\"agent_id\":{d},\"status\":\"queued\",\"next\":\"{s}\"}}",
+                .{ to, if (own) receipt_own else receipt_other },
+            ) };
         }
         if (input.contains("completion")) return .{ .err = "Use completion with prompt." };
         const body = stringField(
