@@ -1004,6 +1004,8 @@ pub const Tree = struct {
         }
         // A turn a crash cut off runs again from the child's journal before any mail.
         if (e.phase != .idle) {
+            if (live.hand) |h| h.beginTurn();
+            defer if (live.hand) |h| h.endAgentTurn();
             live.host.queue.drain(e, &live.net, &live.ws, &live.journal) catch |err| {
                 t.mutex.lockUncancelable(t.io);
                 defer t.mutex.unlock(t.io);
@@ -1067,6 +1069,7 @@ pub const Tree = struct {
                 t.failLocked(id, "the host cannot reopen the agent's session");
                 continue;
             }
+            if (live.hand) |h| h.beginTurn();
             const failed = if (live.host.queue.drain(
                 live.engine.?,
                 &live.net,
@@ -1087,6 +1090,7 @@ pub const Tree = struct {
                 break :failed true;
             };
             if (!failed) live.ws.reap();
+            if (live.hand) |h| h.endAgentTurn();
             t.mutex.lockUncancelable(t.io);
             t.slots[id].busy = false;
             t.broadcast();

@@ -1741,7 +1741,20 @@ const client = Client.create({
 const session = await client.session.create({ harness: 'codex', model: 'custom-gpt' })
 ```
 
-With `perAgent` and `workspace`, each agent has a hand of its own, such as one container for each. The command reads the agent's session from `ZEPTOS_AGENT_SESSION`, which is unset for the root.
+Agents inherit the session's hand. With `scope: 'isolate'` and `workspace`, each agent has a hand of its own, such as one container for each. The command reads the agent's session from `ZEPTOS_AGENT_SESSION`, which is unset for the root. Examples: [`hand-agents.ts`](./bindings/ts/examples/hand-agents.ts) and [`hand.zig`](./examples/hand.zig) `--agents`.
+
+```ts
+const client = Client.create({
+  plugins: [
+    hand({
+      command: `echo "\${ZEPTOS_AGENT_SESSION-root}" >> ${folder}/hands; exec zeptos hand --stdio -C ${workspace}`,
+      scope: 'isolate',
+      workspace,
+    }),
+  ],
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+})
+```
 
 `HandServer` from `zeptos/hand` serves a hand from Node, as `zeptos hand` does. Swift's `HandServer.create(.init(listen:name:token:))` serves one from macOS:
 

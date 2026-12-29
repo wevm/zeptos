@@ -415,6 +415,13 @@ const cases = [_]Case{
         .stdout = "Done.\n",
     },
     .{
+        .example = "hand",
+        .args = &.{"--agents"},
+        .fixture = "zeptos/cell-agents-drives-bound.json",
+        .mode = "script",
+        .stdout = "agent 1: 1\nagent 2: 1\nroot: 0\n",
+    },
+    .{
         .example = "run_on_hand",
         .args = &.{ "Run the tests", ".", "zeptos hand --stdio -C cloud" },
         .fixture = "zeptos/hand-offload-example.json",

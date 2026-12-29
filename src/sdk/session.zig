@@ -673,7 +673,7 @@ pub const Session = struct {
         target: plugin.Hand,
         agent: ?*const [32]u8,
     ) (HandError || error{OutOfMemory})!*host.hand.Hand {
-        std.debug.assert(target.per_agent);
+        std.debug.assert(target.scope == .isolate);
         const name = "ZEPTOS_AGENT_SESSION";
         const line = if (agent) |id|
             try self.gpa.print("export {s}={s}\n{s}", .{ name, id, target.command.? })
@@ -921,7 +921,7 @@ pub const Session = struct {
                 .harness = if (options.harness == .claude) "claude" else "codex",
                 .fresh = true,
             };
-            if (target.id == null) self.hand = if (target.per_agent)
+            if (target.id == null) self.hand = if (target.scope == .isolate)
                 try self.attachFor(target, null)
             else
                 try self.attach(target);
@@ -1047,7 +1047,7 @@ pub const Session = struct {
             .hand = if (self.hand) |h| .{
                 .hand = h,
                 .context = &self.hand_context,
-                .own = if (client.workspace.?.workspace.?.hand.?.per_agent) .{
+                .own = if (client.workspace.?.workspace.?.hand.?.scope == .isolate) .{
                     .ctx = self,
                     .attach = agentHand,
                 } else null,

@@ -760,11 +760,14 @@ import Testing
       fixture: "zeptos/cell-agents-drives-bound.json", mode: "script", record: nil)
     defer { mock.close() }
     let command =
-      "echo \"agent=${ZEPTOS_AGENT_SESSION-root}\" >> \(work).started; "
+      "echo \"agent=${ZEPTOS_AGENT_SESSION-root} $$\" >> \(work).started; "
       + "exec \(Self.zeptos) hand --stdio -C \(work)"
     let client = try Client.create(
       .init(
-        plugins: [try hand(.init(command: command, perAgent: true, root: work, workspace: work))],
+        plugins: [
+          try hand(
+            .init(command: command, idleMs: 20, root: work, scope: .isolate, workspace: work))
+        ],
         providers: [anthropic(.init(apiKey: "sk-test", baseUrl: mock.url))]))
     let session = try await client.session.create(.init(maxDepth: 2, model: "custom-claude"))
     var texts: [String] = []
@@ -780,7 +783,17 @@ import Testing
     // Only the agents call Bash, so the root's hand never starts.
     let started = Self.read("\(work).started").split(separator: "\n").map(String.init)
     let agents = session.tree().nodes.dropFirst().map { "agent=\($0.sessionId)" }
-    #expect(started.sorted() == agents.sorted())
+    let names = started.compactMap { $0.split(separator: " ").first.map(String.init) }
+    #expect(names.sorted() == agents.sorted())
+    // Each agent's hand ends after its idle turn, while the session stays open.
+    for line in started {
+      let pid = try #require(line.split(separator: " ").last.flatMap { pid_t($0) })
+      let deadline = ContinuousClock.now + .seconds(5)
+      while kill(pid, 0) == 0, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(kill(pid, 0) != 0)
+    }
     await client.dispose()
   }
 

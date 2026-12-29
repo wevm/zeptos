@@ -25,8 +25,8 @@ import * as Plugin from '../Plugin.js'
  * starts its command. `idleMs` lets the hand go after a turn that used it, and the next tool call
  * reaches it again. A hand out of reach or in another directory fails its calls, not the turn.
  *
- * With `perAgent` too, each agent of the tree has a hand of its own. Agents on machines of their own
- * share no files, and no agent's call waits for another's.
+ * With `scope: 'isolate'` too, each agent of the tree has a hand of its own. Agents on machines of
+ * their own share no files, and no agent's call waits for another's.
  *
  * A link that drops is dialed again, and the hand's kept replies resume its calls while the hand's
  * process lives. After a restart of the hand, a call it held has an unknown outcome.
@@ -58,14 +58,14 @@ export function hand(options: hand.Options): Plugin.Plugin {
   const id = options.id
   if (id !== undefined && (typeof id !== 'string' || !id.trim() || id.includes('\0')))
     throw new TypeError('A hand id must be a nonempty string without NUL.')
-  const { description, idleMs, perAgent, workspace: declared } = options
+  const { description, idleMs, scope, workspace: declared } = options
   if (description !== undefined && (!description || id === undefined))
     throw new TypeError('A hand description needs an `id` and must not be empty.')
   if (declared === '') throw new TypeError('A hand workspace must not be empty.')
   if (idleMs !== undefined && (declared === undefined || !(idleMs >= 0)))
     throw new TypeError('A hand needs `workspace` and at least 0 ms for `idleMs`.')
-  if (perAgent && (declared === undefined || id !== undefined || 'url' in options))
-    throw new TypeError('`perAgent` needs `workspace`, and excludes `id` and `url`.')
+  if (scope === 'isolate' && (declared === undefined || id !== undefined || 'url' in options))
+    throw new TypeError('The scope `isolate` needs `workspace`, and excludes `id` and `url`.')
   const upgrade = 'url' in options ? upgradeHeaders(options) : undefined
   const environment = (() => {
     // A runtime without a filesystem, such as a Worker, has only the hand's facts to report.
@@ -106,7 +106,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
       // The session's turn, from 1, which names each call's `turn_id`.
       let turn = 1
 
-      /** The session's way to its hand, or with `perAgent` the way of `agent` to its own. */
+      /** The session's way to its hand, or with `scope: 'isolate'` the way of `agent` to its own. */
       function open(agent?: string) {
         const closing = new AbortController()
         let attached: Hand.Hand | undefined
@@ -114,7 +114,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
         // The runtime of the hand first used. Another one forgot what the session read.
         let first: string | undefined
         let selected = false
-        // The session's turn used the hand and has not ended.
+        // The turn of the session, or of `agent`, used the hand and has not ended.
         let inTurn = false
         // The calls that run, and the calls ever made, which show whether the hand rested.
         let running = 0
@@ -202,7 +202,9 @@ export function hand(options: hand.Options): Plugin.Plugin {
             attached?.close()
           },
           endTurn() {
-            if (id === undefined || selected || inTurn) void attached?.cancelTurn(session.id)
+            // An agent ends no turn on a hand, its own or a shared one.
+            if (agent === undefined && (id === undefined || selected || inTurn))
+              void attached?.cancelTurn(session.id)
             selected = false
             inTurn = false
             rest()
@@ -213,7 +215,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
             if (allowed && (call.cell || !allowed.has(call.name)))
               return { error: true, text: 'Tool not allowed by this hand.' }
             const request = { ...call, turn }
-            if (call.sessionId === session.id) inTurn = true
+            if (agent !== undefined || call.sessionId === session.id) inTurn = true
             calls++
             running++
             try {
@@ -261,19 +263,21 @@ export function hand(options: hand.Options): Plugin.Plugin {
             ...environment,
             workdir: declared ?? hand?.workspace ?? environment.workdir,
           },
-          forAgent: perAgent
-            ? (session) => {
-                const agent = open(session)
-                agents.add(agent)
-                return {
-                  close() {
-                    agents.delete(agent)
-                    agent.close()
-                  },
-                  run: agent.run,
+          forAgent:
+            scope === 'isolate'
+              ? (session) => {
+                  const agent = open(session)
+                  agents.add(agent)
+                  return {
+                    close() {
+                      agents.delete(agent)
+                      agent.close()
+                    },
+                    endTurn: agent.endTurn,
+                    run: agent.run,
+                  }
                 }
-              }
-            : undefined,
+              : undefined,
           hand,
           offload: description === undefined ? undefined : { codec: load, description },
           async selectHand(signal, rootTurn) {
@@ -322,7 +326,7 @@ function target(
 ): Hand.Target {
   const { agent, sessionId, upgrade } = context
   if ('command' in options) {
-    if (!options.perAgent) return { command: options.command }
+    if (options.scope !== 'isolate') return { command: options.command }
     // The shell sets the name that the command reads, as `attachFor` in `src/sdk/session.zig` does.
     const name = 'ZEPTOS_AGENT_SESSION'
     const line = agent === undefined ? `unset ${name}` : `export ${name}=${agent}`
@@ -337,7 +341,10 @@ function target(
 export declare namespace hand {
   /** What `connect` receives. */
   type ConnectOptions = {
-    /** The id of the session that needs the hand, or with `perAgent`, of the agent that does. */
+    /**
+     * The id of the session that needs the hand, or with `scope: 'isolate'`, of the agent that
+     * does.
+     */
     sessionId: string
     /** Aborts once the attachment ran out of time. */
     signal: AbortSignal
@@ -405,20 +412,20 @@ export declare namespace hand {
      */
     module?: WebAssembly.Module | undefined
     /**
-     * With `workspace`, and `command` or `connect`, reaches a hand for each agent, so each has one
-     * of its own. `ZEPTOS_AGENT_SESSION` in the environment of `command`, or `sessionId` in
-     * `connect`, names the agent's session, or for an agent that another one started, the session
-     * of the agent below the root. The variable is unset for the root. Every hand works in
-     * `workspace`, on a machine of its own or on one they share. An agent's hand ends when its
-     * session closes.
-     * @default false, one hand for the session and its agents
-     */
-    perAgent?: boolean | undefined
-    /**
      * The local directory whose facts the harness reports, besides the hand's workspace.
      * @default '.', and with `connect` a Linux host without facts
      */
     root?: string | undefined
+    /**
+     * Whether agents inherit the session's hand, or `'isolate'` gives each a hand of its own.
+     * `'isolate'` needs `workspace`, and `command` or `connect`. `ZEPTOS_AGENT_SESSION` in the
+     * environment of `command`, or `sessionId` in `connect`, names the agent's session, or for an
+     * agent that another one started, the session of the agent below the root. The variable is
+     * unset for the root. Every hand works in `workspace`, on a machine of its own or on one they
+     * share. An agent's hand ends when its session closes.
+     * @default 'inherit'
+     */
+    scope?: 'inherit' | 'isolate' | undefined
     /**
      * The directory the hand works in, as the hand reports it. With it the hand is reached with the
      * first tool call. A hand that reports another directory runs nothing.

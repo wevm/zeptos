@@ -43,6 +43,7 @@ Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by th
 | [hand.zig](./hand.zig) | The codex harness's tool calls on a hand over stdio, as `zeptos exec --hand` | [hand.ts](../bindings/ts/examples/hand.ts) |
 | [run_on_hand.zig](./run_on_hand.zig) | Two hands in one session, with heavy commands sent to the larger one | [run-on-hand.ts](../bindings/ts/examples/run-on-hand.ts) |
 | [hand.zig](./hand.zig) `--switch` | A session that overrides its default hand for one turn | [hand-switch.ts](../bindings/ts/examples/hand-switch.ts) |
+| [hand.zig](./hand.zig) `--agents` | A hand for each agent, named by the agent's session | [hand-agents.ts](../bindings/ts/examples/hand-agents.ts) |
 | [plan.zig](./plan.zig) | A Claude subscription login in place of an API key | [plan.ts](../bindings/ts/examples/plan.ts) |
 | [local.zig](./local.zig) | A session on a local model through `zeptos-sim`, with a 429 queued at `/zeptos-sim/queue` first | [local.ts](../bindings/ts/examples/local.ts) |
 

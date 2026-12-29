@@ -537,6 +537,8 @@ export async function create<
     const target = {
       /** Ends the hand that only this agent uses. */
       close: own?.close,
+      /** Lets the hand that only this agent uses rest. */
+      endTurn: own?.endTurn,
       hand: undefined as string | undefined,
       /** The session's journal held records when it opened. */
       resumed: false,
@@ -1060,6 +1062,8 @@ export async function create<
                 })
               if (outcome || event.type === 'assistant.message') record.ending = state.writing
             }
+            if (event.type === 'run.completed' || event.type === 'run.failed')
+              childRoute.endTurn?.()
             state.tree?.emit(child.id, json)
             emit('child', { events: [event], id: child.id, sessionId: child.session })
           },

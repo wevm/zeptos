@@ -5162,11 +5162,12 @@ test "each agent has a hand of its own, whose command reads the agent's session"
         .plugins = &.{
             zeptos.plugins.hand(.{
                 .command = try arena.print(
-                    "echo \"agent=${{ZEPTOS_AGENT_SESSION-root}}\" >> {s}/../started; " ++
+                    "echo \"agent=${{ZEPTOS_AGENT_SESSION-root}} $$\" >> {s}/../started; " ++
                         "exec {s} hand --stdio -C {s} 2>/dev/null",
                     .{ work, zeptos_bin, work },
                 ),
-                .per_agent = true,
+                .idle_ms = 20,
+                .scope = .isolate,
                 .workspace = work,
             }),
             zeptos.plugins.codeMode(),
@@ -5191,8 +5192,18 @@ test "each agent has a hand of its own, whose command reads the agent's session"
     for (tree.nodes[1..]) |node| try testing.expect(std.mem.indexOf(
         u8,
         started,
-        try arena.print("agent={s}\n", .{node.session_id}),
+        try arena.print("agent={s} ", .{node.session_id}),
     ) != null);
+    // Each agent's hand ends after its idle turn, while the session stays open.
+    var lines = std.mem.tokenizeScalar(u8, started, '\n');
+    while (lines.next()) |line| {
+        const space = std.mem.lastIndexOfScalar(u8, line, ' ').?;
+        const pid = try std.fmt.parseInt(i32, line[space + 1 ..], 10);
+        for (0..500) |_| {
+            std.posix.kill(pid, @fromBackingInt(@intCast(0))) catch break;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.TestTimeout;
+    }
 }
 
 test "a steer and a turn's end do not wait for another agent's call on the hand" {

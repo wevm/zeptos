@@ -226,10 +226,12 @@ public struct Plugin: Sendable {
     /// What a described hand is good for, which the model reads.
     var description: String? = nil
     /// Runs an agent's calls apart from the session's. It takes the session of the agent, or of its
-    /// ancestor below the root. `close` ends what the agent used.
+    /// ancestor below the root. `endTurn` follows each of the agent's turns, and `close` ends
+    /// what the agent used.
     var forAgent:
       (@ZeptosActor @Sendable (String) -> (
         close: @ZeptosActor @Sendable () -> Void,
+        endTurn: @ZeptosActor @Sendable () -> Void,
         run: @ZeptosActor @Sendable (Call) async throws -> (error: Bool, text: String)
       ))? = nil
     /// Selects a named hand for a turn. Only the root may change the session's active hand.

@@ -818,6 +818,7 @@ import Foundation
                 current.ending = session.writing
               }
               if Session.endsRequest(event) {
+                own?.endTurn()
                 session.writing.then { _ in session.agents?.wake() }
               }
             }

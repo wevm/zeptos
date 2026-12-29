@@ -65,33 +65,36 @@ public enum Hand {
     /// With `workspace`, closes the connection or ends the command's process this many milliseconds
     /// after a turn that used the hand. Nil keeps the hand until the session closes.
     public var idleMs: Double?
-    /// With `workspace`, and `command` or `connect`, reaches a hand for each agent, so each has one
-    /// of its own. `ZEPTOS_AGENT_SESSION` in the environment of `command`, or the id that `connect`
-    /// takes, names the agent's session, or for an agent that another one started, the session of
-    /// the agent below the root. The variable is unset for the root. Every hand works in
-    /// `workspace`, on a machine of its own or on one they share. An agent's hand ends when its
-    /// session closes.
-    public var perAgent = false
     /// The local directory whose facts the harness reports. Defaults to the current directory.
     public var root: String?
+    /// Whether agents inherit the session's hand, or `.isolate` gives each a hand of its own.
+    /// `.isolate` needs `workspace`, and `command` or `connect`. `ZEPTOS_AGENT_SESSION` in the
+    /// environment of `command`, or the id that `connect` takes, names the agent's session, or for
+    /// an agent that another one started, the session of the agent below the root. The variable is
+    /// unset for the root. Every hand works in `workspace`, on a machine of its own or on one they
+    /// share. An agent's hand ends when its session closes.
+    public var scope = Scope.inherit
     /// The directory the hand works in, as the hand reports it. With it the model is called without
     /// the hand, and the first tool call connects to it or starts its command. A hand that reports
     /// another directory runs nothing. Nil attaches the hand before the model call.
     public var workspace: String?
 
+    /// Whether agents run their calls on the session's hand or on hands of their own.
+    public enum Scope: String, Sendable { case inherit, isolate }
+
     /// Starts `command` under `sh -c` on macOS and exchanges one JSON frame per line.
     public init(
       allowedTools: [String]? = nil, command: String, description: String? = nil,
-      id: String? = nil, idleMs: Double? = nil, perAgent: Bool = false, root: String? = nil,
-      workspace: String? = nil
+      id: String? = nil, idleMs: Double? = nil, root: String? = nil,
+      scope: Scope = .inherit, workspace: String? = nil
     ) {
       endpoint = .command(command)
-      self.perAgent = perAgent
       self.allowedTools = allowedTools
       self.description = description
       self.id = id
       self.idleMs = idleMs
       self.root = root
+      self.scope = scope
       self.workspace = workspace
     }
 
@@ -101,16 +104,16 @@ public enum Hand {
     public init(
       allowedTools: [String]? = nil,
       connect: @escaping @ZeptosActor @Sendable (_ sessionId: String) async throws -> any Socket,
-      description: String? = nil, id: String? = nil, idleMs: Double? = nil, perAgent: Bool = false,
-      root: String? = nil, workspace: String? = nil
+      description: String? = nil, id: String? = nil, idleMs: Double? = nil,
+      root: String? = nil, scope: Scope = .inherit, workspace: String? = nil
     ) {
       endpoint = .connect(connect)
-      self.perAgent = perAgent
       self.allowedTools = allowedTools
       self.description = description
       self.id = id
       self.idleMs = idleMs
       self.root = root
+      self.scope = scope
       self.workspace = workspace
     }
 
@@ -163,11 +166,11 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   if let idleMs = options.idleMs, options.workspace == nil || !(idleMs >= 0) {
     throw BaseError("A hand needs `workspace` and at least 0 ms for `idleMs`.")
   }
-  if options.perAgent {
+  if options.scope == .isolate {
     var socket = false
     if case .socket = options.endpoint { socket = true }
     if options.workspace == nil || options.id != nil || socket {
-      throw BaseError("`perAgent` needs `workspace`, and excludes `id` and `url`.")
+      throw BaseError("The scope `isolate` needs `workspace`, and excludes `id` and `url`.")
     }
   }
   if case let .socket(address) = options.endpoint, address.lines == nil {
@@ -208,7 +211,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
         run: { call in try await connection.run(call) })
       workspace.description = options.description
       workspace.selectHand = { root in try await connection.select(root: root) }
-      if options.perAgent {
+      if options.scope == .isolate {
         workspace.forAgent = { [weak session = context.session] agent in
           let own = HandConnection(options, session: context.session.id, agent: agent)
           own.turn = connection.turn
@@ -218,6 +221,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
               agents.open[ObjectIdentifier(own)] = nil
               session?.closings.append(own.close())
             },
+            endTurn: { own.endAgentTurn() },
             run: { call in try await own.run(call) }
           )
         }
@@ -228,7 +232,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   return plugin
 }
 
-/// The hands of a session's agents, with `perAgent`.
+/// The hands of a session's agents, with the scope `isolate`.
 @ZeptosActor private final class HandAgents {
   var open: [ObjectIdentifier: HandConnection] = [:]
 }
@@ -254,7 +258,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   private let declared: String?
   private let id: String?
   private let idleMs: Double?
-  // The session's turn used the hand and has not ended.
+  // The turn of the session, or of the agent, used the hand and has not ended.
   private var inTurn = false
   // The calls that run, and the calls ever made, which show whether the hand rested.
   private var running = 0
@@ -283,7 +287,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   init(_ options: Hand.Options, session: String, agent: String? = nil) {
     allowedTools = options.allowedTools
     declared = options.workspace
-    if options.perAgent, case let .command(command) = options.endpoint {
+    if options.scope == .isolate, case let .command(command) = options.endpoint {
       // The shell sets the name that the command reads, as `attachFor` in `src/sdk/session.zig`.
       let name = "ZEPTOS_AGENT_SESSION"
       let line = agent.map { "export \(name)=\($0)" } ?? "unset \(name)"
@@ -414,13 +418,19 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     if let allowedTools, call.cell || !allowedTools.contains(where: { JSON.same($0, call.name) }) {
       return (true, "Tool not allowed by this hand.")
     }
-    if call.sessionId == session { inTurn = true }
+    if owner != session || call.sessionId == session { inTurn = true }
     calls += 1
     running += 1
     defer { running -= 1 }
     if declared != nil, let refusal = await reach(call.signal) { return (true, refusal) }
     guard catalog != nil, !closing else { throw BaseError("The hand is not attached.") }
     return await enqueue(call).value
+  }
+
+  /// Counts `idleMs` from here. An agent ends no turn on a hand, its own or a shared one.
+  func endAgentTurn() {
+    inTurn = false
+    if !closing && catalog != nil { rest() }
   }
 
   func endTurn(unnamed: Bool) {
