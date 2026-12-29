@@ -177,7 +177,9 @@ which is below $4.5 \times 10^{-10}$ for a million requests each.
 
 Calls to one hand go out side by side, at most 64 on a connection of the native brain. A session and
 a hand each run at most 16 at once. The hand runs the Claude tools and `sh.command` one at a time.
-`CancelTurn` waits for the requests before it.
+`CancelTurn` waits for the requests before it in TypeScript and Swift, whose sessions do not wait for
+its reply. The native session waits for the reply, so it sends `CancelTurn` beside the calls of other
+agents.
 
 The brain runs [cells](../007-cells/README.md) itself and sends each nested call as its own request,
 even to a hand that offers cells. A hand still accepts `Execute` and `Wait` from older brains.

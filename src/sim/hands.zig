@@ -403,7 +403,8 @@ fn clientRun(
     if (lazy) while (for (calls) |c| {
         if (c.phase == .new or c.phase == .sent) break true;
     } else false) {
-        try hand.endTurn("s");
+        // The agents' calls name session `s`, and this turn's end stops none of them.
+        try hand.endTurn("root");
         sleepMs(io, 1 + w.random().uintLessThan(u32, 1_000));
         if (hand.parked) totals.parks += 1;
         if (w.failure != null) break;
