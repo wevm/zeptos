@@ -1404,8 +1404,10 @@
     // plus 256 each (2026-12-29, gemini).
     // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI
     // at cecf35e, plus 256 each (2026-12-29, native harnesses).
-    .zeptos_gemini_bytes = 2_422_992,
-    .wasm_gemini_bytes = 203_917,
+    // Agent trees on the gemini harness, which a gemini-only build now serves: 2,620,240 and
+    // 213,969 bytes on an orb, plus 256 each (2026-12-29, gemini agent trees).
+    .zeptos_gemini_bytes = 2_620_496,
+    .wasm_gemini_bytes = 214_225,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

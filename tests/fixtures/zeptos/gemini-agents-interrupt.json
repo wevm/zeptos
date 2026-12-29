@@ -1,0 +1,112 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga14\", \"status\": \"in_progress\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\"}, \"event_type\": \"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\": \"zeptos-interaction-ga14\", \"status\": \"in_progress\", \"event_type\": \"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"thought\", \"signature\": \"\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"thought_signature\", \"signature\": \"c2lnLWdhMTQ=\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: step.start\ndata: {\"index\": 1, \"step\": {\"type\": \"function_call\", \"id\": \"call-root-spawn\", \"name\": \"spawn_agent\", \"arguments\": {}}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"{\\\"prompt\\\": \\\"Sleep.\\\"\"}, \"event_type\": \"step.delta\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \", \\\"thinking\\\": \\\"low\\\"}\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 1, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga14\", \"status\": \"requires_action\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"usage\": {\"total_tokens\": 42, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 7}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "unless": "Delegated task:"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga15\", \"status\": \"in_progress\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\"}, \"event_type\": \"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\": \"zeptos-interaction-ga15\", \"status\": \"in_progress\", \"event_type\": \"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"thought\", \"signature\": \"\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"thought_signature\", \"signature\": \"c2lnLWdhMTU=\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: step.start\ndata: {\"index\": 1, \"step\": {\"type\": \"function_call\", \"id\": \"call-child-run\", \"name\": \"exec_command\", \"arguments\": {}}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"{\\\"cmd\\\": \\\"touch sle\"}, \"event_type\": \"step.delta\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"eper-up; sleep 30\\\"}\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 1, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga15\", \"status\": \"requires_action\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"usage\": {\"total_tokens\": 42, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 7}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "Delegated task:",
+  "unless": "call-child-run"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga16\", \"status\": \"in_progress\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\"}, \"event_type\": \"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\": \"zeptos-interaction-ga16\", \"status\": \"in_progress\", \"event_type\": \"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"thought\", \"signature\": \"\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"thought_signature\", \"signature\": \"c2lnLWdhMTY=\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: step.start\ndata: {\"index\": 1, \"step\": {\"type\": \"model_output\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"text\", \"text\": \"Slept.\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 1, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga16\", \"status\": \"completed\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"usage\": {\"total_tokens\": 42, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 7}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "call-child-run"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga17\", \"status\": \"in_progress\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\"}, \"event_type\": \"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\": \"zeptos-interaction-ga17\", \"status\": \"in_progress\", \"event_type\": \"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"thought\", \"signature\": \"\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"thought_signature\", \"signature\": \"c2lnLWdhMTc=\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: step.start\ndata: {\"index\": 1, \"step\": {\"type\": \"function_call\", \"id\": \"call-root-pause\", \"name\": \"exec_command\", \"arguments\": {}}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"{\\\"cmd\\\": \\\"for i in $(seq 100); do [ -e s\"}, \"event_type\": \"step.delta\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"leeper-up ] && break; sleep 0.1; done\\\"}\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 1, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga17\", \"status\": \"requires_action\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"usage\": {\"total_tokens\": 42, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 7}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "call-root-spawn",
+  "unless": "call-root-pause"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga18\", \"status\": \"in_progress\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\"}, \"event_type\": \"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\": \"zeptos-interaction-ga18\", \"status\": \"in_progress\", \"event_type\": \"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"thought\", \"signature\": \"\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"thought_signature\", \"signature\": \"c2lnLWdhMTg=\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: step.start\ndata: {\"index\": 1, \"step\": {\"type\": \"function_call\", \"id\": \"call-root-stop\", \"name\": \"interrupt_agent\", \"arguments\": {}}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"{\\\"agent\"}, \"event_type\": \"step.delta\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"arguments_delta\", \"arguments\": \"_id\\\": 1}\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 1, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga18\", \"status\": \"requires_action\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"usage\": {\"total_tokens\": 42, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 7}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "call-root-pause",
+  "unless": "call-root-stop"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga19\", \"status\": \"in_progress\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\"}, \"event_type\": \"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\": \"zeptos-interaction-ga19\", \"status\": \"in_progress\", \"event_type\": \"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"thought\", \"signature\": \"\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"thought_signature\", \"signature\": \"c2lnLWdhMTk=\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: step.start\ndata: {\"index\": 1, \"step\": {\"type\": \"model_output\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"text\", \"text\": \"Stopped.\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 1, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga19\", \"status\": \"completed\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"usage\": {\"total_tokens\": 42, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 7}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "call-root-stop",
+  "unless": "agent_id=\\\"1\\\" status="
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1beta/interactions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: interaction.created\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga20\", \"status\": \"in_progress\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\"}, \"event_type\": \"interaction.created\"}\n\nevent: interaction.status_update\ndata: {\"interaction_id\": \"zeptos-interaction-ga20\", \"status\": \"in_progress\", \"event_type\": \"interaction.status_update\"}\n\nevent: step.start\ndata: {\"index\": 0, \"step\": {\"type\": \"thought\", \"signature\": \"\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 0, \"delta\": {\"type\": \"thought_signature\", \"signature\": \"c2lnLWdhMjA=\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 0, \"event_type\": \"step.stop\"}\n\nevent: step.start\ndata: {\"index\": 1, \"step\": {\"type\": \"model_output\"}, \"event_type\": \"step.start\"}\n\nevent: step.delta\ndata: {\"index\": 1, \"delta\": {\"type\": \"text\", \"text\": \"Done.\"}, \"event_type\": \"step.delta\"}\n\nevent: step.stop\ndata: {\"index\": 1, \"event_type\": \"step.stop\"}\n\nevent: interaction.completed\ndata: {\"interaction\": {\"id\": \"zeptos-interaction-ga20\", \"status\": \"completed\", \"object\": \"interaction\", \"model\": \"gemini-3.8-flash\", \"usage\": {\"total_tokens\": 42, \"total_input_tokens\": 30, \"total_cached_tokens\": 0, \"total_output_tokens\": 5, \"total_thought_tokens\": 7}}, \"event_type\": \"interaction.completed\"}\n\nevent: done\ndata: [DONE]\n\n"
+  },
+  "when": "agent_id=\\\"1\\\" status=",
+  "unless": "Done."
+ }
+]

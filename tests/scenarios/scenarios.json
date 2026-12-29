@@ -12473,6 +12473,41 @@
     ]
   },
   {
+    "name": "gemini-agents",
+    "note": "A gemini session starts a child, which sends no effort since the session sets none, and reads its result in the same turn. After a reopen the child goes on from its journal with its own signed thought, takes a message, and submits again, and the root lists and closes it. Neither session's requests hold the other's thoughts.",
+    "fixture": "zeptos/gemini-agents.json",
+    "mode": "script",
+    "provider": "google",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "gemini-3.8-flash", "harness": "gemini", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" },
+      { "reopen": true },
+      { "send": { "prompt": "Then say bye.", "requestId": "r2" } },
+      { "wait": "r2" }
+    ]
+  },
+  {
+    "name": "gemini-agents-interrupt",
+    "note": "A gemini session starts a child at the effort the call names and interrupts its command.",
+    "fixture": "zeptos/gemini-agents-interrupt.json",
+    "mode": "script",
+    "provider": "google",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "gemini-3.8-flash", "harness": "gemini", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "grok-compact",
     "note": "A context past 80% of the 500,000 tokens the provider lists for grok-4.7 compacts by the summary prompt with the turn's tools and tool_choice none, and the summary survives a reopen.",
     "fixture": "zeptos/grok-compact.json",

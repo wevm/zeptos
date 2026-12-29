@@ -339,17 +339,17 @@ describe('create', () => {
     await expect(
       Session.create(client, { maxDepth: 1 }),
     ).rejects.toThrowErrorMatchingInlineSnapshot(
-      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude, codex, grok, or generic harness and the workspace plugin.]`,
+      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude, codex, grok, generic, or gemini harness and the workspace plugin.]`,
     )
   })
 
-  test('throws for agents on the gemini harness, which offers no agent tools', async () => {
+  test('throws for agents on the plain harness, which offers no agent tools', async () => {
     const client = Client.create({ providers: [anthropic()] })
 
     await expect(
-      Session.create(client, { harness: 'gemini', maxDepth: 1 }),
+      Session.create(client, { harness: 'plain', maxDepth: 1 }),
     ).rejects.toThrowErrorMatchingInlineSnapshot(
-      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude, codex, grok, or generic harness and the workspace plugin.]`,
+      `[Session.InvalidOptionError: The option \`maxDepth\` needs the claude, codex, grok, generic, or gemini harness and the workspace plugin.]`,
     )
   })
 })

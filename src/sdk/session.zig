@@ -513,7 +513,8 @@ pub const Session = struct {
         /// How many levels deep the host and the model may start agents. Each
         /// agent is a session of its own, on a thread of its own, running the workspace's tools
         /// in the same root, on the session's harness and provider. Needs the claude, codex,
-        /// grok, or generic harness. 0 offers no agent tools, as the TypeScript package's default.
+        /// grok, generic, or gemini harness. 0 offers no agent tools, as the TypeScript package's
+        /// default.
         max_depth: u8 = 0,
         /// The resident agent limit, from 1 to 100,000. Idle and closed host threads retain
         /// their ids without counting against this limit. The directory holds up to 100,000 ids.
@@ -576,8 +577,8 @@ pub const Session = struct {
         InvalidRoot,
         /// The client's store cannot be read.
         StoreUnavailable,
-        /// `max_depth` is above 0 without the claude, codex, grok, or generic harness, or without
-        /// the workspace plugin.
+        /// `max_depth` is above 0 without the claude, codex, grok, generic, or gemini harness, or
+        /// without the workspace plugin.
         AgentsUnavailable,
         /// The provider's `plan` names no login this build reads.
         NoLogin,
@@ -783,7 +784,8 @@ pub const Session = struct {
         const agent_harness = (options.harness == .claude and engine.serves(.claude)) or
             (options.harness == .codex and engine.serves(.codex)) or
             (options.harness == .grok and engine.serves(.grok)) or
-            (options.harness == .generic and engine.serves(.generic));
+            (options.harness == .generic and engine.serves(.generic)) or
+            (options.harness == .gemini and engine.serves(.gemini));
         if (options.max_depth > 0 and (!agent_harness or
             client.workspace == null)) return error.AgentsUnavailable;
         if (options.max_agents == 0 or options.max_agents > 100_000 or
@@ -1041,6 +1043,7 @@ pub const Session = struct {
                 .codex => .codex,
                 .grok => .grok,
                 .generic => .generic,
+                .gemini => .gemini,
                 else => .claude,
             },
             // Each agent runs cells of its own, on the root's runtime with the root's limits.

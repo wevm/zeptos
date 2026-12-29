@@ -224,7 +224,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     if (options.tools or options.host_tools.len > 0) {
         try out.raw(",\"tools\":[");
         if (options.tools) try out.raw(catalog);
-        if (options.agents) try claude.writeAgentTools(out, options.relative_addressing, .xai);
+        if (options.agents) try claude.writeAgentTools(out, options.relative_addressing, .loose);
         if (options.tools and options.host_tools.len > 0) try out.byte(',');
         try writeHostTools(out, options.host_tools);
         try out.raw("],\"tool_choice\":");

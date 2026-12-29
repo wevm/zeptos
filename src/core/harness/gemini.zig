@@ -22,6 +22,7 @@
 //! - Thoughts and signatures go back only to the provider and model that wrote them
 //!   (`openai_chat.writeSegment`), where Google asks for every thought step after a switch of
 //!   models too. `specs/014-providers` V2 holds the rule and what no live call has checked.
+//! - With `agents`, zeptos's agent tools follow `exec_command` (`claude.writeAgentTools`).
 //! - A summary call sends `tool_choice` `none`, so its reply is text.
 const std = @import("std");
 const json = @import("../json.zig");
@@ -52,6 +53,11 @@ pub const Options = struct {
     /// `exec_command` and the lines about it and the machine. Off, the request offers only the
     /// host's tools, for a host with no workspace.
     tools: bool = true,
+    /// Offers the agent tools, as the claude harness does, for a session whose engine may have
+    /// children.
+    agents: bool = false,
+    /// The agent tools take their relative forms (`claude.relative_splices`).
+    relative_addressing: bool = false,
     /// `generation_config.thinking_level`. Empty keeps the model's default.
     effort: []const u8 = "",
     /// `generation_config.max_output_tokens`. Null keeps the model's default.
@@ -60,9 +66,13 @@ pub const Options = struct {
     summary: bool = false,
 };
 
-/// Admission facts for a tool name in this catalog, or null for an unknown name. A command may
-/// change anything, so `exec_command` is external, and it is not gated, as in headless exec.
+/// Admission facts for a tool name in this catalog or an agent tool, or null for an unknown name.
+/// A command may change anything, so `exec_command` is external, and it is not gated, as in
+/// headless exec.
 pub fn toolInfo(name: []const u8) ?claude.ToolInfo {
+    std.debug.assert(tool_name.len > 0);
+    for (claude.agent_names) |agent| if (std.mem.eql(u8, agent, name))
+        return claude.toolInfo(name, false);
     if (!std.mem.eql(u8, name, tool_name)) return null;
     std.debug.assert(name.len == tool_name.len);
     return .{ .name = tool_name, .effect = .external, .gated = false };
@@ -78,6 +88,7 @@ pub fn knownModel(model: []const u8) bool {
 pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) json.Error!void {
     const before = out.len;
     std.debug.assert(history.len > 0);
+    std.debug.assert(options.tools or !options.agents);
     try out.raw("{\"model\":");
     try out.string(options.model);
     try out.raw(",\"store\":false,\"stream\":true,\"system_instruction\":\"");
@@ -106,6 +117,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     if (options.tools or options.host_tools.len > 0) {
         try out.raw(",\"tools\":[");
         if (options.tools) try out.raw(catalog);
+        if (options.agents) try claude.writeAgentTools(out, options.relative_addressing, .loose);
         if (options.tools and options.host_tools.len > 0) try out.byte(',');
         try out.raw(options.host_tools);
         try out.byte(']');

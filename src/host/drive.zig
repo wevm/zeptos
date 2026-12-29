@@ -209,7 +209,7 @@ pub const Queue = struct {
             _ = e.poll();
             if (self.inbox) |inbox| _ = try serve(inbox, e, true);
             // A command takes effect at the next poll.
-            if (engine.serves_agents) if (self.agent) |agent| if (try agent.serve(e) > 0) continue;
+            if (self.agent) |agent| if (try agent.serve(e) > 0) continue;
             std.debug.assert(self.head <= self.items.items.len);
             std.debug.assert(self.calls.len <= max_running);
             if (self.head == self.items.items.len) {
@@ -255,15 +255,15 @@ pub const Queue = struct {
                 // Only SDK sessions register named hands. Never route one to the CLI workspace.
                 .select_hand => {
                     if (cancelled(self.items.items[self.head..], op.header.id)) continue;
-                    if (engine.serves_agents) if (self.agent) |agent| {
+                    if (self.agent) |agent| {
                         try agent.selectHand(self, op.header.id, op.payload, e);
                         continue;
-                    };
+                    }
                     try e.complete(op.header.id, 1, "Unknown hand");
                 },
                 .tool => {
                     if (cancelled(self.items.items[self.head..], op.header.id)) continue;
-                    if (engine.serves_agents) if (self.agent) |agent| if (agentTool(op.payload)) {
+                    if (self.agent) |agent| if (agentTool(op.payload)) {
                         var arena: std.heap.ArenaAllocator = .init(self.gpa);
                         defer arena.deinit();
                         const reply = try agent.call(e, arena.allocator(), op.payload);
@@ -468,9 +468,9 @@ pub const Queue = struct {
             // agent that started this one.
             try self.checkYield(e, permit.io);
             if (self.inbox) |inbox| _ = try serve(inbox, e, false);
-            if (engine.serves_agents) if (self.agent) |agent| {
+            if (self.agent) |agent| {
                 _ = try agent.serve(e);
-            };
+            }
             _ = e.poll();
             if (cancelled(self.items.items[self.head..], id)) return;
         }

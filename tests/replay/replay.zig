@@ -1495,13 +1495,13 @@ const AgentCase = struct {
     flags: []const []const u8 = &.{},
     /// Whether some request of the first run holds `text`, for a case without `again`.
     sends: ?struct { text: []const u8, expect: bool } = null,
-    /// The codex harness runs on `custom-gpt`, the grok harness on `grok-4.7`, and the generic
-    /// harness on `custom-chat`, in place of the claude harness on `custom-claude`, for a case
-    /// without `again`. The first two name the session in `prompt_cache_key`.
+    /// The codex harness runs on `custom-gpt`, the grok harness on `grok-4.7`, the generic harness
+    /// on `custom-chat`, and the gemini harness on `gemini-3.8-flash`, in place of the claude
+    /// harness on `custom-claude`, for a case without `again`. The first two name the session in `prompt_cache_key`.
     harness: AgentHarness = .claude,
 };
 
-const AgentHarness = enum { claude, codex, grok, generic };
+const AgentHarness = enum { claude, codex, grok, generic, gemini };
 
 /// The `agent_id` form that only relative addressing offers (`src/core/harness/claude.zig`).
 const parent_schema = "{\"type\":\"string\",\"enum\":[\"parent\"]}";
@@ -1609,6 +1609,13 @@ const agent_cases = [_]AgentCase{
         .stdout = "Done.\n",
         .harness = .generic,
     },
+    // The same flow over Interactions (`gemini-agents-interrupt`).
+    .{
+        .golden = null,
+        .fixture = "zeptos/gemini-agents-interrupt.json",
+        .stdout = "Done.\n",
+        .harness = .gemini,
+    },
     // A close of the child stops its own child first, and both list as closed.
     .{
         .golden = "claude-direct-agents-subtree",
@@ -1709,6 +1716,7 @@ fn matchesAgents(
             .codex => "custom-gpt",
             .grok => "grok-4.7",
             .generic => "custom-chat",
+            .gemini => "gemini-3.8-flash",
         },
         "--max-depth",
         "2",
@@ -1879,8 +1887,9 @@ fn agentRun(
         .codex => .{ "ZEPTOS_OPENAI_BASE_URL", "ZEPTOS_OPENAI_API_KEY" },
         .grok => .{ "ZEPTOS_XAI_BASE_URL", "ZEPTOS_XAI_API_KEY" },
         .generic => .{ "ZEPTOS_CHAT_BASE_URL", "ZEPTOS_CHAT_API_KEY" },
+        .gemini => .{ "ZEPTOS_GOOGLE_BASE_URL", "ZEPTOS_GOOGLE_API_KEY" },
     };
-    try env.put(names[0], url);
+    try env.put(names[0], if (harness == .gemini) try arena.print("{s}/v1beta", .{url}) else url);
     try env.put(names[1], "sk-replay");
     const result = try std.process.run(
         arena,
@@ -2023,7 +2032,8 @@ fn sessionsOf(
             else => return err,
         };
         const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, body, .{});
-        // A Chat Completions request names no session, so the delegated task tells a child's.
+        // A Chat Completions or Interactions request names no session, so the delegated task tells
+        // a child's.
         const session = if (codex) if (value.object.get("prompt_cache_key")) |k|
             k.string
         else if (std.mem.indexOf(u8, body, "Delegated task:") != null) "child" else "root" else (try std.json.parseFromSliceLeaky(
@@ -8060,8 +8070,8 @@ const hand_without_runtime = "printf '%s\\n' '{\"type\":\"catalog\",\"definition
 /// The texts are the ones `src/cli/main.zig` prints.
 const refusals = [_]Refusal{
     .{
-        .argv = &.{ "exec", "--max-depth", "1", "--harness", "gemini", "hi" },
-        .stderr = "zeptos: --max-depth needs the claude, codex, grok, or generic harness\n",
+        .argv = &.{ "exec", "--max-depth", "1", "--harness", "plain", "hi" },
+        .stderr = "zeptos: --max-depth needs the claude, codex, grok, generic, or gemini harness\n",
     },
     .{
         .argv = &.{ "exec", "--relative-addressing", "hi" },

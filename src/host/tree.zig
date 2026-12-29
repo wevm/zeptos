@@ -888,9 +888,12 @@ pub const Tree = struct {
         live.ws.background = true;
         live.ws.counted_task_ids = t.config.counted_task_ids;
         live.ws.session = &live.host.session;
-        // The codex catalog, which the generic harness shares, cuts `exec_command` output by the
-        // child's own model.
-        live.ws.codex = t.config.harness == .codex or t.config.harness == .generic;
+        // The codex catalog, which the generic and gemini harnesses share, cuts `exec_command`
+        // output by the child's own model.
+        live.ws.codex = switch (t.config.harness) {
+            .codex, .generic, .gemini => true,
+            .claude, .grok => false,
+        };
         if (live.ws.codex) live.ws.model = model;
         live.host.queue.agent = .{ .tree = t, .id = id };
         live.host.queue.hand_context.session_id = &live.host.session;
