@@ -676,7 +676,8 @@ enum Scenario {
   }
 
   /// The requests by session, as `bySession` in `tests/scenarios/scenarios.zig` sorts them: by
-  /// `metadata.user_id` on the claude harness and `prompt_cache_key` on the codex harness.
+  /// `metadata.user_id` on the claude harness, `prompt_cache_key` on the codex harness, and the
+  /// first message after the environment over Chat Completions, whose requests name no session.
   static func bySession(_ requests: [JSON], _ fix: (JSON) -> JSON) -> JSON {
     var order: [String] = []
     var groups: [String: [JSON]] = [:]
@@ -684,7 +685,9 @@ enum Scenario {
       let user = request["body"]?["metadata"]?["user_id"]?.string ?? ""
       let session =
         request["body"]?["prompt_cache_key"]?.string
-        ?? (try? JSON.parse(user))?["session_id"]?.string ?? ""
+        ?? (try? JSON.parse(user))?["session_id"]?.string
+        ?? request["body"]?["messages"]?.array?.filter { $0["role"]?.string == "user" }
+        .dropFirst().first?["content"]?.string ?? ""
       if groups[session] == nil { order.append(session) }
       groups[session, default: []].append(request)
     }

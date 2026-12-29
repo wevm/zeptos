@@ -660,17 +660,28 @@ function lastByNode(rows: readonly { node: number }[]) {
 
 /**
  * The requests by session, as `bySession` in `tests/scenarios/scenarios.zig` sorts them: by
- * `metadata.user_id` on the claude harness and `prompt_cache_key` on the codex harness.
+ * `metadata.user_id` on the claude harness, `prompt_cache_key` on the codex harness, and the first
+ * message after the environment over Chat Completions, whose requests name no session.
  */
 function bySession(requests: readonly unknown[], fix: (value: unknown) => unknown) {
   const groups = new Map<string, readonly unknown[]>()
   for (const request of requests) {
     const body = (
-      request as { body: { metadata?: { user_id: string }; prompt_cache_key?: string } }
+      request as {
+        body: {
+          messages?: readonly { content: string; role: string }[]
+          metadata?: { user_id: string }
+          prompt_cache_key?: string
+        }
+      }
     ).body
-    const session =
-      body.prompt_cache_key ??
-      (JSON.parse(body.metadata!.user_id) as { session_id: string }).session_id
+    const session = (() => {
+      if (body.prompt_cache_key !== undefined) return body.prompt_cache_key
+      if (body.metadata)
+        return (JSON.parse(body.metadata.user_id) as { session_id: string }).session_id
+
+      return body.messages!.filter((message) => message.role === 'user')[1]!.content
+    })()
     groups.set(session, [...(groups.get(session) ?? []), request])
   }
   // A codex agent's requests name its random session id throughout.

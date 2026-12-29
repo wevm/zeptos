@@ -768,6 +768,10 @@ fn only(comptime harness: Harness) bool {
 /// Whether this build links a harness that calls MCP tools: Claude Code's or Codex CLI's.
 pub const serves_mcp = serves(.claude) or serves(.codex);
 
+/// Whether this build links a harness that offers the agent tools. Grok needs the claude one's
+/// family, so it adds no build of its own.
+pub const serves_agents = serves(.claude) or serves(.codex) or serves(.generic);
+
 comptime {
     const linked = families.anthropic or families.openai or families.chat or families.gemini;
     if (!linked) @compileError(
@@ -4400,7 +4404,8 @@ pub const Engine = struct {
     /// API, whose default depends on the model and which may refuse a level it does not know.
     pub fn childEffort(self: *const Engine) []const u8 {
         std.debug.assert(self.agents);
-        return if (self.effort_set or !self.on(.grok)) self.effort else "";
+        const own = self.on(.grok) or self.on(.generic);
+        return if (own and !self.effort_set) "" else self.effort;
     }
 
     fn grokOptions(self: *const Engine) grok.Options {
@@ -4464,6 +4469,8 @@ pub const Engine = struct {
             .instructions = self.instructions,
             .skills = self.skills,
             .system = self.system,
+            .agents = self.agents,
+            .relative_addressing = self.relative_addressing,
             .tools = self.harness_tools,
             // The provider keeps its own default unless the caller set one.
             .effort = if (self.effort_set) self.effort else "",

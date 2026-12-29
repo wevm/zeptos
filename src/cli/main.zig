@@ -119,8 +119,8 @@ const usage =
     \\      --parallel-tools      run a reply's tool calls together, not only its reads
     \\      --no-rules            do not load AGENTS.md, CLAUDE.md, or skills
     \\      --max-depth N         let the model start agents up to N levels deep with
-    \\                            the agent tree tools (claude, codex, or grok
-    \\                            harness, default 0)
+    \\                            the agent tree tools (claude, codex, grok, or
+    \\                            generic harness, default 0)
     \\      --max-agents N        the most agents one tree holds, 1 to 100000 (default 255)
     \\      --max-drives N        the most agent sessions that run at once, not counting
     \\                            those blocked in interrupt_agent (default 64)
@@ -948,9 +948,12 @@ fn exec(
     ) else !engine.serves(.claude) and !engine.serves(.codex) and engine.serves(.generic);
     const grok = if (harness) |h| std.mem.eql(u8, h, "grok") else false;
     const gemini = if (harness) |h| std.mem.eql(u8, h, "gemini") else asks_gemini;
-    // The claude, codex, and grok harnesses offer the agent tools.
-    if ((generic or gemini) and options.max_depth > 0) {
-        std.debug.print("zeptos: --max-depth needs the claude, codex, or grok harness\n", .{});
+    // The claude, codex, grok, and generic harnesses offer the agent tools.
+    if (gemini and options.max_depth > 0) {
+        std.debug.print(
+            "zeptos: --max-depth needs the claude, codex, grok, or generic harness\n",
+            .{},
+        );
         return false;
     }
     // The flag changes only the agent tools, so it means nothing without a tree.
@@ -1442,7 +1445,7 @@ fn exec(
         tree_rows.deinit(gpa);
     }
     var tree_log: ?host_mod.journal.Journal = if (sessions != null and options.max_depth > 0 and
-        (engine.serves(.claude) or engine.serves(.codex)))
+        engine.serves_agents)
     log: {
         const name = try init.arena.allocator().print("{s}.tree", .{session_id});
         break :log host_mod.journal.Journal.open(
@@ -1461,8 +1464,7 @@ fn exec(
         };
     } else null;
     defer if (tree_log) |*l| l.deinit();
-    const agents: ?*host_mod.tree.Tree = if (comptime !(engine.serves(.claude) or
-        engine.serves(.codex))) null else if (options.max_depth > 0) try host_mod.tree.Tree.create(gpa, init.io, .{
+    const agents: ?*host_mod.tree.Tree = if (comptime !engine.serves_agents) null else if (options.max_depth > 0) try host_mod.tree.Tree.create(gpa, init.io, .{
         // The root's provider after a ChatGPT login moved it to the ChatGPT backend.
         .provider = net.provider,
         .login = login_source,
@@ -1476,7 +1478,7 @@ fn exec(
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,
         .relative_addressing = options.relative_addressing,
-        .harness = if (codex) .codex else if (grok) .grok else .claude,
+        .harness = if (codex) .codex else if (grok) .grok else if (generic) .generic else .claude,
         // Each child runs cells of its own, in a sandbox of its own, as the root does.
         .cells = if (orchestration != null and std.mem.eql(
             u8,

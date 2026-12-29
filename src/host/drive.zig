@@ -54,10 +54,6 @@ pub const max_running = 16;
 /// The most cell operations and ended calls one sync waits for (`Queue.gather`).
 const max_gather = 1024;
 
-/// The claude, codex, and grok harnesses offer the agent tools, and a build that serves grok serves
-/// claude, so a build without claude and codex leaves the tree out.
-const agents_served = engine.serves(.claude) or engine.serves(.codex);
-
 pub const Queue = struct {
     gpa: std.mem.Allocator,
     items: std.ArrayList(Pending) = .empty,
@@ -213,7 +209,7 @@ pub const Queue = struct {
             _ = e.poll();
             if (self.inbox) |inbox| _ = try serve(inbox, e, true);
             // A command takes effect at the next poll.
-            if (agents_served) if (self.agent) |agent| if (try agent.serve(e) > 0) continue;
+            if (engine.serves_agents) if (self.agent) |agent| if (try agent.serve(e) > 0) continue;
             std.debug.assert(self.head <= self.items.items.len);
             std.debug.assert(self.calls.len <= max_running);
             if (self.head == self.items.items.len) {
@@ -259,7 +255,7 @@ pub const Queue = struct {
                 // Only SDK sessions register named hands. Never route one to the CLI workspace.
                 .select_hand => {
                     if (cancelled(self.items.items[self.head..], op.header.id)) continue;
-                    if (agents_served) if (self.agent) |agent| {
+                    if (engine.serves_agents) if (self.agent) |agent| {
                         try agent.selectHand(self, op.header.id, op.payload, e);
                         continue;
                     };
@@ -267,7 +263,7 @@ pub const Queue = struct {
                 },
                 .tool => {
                     if (cancelled(self.items.items[self.head..], op.header.id)) continue;
-                    if (agents_served) if (self.agent) |agent| if (agentTool(op.payload)) {
+                    if (engine.serves_agents) if (self.agent) |agent| if (agentTool(op.payload)) {
                         var arena: std.heap.ArenaAllocator = .init(self.gpa);
                         defer arena.deinit();
                         const reply = try agent.call(e, arena.allocator(), op.payload);
@@ -472,7 +468,7 @@ pub const Queue = struct {
             // agent that started this one.
             try self.checkYield(e, permit.io);
             if (self.inbox) |inbox| _ = try serve(inbox, e, false);
-            if (agents_served) if (self.agent) |agent| {
+            if (engine.serves_agents) if (self.agent) |agent| {
                 _ = try agent.serve(e);
             };
             _ = e.poll();

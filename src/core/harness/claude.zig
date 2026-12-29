@@ -1120,11 +1120,12 @@ const agent_tools: [agent_names.len]Tool = blk: {
 };
 
 /// The request shape a direct agent tool takes: a Messages tool, a Responses function in the form
-/// of Codex CLI's `tools.json`, or a function for xAI. xAI has no `strict`, and refuses a tool
-/// with a property whose schema is `false`, which the conditional rules hold
-/// (`developers/model-capabilities/text/structured-outputs`, Rejected schemas, read on
-/// 2026-12-29). So the last form leaves those rules out, and the tree enforces them on each call.
-pub const AgentShape = enum { messages, responses, xai };
+/// of Codex CLI's `tools.json`, a function for xAI, or a Chat Completions function. xAI has no
+/// `strict`, and refuses a tool with a property whose schema is `false`, which the conditional
+/// rules hold (`developers/model-capabilities/text/structured-outputs`, Rejected schemas, read on
+/// 2026-12-29). llama.cpp's `common/json-schema-to-grammar.cpp` refuses that schema too. So the
+/// last two forms leave those rules out, and the tree enforces them on each call.
+pub const AgentShape = enum { messages, responses, xai, chat };
 
 /// The agent tools as direct tools, each after a comma, in `shape`. The codex harness sends the
 /// same text, since the agent tree is zeptos's own and Codex CLI's has other tools.
@@ -1133,6 +1134,7 @@ pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.E
         try out.raw(switch (shape) {
             .messages => ",{\"name\":\"",
             .responses, .xai => ",{\"type\":\"function\",\"name\":\"",
+            .chat => ",{\"type\":\"function\",\"function\":{\"name\":\"",
         });
         try out.raw(tool.name);
         try out.raw("\",\"description\":\"");
@@ -1140,12 +1142,12 @@ pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.E
         try out.raw(switch (shape) {
             .messages => "\",\"input_schema\":",
             .responses => "\",\"strict\":false,\"parameters\":",
-            .xai => "\",\"parameters\":",
+            .xai, .chat => "\",\"parameters\":",
         });
         var at: u32 = 0;
         for ([_]?Splice{
             if (relative) edit else null,
-            if (shape == .xai) cut else null,
+            if (shape == .xai or shape == .chat) cut else null,
         }) |splice_or_null| if (splice_or_null) |e| {
             std.debug.assert(e.at >= at);
             try out.raw(tool.schema[at..e.at]);
@@ -1154,7 +1156,7 @@ pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.E
         };
         std.debug.assert(at < tool.schema.len);
         try out.raw(tool.schema[at..]);
-        try out.byte('}');
+        try out.raw(if (shape == .chat) "}}" else "}");
     }
 }
 

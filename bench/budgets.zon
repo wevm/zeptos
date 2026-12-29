@@ -484,7 +484,8 @@
     // A budget checked without overflow, and the revision a completion confirms: +48 bytes.
     // The ends that agents' logs lost: 143,028 bytes, plus 100 (2026-12-25, shared-session gaps).
     // A tree on the grok harness: 143,476 bytes, plus 100 (2026-12-29, grok agent trees).
-    .tree_wasm_bytes = 143_576,
+    // A tree on the generic harness: 143,587 bytes, plus 100 (2026-12-29, generic agent trees).
+    .tree_wasm_bytes = 143_687,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
@@ -1392,7 +1393,9 @@
     // (2026-12-29, the generic harness on Codex CLI's texts).
     // The engine shared with the three harnesses: 251,156 bytes on CI at cecf35e,
     // plus 256 (2026-12-29, native harnesses).
-    .wasm_chat_bytes = 251_412,
+    // Agent trees on the generic harness, which a chat-only build now serves:
+    // 261,286 bytes on an orb, plus 256 (2026-12-29, generic agent trees).
+    .wasm_chat_bytes = 261_542,
     // The gemini family alone, Interactions with the gemini harness: 2,415,824 and 201,547 bytes,
     // plus 256 each (2026-12-29, gemini).
     // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI

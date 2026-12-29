@@ -1066,13 +1066,7 @@ pub fn writeTail(out: *json.Out, request: Request) json.Error!void {
         try out.raw(",\"tools\":[");
         for (request.tools, 0..) |tool, i| {
             if (i > 0) try out.byte(',');
-            try out.raw("{\"type\":\"function\",\"function\":{\"name\":");
-            try out.string(tool.name);
-            try out.raw(",\"description\":");
-            try out.string(tool.description);
-            try out.raw(",\"parameters\":");
-            try out.raw(tool.parameters);
-            try out.raw("}}");
+            try writeTool(out, tool);
         }
         if (request.host_tools.len > 0) {
             if (request.tools.len > 0) try out.byte(',');
@@ -1087,6 +1081,24 @@ pub fn writeTail(out: *json.Out, request: Request) json.Error!void {
             if (parallel) ",\"parallel_tool_calls\":true" else ",\"parallel_tool_calls\":false",
         );
     }
+    try writeLimits(out, request);
+}
+
+/// One function tool.
+pub fn writeTool(out: *json.Out, tool: Tool) json.Error!void {
+    std.debug.assert(tool.name.len > 0);
+    std.debug.assert(tool.parameters.len > 0);
+    try out.raw("{\"type\":\"function\",\"function\":{\"name\":");
+    try out.string(tool.name);
+    try out.raw(",\"description\":");
+    try out.string(tool.description);
+    try out.raw(",\"parameters\":");
+    try out.raw(tool.parameters);
+    try out.raw("}}");
+}
+
+/// The end of the body after the tools: the output limit and the effort.
+pub fn writeLimits(out: *json.Out, request: Request) json.Error!void {
     if (request.max_tokens) |limit| {
         try out.raw(",\"");
         try out.raw(@tagName(request.limit_field));

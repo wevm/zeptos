@@ -548,7 +548,7 @@ describe('hand', () => {
       await expect(client.session.create()).rejects.toThrow('default')
       await expect(client.session.create({ hand: 'other' })).rejects.toThrow('names no hand')
       await expect(
-        client.session.create({ hand: 'local', harness: 'generic', maxDepth: 1 }),
+        client.session.create({ hand: 'local', harness: 'gemini', maxDepth: 1 }),
       ).rejects.toThrow('maxDepth')
       await expect(client.session.create({ deadline: 1, hand: 'local' })).rejects.toThrow(
         'deadline',

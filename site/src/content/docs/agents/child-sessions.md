@@ -4,7 +4,7 @@ Start a background task when the parent needs a result. Open a foreground conver
 
 ## Follow up on a task
 
-Use the claude, codex, or grok harness with a workspace and `maxDepth` above zero. The root has ID 0. Pass `parentId` to create a child under another agent.
+Use the claude, codex, grok, or generic harness with a workspace and `maxDepth` above zero. The root has ID 0. Pass `parentId` to create a child under another agent.
 
 ```ts
 // Ask the same agent a follow-up after its parent receives the first result.

@@ -744,7 +744,8 @@ export async function create<
   const harness = chosenHarness ?? 'claude'
   const agentHarness = AgentTree.harnesses.find((name) => name === harness)
   // The effort a child inherits when the session sets none, as `childEffort` in `src/engine.zig`.
-  const childEffort = options.effort ?? (harness === 'grok' ? '' : 'medium')
+  const childEffort =
+    options.effort ?? (harness === 'grok' || harness === 'generic' ? '' : 'medium')
   // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
   // with the workspace that runs the cells' calls, or the default `codeMode()` of `zeptos`. Its
   // cells call the host's tools as nested tools. In an agent tree every agent runs it. A client's
@@ -765,7 +766,7 @@ export async function create<
     if (maxDepth > 0 && (!agentHarness || !environment))
       return {
         option: 'maxDepth',
-        reason: 'needs the claude, codex, or grok harness and the workspace plugin',
+        reason: 'needs the claude, codex, grok, or generic harness and the workspace plugin',
       }
     // A hand's catalog holds the codex and claude harnesses' tools, as in `zeptos`.
     if (
@@ -2273,7 +2274,7 @@ export declare namespace create {
     /**
      * How many levels deep the model may start agents with the agent tools. Each agent is an
      * engine of its own running the workspace's tools in the same root, on the session's harness
-     * and provider. Needs the claude, codex, or grok harness and the workspace plugin.
+     * and provider. Needs the claude, codex, grok, or generic harness and the workspace plugin.
      * @default 0, no agent tools
      */
     maxDepth?: number | undefined
