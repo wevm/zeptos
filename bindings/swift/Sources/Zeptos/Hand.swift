@@ -65,6 +65,13 @@ public enum Hand {
     /// With `workspace`, closes the connection or ends the command's process this many milliseconds
     /// after a turn that used the hand. Nil keeps the hand until the session closes.
     public var idleMs: Double?
+    /// With `workspace`, and `command` or `connect`, reaches a hand for each agent, so each has one
+    /// of its own. `ZEPTOS_AGENT_SESSION` in the environment of `command`, or the id that `connect`
+    /// takes, names the agent's session, or for an agent that another one started, the session of
+    /// the agent below the root. The variable is unset for the root. Every hand works in
+    /// `workspace`, on a machine of its own or on one they share. An agent's hand ends when its
+    /// session closes.
+    public var perAgent = false
     /// The local directory whose facts the harness reports. Defaults to the current directory.
     public var root: String?
     /// The directory the hand works in, as the hand reports it. With it the model is called without
@@ -75,9 +82,11 @@ public enum Hand {
     /// Starts `command` under `sh -c` on macOS and exchanges one JSON frame per line.
     public init(
       allowedTools: [String]? = nil, command: String, description: String? = nil,
-      id: String? = nil, idleMs: Double? = nil, root: String? = nil, workspace: String? = nil
+      id: String? = nil, idleMs: Double? = nil, perAgent: Bool = false, root: String? = nil,
+      workspace: String? = nil
     ) {
       endpoint = .command(command)
+      self.perAgent = perAgent
       self.allowedTools = allowedTools
       self.description = description
       self.id = id
@@ -92,10 +101,11 @@ public enum Hand {
     public init(
       allowedTools: [String]? = nil,
       connect: @escaping @ZeptosActor @Sendable (_ sessionId: String) async throws -> any Socket,
-      description: String? = nil, id: String? = nil, idleMs: Double? = nil, root: String? = nil,
-      workspace: String? = nil
+      description: String? = nil, id: String? = nil, idleMs: Double? = nil, perAgent: Bool = false,
+      root: String? = nil, workspace: String? = nil
     ) {
       endpoint = .connect(connect)
+      self.perAgent = perAgent
       self.allowedTools = allowedTools
       self.description = description
       self.id = id
@@ -153,6 +163,13 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   if let idleMs = options.idleMs, options.workspace == nil || !(idleMs >= 0) {
     throw BaseError("A hand needs `workspace` and at least 0 ms for `idleMs`.")
   }
+  if options.perAgent {
+    var socket = false
+    if case .socket = options.endpoint { socket = true }
+    if options.workspace == nil || options.id != nil || socket {
+      throw BaseError("`perAgent` needs `workspace`, and excludes `id` and `url`.")
+    }
+  }
   if case let .socket(address) = options.endpoint, address.lines == nil {
     throw BaseError("A hand header is not valid, or is one the hand sets itself.")
   }
@@ -166,19 +183,23 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     id: options.id.map { "hand:\($0)" } ?? "hand",
     config: { context in
       let connection = HandConnection(options, session: context.session.id)
+      let agents = HandAgents()
       let unnamed = options.id == nil
       var catalog: Plugin.Workspace.Hand?
       if unnamed && options.workspace == nil { catalog = try await connection.select(root: true) }
       context.session.on(.events) { events in
         for event in events {
           switch event.payload {
-          case .runCompleted, .runFailed: connection.endTurn(unnamed: unnamed)
+          case .runCompleted, .runFailed:
+            connection.endTurn(unnamed: unnamed)
+            for agent in agents.open.values { agent.turn = connection.turn }
           default: break
           }
         }
       }
       context.session.on(.status) { [weak session = context.session] status in
-        if status == .closed { session?.closings.append(connection.close()) }
+        guard status == .closed else { return }
+        for agent in [connection] + agents.open.values { session?.closings.append(agent.close()) }
       }
       var environment = Workspace.environment(root)
       environment.workdir = options.workspace ?? catalog?.workspace ?? root
@@ -187,10 +208,29 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
         run: { call in try await connection.run(call) })
       workspace.description = options.description
       workspace.selectHand = { root in try await connection.select(root: root) }
+      if options.perAgent {
+        workspace.forAgent = { [weak session = context.session] agent in
+          let own = HandConnection(options, session: context.session.id, agent: agent)
+          own.turn = connection.turn
+          agents.open[ObjectIdentifier(own)] = own
+          return (
+            close: {
+              agents.open[ObjectIdentifier(own)] = nil
+              session?.closings.append(own.close())
+            },
+            run: { call in try await own.run(call) }
+          )
+        }
+      }
       return .init(workspace: workspace)
     })
   plugin.handId = .some(options.id)
   return plugin
+}
+
+/// The hands of a session's agents, with `perAgent`.
+@ZeptosActor private final class HandAgents {
+  var open: [ObjectIdentifier: HandConnection] = [:]
 }
 
 /// A nested call keeps its transport acknowledgment until the journal accepts its result.
@@ -207,6 +247,8 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   private let allowedTools: [String]?
   private let endpoint: Hand.Endpoint
   private let session: String
+  /// The session that the hand's owner reads, for `connect`.
+  private let owner: String
   private let host = randomUUID()
   // A hand that declares its workspace is reached with the first call, and rests after a turn.
   private let declared: String?
@@ -226,7 +268,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   private var attaching: Future<Result<HandCodec.Catalog, Error>>?
   private var closing = false
   private var selected = false
-  private var turn: UInt32 = 1
+  fileprivate(set) var turn: UInt32 = 1
   // A surviving hand keeps unacked replies by id. Never start a new brain's ids at one.
   private var nextId = UInt64.random(in: 1...(1 << 52))
   // The requests the hand holds, which resume together after a drop.
@@ -237,10 +279,19 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   private var beside: [Future<Void>] = []
   private let closed = Future<Void>()
 
-  init(_ options: Hand.Options, session: String) {
+  /// `agent` is the session of the agent, or of its ancestor below the root. Nil is the root.
+  init(_ options: Hand.Options, session: String, agent: String? = nil) {
     allowedTools = options.allowedTools
     declared = options.workspace
-    endpoint = options.endpoint
+    if options.perAgent, case let .command(command) = options.endpoint {
+      // The shell sets the name that the command reads, as `attachFor` in `src/sdk/session.zig`.
+      let name = "ZEPTOS_AGENT_SESSION"
+      let line = agent.map { "export \(name)=\($0)" } ?? "unset \(name)"
+      endpoint = .command("\(line)\n\(command)")
+    } else {
+      endpoint = options.endpoint
+    }
+    owner = agent ?? session
     id = options.id
     idleMs = options.idleMs
     self.session = session
@@ -268,7 +319,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     if let attaching {
       _ = try await attaching.value.get()
     } else if catalog == nil {
-      let current = try HandWire(endpoint, session: session)
+      let current = try HandWire(endpoint, session: owner)
       wire = current
       let pending = Future<Result<HandCodec.Catalog, Error>>()
       attaching = pending
@@ -474,7 +525,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     let deadline = monotonicMs() + 30_000
     while !closing && monotonicMs() < deadline {
       do {
-        let current = try HandWire(endpoint, session: session)
+        let current = try HandWire(endpoint, session: owner)
         let greeting = try await current.greet(timeout: max(0, deadline - monotonicMs()))
         if closing || greeting.hand.workspace != previous.hand.workspace
           || greeting.hand.tools != previous.hand.tools || greeting.hand.cells != previous.hand.cells

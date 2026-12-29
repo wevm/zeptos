@@ -276,6 +276,15 @@ import Foundation
     }
   }
 
+  /// The session of `node`, or of its ancestor below the root.
+  func agent(of node: UInt32) -> String {
+    var top = node
+    while let parent = snapshot(start: top, limit: 1).first?.parent, parent != 0 {
+      top = UInt32(parent)
+    }
+    return logs[top]?.id ?? ""
+  }
+
   func snapshot(start: UInt32 = 0, limit: UInt32 = .max, depth: UInt32 = .max) -> [Tree.Node] {
     guard !closed, let reply = Reply(zt_page(handle, start, limit, depth)),
       var nodes = try? JSONDecoder().decode([Tree.Node].self, from: Data(reply.text.utf8))

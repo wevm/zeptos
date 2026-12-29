@@ -532,13 +532,16 @@ export async function create<
   )
   state.hands = configured.hands
   // Each child can outlive the root turn that spawned it. Never share a mutable selection.
-  function route(sessionId: string) {
+  function route(sessionId: string, agent?: string) {
+    const own = agent === undefined ? undefined : configured.workspace?.forAgent?.(agent)
     const target = {
+      /** Ends the hand that only this agent uses. */
+      close: own?.close,
       hand: undefined as string | undefined,
       /** The session's journal held records when it opened. */
       resumed: false,
       sessionId,
-      workspace: configured.workspace,
+      workspace: own ? { ...configured.workspace!, run: own.run } : configured.workspace,
       async selectHand(selector: string, signal: AbortSignal) {
         target.workspace = undefined
         const workspace = state.hands.get(selector)
@@ -996,7 +999,7 @@ export async function create<
       maxNodes: (options.maxAgents ?? 255) + 1,
       model,
       open(child) {
-        const childRoute = route(child.session)
+        const childRoute = route(child.session, child.agent)
         const record = state.children.get(child.id)!
         const pending: string[] = []
         const outcomes: Request[] = []
@@ -1004,7 +1007,7 @@ export async function create<
         let childJournaled = journals.get(child.id)?.length ?? 0
         childRoute.resumed = childJournaled > 0
         journals.delete(child.id)
-        return module.open({
+        const engine = module.open({
           call: (call) =>
             AgentTree.names.has(call.name)
               ? state.tree!.call({
@@ -1105,6 +1108,14 @@ export async function create<
               }
             : {}),
         })
+        if (!childRoute.close) return engine
+        return {
+          ...engine,
+          close() {
+            engine.close()
+            childRoute.close!()
+          },
+        }
       },
       policy: options.policy,
       rejected(input) {

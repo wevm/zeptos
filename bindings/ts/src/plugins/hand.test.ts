@@ -865,6 +865,58 @@ describe('hand', () => {
     },
   )
 
+  test("gives each agent a hand of its own, whose command reads the agent's session", async () => {
+    // The same fixture. Two hands in one folder run the agents' calls side by side, so agent 2 finds
+    // `a-busy` and submits `PAR1ALLEL`.
+    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+    const server = await Replay.start({
+      fixture: 'zeptos/cell-agents-drives-bound.json',
+      mode: 'script',
+    })
+    const client = Client.create({
+      plugins: [
+        hand({
+          command:
+            `echo "agent=\${ZEPTOS_AGENT_SESSION-root}" >> ${work}.started; ` +
+            `exec ${zeptos} hand --stdio -C ${work}`,
+          perAgent: true,
+          root: work,
+          workspace: work,
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
+    })
+    try {
+      const session = await client.session.create({ maxDepth: 2, model: 'custom-claude' })
+      const texts: string[] = []
+      session.on('events', (events) => {
+        for (const event of events)
+          if (event.type === 'assistant.message') texts.push(event.payload.text)
+      })
+      await session.send({ prompt: 'ping', requestId: 'r1' })
+      await session.settle()
+
+      expect(texts).toContain('Parallel.')
+      expect(texts).not.toContain('Serial.')
+      // Only the agents call Bash, so the root's hand never starts.
+      expect(
+        (await Fs.readFile(`${work}.started`, 'utf8')).trim().split('\n').sort(),
+      ).toStrictEqual(
+        session
+          .tree()
+          .nodes.slice(1)
+          .map((node) => `agent=${node.sessionId}`)
+          .sort(),
+      )
+    } finally {
+      await client.dispose()
+      await server.close()
+      await Promise.all(
+        [work, `${work}.started`].map((dir) => Fs.rm(dir, { force: true, recursive: true })),
+      )
+    }
+  })
+
   test("sends the recorded frames to a hand that plays the golden's hand side", async () => {
     // The golden's brain frames, with machine facts named (`tests/golden/README.md`). The close
     // frame is the WebSocket's, which the stdio transport does not send.
@@ -1278,6 +1330,10 @@ describe('hand', () => {
   test('refuses an idle time without a workspace, and the generic harness', async () => {
     expect(() => hand({ command: 'true', idleMs: 1 })).toThrowErrorMatchingInlineSnapshot(
       `[TypeError: A hand needs \`workspace\` and at least 0 ms for \`idleMs\`.]`,
+    )
+    // Without `workspace`, the hands could work in different directories, which the model never sees.
+    expect(() => hand({ command: 'true', perAgent: true })).toThrowErrorMatchingInlineSnapshot(
+      `[TypeError: \`perAgent\` needs \`workspace\`, and excludes \`id\` and \`url\`.]`,
     )
     const client = Client.create({
       plugins: [hand({ command: 'true', workspace: '/w' })],

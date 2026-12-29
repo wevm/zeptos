@@ -171,4 +171,6 @@ pub const Hand = struct {
     workspace: ?[]const u8 = null,
     /// How long after a turn a hand with `workspace` is let go. Null keeps it.
     idle_ms: ?u32 = null,
+    /// Whether each agent starts `command` for itself.
+    per_agent: bool = false,
 };
