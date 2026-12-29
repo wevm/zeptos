@@ -179,7 +179,7 @@ describe('from', () => {
       await session.send({ prompt: 'Reply with the single word pong.' }),
     )
 
-    expect(finished.result?.ok?.message).toBe('PONG!')
+    expect(finished.result?.ok?.message).toBe('pong')
     expect(sent).toStrictEqual([[`${server.url}/v1/chat/completions`, 'Bearer gateway-token']])
     await client.dispose()
   })

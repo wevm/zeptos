@@ -1,5 +1,5 @@
 //! The native host's Claude harness tools `Bash`, `TaskStop`, `Read`, `Write`, and `Edit`, and
-//! the codex (`codexCall`) and generic (`genericCall`) harnesses' catalogs.
+//! the codex catalog (`codexCall`), which the codex and generic harnesses share.
 //!
 //! The tool semantics live in `src/workspace/workspace.zig`, shared with JavaScript hosts. This
 //! file supplies what they cannot do themselves: the filesystem interface on `std.Io`, and the
@@ -45,6 +45,9 @@ const tools = @import("workspace");
 pub const rules = tools.rules;
 const core = @import("core");
 const engine = @import("engine");
+
+/// Whether this build links a harness that offers the codex catalog.
+const serves_codex = engine.serves(.codex) or engine.serves(.generic);
 const spawn = @import("spawn.zig");
 const fs = tools.fs;
 const tasks = tools.tasks;
@@ -83,12 +86,11 @@ pub const Workspace = struct {
     /// replay and the TypeScript workspace test run (`build.zig`, `counted_task_ids`).
     counted_task_ids: bool = false,
     draws: u8 = 0,
-    /// The calls are the codex harness's catalog (`codexCall`), not the Claude harness's.
+    /// The calls are the codex catalog (`codexCall`), which the codex and generic harnesses
+    /// offer, not the Claude harness's.
     codex: bool = false,
-    /// The codex harness's model, which sets how `exec_command` output is cut.
+    /// The session's model, which sets how `exec_command` output is cut.
     model: []const u8 = "",
-    /// The calls are the generic harness's catalog (`genericCall`).
-    generic: bool = false,
     /// Read state, the shell's working directory, and the task table, carried between calls.
     tools: tools.Workspace,
     /// Guards the shared fields of every job. `ended` is broadcast when a job is done or stalls.
@@ -214,16 +216,12 @@ pub const Workspace = struct {
     ) error{OutOfMemory}!Begun {
         // A command the brain's sandbox delegates runs alike in every catalog.
         if (std.mem.eql(u8, name, "sh.command")) return .{ .done = try self.delegateCall(input) };
-        // A build that links only the chat family serves only the generic catalog.
-        if (engine.serves(
-            .generic,
-        ) and (self.generic or (!engine.serves(.claude) and !engine.serves(.codex)))) return .{
-            .done = try self.genericCall(name, input),
-        };
-        // A build without the anthropic family serves only the codex catalog.
-        if (engine.serves(
-            .codex,
-        ) and (self.codex or !engine.serves(.claude))) return self.beginCodex(name, input);
+        // A build without the anthropic family serves only the codex catalog, which the codex
+        // and generic harnesses share.
+        if (serves_codex and (self.codex or !engine.serves(.claude))) return self.beginCodex(
+            name,
+            input,
+        );
         if (std.mem.eql(u8, name, "TaskStop")) return .{ .done = try self.taskStop(input) };
         if (!std.mem.eql(u8, name, "Bash")) return .{
             .done = try self.tools.run(self.files(), name, input),
@@ -420,39 +418,6 @@ pub const Workspace = struct {
             model,
             budget,
         );
-    }
-
-    /// One call of the generic harness's catalog, fx's tools at 1ed36ddd (vercel-labs/fx,
-    /// Apache-2.0), as `tools.generic` plans and words it, which lists its differences from fx.
-    fn genericCall(
-        self: *Workspace,
-        name: []const u8,
-        input: []const u8,
-    ) error{OutOfMemory}!Result {
-        if (!std.mem.eql(u8, name, "shell")) return tools.generic.run(
-            self.gpa,
-            self.files(),
-            self.root,
-            name,
-            input,
-        );
-        var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const shell = switch (try tools.generic.prepareShell(self.gpa, arena, self.root, input)) {
-            .reply => |reply| return reply,
-            .run => |shell| shell,
-        };
-        const io = self.io;
-        const started = Io.Clock.awake.now(io);
-        const ran = switch (try self.runScript(arena, shell.script, shell.cwd)) {
-            .ran => |ran| ran,
-            .failed => |text| return .{ .text = text, .is_error = true },
-        };
-        const duration_ms: u64 = @intCast(
-            @max(0, started.durationTo(Io.Clock.awake.now(io)).toMilliseconds()),
-        );
-        return tools.generic.finishShell(self.gpa, ran.output, ran.code, duration_ms);
     }
 
     const Ran = union(enum) { ran: struct { output: []const u8, code: u32 }, failed: []u8 };
@@ -1218,7 +1183,7 @@ const Capture = struct {
     }
 };
 
-/// The output a codex or generic command keeps: Codex CLI's `UNIFIED_EXEC_OUTPUT_MAX_BYTES`
+/// The output a codex catalog command keeps: Codex CLI's `UNIFIED_EXEC_OUTPUT_MAX_BYTES`
 /// (`core/src/unified_exec/mod.rs` at rust-v0.169.1).
 const script_capture_bytes: u32 = 1 << 20;
 

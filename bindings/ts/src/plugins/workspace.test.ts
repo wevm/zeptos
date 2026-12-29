@@ -244,14 +244,15 @@ const harnessCases: readonly HarnessCase[] = [
     model: 'gpt-6.1-sol',
     prompt: 'fix notes',
   },
-  // The `shell` and file tools of the generic harness, and their failures, modes, and paging.
+  // The codex catalog over Chat Completions: commands, an `apply_patch` heredoc, a `workdir`,
+  // and calls the catalog refuses.
   { fixture: 'generic-tools', harness: 'generic', model: 'custom-chat', prompt: 'do it' },
   { fixture: 'generic-tool-edges', harness: 'generic', model: 'custom-chat', prompt: 'do it' },
 ]
 
 /**
  * Every request body in `record` as text, with the directory, the session, and the measured
- * values replaced: a codex result's chunk id and wall time and a generic result's `duration_ms`.
+ * values replaced: a command result's chunk id and wall time.
  */
 async function harnessBodies(record: string, work: string): Promise<readonly string[]> {
   const names = (await Fs.readdir(record)).sort(
@@ -275,7 +276,6 @@ async function harnessBodies(record: string, work: string): Promise<readonly str
         .replace(/<timezone>[^<]*<\/timezone>/, '<timezone><tz></timezone>')
         .replace(/Chunk ID: [0-9a-f]{6}/g, 'Chunk ID: <chunk>')
         .replace(/Wall time: \d+\.\d{4} seconds/g, 'Wall time: <t> seconds')
-        .replace(/duration_ms\\":\d+/g, 'duration_ms\\":<ms>')
     }),
   )
 }

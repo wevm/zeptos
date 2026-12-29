@@ -150,7 +150,7 @@ import Foundation
     /// Stable resource and API version for recovery, for example `room/42/v1`.
     public var resourceId: String?
     /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's base
-    /// prompt on `codex`, and the generic prompt on `generic`. @default the harness's prompt
+    /// prompt on `codex` and `generic`. @default the harness's prompt
     public var system: String?
 
     /// Creates the options.
@@ -716,8 +716,10 @@ import Foundation
         ("parallel_tools", client.options.parallelTools.map { .bool($0) }),
         ("eager_calls", client.options.eagerCalls == true ? .bool(true) : nil),
         ("date", .string(Session.today())),
-        // The time zone the codex harness tells the model, as the native host reads it.
-        ("timezone", options.harness == "codex" ? .string(Session.timezone()) : nil),
+        // The time zone the codex and generic harnesses tell the model, as the native host reads
+        // it.
+        ("timezone", options.harness == "codex" || options.harness == "generic"
+          ? .string(Session.timezone()) : nil),
         ("context_window_tokens", compaction?.windowTokens.map { .number(Double($0)) }),
         ("max_depth", maxDepth > 0 ? .number(Double(maxDepth)) : nil),
         ("relative_addressing", options.relativeAddressing == true ? .bool(true) : nil),

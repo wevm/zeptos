@@ -428,7 +428,7 @@ test "an openaiCompatible session runs the generic harness over Chat Completions
     const finished = try session.wait("r1");
     try testing.expectEqual(.completed, finished.status);
     try testing.expectEqualStrings("pong", finished.result.?.ok.message);
-    // `tests/oracle/fx/generic-ping`: the path under the base URL, and the key as a bearer token.
+    // The Chat Completions path under the base URL, and the key as a bearer token.
     const text = try std.Io.Dir.cwd().readFileAlloc(
         io,
         try std.fs.path.join(arena, &.{ record, "req-0.json" }),
@@ -577,7 +577,7 @@ test "an ollama session replays the recorded Ollama exchange and sends no key" {
     const finished = try session.wait("r1");
     try testing.expectEqual(.completed, finished.status);
     // `tests/fixtures/ollama/ping.json`: Ollama's recorded answer.
-    try testing.expectEqualStrings("PONG!", finished.result.?.ok.message);
+    try testing.expectEqualStrings("pong", finished.result.?.ok.message);
     const sent = try head(arena, record, 0);
     try testing.expectEqualStrings("/v1/chat/completions", sent.path);
     try testing.expectEqual(null, sent.headers.get("authorization"));

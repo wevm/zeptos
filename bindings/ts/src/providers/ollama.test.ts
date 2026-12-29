@@ -30,8 +30,8 @@ describe('ollama', () => {
       await session.send({ prompt: 'Reply with the single word pong.' }),
     )
 
-    // `tests/fixtures/ollama/ping.json` holds Ollama 0.40.16's answer.
-    expect(finished.result?.ok?.message).toBe('PONG!')
+    // `tests/fixtures/ollama/ping.json` holds Ollama 0.40.26's answer.
+    expect(finished.result?.ok?.message).toBe('pong')
     expect(sent).toStrictEqual([[`${server.url}/v1/chat/completions`, null, null]])
     await client.dispose()
   })

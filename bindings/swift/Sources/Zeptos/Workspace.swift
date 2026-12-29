@@ -66,13 +66,13 @@ private func cString<T>(_ value: T) -> String {
 }
 
 /// The harness's own tools in `options.root`, as `workspace()` in `zeptos/plugins`: Read, Write,
-/// Edit, Bash, and TaskStop for the claude harness, `exec_command` and `apply_patch` for codex,
-/// and the generic tools for generic, run by the static library from the same Zig code `zeptos`
-/// runs natively (`src/workspace/`). A Bash command run with `run_in_background`, or one that
-/// reaches its timeout and does not start with `sleep`, keeps running, and the model gets a
-/// notice when it ends. A turn waits for those before it ends, and the end of a request stops
-/// what still runs. Bash needs a host that may start processes, such as macOS. Throws when `root`
-/// does not exist.
+/// Edit, Bash, and TaskStop for the claude harness, and `exec_command` and `apply_patch` for codex
+/// and generic, run by the static library from the same Zig code `zeptos` runs
+/// natively (`src/workspace/`). A Bash command run with `run_in_background`, or one that reaches
+/// its timeout and does not start with `sleep`, keeps running, and the model gets a notice when
+/// it ends. A turn waits for those before it ends, and the end of a request stops what still
+/// runs. Bash needs a host that may start processes, such as macOS. Throws when `root` does not
+/// exist.
 public func workspace(_ options: Workspace.Options) throws -> Plugin {
   guard let resolved = realpath(options.root, nil) else {
     throw Workspace.RootError(shortMessage: "\(errnoName(errno)): \(options.root)")

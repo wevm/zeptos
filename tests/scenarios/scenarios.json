@@ -1382,7 +1382,7 @@
   },
   {
     "name": "generic-system",
-    "note": "The generic harness without a workspace sends the host's system prompt in place of fx's, no fx tools, and no turn context or permission text.",
+    "note": "The generic harness without a workspace sends the host's system prompt in place of Codex's, no exec_command, and no environment or permission text.",
     "fixture": "zeptos/generic-ping.json",
     "provider": "openaiCompatible",
     "session": {
@@ -2633,7 +2633,7 @@
     "fixture": "zeptos/generic-tools.json",
     "provider": "openaiCompatible",
     "workspace": {
-      "notes.txt": "old line\n"
+      "README.md": "# demo\n"
     },
     "session": {
       "id": "s",
@@ -2813,9 +2813,9 @@
     ]
   },
   {
-    "name": "generic-edit-latin1",
-    "note": "`edit_file` on a file that is not UTF-8 finds its text twice. The answer quotes the lines with each invalid byte as U+FFFD, since a tool result is a JSON string.",
-    "fixture": "zeptos/generic-edit-latin1.json",
+    "name": "generic-output-latin1",
+    "note": "`exec_command` prints a file that is not UTF-8. The result shows each invalid byte as U+FFFD, since a tool result is a JSON string.",
+    "fixture": "zeptos/generic-output-latin1.json",
     "provider": "openaiCompatible",
     "workspace": {
       "README.md": "# demo\n"
@@ -7948,7 +7948,7 @@
   },
   {
     "name": "generic-compact",
-    "note": "The generic harness asks for fx's compaction notes past 80% of a 200,000 token window, and the next request sends the compacted conversation and the kept round.",
+    "note": "The generic harness asks for its compaction notes past 80% of a 200,000 token window, and the next request sends the compacted conversation and the kept round.",
     "fixture": "zeptos/generic-compact.json",
     "provider": "openaiCompatible",
     "workspace": {
@@ -8188,7 +8188,7 @@
   },
   {
     "name": "generic-overflow",
-    "note": "The provider refuses the second turn's request for its maximum context length, so the turn summarizes the first turn. fx's notes keep its prompt and reply verbatim inside their framing, so the summary is no smaller and the turn fails instead of retrying the same overflow (C19).",
+    "note": "The provider refuses the second turn's request for its maximum context length, so the turn summarizes the first turn. The generic harness's notes keep its prompt and reply verbatim inside their framing, so the summary is no smaller and the turn fails instead of retrying the same overflow (C19).",
     "fixture": "zeptos/generic-overflow.json",
     "provider": "openaiCompatible",
     "session": {

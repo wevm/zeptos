@@ -190,7 +190,7 @@ enum WorkspaceProcess {
     kill(-pid, SIGKILL)
   }
 
-  /// The output a codex or generic command keeps, as `headTail` in `internal/Workspace.ts` and
+  /// The output a codex catalog command keeps, as `headTail` in `internal/Workspace.ts` and
   /// the native host's `HeadTail`: Codex CLI's `HeadTailBuffer` of 1 MiB (`codex-rs` at
   /// rust-v0.169.1). The first 512 KiB and the newest 512 KiB stay, with Codex's omission marker
   /// between them once bytes were dropped.

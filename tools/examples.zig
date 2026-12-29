@@ -101,7 +101,7 @@ const cases = [_]Case{
         .fixture = "ollama/ping.json",
         .base_env = "ZEPTOS_OLLAMA_BASE_URL",
         .base_path = "/v1",
-        .stdout = "PONG!\n",
+        .stdout = "pong\n",
     },
     .{
         .example = "vendors",

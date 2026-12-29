@@ -4262,8 +4262,8 @@ pub const Engine = struct {
             .model = self.model,
             .reader = self.chatTag(),
             .env = .{
+                .timezone = self.timezone,
                 .workdir = self.workdir,
-                .os_version = self.os_version,
                 .shell = self.shell,
                 .date = self.date,
             },
@@ -14376,19 +14376,18 @@ test "the generic harness posts Chat Completions requests and sends a tool call 
             ":\"s1\",\"workdir\":\"/w\",\"date\":\"2026-11-18\"}",
     );
     try engine.command("{\"type\":\"send\",\"request_id\":\"r1\",\"text\":\"do it\"}");
-    // `tests/fixtures/zeptos/generic-tools.json`'s first reply: a `shell` call whose arguments come in
-    // two fragments, then `Done.`.
+    // An `exec_command` call whose arguments come in two fragments, then `Done.`.
     const call = chatStream(&.{
         "{\"role\":\"assistant\",\"content\":null}",
         "{\"tool_calls\":[{\"index\":0,\"id\":\"call_zcShell\",\"type\":\"function\",\"function" ++
-            "\":{\"name\":\"shell\",\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"c\"}}]}",
-        "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"ommand\\\":\\\"echo " ++
+            "\":{\"name\":\"exec_command\",\"arguments\":\"{\\\"c\"}}]}",
+        "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"md\\\":\\\"echo " ++
             "hi\\\"}\"}}]}",
     }, "tool_calls");
     const done = chatStream(&.{"{\"role\":\"assistant\",\"content\":\"Done.\"}"}, "stop");
     try host.serveScript(engine, &.{ call, done }, outTool);
 
-    // The head and path of tests/oracle/fx/generic-tools, the path after the base URL.
+    // The Chat Completions path after the base URL, and the system prompt first.
     try testing.expectEqual(@as(u32, 2), host.requests.items.len);
     const first = host.requests.items[0];
     const head = "POST /chat/completions\ncontent-type: application/json\naccept: " ++
@@ -14400,17 +14399,16 @@ test "the generic harness posts Chat Completions requests and sends a tool call 
         tool_payload = payload;
     };
     try testing.expectEqualStrings(
-        "{\"id\":\"call_zcShell\",\"name\":\"shell\",\"input\":{\"action\":\"run\",\"command\":" ++
-            "\"echo hi\"}}",
+        "{\"id\":\"call_zcShell\",\"name\":\"exec_command\",\"input\":{\"cmd\":\"echo hi\"}}",
         tool_payload.?,
     );
-    // The assistant message and the tool message as generic-tools req-1 records them, with this
-    // host's result.
+    // The assistant message with the call as the model streamed it, and the tool message with
+    // this host's result.
     const second = requestBody(host.requests.items[1]);
     const sent = "{\"role\":\"user\",\"content\":\"do " ++
         "it\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_zcShell\"" ++
-        ",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"action\\\"" ++
-        ":\\\"run\\\",\\\"command\\\":\\\"echo " ++
+        ",\"type\":\"function\",\"function\":{\"name\":\"exec_command\",\"arguments\":\"{" ++
+        "\\\"cmd\\\":\\\"echo " ++
         "hi\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"out\\n\",\"tool_call_id\":\"call_zcShell" ++
         "\"}],\"tools\":[";
     try testing.expect(std.mem.indexOf(u8, second, sent) != null);
@@ -14655,9 +14653,12 @@ test "a switch to another harness sends history as one transcript in the new har
         .{ .ignore_unknown_fields = true },
     );
     try testing.expectEqualStrings("custom-chat", chat_sent.model);
-    // The generic harness's system messages, the transcript, and the prompt.
+    // Codex's prompt and permissions as system messages, its environment, the transcript, and
+    // the prompt.
     const m = chat_sent.messages.len;
-    for (chat_sent.messages[0 .. m - 2]) |message| try testing.expectEqualStrings("system", message.role);
+    try testing.expectEqual(5, m);
+    for (chat_sent.messages[0 .. m - 3]) |message| try testing.expectEqualStrings("system", message.role);
+    try testing.expect(std.mem.startsWith(u8, chat_sent.messages[m - 3].content.?, "<environment_context>"));
     try testing.expectEqualStrings("user", chat_sent.messages[m - 2].role);
     const text = chat_sent.messages[m - 2].content.?;
     try testing.expect(std.mem.indexOf(u8, text, "User: again\n\nTool call exec_command: {\"cmd\": \"echo hi\"}\n\nTool result: out\n\nAssistant: Done.\n\n</transcript>") != null);

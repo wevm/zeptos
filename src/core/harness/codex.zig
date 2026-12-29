@@ -460,9 +460,8 @@ fn writeContext(out: *json.Out, options: Options, segment: u64, n: *u32) json.Er
         try out.byte(',');
     }
     try itemStart(out, options, segment, n, .developer);
-    try out.escaped("<permissions instructions>\n");
-    try out.escaped(comptime replaceOnce(danger_full_access, "{{ network_access }}", "enabled"));
-    try out.escaped(never ++ "</permissions instructions>");
+    try out.escaped(permissions.open ++ permissions.sandbox ++ permissions.never ++
+        permissions.close);
     try itemEnd(out);
     try out.byte(',');
     if (options.instructions.len > 0) {
@@ -979,8 +978,9 @@ fn itemEnd(out: *json.Out) json.Error!void {
     try out.raw("\"}]}");
 }
 
-/// `render_environment` of a full snapshot, escaped into the string `out` writes.
-fn writeEnvironment(out: *json.Out, env: Environment) json.Error!void {
+/// `render_environment` of a full snapshot, escaped into the string `out` writes. The generic
+/// harness sends it too.
+pub fn writeEnvironment(out: *json.Out, env: Environment) json.Error!void {
     try out.escaped(environment_head ++ "\n");
     inline for (.{
         .{ "cwd", "workdir" },
@@ -1036,7 +1036,17 @@ fn replaceOnce(
     return text[0..at] ++ with ++ text[at + needle.len ..];
 }
 
-const base_instructions = @embedFile("codex/codex-unknown-model.md");
+/// Codex's base prompt for a model it does not know, unescaped. The generic harness sends it too.
+pub const base_instructions = @embedFile("codex/codex-unknown-model.md");
+
+/// Codex's permission texts, unescaped: the tags around them, the sandbox of full access with
+/// network access, and approval policy never. The generic harness sends them too.
+pub const permissions = .{
+    .open = "<permissions instructions>\n",
+    .sandbox = replaceOnce(danger_full_access, "{{ network_access }}", "enabled"),
+    .never = never,
+    .close = "</permissions instructions>",
+};
 const prompt_gpt63_astra = @embedFile("codex/known-gpt-6.3-astra.md");
 const prompt_gpt62 = @embedFile("codex/known-gpt-6.2-sol.md");
 const prompt_gpt61_sol = @embedFile("codex/known-gpt-6.1-sol.md");
@@ -1085,8 +1095,9 @@ fn inner(comptime array: []const u8) []const u8 {
     return array[1 .. array.len - 1];
 }
 
-/// The custom catalog: Codex's `exec_command`.
-const catalog: []const u8 = inner(tools_json);
+/// The custom catalog: Codex's `exec_command`, as a Responses function object. The generic
+/// harness sends the same tool as a Chat Completions function.
+pub const catalog: []const u8 = inner(tools_json);
 /// A known model's direct catalog: `exec_command`, then `apply_patch`.
 const known_catalog: []const u8 = catalog ++ "," ++ apply_patch_json;
 /// The Code Mode catalog, `exec` and `wait`, for both custom and known models.

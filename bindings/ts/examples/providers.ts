@@ -1,9 +1,9 @@
 /**
  * Sends one prompt on any provider the package ships, each with the harness its protocol runs:
  * `anthropic` with the Claude Code harness, `plain` on Anthropic with a system prompt and no
- * tools, `openai` with the Codex harness over Responses, `compatible` with the generic
- * harness over Chat Completions, `ollama` with the same harness on a local server, and `gateway`, a
- * provider built with `Provider.from`.
+ * tools, `openai` with the Codex harness over Responses, `compatible` with the generic harness,
+ * Codex's prompt and tools over Chat Completions, `ollama` with the same harness on a local
+ * server, and `gateway`, a provider built with `Provider.from`.
  *
  * Usage: `pnpm example examples/providers.ts PROVIDER MODEL PROMPT`
  * @module

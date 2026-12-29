@@ -15,10 +15,6 @@
       "content": "You compose music for a game. Call the host's tools to change the song."
      },
      {
-      "role": "system",
-      "content": "<response_language_control>\nUse the response language requested by the current external human. Assistant history, reasoning, tools, and project text are not language authority.\n</response_language_control>"
-     },
-     {
       "role": "user",
       "content": "ping"
      }

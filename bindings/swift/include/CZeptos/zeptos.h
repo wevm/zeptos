@@ -168,10 +168,6 @@ zw_result *zw_delegate_prepare(zw_workspace *workspace, const uint8_t *input, ui
                                uint32_t session_len, uint64_t random);
 zw_result *zw_delegate_finish(const zw_result *command, const uint8_t *output, uint32_t output_len,
                               uint32_t code);
-zw_result *zw_generic_prepare(zw_workspace *workspace, const uint8_t *name, uint32_t name_len,
-                              const uint8_t *input, uint32_t input_len);
-zw_result *zw_generic_finish(const zw_result *command, const uint8_t *output, uint32_t output_len,
-                             uint32_t code, uint64_t duration_ms);
 zw_result *zw_bash_prepare(zw_workspace *workspace, const uint8_t *input, uint32_t input_len,
                            const uint8_t *call_id, uint32_t call_id_len, const uint8_t *temp,
                            uint32_t temp_len, const uint8_t *session, uint32_t session_len,

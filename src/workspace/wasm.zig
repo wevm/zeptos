@@ -77,11 +77,6 @@
 //!   `model`.
 //! - `zw_read_room(workspace, room)`: the u64 tokens a Read may return under `allow_large`, a
 //!   hand call's `output_token_budget`, or the u64 maximum for none.
-//! - `zw_generic_prepare(workspace, name_ptr, name_len, input_ptr, input_len) -> result`: one
-//!   call of the generic harness's catalog (`generic.zig`). Kind 0 is the final reply, and kind
-//!   4 a `shell` command for the host to run as for `zw_codex_prepare`.
-//! - `zw_generic_finish(command, output_ptr, output_len, code, duration_ms) -> result`: the
-//!   reply for a kind 4 `shell` command the host ran, with its u64 wall time in milliseconds.
 //! - `zw_bash_environment(env_ptr, env_len) -> result`: the environment a command starts with,
 //!   from the host's. Both are `NAME=value` entries, each followed by a NUL byte. The result's
 //!   text holds the command's entries.
@@ -234,7 +229,7 @@ const Result = struct {
     retry: bool = false,
     /// A TaskStop for the host to carry out: `text` is the task id.
     stop: bool = false,
-    /// A codex or generic command for the host to run, its slices in `arena`: `text` is its
+    /// A codex catalog command for the host to run, its slices in `arena`: `text` is its
     /// script.
     command: ?Command = null,
 };
@@ -424,53 +419,6 @@ export fn zw_codex_budget(model_ptr: ?[*]const u8, model_len: u32) u64 {
 
 export fn zw_read_room(handle: ?*Handle, room: u64) void {
     (handle orelse return).tools.read_room = if (room == std.math.maxInt(u64)) null else room;
-}
-
-export fn zw_generic_prepare(
-    handle: ?*Handle,
-    name_ptr: ?[*]const u8,
-    name_len: u32,
-    input_ptr: ?[*]const u8,
-    input_len: u32,
-) ?*Result {
-    const h = handle orelse return null;
-    const name = bytesOf(name_ptr, name_len) orelse return null;
-    const input = bytesOf(input_ptr, input_len) orelse return null;
-    if (!std.mem.eql(u8, name, "shell")) {
-        const reply = workspace.generic.run(gpa, files, h.root, name, input) catch return null;
-        return resultOf(reply.text, reply.is_error, null);
-    }
-    const arena = gpa.create(std.heap.ArenaAllocator) catch return null;
-    arena.* = .init(gpa);
-    const prepared = workspace.generic.prepareShell(gpa, arena.allocator(), h.root, input) catch {
-        arena.deinit();
-        gpa.destroy(arena);
-        return null;
-    };
-    return commandOf(arena, switch (prepared) {
-        .reply => |reply| .{ .reply = reply },
-        .run => |shell| .{
-            .command = .{
-                .script = shell.script,
-                .workdir = shell.cwd,
-                .summary = "",
-                .max_output_tokens = 0,
-            },
-        },
-    });
-}
-
-export fn zw_generic_finish(
-    command: ?*const Result,
-    output_ptr: ?[*]const u8,
-    output_len: u32,
-    code: u32,
-    duration_ms: u64,
-) ?*Result {
-    _ = (command orelse return null).command orelse return null;
-    const output = bytesOf(output_ptr, output_len) orelse return null;
-    const reply = workspace.generic.finishShell(gpa, output, code, duration_ms) catch return null;
-    return resultOf(reply.text, reply.is_error, null);
 }
 
 /// A reply, which frees `arena`, or a command, which keeps it until `zw_result_free`.

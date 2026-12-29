@@ -1,9 +1,9 @@
 /**
  * The bridge to `zeptos-workspace.wasm`, which holds the Read, Write, Edit, Bash, and
- * TaskStop semantics, its codex catalog (`exec_command` and `apply_patch`), and its generic
- * catalog (`src/workspace/`). This module performs the filesystem primitives the wasm
- * imports with Node's synchronous `fs` calls, and runs the Bash commands the wasm plans. The ABI
- * is documented at the top of `src/workspace/wasm.zig`.
+ * TaskStop semantics, and the codex catalog (`exec_command` and `apply_patch`) that the codex and
+ * generic harnesses share (`src/workspace/`). This module performs the filesystem primitives the
+ * wasm imports with Node's synchronous `fs` calls, and runs the Bash commands the wasm plans. The
+ * ABI is documented at the top of `src/workspace/wasm.zig`.
  *
  * Background Bash follows the native host (`src/host/workspace.zig`), which merges notices into the
  * turn. A `run_in_background` command, or a foreground one that reaches its timeout and does not
@@ -16,7 +16,7 @@
  * notice comes up to 5 s after the quiet reaches 45 s, where the native pump
  * wakes at once. One workspace serves every session of the plugin, so notices, `idle`, and
  * `reap` take a session id, and a TaskStop can name a task of another session of the plugin. A
- * codex or generic command that cannot start reads `failed to spawn bash: ` and Node's error
+ * codex catalog command that cannot start reads `failed to spawn bash: ` and Node's error
  * code, such as `ENOENT`, where the native host names its Zig error.
  * @module
  */
@@ -87,7 +87,7 @@ export type Workspace = {
   close(): void
   /**
    * Runs one call of the `harness`'s catalog: Read, Write, Edit, Bash, or TaskStop for `claude`,
-   * `exec_command` or `apply_patch` for `codex`, and the generic tools for `generic`. `input` is
+   * and the codex catalog, `exec_command` or `apply_patch`, for `codex` and `generic`. `input` is
    * the JSON the model sent, `callId` its tool_use id, `sessionId` the session's, which names the
    * directory of Bash task files, and `model` the session's, which sets how a codex command's
    * output is cut. `budget` is a hand call's `output_token_budget`, which cuts a codex command's
@@ -172,20 +172,6 @@ type Exports = {
     modelPtr: number,
     modelLen: number,
     budget: bigint,
-  ): number
-  zw_generic_prepare(
-    handle: number,
-    namePtr: number,
-    nameLen: number,
-    inputPtr: number,
-    inputLen: number,
-  ): number
-  zw_generic_finish(
-    command: number,
-    outputPtr: number,
-    outputLen: number,
-    code: number,
-    durationMs: bigint,
   ): number
   zw_bash_prepare(
     handle: number,
@@ -664,18 +650,15 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
     }
 
     /**
-     * One call of the codex or generic catalog, as the native host's `codexCall` and
-     * `genericCall` run it: the module plans the call, and a planned command runs to its end as
-     * `bash -c` with stderr on stdout, in its own process group, which an abort kills.
+     * One call of the codex catalog, as the native host's `codexCall` runs it: the module plans
+     * the call, and a planned command runs to its end as `bash -c` with stderr on stdout, in its
+     * own process group, which an abort kills.
      */
     const command = async (options: Parameters<Workspace['run']>[0]) => {
-      const codex = options.harness === 'codex'
       const name = encoder.encode(options.name)
       const prepared = withBytes(name, (namePtr, nameLen) =>
         withBytes(encoder.encode(options.input), (ptr, len) =>
-          codex
-            ? module.zw_codex_prepare(handle, namePtr, nameLen, ptr, len)
-            : module.zw_generic_prepare(handle, namePtr, nameLen, ptr, len),
+          module.zw_codex_prepare(handle, namePtr, nameLen, ptr, len),
         ),
       )
       if (prepared === 0) throw new Errors.BaseError('The workspace module is out of memory.')
@@ -693,21 +676,19 @@ export async function load(compiled: WebAssembly.Module): Promise<(root: string)
         const chunk = crypto.getRandomValues(new Uint8Array(3))
         return reply(
           withBytes(ran.output, (ptr, len) =>
-            codex
-              ? withBytes(encoder.encode(options.model), (modelPtr, modelLen) =>
-                  module.zw_codex_finish(
-                    prepared,
-                    ptr,
-                    len,
-                    ran.code,
-                    elapsed,
-                    chunk[0]! | (chunk[1]! << 8) | (chunk[2]! << 16),
-                    modelPtr,
-                    modelLen,
-                    options.budget ?? module.zw_codex_budget(modelPtr, modelLen),
-                  ),
-                )
-              : module.zw_generic_finish(prepared, ptr, len, ran.code, elapsed / 1_000_000n),
+            withBytes(encoder.encode(options.model), (modelPtr, modelLen) =>
+              module.zw_codex_finish(
+                prepared,
+                ptr,
+                len,
+                ran.code,
+                elapsed,
+                chunk[0]! | (chunk[1]! << 8) | (chunk[2]! << 16),
+                modelPtr,
+                modelLen,
+                options.budget ?? module.zw_codex_budget(modelPtr, modelLen),
+              ),
+            ),
           ),
         )
       } finally {
@@ -1193,7 +1174,7 @@ function killGroup(pid: number | undefined): void {
 }
 
 /**
- * The output a codex or generic command keeps, as the native host's `HeadTail` keeps it: Codex
+ * The output a codex catalog command keeps, as the native host's `HeadTail` keeps it: Codex
  * CLI's `HeadTailBuffer` of `UNIFIED_EXEC_OUTPUT_MAX_BYTES` (1 MiB, `codex-rs` at
  * rust-v0.169.1). The first 512 KiB and the newest 512 KiB stay, with Codex's omission marker
  * between them once bytes were dropped.

@@ -130,7 +130,7 @@ describe('openaiCompatible', () => {
 
     expect(native).toHaveLength(1)
     expect(wasm).toStrictEqual(native)
-    // The engine's own head, as the recorded oracle sends it (tests/oracle/fx/generic-ping).
+    // The engine's own path and head for Chat Completions.
     expect(native[0]!.path).toBe('/v1/chat/completions')
     expect(native[0]!.headers).toStrictEqual({
       accept: 'text/event-stream',

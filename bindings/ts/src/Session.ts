@@ -831,9 +831,10 @@ export async function create<
     parallel_tools: shared.options.parallelTools,
     eager_calls: shared.options.eagerCalls,
     date: new Date().toISOString().slice(0, 10),
-    // The time zone the codex harness tells the model, as the native host reads it. Only codex
-    // reads it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so other harnesses skip it.
-    ...(harness === 'codex' ? { timezone: Environment.timezone() } : {}),
+    // The time zone the codex and generic harnesses tell the model, as the native host reads it.
+    // Only they read it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so the claude
+    // and plain harnesses skip it.
+    ...(harness === 'codex' || harness === 'generic' ? { timezone: Environment.timezone() } : {}),
     context_window_tokens: compaction?.windowTokens,
     ...(maxDepth > 0 ? { max_depth: maxDepth } : {}),
     ...(options.relativeAddressing ? { relative_addressing: true } : {}),
@@ -2163,7 +2164,7 @@ export declare namespace create {
     /**
      * `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex` Codex
      * CLI's prompt and tools as OpenAI Responses requests, for a provider such as `openai()` and
-     * a model Codex CLI does not know, and `generic` its own prompt and tools as Chat
+     * a model Codex CLI does not know, and `generic` Codex CLI's prompt and tools as Chat
      * Completions requests, for `openaiCompatible()` and any other model. Throws
      * {@link InvalidOptionError} for a protocol the provider does not serve. @default the
      * harness the provider names for the model, such as `generic` on `groq()`, else 'claude'
@@ -2231,9 +2232,9 @@ export declare namespace create {
     provider?: providers[number]['id'] | undefined
     /**
      * The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's base
-     * prompt on `codex`, and the generic prompt on `generic`. The harness keeps its wire format,
-     * Code Mode texts, and summary prompt. Throws {@link CommandError} with code `invalid-command`
-     * on `claude` with a Claude subscription, which expects Claude Code's prompt. @default the harness's prompt
+     * prompt on `codex` and `generic`. The harness keeps its wire format, Code Mode texts,
+     * and summary prompt. Throws {@link CommandError} with code `invalid-command` on `claude` with
+     * a Claude subscription, which expects Claude Code's prompt. @default the harness's prompt
      */
     system?: string | undefined
     /**

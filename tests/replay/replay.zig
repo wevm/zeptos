@@ -7,8 +7,7 @@
 //! after canonicalization (`canonical`, `canonicalCodex`). The goldens are zeptos's own requests,
 //! recorded by this program with `ZEPTOS_REPLAY_UPDATE=1`, and a change to one is reviewed like code.
 //! The prompts and tools inside them are Claude Code's and Codex CLI's, which `zig build capture`
-//! records from the clients themselves. The generic harness's goldens are oracle requests, in
-//! `tests/oracle/fx`.
+//! records from the clients themselves, and the generic harness sends Codex CLI's.
 const std = @import("std");
 const core = @import("core");
 const engine = @import("engine");
@@ -581,7 +580,7 @@ pub fn main(init: std.process.Init) !void {
             turns += @as(usize, 1) + @intFromBool(case.again != null);
         }
 
-        // zeptos exec with the generic harness against the oracle's Chat Completions requests.
+        // zeptos exec with the generic harness against its recorded Chat Completions requests.
         for (generic_cases) |case| {
             const ok = try matchesGeneric(
                 arena,
@@ -593,7 +592,7 @@ pub fn main(init: std.process.Init) !void {
                 case,
             );
             std.debug.print(
-                "{s} zeptos exec matches the oracle requests in {s}\n",
+                "{s} zeptos exec matches the generic golden {s}\n",
                 .{ if (ok) "ok  " else "FAIL", case.golden },
             );
             if (!ok) failures += 1;
@@ -3250,6 +3249,35 @@ fn toolOutputs(arena: std.mem.Allocator, body: []const u8) ![]const u8 {
     return std.json.Stringify.valueAlloc(arena, std.json.Value{ .array = outputs }, .{});
 }
 
+/// A machine fact or a random value in a request body, from after `open` to `close`, which a
+/// comparison names `name`.
+const Span = struct { open: []const u8, close: []const u8, name: []const u8 };
+
+/// `text` with each span's value named. A value that holds a quote crosses a JSON string, so it
+/// stays, as apply_patch's own `Wall time: 0.0000` does where no process follows.
+fn nameSpans(arena: std.mem.Allocator, body: []const u8, spans: []const Span) ![]const u8 {
+    var text = body;
+    for (spans) |span| {
+        var out: std.ArrayList(u8) = .empty;
+        var rest = text;
+        while (std.mem.indexOf(u8, rest, span.open)) |at| {
+            const start = at + span.open.len;
+            const end = std.mem.indexOfPos(u8, rest, start, span.close) orelse break;
+            if (std.mem.indexOfScalar(u8, rest[start..end], '"') != null) {
+                try out.appendSlice(arena, rest[0..start]);
+                rest = rest[start..];
+                continue;
+            }
+            try out.appendSlice(arena, rest[0..start]);
+            try out.appendSlice(arena, span.name);
+            rest = rest[end..];
+        }
+        try out.appendSlice(arena, rest);
+        text = out.items;
+    }
+    return text;
+}
+
 /// A Responses body in zeptos's key order, as std.json reads and writes it, with machine facts and
 /// ids named:
 /// - the working directory becomes `<workdir>`, and the session, read from `client_metadata`,
@@ -3275,7 +3303,6 @@ fn canonicalCodex(
     ).?.string else "<session>";
     text = try std.json.Stringify.valueAlloc(arena, value, .{});
     text = try std.mem.replaceOwned(u8, arena, text, session, "<session>");
-    const Span = struct { open: []const u8, close: []const u8, name: []const u8 };
     const spans = [_]Span{
         .{ .open = "<current_date>", .close = "</current_date>", .name = "<date>" },
         .{ .open = "<timezone>", .close = "</timezone>", .name = "<tz>" },
@@ -3288,25 +3315,7 @@ fn canonicalCodex(
         // A nested call still running at a Code Mode yield.
         .{ .open = ", running for ", .close = " s", .name = "<ran>" },
     };
-    for (spans) |span| {
-        var out: std.ArrayList(u8) = .empty;
-        var rest = text;
-        while (std.mem.indexOf(u8, rest, span.open)) |at| {
-            const start = at + span.open.len;
-            const end = std.mem.indexOfPos(u8, rest, start, span.close) orelse break;
-            // A wall time that no process follows, apply_patch's own `0.0000`, stays.
-            if (std.mem.indexOfScalar(u8, rest[start..end], '"') != null) {
-                try out.appendSlice(arena, rest[0..start]);
-                rest = rest[start..];
-                continue;
-            }
-            try out.appendSlice(arena, rest[0..start]);
-            try out.appendSlice(arena, span.name);
-            rest = rest[end..];
-        }
-        try out.appendSlice(arena, rest);
-        text = out.items;
-    }
+    text = try nameSpans(arena, text, &spans);
     // Item ids by first appearance.
     var out: std.ArrayList(u8) = .empty;
     var seen: std.ArrayList([]const u8) = .empty;
@@ -3335,9 +3344,8 @@ fn canonicalCodex(
     return out.items;
 }
 
-/// A recorded oracle run against a local `custom-chat` model over Chat Completions, which `zeptos
-/// exec` with the generic harness must reproduce request for request, with the same stdout and
-/// exit code. Each golden's README holds the command.
+/// A scripted `zeptos exec -m custom-chat` run with the generic harness over Chat Completions, whose
+/// requests must equal the golden `tests/golden/<golden>`, with the same stdout and exit code.
 const GenericCase = struct {
     golden: []const u8,
     fixture: []const u8,
@@ -3359,20 +3367,13 @@ const generic_cases = [_]GenericCase{
         .golden = "generic-tools",
         .fixture = "zeptos/generic-tools.json",
         .prompt = "do it",
-        .requests = &.{ "req-0.json", "req-1.json", "req-2.json", "req-3.json", "req-4.json" },
+        .requests = &.{ "req-0.json", "req-1.json", "req-2.json", "req-3.json" },
     },
     .{
         .golden = "generic-tool-edges",
         .fixture = "zeptos/generic-tool-edges.json",
         .prompt = "do it",
-        .requests = &.{
-            "req-0.json",
-            "req-1.json",
-            "req-2.json",
-            "req-3.json",
-            "req-4.json",
-            "req-5.json",
-        },
+        .requests = &.{ "req-0.json", "req-1.json", "req-2.json", "req-3.json" },
     },
     // A 500 and a 429 are sent again, and an error chunk after `Partial` ends the turn.
     .{
@@ -3407,15 +3408,15 @@ const provider_cases = [_]ProviderCase{
         .model = "qwen2.5:0.5b",
         .prompt = "Reply with the single word pong.",
         .workdir = "/tmp/ollrec",
-        .stdout = "PONG!\n",
+        .stdout = "pong\n",
     },
     .{
         .fixture = "ollama/tools.json",
         .model = "qwen2.5:0.5b",
-        .prompt = "Use the read_file tool to read notes.txt, then tell me its second line.",
+        .prompt = "Use the exec_command tool to print notes.txt, then tell me its second line.",
         .workdir = "/tmp/ollrec",
         .files = &.{.{ "notes.txt", "one\ntwo\nthree\n" }},
-        .stdout = "The second line of notes.txt is \"two\".\n",
+        .stdout = "The second line of the notes.txt file is \"two\".\n",
     },
     // The catalog's ollama entry: generic over Chat Completions at `ZEPTOS_OLLAMA_BASE_URL`, no key.
     .{
@@ -3423,7 +3424,7 @@ const provider_cases = [_]ProviderCase{
         .model = "qwen2.5:0.5b",
         .prompt = "Reply with the single word pong.",
         .workdir = "/tmp/ollrec",
-        .stdout = "PONG!\n",
+        .stdout = "pong\n",
         .provider = "ollama",
     },
 };
@@ -3733,12 +3734,6 @@ fn matchesProvider(
         io,
         .{ .sub_path = try std.fs.path.join(arena, &.{ work, file[0] }), .data = file[1] },
     );
-    // The recording ran in a git repository, which the turn context reports.
-    _ = try std.process.run(
-        arena,
-        io,
-        .{ .argv = &.{ "git", "init", "-q" }, .cwd = .{ .path = work } },
-    );
 
     const fixture = try std.fs.path.join(arena, &.{ fixtures, case.fixture });
     var mock = try Mock.startArgs(io, &.{ mock_path, "replay", fixture, "--record", record });
@@ -3863,7 +3858,7 @@ fn matchesProvider(
 }
 
 /// Runs a generic case in a fresh directory and compares each request's path, `content-type`,
-/// `accept`, and body with the oracle request's after `canonicalGeneric`.
+/// `accept`, and body with its golden's after `canonicalGeneric`.
 fn matchesGeneric(
     arena: std.mem.Allocator,
     io: std.Io,
@@ -3886,8 +3881,7 @@ fn matchesGeneric(
     var mock = try Mock.startArgs(io, &.{ mock_path, "script", fixture, "--record", record });
     defer mock.stop(io);
     var env = try environ.clone(arena);
-    // Only the Chat Completions base URL is set, so zeptos picks the generic harness. The recorded
-    // run used base URL `http://127.0.0.1:<port>/v1`.
+    // Only the Chat Completions base URL is set, so zeptos picks the generic harness.
     _ = env.swapRemove("ZEPTOS_ANTHROPIC_BASE_URL");
     _ = env.swapRemove("ZEPTOS_OPENAI_BASE_URL");
     try env.put("ZEPTOS_CHAT_BASE_URL", try arena.print("http://127.0.0.1:{d}/v1", .{mock.port}));
@@ -3926,14 +3920,20 @@ fn matchesGeneric(
 
     var real_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const real = real_buffer[0..try cwd.realPathFile(io, work, &real_buffer)];
-    const oracle = try std.fs.path.join(
-        arena,
-        &.{ std.fs.path.dirname(fixtures).?, "oracle/fx", case.golden },
-    );
+    const golden = try goldenPath(arena, fixtures, case.golden);
+    if (update) try cwd.createDirPath(io, golden);
     var same = true;
     for (case.requests) |name| {
         const ours_path = try std.fs.path.join(arena, &.{ record, name });
-        const theirs_path = try std.fs.path.join(arena, &.{ oracle, name });
+        const theirs_path = try std.fs.path.join(arena, &.{ golden, name });
+        if (update) try writeGolden(
+            arena,
+            io,
+            ours_path,
+            theirs_path,
+            try canonicalGeneric(arena, try bodyOf(arena, io, ours_path), &.{ real, work }),
+            null,
+        );
         const Head = struct {
             path: []const u8,
             headers: struct { @"content-type": []const u8, accept: []const u8 },
@@ -3962,7 +3962,7 @@ fn matchesGeneric(
             heads[1].headers.@"content-type",
         ) or !std.mem.eql(u8, heads[0].headers.accept, heads[1].headers.accept)) {
             std.debug.print(
-                "  {s}: zeptos posts {s} ({s}, {s}), oracle {s} ({s}, {s})\n",
+                "  {s}: zeptos posts {s} ({s}, {s}), the golden {s} ({s}, {s})\n",
                 .{
                     name,
                     heads[0].path,
@@ -3986,7 +3986,7 @@ fn matchesGeneric(
             const at = std.mem.indexOfDiff(u8, ours, theirs) orelse 0;
             const from = at -| 80;
             std.debug.print(
-                "  {s} differs at byte {d}:\n  zeptos: {s}\n  oracle: {s}\n",
+                "  {s} differs at byte {d}:\n  zeptos: {s}\n  golden: {s}\n",
                 .{
                     name,
                     at,
@@ -3998,25 +3998,19 @@ fn matchesGeneric(
     }
     const extra = try arena.print("{s}/req-{d}.json", .{ record, case.requests.len });
     if (cwd.access(io, extra, .{})) |_| {
-        std.debug.print("  zeptos sent more requests than the oracle's {d}\n", .{case.requests.len});
+        std.debug.print("  zeptos sent more requests than the golden's {d}\n", .{case.requests.len});
         same = false;
     } else |_| {}
     return same;
 }
 
-/// A Chat Completions body in the oracle's key order, as std.json reads and writes it, with machine
-/// facts named and what zeptos does not serve removed, as the generic goldens' READMEs state:
+/// A Chat Completions body in zeptos's key order, as std.json reads and writes it, with machine facts
+/// named, as for the codex harness (`canonicalCodex`):
 /// - the working directory becomes `<workdir>`;
-/// - fx's name in a recorded request becomes zeptos's, as the harness sends it
-///   (`generic.renamed`);
-/// - the `operating_system`, `shell_path`, `date_utc`, and `home_directory` of the turn context
-///   become `<os>`, `<shell>`, `<date>`, and `<home>`: they belong to the machine and the day,
-///   and zeptos names the shell by its basename and does not know the home directory;
-/// - the oracle's web search, toolbox, and project instructions system messages, and its `toolbox`,
-///   `ask_user_question`, `web_fetch`, and `read_tool_result` tools are removed, as zeptos
-///   does not serve them (`src/core/harness/generic.zig`);
-/// - a shell result loses `full_output_handle`, which zeptos does not write, and its
-///   `duration_ms` becomes 0, since it is measured.
+/// - `<shell>`, `<current_date>`, and `<timezone>` of the environment context become `<sh>`,
+///   `<date>`, and `<tz>`: they belong to the machine and the day;
+/// - each `Chunk ID:` and the `Wall time:` of a command that ran become `<chunk>` and `<wall>`,
+///   since the chunk id is random and the wall time measured.
 fn canonicalGeneric(
     arena: std.mem.Allocator,
     body: []const u8,
@@ -4024,80 +4018,16 @@ fn canonicalGeneric(
 ) ![]const u8 {
     var text = try spawnSessions(arena, body);
     for (workdirs) |dir| text = try std.mem.replaceOwned(u8, arena, text, dir, "<workdir>");
-    for (core.harness.generic.renamed) |pair| {
-        text = try std.mem.replaceOwned(u8, arena, text, pair[0], pair[1]);
-    }
-    var value = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
-    const messages = &value.object.getPtr("messages").?.array;
-    var i: usize = 0;
-    while (i < messages.items.len) {
-        const message = &messages.items[i].object;
-        const role = message.get("role").?.string;
-        const content: []const u8 = if (message.get(
-            "content",
-        )) |c| (if (c == .string) c.string else "") else "";
-        if (std.mem.eql(u8, role, "system")) {
-            const unserved = [_][]const u8{
-                "Use the web search tool",
-                "Skills, MCP servers, and tools",
-                "<project-instructions-guidance>",
-            };
-            if (for (unserved) |prefix| {
-                if (std.mem.startsWith(u8, content, prefix)) break true;
-            } else false) {
-                _ = messages.orderedRemove(i);
-                continue;
-            }
-            if (std.mem.startsWith(u8, content, "<zeptos-turn-context>")) {
-                var out: std.ArrayList(u8) = .empty;
-                var lines = std.mem.splitScalar(u8, content, '\n');
-                var first = true;
-                while (lines.next()) |line| {
-                    if (!first) try out.append(arena, '\n');
-                    first = false;
-                    const named = [_][2][]const u8{
-                        .{ "operating_system: ", "<os>" },
-                        .{ "shell_path: ", "<shell>" },
-                        .{ "date_utc: ", "<date>" },
-                        .{ "home_directory: ", "<home>" },
-                    };
-                    for (named) |n| {
-                        if (std.mem.startsWith(u8, line, n[0])) {
-                            try out.print(arena, "{s}{s}", .{ n[0], n[1] });
-                            break;
-                        }
-                    } else try out.appendSlice(arena, line);
-                }
-                try message.put(arena, "content", .{ .string = out.items });
-            }
-        }
-        if (std.mem.eql(u8, role, "tool") and std.mem.startsWith(u8, content, "{\"state\":")) {
-            var result = try std.json.parseFromSliceLeaky(std.json.Value, arena, content, .{});
-            _ = result.object.orderedRemove("full_output_handle");
-            if (result.object.getPtr("duration_ms")) |d| d.* = .{ .integer = 0 };
-            try message.put(
-                arena,
-                "content",
-                .{ .string = try std.json.Stringify.valueAlloc(arena, result, .{}) },
-            );
-        }
-        i += 1;
-    }
-    const tools = &value.object.getPtr("tools").?.array;
-    i = 0;
-    while (i < tools.items.len) {
-        const name = tools.items[i].object.get("function").?.object.get("name").?.string;
-        const unserved = [_][]const u8{
-            "toolbox",
-            "ask_user_question",
-            "web_fetch",
-            "read_tool_result",
-        };
-        if (for (unserved) |u| {
-            if (std.mem.eql(u8, u, name)) break true;
-        } else false) _ = tools.orderedRemove(i) else i += 1;
-    }
-    return std.json.Stringify.valueAlloc(arena, value, .{});
+    const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
+    text = try std.json.Stringify.valueAlloc(arena, value, .{});
+    const spans = [_]Span{
+        .{ .open = "<shell>", .close = "</shell>", .name = "<sh>" },
+        .{ .open = "<current_date>", .close = "</current_date>", .name = "<date>" },
+        .{ .open = "<timezone>", .close = "</timezone>", .name = "<tz>" },
+        .{ .open = "Chunk ID: ", .close = "\\n", .name = "<chunk>" },
+        .{ .open = "Wall time: ", .close = " seconds\\nProcess exited", .name = "<wall>" },
+    };
+    return nameSpans(arena, text, &spans);
 }
 
 /// A session that takes a second prompt during a run: `first`, then `second` sent while the first

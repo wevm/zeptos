@@ -21,7 +21,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const fs = @import("fs.zig");
 const apply_patch = @import("apply_patch.zig");
-const resolve = @import("generic.zig").resolve;
+const resolve = @import("paths.zig").resolve;
 
 pub const Result = @import("workspace.zig").Workspace.Result;
 
@@ -212,8 +212,8 @@ fn parse(comptime T: type, arena: Allocator, input: []const u8) error{OutOfMemor
 }
 
 /// The result of a command the host ran: `shell_response_text` with `output`, what the command
-/// printed, cut in the middle to `max_output_tokens` or `token_budget` tokens, whichever is
-/// less, at four bytes a token. `code` is the exit code, or 128 plus the signal. `elapsed_ns` is
+/// printed, as UTF-8, cut in the middle to `max_output_tokens` or `token_budget` tokens,
+/// whichever is less, at four bytes a token. `code` is the exit code, or 128 plus the signal. `elapsed_ns` is
 /// the wall time and `chunk` three random bytes for the chunk id. For an unknown
 /// `model`, a request of at least `token_budget` cuts to it and counts the characters cut.
 pub fn finish(
@@ -229,6 +229,13 @@ pub fn finish(
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
+    // Codex CLI reads the output with `String::from_utf8_lossy`, so a result is always UTF-8 and
+    // each invalid sequence reads as U+FFFD before anything is counted or cut.
+    const text = if (std.unicode.utf8ValidateSlice(output))
+        output
+    else
+        try arena.print("{f}", .{std.unicode.fmtUtf8(output)});
+    assert(std.unicode.utf8ValidateSlice(text));
     // `{:.4}` of the seconds, from whole tenths of a millisecond, so no float formatter is
     // linked. A time exactly halfway rounds up here and to even in Rust.
     const tenths_ms = (elapsed_ns + 50_000) / 100_000;
@@ -241,10 +248,10 @@ pub fn finish(
     const shown = try std.mem.concat(
         arena,
         u8,
-        &.{ command.summary, try cutMiddle(arena, output, limit, chars) },
+        &.{ command.summary, try cutMiddle(arena, text, limit, chars) },
     );
     // `approx_token_count` of the command's own output: four bytes a token, rounded up.
-    const tokens = (output.len + 3) / 4;
+    const tokens = (text.len + 3) / 4;
     assert(shown.len >= command.summary.len);
     assert(std.mem.startsWith(u8, shown, command.summary));
     return .{

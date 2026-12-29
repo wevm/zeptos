@@ -469,12 +469,12 @@ pub const Session = struct {
         model: ?[]const u8 = null,
         /// `claude` sends Claude Code's prompt and tools, `plain` the prompt alone, `codex`
         /// Codex CLI's prompt and tools as Responses requests, for `providers.openai`,
-        /// and `generic` the generic harness's prompt and tools as Chat Completions requests, for
+        /// and `generic` Codex CLI's prompt and tools as Chat Completions requests, for
         /// `providers.openaiCompatible`. Null takes the harness the provider names for the model,
         /// such as `generic` on `providers.groq`, and `claude` when it names none.
         harness: ?Harness = null,
         /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's
-        /// base prompt on `codex`, and the generic one on `generic`. The harness keeps its wire
+        /// base prompt on `codex` and `generic`. The harness keeps its wire
         /// format, Code Mode texts, and summary prompt. A Claude subscription refuses it, since it
         /// expects Claude Code's prompt. Null keeps the harness's. TypeScript's `system` is the same.
         system: ?[]const u8 = null,
@@ -891,12 +891,10 @@ pub const Session = struct {
             self.workspace.?.session = self.id;
             self.workspace.?.background = true;
             self.rules = client.workspace.?.workspace.?.rules;
-            self.workspace.?.codex = options.harness == .codex;
-            if (options.harness == .codex) self.workspace.?.model = try data.dupe(
-                u8,
-                options.model orelse "",
-            );
-            self.workspace.?.generic = options.harness == .generic;
+            // The generic harness offers the codex catalog too.
+            const codex = options.harness == .codex or options.harness == .generic;
+            self.workspace.?.codex = codex;
+            if (codex) self.workspace.?.model = try data.dupe(u8, options.model orelse "");
         }
         errdefer if (self.workspace) |*w| w.deinit();
         errdefer self.closeHands();
@@ -2561,8 +2559,7 @@ pub const Session = struct {
             self.plan = plan;
         }
         if (self.workspace) |*w| {
-            w.codex = harness == .codex;
-            w.generic = harness == .generic;
+            w.codex = harness == .codex or harness == .generic;
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
         if (hands) self.hand_context.harness = @tagName(harness);

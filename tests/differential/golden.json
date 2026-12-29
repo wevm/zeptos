@@ -1685,7 +1685,7 @@
   },
   {
    "ok": {
-    "message": "PONG!",
+    "message": "pong",
     "requestId": "r1",
     "status": "completed"
    }

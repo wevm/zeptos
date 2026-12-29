@@ -681,9 +681,7 @@ test "memory: the child environment drops secrets and normalizes the terminal" {
 
 /// Tool names for `fuzzTools`, those of each harness, and one no harness has.
 const fuzz_names = [_][]const u8{
-    "Read",      "Write",      "Edit",       "Bash",       "TaskStop", "read_file",
-    "edit_file", "write_file", "glob_files", "grep_files", "shell",    "exec_command",
-    "NoTool",
+    "Read", "Write", "Edit", "Bash", "TaskStop", "exec_command", "NoTool",
 };
 
 /// The keys the tools read, and one that none reads.
@@ -767,7 +765,7 @@ fn fuzzTools(_: void, smith: *testing.Smith) anyerror!void {
         const result = try runTool(arena, &f, name, input.items);
         try testing.expect(std.unicode.utf8ValidateSlice(result.text));
         try testing.expect(result.text.len > 0 or !result.is_error);
-        const writes = [_][]const u8{ "Write", "Edit", "write_file", "edit_file", "exec_command" };
+        const writes = [_][]const u8{ "Write", "Edit", "exec_command" };
         const may_write = for (writes) |tool| {
             if (std.mem.eql(u8, tool, name)) break true;
         } else false;
@@ -806,12 +804,6 @@ fn runTool(
         // No task runs, so every stop is refused.
         return keep(arena, stop.reply);
     }
-    if (std.mem.eql(u8, name, "shell")) {
-        return switch (try workspace.generic.prepareShell(testing.allocator, arena, "/w", input)) {
-            .reply => |reply| keep(arena, reply),
-            .run => |run| .{ .text = try arena.dupe(u8, run.script), .is_error = false },
-        };
-    }
     if (std.mem.eql(u8, name, "exec_command")) {
         const codex = workspace.codex;
         return switch (try codex.prepare(testing.allocator, arena, files, "/w", name, input)) {
@@ -821,9 +813,6 @@ fn runTool(
                 .is_error = false,
             },
         };
-    }
-    if (std.mem.find(u8, name, "_") != null) {
-        return keep(arena, try workspace.generic.run(testing.allocator, files, "/w", name, input));
     }
     return keep(arena, try f.ws.run(files, name, input));
 }

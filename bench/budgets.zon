@@ -1371,7 +1371,9 @@
     // (2026-12-25, the end of a crash loop).
     // A call waits for a network, by R13: 248,844 bytes, plus 256
     // (2026-12-25, offline retries).
-    .wasm_chat_bytes = 249_100,
+    // The generic harness sends Codex CLI's prompt and permission texts: 250,222 bytes, plus 256
+    // (2026-12-29, the generic harness on Codex CLI's texts).
+    .wasm_chat_bytes = 250_478,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

@@ -1,8 +1,8 @@
 # Recorded requests of zeptos
 
-Each directory holds the requests `zeptos` sent in one replay case, after the canonicalization in `tests/replay/replay.zig` (`canonical` for the claude harness, `canonicalCodex` for the codex harness). `zig build replay` runs each case again and requires the same requests, so a change to what `zeptos` sends shows up as a diff here.
+Each directory holds the requests `zeptos` sent in one replay case, after the canonicalization in `tests/replay/replay.zig` (`canonical` for the claude harness, `canonicalCodex` for the codex harness, and `canonicalGeneric` for the generic harness). `zig build replay` runs each case again and requires the same requests, so a change to what `zeptos` sends shows up as a diff here.
 
-The prompts and tool definitions inside these requests come from Claude Code and Codex CLI, through the files `zig build capture` writes into `src/core/harness` (`src/core/harness/claude/README.md`, `src/core/harness/codex/README.md`). The rest of each request is zeptos's own shape for that harness.
+The prompts and tool definitions inside these requests come from Claude Code and Codex CLI, and the generic harness sends Codex CLI's over Chat Completions, through the files `zig build capture` writes into `src/core/harness` (`src/core/harness/claude/README.md`, `src/core/harness/codex/README.md`). The rest of each request is zeptos's own shape for that harness.
 
 ## Record the goldens
 

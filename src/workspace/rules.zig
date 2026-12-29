@@ -45,7 +45,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const fs = @import("fs.zig");
-const generic = @import("generic.zig");
+const path_ops = @import("paths.zig");
 const Fs = fs.Fs;
 
 pub const Harness = enum(u32) { claude = 0, codex = 1, generic = 2 };
@@ -169,7 +169,7 @@ fn ancestors(arena: Allocator, root: []const u8) Allocator.Error![]const []const
     for (0..max_ancestors) |_| {
         const dir = next orelse break;
         try list.append(arena, dir);
-        next = generic.parentOf(dir);
+        next = path_ops.parentOf(dir);
     }
     assert(list.items.len > 0);
     assert(list.items.len <= max_ancestors);
@@ -198,7 +198,7 @@ const Reader = struct {
         assert(parts.len > 0);
         assert(parts[0].len > 0);
         var path = parts[0];
-        for (parts[1..]) |part| path = try generic.join(r.arena, path, part);
+        for (parts[1..]) |part| path = try path_ops.join(r.arena, path, part);
         return path;
     }
 
@@ -633,7 +633,7 @@ fn importsOf(
     anywhere: bool,
 ) Allocator.Error![]const []const u8 {
     var found: std.ArrayList([]const u8) = .empty;
-    const directory = generic.parentOf(path) orelse return &.{};
+    const directory = path_ops.parentOf(path) orelse return &.{};
     var fence: Fence = .{};
     var lines = std.mem.splitScalar(u8, body, '\n');
     while (lines.next()) |line| {
@@ -654,13 +654,13 @@ fn importsOf(
             if (r.names_left == 0) break;
             r.names_left -= 1;
             const target = if (std.mem.startsWith(u8, name, "~/"))
-                if (r.options.home.len == 0) continue else try generic.join(
+                if (r.options.home.len == 0) continue else try path_ops.join(
                     scratch,
                     r.options.home,
                     name[2..],
                 )
             else
-                try generic.resolve(scratch, directory, name);
+                try path_ops.resolve(scratch, directory, name);
             // The canonical path, so a symlink in a repository names no file outside it.
             const real = switch (try r.files.realPath(scratch, target)) {
                 .ok => |real| real,
@@ -770,7 +770,7 @@ fn claudeRoot(
     root: []const u8,
 ) Allocator.Error!void {
     next: for (try r.scan(root, .skills)) |relative| {
-        const name = generic.parentOf(relative) orelse continue;
+        const name = path_ops.parentOf(relative) orelse continue;
         assert(name.len > 0);
         for (skills.items) |known| if (std.mem.eql(u8, known.name, name)) continue :next;
         if (skills.items.len >= max_skills) return;
@@ -924,7 +924,7 @@ fn codexSkills(r: *Reader) Allocator.Error![]const u8 {
             const head = frontMatter(file).head orelse continue;
             const description = try value(r.arena, head, "description") orelse "";
             if (description.len == 0) continue;
-            const directory = generic.basename(generic.parentOf(relative) orelse continue);
+            const directory = path_ops.basename(path_ops.parentOf(relative) orelse continue);
             const named = try value(r.arena, head, "name") orelse "";
             if (!try r.fresh(path)) continue;
             try skills.append(r.arena, .{
@@ -1057,7 +1057,7 @@ const OneFile = struct {
 
     fn stat(ctx: *anyopaque, _: Allocator, path: []const u8, _: bool) Fs.Error!fs.Outcome(fs.Stat) {
         const self: *OneFile = @ptrCast(@alignCast(ctx));
-        const name = generic.basename(path);
+        const name = path_ops.basename(path);
         if (std.mem.eql(u8, name, "AGENTS.override.md")) return .not_found;
         const directory = std.mem.eql(u8, name, ".git") or std.mem.eql(u8, name, "lint");
         return .{ .ok = .{
@@ -1086,7 +1086,7 @@ const OneFile = struct {
         _: Allocator,
         dir: []const u8,
     ) Fs.Error!fs.Outcome([]const []const u8) {
-        const name = generic.basename(dir);
+        const name = path_ops.basename(dir);
         if (std.mem.eql(u8, name, "skills")) return .{ .ok = &.{"lint"} };
         if (std.mem.eql(u8, name, "lint")) return .{ .ok = &.{"SKILL.md"} };
         if (std.mem.eql(u8, name, "rules")) return .{ .ok = &.{"all.md"} };

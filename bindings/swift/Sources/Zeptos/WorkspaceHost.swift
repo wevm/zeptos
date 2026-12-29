@@ -2,8 +2,8 @@ import CZeptos
 import Foundation
 
 /// The bridge to the workspace exports of the static library, which hold the Read, Write, Edit,
-/// Bash, and TaskStop semantics, the codex catalog, and the generic catalog (`src/workspace/`),
-/// as `internal/Workspace.ts` bridges `zeptos-workspace.wasm`. The library calls the filesystem
+/// Bash, and TaskStop semantics, and the codex catalog the codex and generic harnesses share
+/// (`src/workspace/`), as `internal/Workspace.ts` bridges `zeptos-workspace.wasm`. The library calls the filesystem
 /// primitives of `WorkspaceFs.swift`, and this file runs the Bash commands it plans. The ABI is
 /// documented at the top of `src/workspace/wasm.zig`.
 ///
@@ -12,7 +12,7 @@ import Foundation
 /// with `sleep`, keeps running after its call, and its end or a stall queues a notice for its
 /// session. The differences from the native host are TypeScript's: a limit or stall is a timer,
 /// the stall watch polls every 5 s, and one workspace serves every session of the plugin. A codex
-/// or generic command that cannot start reads `failed to spawn bash: ` and the errno name, such
+/// catalog command that cannot start reads `failed to spawn bash: ` and the errno name, such
 /// as `ENOENT`, as Node's error code reads in TypeScript.
 @ZeptosActor final class WorkspaceHost {
   /// `zw_bash_finish` flags.
@@ -303,17 +303,14 @@ import Foundation
     return try Self.reply(Self.withBytes(id) { ptr, _ in zw_task_stop_finish(handle, ptr, endKind, endValue) })
   }
 
-  /// One call of the codex or generic catalog, as the native host's `codexCall` and
-  /// `genericCall` run it: the module plans the call, and a planned command runs to its end.
+  /// One call of the codex catalog, as the native host's `codexCall` runs it: the module plans
+  /// the call, and a planned command runs to its end.
   private func command(_ call: Plugin.Workspace.Call, budget: UInt64?) async throws
     -> (error: Bool, text: String)
   {
-    let codex = call.harness == "codex"
     let prepared = Self.withBytes(Array(call.name.utf8)) { namePtr, nameLen in
       Self.withBytes(Array(call.input.utf8)) { ptr, len in
-        codex
-          ? zw_codex_prepare(handle, namePtr, nameLen, ptr, len)
-          : zw_generic_prepare(handle, namePtr, nameLen, ptr, len)
+        zw_codex_prepare(handle, namePtr, nameLen, ptr, len)
       }
     }
     guard let prepared else { throw Self.outOfMemory() }
@@ -332,10 +329,7 @@ import Foundation
     let model = Array(call.model.utf8)
     return try Self.reply(
       Self.withBytes(done.output) { ptr, len in
-        if !codex {
-          return zw_generic_finish(prepared, ptr, len, UInt32(bitPattern: done.code), elapsedNs / 1_000_000)
-        }
-        return Self.withBytes(model) { modelPtr, modelLen in
+        Self.withBytes(model) { modelPtr, modelLen in
           zw_codex_finish(
             prepared, ptr, len, UInt32(bitPattern: done.code), elapsedNs,
             UInt32.random(in: 0..<(1 << 24)), modelPtr, modelLen,

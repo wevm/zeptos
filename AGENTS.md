@@ -169,12 +169,13 @@ Answer these in order before writing code. If one has no answer yet, write the c
 Each upstream is pinned in `oracle.lock` and has one job:
 
 - **Claude Code** (`@anthropic-ai/claude-code`): the `claude` harness's system prompt, tool definitions, bash-first steers, summary prompt, and the Messages request shape.
-- **Codex CLI** (`@openai/codex`, openai/codex at the same tag): the `codex` harness's base prompts, tool definitions, Code Mode's `exec` and `wait`, permission texts, and the Responses request shape.
-- **Generic harness** (pinned in `oracle.lock`): the `generic` harness, Chat Completions, pure-core module shape, TLA+ lab mechanics, login refresh, and size baselines.
+- **Codex CLI** (`@openai/codex`, openai/codex at the same tag): the `codex` harness's base prompts, tool definitions, Code Mode's `exec` and `wait`, permission texts, and the Responses request shape. The `generic` harness sends its unknown-model prompt, permission texts, environment, and `exec_command` over Chat Completions.
+- **Generic harness** (pinned in `oracle.lock`): Chat Completions, pure-core module shape, TLA+ lab mechanics, login refresh, and size baselines.
 
 Claude Code's source is not public. `zig build capture` (`tools/capture.zig`) runs both clients headless against `zeptos-mock` and writes the texts they send into `src/core/harness`, with each file's sha256 in an `upstream.json`.
 
 - **Read before writing.** Before writing a module, read the upstream code or capture that owns the same behavior and cite it in the module's doc comment or its commit body. `src/core/harness/codex.zig` shows the form.
+- **Research first principles, then rewrite instead of copying.** Study an upstream for its breakthroughs and innovations and the first principles behind them. Then write zeptos's own code from those principles. Never copy another project's code, structure, or texts. The one exception is a captured prompt or tool text that a harness reproduces through `capture`.
 - **Take texts from the upstream.** A prompt, tool definition, or result text the model reads comes from Claude Code or Codex CLI through `capture`, or is zeptos's own and says so where it is defined. Never paste another project's text.
 - **Record goldens from zeptos and review them.** `ZEPTOS_REPLAY_UPDATE=1 zig build replay` writes `tests/golden/<case>/` from the requests zeptos sends (`tests/golden/README.md`). Record them only for an intended change, and name every normalization a comparison applies (machine facts, ids) and the reason it is safe.
 - **Never edit a golden or fixture to get past a failure.** A failing golden means our code or the normalization is wrong, or the change was intended and its goldens need recording. Find which.

@@ -402,7 +402,7 @@ const examples: readonly {
     env: 'ZEPTOS_OLLAMA_BASE_URL',
     file: 'examples/providers.ts',
     fixture: 'ollama/ping.json',
-    stdout: 'PONG!\n',
+    stdout: 'pong\n',
   },
   {
     args: ['follow'],

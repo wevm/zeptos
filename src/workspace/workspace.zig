@@ -55,7 +55,6 @@ pub const fs = @import("fs.zig");
 pub const Fs = fs.Fs;
 pub const tasks = @import("tasks.zig");
 pub const apply_patch = @import("apply_patch.zig");
-pub const generic = @import("generic.zig");
 pub const codex = @import("codex.zig");
 pub const delegate = @import("delegate.zig");
 pub const rules = @import("rules.zig");
@@ -65,7 +64,6 @@ test {
     _ = @import("memory_test.zig");
     _ = tasks;
     _ = apply_patch;
-    _ = generic;
     _ = codex;
 }
 

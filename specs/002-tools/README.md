@@ -31,8 +31,8 @@ The flags fix the batches. By default, consecutive safe calls are one batch, and
 a batch alone. With the session's `parallel` flag on, the whole reply is one batch, commands and
 edits included.
 
-`Read`, the generic harness's `read_file`, `glob_files` and `grep_files`, and a host's tool that
-declares `none` are safe. Bash is not, whatever its command.
+`Read` and a host's tool that declares `none` are safe. Bash and `exec_command` are not, whatever
+their command.
 
 ```mermaid
 stateDiagram-v2

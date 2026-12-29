@@ -31,7 +31,8 @@
 //!   without the flag when only `ZEPTOS_OPENAI_BASE_URL` of the two base URLs is set. The endpoint's
 //!   models are not listed.
 //! - `--harness generic` sends Chat Completions requests to `ZEPTOS_CHAT_BASE_URL`, and it is chosen
-//!   without the flag when `ZEPTOS_CHAT_BASE_URL` is the only one of the three base URLs set.
+//!   without the flag when `ZEPTOS_CHAT_BASE_URL` is the only one of the three base URLs set. It
+//!   sends Codex CLI's prompt and tools (`src/core/harness/generic.zig`).
 //! - `--provider NAME` routes `--model` through the provider catalog (`src/core/catalog.zig`): it
 //!   picks the harness, the endpoint, its auth rule, and the provider's base URL and key
 //!   variables, and `--harness` picks the endpoint of that harness's protocol instead. A provider
@@ -1072,9 +1073,9 @@ fn exec(
     workspace.background = true;
     // Only the `zeptos` that replay builds counts its task ids.
     workspace.counted_task_ids = build_options.counted_task_ids;
-    workspace.codex = codex;
-    if (codex) workspace.model = options.model.?;
-    workspace.generic = generic;
+    // The generic harness offers the codex catalog too.
+    workspace.codex = codex or generic;
+    if (codex or generic) workspace.model = options.model.?;
     // A session id per run, or the id of the session resumed.
     var id_bytes: [16]u8 = undefined;
     init.io.random(&id_bytes);

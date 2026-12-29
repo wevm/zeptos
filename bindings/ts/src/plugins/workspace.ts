@@ -1,8 +1,7 @@
 /**
  * The workspace: the harness's own tools in one directory, Read, Write, Edit, Bash, and TaskStop
- * for the claude harness, `exec_command` and `apply_patch` for codex, and the generic tools for
- * generic, run by `zeptos-workspace.wasm` from the same Zig code `zeptos` runs natively
- * (`src/workspace/`).
+ * for the claude harness, and `exec_command` and `apply_patch` for codex and generic, run by
+ * `zeptos-workspace.wasm` from the same Zig code `zeptos` runs natively (`src/workspace/`).
  * @module
  */
 import * as Environment from '../internal/Environment.js'
@@ -11,8 +10,7 @@ import * as Plugin from '../Plugin.js'
 
 /**
  * Returns a plugin that runs the session harness's own tools in `root` with each
- * harness's semantics, and tells the
- * model about the directory. A Bash command run with
+ * harness's semantics, and tells the model about the directory. A Bash command run with
  * `run_in_background`, or one that reaches its timeout and does not start with `sleep`, keeps
  * running, and the model gets a notice when it ends. A turn waits for those before it ends, and
  * the end of a request stops what still runs. Needs Node, for its filesystem and processes.

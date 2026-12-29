@@ -26,9 +26,9 @@ They sit apart from `zeptos/`, where every file is an exchange array that `zepto
 
 ## `ollama/`
 
-Real exchanges with Ollama 0.40.16 serving `qwen2.5:0.5b` on CPU, recorded on 2026-11-18. A proxy (`recproxy.py` in the thread's scratch folder) recorded them between `zeptos exec --ephemeral -m qwen2.5:0.5b` with the generic harness and Ollama's `/v1/chat/completions`. Each exchange keeps the request body zeptos sent. Both ran in `/tmp/ollrec`, a git repository with `notes.txt` (`one`, `two`, `three`).
+Real exchanges with Ollama 0.40.26 serving `qwen2.5:0.5b` on CPU, recorded on 2026-12-28. A proxy (`.amp/in/orb-backup/recproxy.py` in the recording orb) recorded them between `zeptos exec --orchestration direct --ephemeral -m qwen2.5:0.5b` with the generic harness and Ollama's `/v1/chat/completions`. Each exchange keeps the request body zeptos sent. Both ran in `/tmp/ollrec`, a directory with `notes.txt` (`one`, `two`, `three`).
 
 `tests/replay/replay.zig` (`provider_cases`) replays each and requires the same request bodies, after naming the workdir, date, and machine, and the same stdout. A third case replays `ping.json` through `zeptos exec --provider ollama`, which makes `ollama` a built-in provider of `src/core/catalog.zig`.
 
-- `ping.json`: `"Reply with the single word pong."`, answered `PONG!`.
-- `tools.json`: `"Use the read_file tool to read notes.txt, then tell me its second line."`: one `read_file` call, then `The second line of notes.txt is "two".`
+- `ping.json`: `"Reply with the single word pong."`, answered `pong`.
+- `tools.json`: `"Use the exec_command tool to print notes.txt, then tell me its second line."`: one `exec_command` call of `cat notes.txt`, then `The second line of the notes.txt file is "two".` A run before it answered `"one"`, which the model got wrong.
