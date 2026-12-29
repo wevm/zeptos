@@ -92,7 +92,8 @@ pub const Texts = struct {
         t.all.deinit(gpa);
     }
 
-    /// Adds a delta whose text starts at `at`.
+    /// Adds a delta whose text starts at `at`. A retried attempt goes on counting from the text of the
+    /// failed one. A new device drops a text that does not start at 0, so none is kept.
     pub fn add(t: *Texts, gpa: std.mem.Allocator, event: Event, at: u64) error{OutOfMemory}!void {
         const piece = Piece.of(event).?;
         for (t.all.items) |*text| {
@@ -101,6 +102,7 @@ pub const Texts = struct {
                 std.mem.eql(u8, text.event.request_id, event.request_id))
                 return text.text.appendSlice(gpa, piece.text);
         }
+        if (at > 0) return;
         try t.all.ensureUnusedCapacity(gpa, 1);
         var own = event;
         own.request_id = try gpa.dupe(u8, event.request_id);

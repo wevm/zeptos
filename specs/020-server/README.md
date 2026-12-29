@@ -136,7 +136,8 @@ them unless the last one alone is longer.
 
 The Zig server keeps the text that a fallback brain writes until the log holds it. In step 2 a new
 reader of a topic first receives that text from its start. The TypeScript server keeps none, and
-neither server keeps text that another process publishes. Such a reader waits for the finished message.
+neither server keeps text that another process publishes. Such a reader waits for the finished
+message. So does one that comes after a retry of a reply that had begun.
 
 ### Bounds
 
