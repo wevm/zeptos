@@ -273,6 +273,9 @@ pub const Device = struct {
         const id = d.named(request) orelse return;
         _ = follow.step(&d.state, .{ .sent = .{ .id = id, .seq = seq } });
         for (d.state.pending()) |entry| if (entry.id == id and entry.sent == seq) {
+            // The brain on this device admitted the input before its message landed, so the device
+            // waits for no answer to it, but may wait for one to the next input's message.
+            if (entry.admitted) break;
             d.way = seq;
             // The log keeps the message this device waits for.
             d.log.mine = seq;

@@ -34,6 +34,9 @@
 //! - Refusals by the brain and by the server, and wakes that the server loses.
 //! - Streams of rows that end at any point, and outages of the log alone.
 //!
+//! In every eighth seed a device's message lands a term or more after the device sent it, often
+//! once its own brain admitted the input.
+//!
 //! In every fourth seed the user takes inputs back at random moments, from any process of the
 //! device. In every other fourth seed the inputs carry files of up to five rows.
 //!
@@ -131,6 +134,8 @@ const Device = struct {
     skew_ms: i64,
     /// How far ahead a process's clock stepped to take the device's lease from the other one.
     ahead_ms: u32 = 0,
+    /// The last input whose message the network held back.
+    delayed: u64 = 0,
     overtake_at: i64 = 0,
     /// The process that wrote the last row of the device's lease.
     leased_by: u32 = 0,
@@ -290,6 +295,8 @@ const Process = struct {
         const w = p.w;
         // A lost answer to a journal append is the rarest path to a request that ran in doubt.
         const odds = if (std.mem.eql(u8, a.scope, journal_scope)) 4 * w.faults else w.faults;
+        const queues = w.delays and a.after != null;
+        if (queues and !w.calm and try p.delayed(a)) return error.Unavailable;
         if (!w.calm and w.chance(odds)) {
             switch (w.below(3)) {
                 0 => w.note("p{d}'s append to {s} never lands", .{ p.number, a.scope }),
@@ -309,6 +316,23 @@ const Process = struct {
         const landed = w.land(a);
         w.wait(w.latency_ms);
         return landed;
+    }
+
+    /// Whether the network holds back a device's message. Only its first attempt lands.
+    fn delayed(p: *Process, a: Append) error{OutOfMemory}!bool {
+        const w = p.w;
+        const d = p.device.?;
+        var scratch: std.heap.ArenaAllocator = .init(w.gpa);
+        defer scratch.deinit();
+        const request = parse(Message, scratch.allocator(), a.rows[0]).?.msg.request_id;
+        const number = ownId(d, request).?;
+        if (number % 2 == 0) return false;
+        if (number <= d.delayed) return true;
+        d.delayed = number;
+        w.note("p{d}'s message for {s} is late", .{ p.number, request });
+        try w.postpone(a);
+        w.late.items[w.late.items.len - 1].at_ms += w.lease_ms;
+        return true;
     }
 
     fn append(
@@ -392,6 +416,8 @@ const World = struct {
     regrets: u32,
     /// Whether inputs carry files.
     files: bool = false,
+    /// Whether the message of each odd input lands once, a term or more after its device sent it.
+    delays: bool = false,
     lease_ms: u32,
     /// How long a device's own lease lasts, which its processes take in turn.
     device_lease_ms: u32,
@@ -1477,6 +1503,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
     if (seed % 4 == 1) w.regrets = 1 + w.below(24);
     if (seed % 4 == 2) w.files = true;
     if (seed % 8 == 2) w.regrets = 1 + w.below(24);
+    if (seed % 8 == 3) delay(&w);
     defer {
         for (w.processes.items) |p| {
             p.heap.deinit();
@@ -1545,6 +1572,31 @@ fn script(w: *World, disks: *[max_devices]Device) void {
     w.note("{d} devices, lease {d} ms, inbox {d}, pending {d}, latency {d} ms, faults {d}", .{
         count, w.lease_ms, w.limit, w.pending, w.latency_ms, w.faults,
     });
+}
+
+/// A device sends an input, becomes the brain, and admits the input itself before its message
+/// lands. Its brain stops often and its copy lags, so the input still waits in the list when the
+/// message arrives, and the next input may be on its way.
+fn delay(w: *World) void {
+    w.delays = true;
+    w.commands = true;
+    w.faults = 24;
+    w.lag = 120;
+    w.pushes = 0;
+    w.poll_ms = 1000 + w.below(2000);
+    w.lease_ms = 1500 + w.below(1500);
+    w.device_lease_ms = w.lease_ms;
+    w.refusals = 0;
+    w.denials = 0;
+    w.overlaps = 0;
+    w.crashes_left = 0;
+    w.pending = 4;
+    for (w.devices) |*d| {
+        d.brain = true;
+        d.inputs = 24;
+        d.tabs = 1;
+        d.skew_ms = @rem(d.skew_ms, w.lease_ms / 8);
+    }
 }
 
 /// How often the seeds of a run reached each path, so a change that stops reaching one fails.

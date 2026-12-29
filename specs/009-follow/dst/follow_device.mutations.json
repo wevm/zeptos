@@ -33,6 +33,12 @@
       "replace": "                ended = m.status == .withdrawn;\n"
     },
     {
+      "id": "late_message_waits",
+      "breaks": "F1, the late message of an input that the brain admitted hides the next input's message",
+      "find": "            if (entry.admitted) break;\n",
+      "replace": ""
+    },
+    {
       "id": "one_file_for_all",
       "breaks": "F10, the first file that arrived counts for each file of the input",
       "find": "        input.held += 1;",
