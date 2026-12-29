@@ -351,6 +351,7 @@ follower, owner and store in memory. It covers 1,000 seeds, or 8,000 with `-Dful
 the model:
 
 - Appends land late, also after their writer crashed, or land and lose their reply.
+- In every eighth seed a device's message lands a term or more after the device sent it, often once its own brain admitted the input.
 - Pushed rows arrive twice, out of order or never.
 - Processes crash between any two store calls, and two of them may share one device.
 - Two processes of one device both believe that they sync, while the server and the brain refuse a lot.
@@ -358,7 +359,7 @@ the model:
 - In every fourth seed inputs carry files of up to five rows. F10 is checked when a message lands and when a device admits its own input.
 - Wall clocks step ahead by up to two terms or back by up to an hour, far past the margin. The clocks are corrected before F1 and F9 are checked.
 
-Fifteen more planted faults, in the store's fence, the device rows and the follower, each fail it.
+Seventeen more planted faults, in the store's fence, the device rows and the follower, each fail it.
 
 What the checks leave out:
 
