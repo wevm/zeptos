@@ -9,7 +9,7 @@ import Foundation
     "submit_result",
   ]
   /// The harnesses that offer the agent tools, `Harness` of `src/tree/tree.zig`, in order.
-  static let harnesses = ["claude", "codex", "grok"]
+  static let harnesses = ["claude", "codex", "grok", "generic"]
   private static let refusals = [
     "unknown", "unauthorized", "not-running", "too-deep", "over-budget", "capacity", "full",
     "not-started", "closing", "unread-full", "self", "busy", "cycle",
@@ -144,8 +144,9 @@ import Foundation
     self.defaultHand = defaultHand ?? ""
     self.settings = Array(settings.dropLast().utf8)
     maxDrives = options.maxDrives ?? 64
-    // As `childEffort` in `src/engine.zig`: xAI applies the model's own effort when none is set.
-    effort = options.effort ?? (harness == "grok" ? "" : "medium")
+    // As `childEffort` in `src/engine.zig`: these APIs apply the model's own effort when none is
+    // set.
+    effort = options.effort ?? (harness == "grok" || harness == "generic" ? "" : "medium")
     self.crashes = crashes
     savedCount = saved.count
     logs = saved.logs

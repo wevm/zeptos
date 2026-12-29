@@ -1,0 +1,208 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \"Root plan.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-root-spawn\", \"type\": \"function\", \"function\": {\"name\": \"spawn_agent\", \"arguments\": \"{\\\"prompt\\\": \\\"\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"Say hello.\\\"}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga1\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "unless": "Delegated task:"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"reasoning_content\": \"Child plan.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-child-run\", \"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"echo hi\\\", \\\"y\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"ield_time_ms\\\": 30000}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga2\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "Delegated task:",
+  "unless": "call-child-run"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-child-submit\", \"type\": \"function\", \"function\": {\"name\": \"submit_result\", \"arguments\": \"{\\\"output\\\"\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \": \\\"hello\\\"}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga3\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call-child-run",
+  "unless": "call-child-submit"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga4\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga4\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Submitted.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga4\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-ga4\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call-child-submit",
+  "unless": "Message body:"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga5\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga5\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-root-nap\", \"type\": \"function\", \"function\": {\"name\": \"exec_command\", \"arguments\": \"{\\\"cmd\\\": \\\"sleep 3\\\", \\\"y\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga5\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"ield_time_ms\\\": 30000}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga5\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga5\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call-root-spawn",
+  "unless": "call-root-nap"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga6\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga6\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Done.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga6\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-ga6\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "agent_id=\\\"1\\\" status=",
+  "unless": "Then say bye."
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga7\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga7\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-root-send\", \"type\": \"function\", \"function\": {\"name\": \"send_agent_message\", \"arguments\": \"{\\\"agent_id\\\": 1, \\\"mess\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga7\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"age\\\": \\\"Also say bye.\\\"}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga7\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga7\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "Then say bye.",
+  "unless": "call-root-send"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga8\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga8\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Sent.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga8\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-ga8\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call-root-send",
+  "unless": "Sent."
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga9\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga9\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-child-again\", \"type\": \"function\", \"function\": {\"name\": \"submit_result\", \"arguments\": \"{\\\"output\\\": \\\"\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga9\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"hello, bye\\\"}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga9\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga9\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "Message body:",
+  "unless": "call-child-again",
+  "delay_ms": 1000
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga10\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga10\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Resubmitted.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga10\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-ga10\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call-child-again"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga11\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga11\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-root-list\", \"type\": \"function\", \"function\": {\"name\": \"list_agents\", \"arguments\": \"{\\\"include_com\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga11\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"pleted\\\": true}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga11\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga11\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "Sent.",
+  "unless": "call-root-list"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga12\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga12\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"id\": \"call-root-close\", \"type\": \"function\", \"function\": {\"name\": \"close_agent\", \"arguments\": \"{\\\"agent\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga12\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"tool_calls\": [{\"index\": 0, \"function\": {\"arguments\": \"_id\\\": 1}\"}}]}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga12\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"tool_calls\"}]}\n\ndata: {\"id\": \"chatcmpl-ga12\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call-root-list",
+  "unless": "call-root-close"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/chat/completions",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "data: {\"id\": \"chatcmpl-ga13\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": null}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga13\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"Closed.\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-ga13\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"stop\"}]}\n\ndata: {\"id\": \"chatcmpl-ga13\", \"object\": \"chat.completion.chunk\", \"model\": \"custom-chat\", \"choices\": [], \"usage\": {\"prompt_tokens\": 30, \"completion_tokens\": 5, \"total_tokens\": 35}}\n\ndata: [DONE]\n\n"
+  },
+  "when": "call-root-close"
+ }
+]

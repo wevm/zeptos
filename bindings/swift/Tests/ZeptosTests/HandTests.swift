@@ -543,7 +543,7 @@ import Testing
       message($0).contains("names no hand")
     }
     await #expect {
-      _ = try await client.session.create(.init(hand: "local", harness: "generic", maxDepth: 1))
+      _ = try await client.session.create(.init(hand: "local", harness: "gemini", maxDepth: 1))
     } throws: { message($0).contains("maxDepth") }
     await #expect {
       _ = try await client.session.create(

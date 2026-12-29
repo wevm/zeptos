@@ -20,6 +20,8 @@
 //!   (`openai_chat.writeSegment`).
 //! - In ask mode the approval line is left out, since the host asks before each call with an
 //!   effect. Codex's own texts for that policy are not captured.
+//! - With `agents`, zeptos's agent tools follow the catalog as functions
+//!   (`claude.writeAgentTools`). Codex CLI's own multi-agent tools are not sent.
 //! - No `tool_choice` and no `parallel_tool_calls` go out, so the server's defaults apply.
 const std = @import("std");
 const json = @import("../json.zig");
@@ -49,15 +51,23 @@ pub const Options = struct {
     /// Codex's tool and the messages about it and the machine: the permissions and the
     /// environment. Off, the request offers only the host's tools, for a host with no workspace.
     tools: bool = true,
+    /// Offers the agent tools, as the claude harness does, for a session whose engine may have
+    /// children.
+    agents: bool = false,
+    /// The agent tools take their relative forms (`claude.relative_splices`).
+    relative_addressing: bool = false,
     /// The reasoning effort the caller asked for, sent as `reasoning_effort`, the field of OpenAI's
     /// Chat Completions that other providers read too. Empty sends none, zeptos's own.
     effort: []const u8 = "",
 };
 
-/// Admission facts for a tool name in this catalog, or null for an unknown name. A command may
-/// change anything, so `exec_command` is external, and it is not gated, as in headless exec.
+/// Admission facts for a tool name in this catalog or an agent tool, or null for an unknown name.
+/// A command may change anything, so `exec_command` is external, and it is not gated, as in
+/// headless exec.
 pub fn toolInfo(name: []const u8) ?claude.ToolInfo {
     std.debug.assert(catalog.name.len > 0);
+    for (claude.agent_names) |agent| if (std.mem.eql(u8, agent, name))
+        return claude.toolInfo(name, false);
     if (!std.mem.eql(u8, name, catalog.name)) return null;
     std.debug.assert(name.len == catalog.name.len);
     return .{ .name = catalog.name, .effect = .external, .gated = false };
@@ -67,6 +77,7 @@ pub fn toolInfo(name: []const u8) ?claude.ToolInfo {
 /// them, written verbatim after the context messages.
 pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) json.Error!void {
     const before = out.len;
+    std.debug.assert(options.tools or !options.agents);
     try chat.writeHead(out, options.model);
     try chat.writeTextMessage(out, .system, if (options.system.len != 0)
         options.system
@@ -93,22 +104,25 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         try out.byte(',');
         try chat.writeSegment(out, segment, &options.reader);
     }
-    try chat.writeTail(
+    try out.byte(']');
+    if (options.tools or options.host_tools.len > 0) {
+        try out.raw(",\"tools\":[");
+        if (options.tools) try chat.writeTool(out, catalog);
+        if (options.agents) try claude.writeAgentTools(out, options.relative_addressing, .chat);
+        if (options.tools and options.host_tools.len > 0) try out.byte(',');
+        try out.raw(options.host_tools);
+        try out.byte(']');
+    }
+    try chat.writeLimits(
         out,
-        .{
-            .model = options.model,
-            .messages = &.{},
-            .tools = if (options.tools) &.{catalog} else &.{},
-            .host_tools = options.host_tools,
-            .effort = options.effort,
-        },
+        .{ .model = options.model, .messages = &.{}, .effort = options.effort },
     );
     std.debug.assert(out.len > before);
 }
 
 /// `codex.catalog`, a Responses function object
 /// `{"type":"function","name":N,"description":D,"strict":false,"parameters":P}`, split at
-/// comptime into the Chat Completions tool `writeTail` sends. No name or description holds a
+/// comptime into the Chat Completions tool `writeTool` sends. No name or description holds a
 /// byte the writer escapes, so the tool keeps Codex's bytes.
 const catalog: chat.Tool = blk: {
     @setEvalBranchQuota(100_000);

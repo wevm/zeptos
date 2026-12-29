@@ -1290,8 +1290,28 @@ fn compact(arena: std.mem.Allocator, value: std.json.Value) ![]const u8 {
     return std.json.Stringify.valueAlloc(arena, value, .{});
 }
 
+/// What names a request's session in `bySession`.
+fn sessionOf(arena: std.mem.Allocator, body: std.json.ObjectMap) ![]const u8 {
+    if (body.get("prompt_cache_key")) |key| return key.string;
+    if (body.get("metadata")) |metadata| return (try std.json.parseFromSliceLeaky(
+        struct { session_id: []const u8 },
+        arena,
+        metadata.object.get("user_id").?.string,
+        .{ .ignore_unknown_fields = true },
+    )).session_id;
+    var users: u32 = 0;
+    for (body.get("messages").?.array.items) |message| {
+        if (!std.mem.eql(u8, message.object.get("role").?.string, "user")) continue;
+        users += 1;
+        if (users == 2) return message.object.get("content").?.string;
+    }
+    return error.InvalidRequest;
+}
+
 /// The requests by session, each session named by `metadata.user_id` as the claude harness sends
-/// it, or by `prompt_cache_key` as the codex harness does, normalized, and sorted by their text.
+/// it, or by `prompt_cache_key` as the codex harness does, normalized, and sorted by their text. A
+/// Chat Completions request names no session, so its first message after the environment does: the
+/// prompt, or an agent's task.
 fn bySession(
     arena: std.mem.Allocator,
     requests: std.json.Array,
@@ -1301,12 +1321,7 @@ fn bySession(
     var groups: std.StringArrayHashMapUnmanaged(std.json.Array) = .empty;
     for (requests.items) |request| {
         const body = request.object.get("body").?.object;
-        const session = if (body.get("prompt_cache_key")) |key| key.string else (try std.json.parseFromSliceLeaky(
-            struct { session_id: []const u8 },
-            arena,
-            body.get("metadata").?.object.get("user_id").?.string,
-            .{ .ignore_unknown_fields = true },
-        )).session_id;
+        const session = try sessionOf(arena, body);
         const gop = try groups.getOrPut(arena, session);
         if (!gop.found_existing) gop.value_ptr.* = .init(arena);
         try gop.value_ptr.append(request);
