@@ -298,7 +298,8 @@ fn told(arena: std.mem.Allocator, requests: []const Value) !Told {
         .array => |items| try stack.appendSlice(arena, items.items),
         .object => |o| {
             try stack.appendSlice(arena, o.values());
-            const result = o.get("content") orelse o.get("output") orelse continue;
+            const result = o.get("content") orelse o.get("output") orelse o.get("result") orelse
+                continue;
             const id = for ([_][]const u8{ "tool_use_id", "call_id", "tool_call_id" }) |key| {
                 if (o.get(key)) |id| if (id == .string) break id.string;
             } else continue;
@@ -437,8 +438,11 @@ fn isHostText(o: std.json.ObjectMap) bool {
         return true;
     const kind = o.get("type") orelse return false;
     if (kind != .string) return false;
+    // An Interactions `model_output` step is the model's own.
     return std.mem.eql(u8, kind.string, "tool_result") or
-        std.mem.endsWith(u8, kind.string, "_output");
+        std.mem.eql(u8, kind.string, "function_result") or
+        std.mem.eql(u8, kind.string, "user_input") or
+        std.mem.endsWith(u8, kind.string, "_call_output");
 }
 
 /// The first two values where `b` differs from `a`, or null. Once `b` holds an interrupted result,

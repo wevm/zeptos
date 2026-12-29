@@ -7790,6 +7790,25 @@ const Brain = struct {
         return error.TestTimeout;
     }
 
+    /// Whether the topic readers take every message within 2 s. False once a write to one waits.
+    fn drains(b: *Brain) !bool {
+        for (0..200) |_| {
+            const waiting = waiting: {
+                b.server.mutex.lockUncancelable(io);
+                defer b.server.mutex.unlock(io);
+                for (b.server.listeners) |first| {
+                    var it = first;
+                    while (it) |l| : (it = l.next)
+                        if (l.kind == .topic and l.messages.items.len > 0) break :waiting true;
+                }
+                break :waiting false;
+            };
+            if (!waiting) return true;
+            try io.sleep(.fromMilliseconds(10), .awake);
+        }
+        return false;
+    }
+
     fn untilConnections(b: *Brain, count: u32) !void {
         for (0..1000) |_| {
             b.server.mutex.lockUncancelable(io);
@@ -8705,10 +8724,10 @@ test "a topic keeps the last 1,024 messages for a reader that fell behind" {
     const long = try testing.allocator.alloc(u8, 512 << 10);
     defer testing.allocator.free(long);
     @memset(long, 'x');
-    for (0..48) |_| {
+    for (0..400) |_| {
         channel.publish(channel.ctx, "app/typing", long);
-        try io.sleep(.fromMilliseconds(20), .awake);
-    }
+        if (!try brain.drains()) break;
+    } else return error.TestTimeout;
     for (0..1100) |i| {
         var buffer: [8]u8 = undefined;
         const number = try std.fmt.bufPrint(&buffer, "{d}", .{i});
