@@ -5,8 +5,8 @@ import PackageDescription
 // release's zipped xcframework, which the release workflow writes into the two lines below.
 // Between releases they name no release, so depend on a version, not on `main`. A checkout
 // builds against its own `zig build swift` through `bindings/swift/Package.swift`.
-let xcframework = "https://github.com/wevm/zeptos/releases/download/v0.0.0/Zeptos-v0.0.0.xcframework.zip"
-let checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+let xcframework = "https://github.com/wevm/zeptos/releases/download/v0.5.8/Zeptos-v0.5.8.xcframework.zip"
+let checksum = "1cb6e01b1be6b62c0d552290bcf966762179174d4dfed9ed40a8fbe23dbc0204"
 
 let package = Package(
   name: "Zeptos",
