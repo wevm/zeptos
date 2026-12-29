@@ -279,7 +279,7 @@ import Foundation
   /// The session of `node`, or of its ancestor below the root.
   func agent(of node: UInt32) -> String {
     var top = node
-    while let parent = snapshot(start: top, limit: 1).first?.parent, parent != 0 {
+    while let parent = snapshot(start: top, limit: 1).first?.parentId, parent != 0 {
       top = UInt32(parent)
     }
     return logs[top]?.id ?? ""
