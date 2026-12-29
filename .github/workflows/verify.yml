@@ -4,9 +4,9 @@ on:
     branches: [main]
   pull_request:
 
-# A newer push to a pull request cancels the run before it.
+# A newer push to main or to a pull request cancels the run before it.
 concurrency:
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
   group: verify-${{ github.ref }}
 
 # The organization runs five macOS jobs at a time, and Release and the Swift binding need them. So
@@ -81,11 +81,6 @@ jobs:
   # for main, where the README's badge reads it, and at uphill/pr-<number>/ for a pull request.
   metrics:
     name: Metrics
-    # One run per ref pushes notes and gh-pages at a time. A newer push to a pull request cancels
-    # its older run, and every run on main finishes, so each commit keeps its note.
-    concurrency:
-      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-      group: metrics-${{ github.ref }}
     continue-on-error: true
     # Publishing pushes the report to gh-pages and adds a deployment, notes push on main, and the
     # action keeps one comment on each pull request. A fork's token stays read-only.
