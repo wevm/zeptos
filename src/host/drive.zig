@@ -780,7 +780,9 @@ pub const Remote = struct {
         errdefer job.free();
         job.payload = try job.arena.allocator().dupe(u8, payload);
         try self.jobs.append(h.gpa, job);
-        job.task = h.io.async(Job.run, .{job});
+        // `async` runs the call on this thread once the process has more busy tasks than processors,
+        // and the loop then reads no steer and no cancel until the call ends.
+        job.task = h.io.concurrent(Job.run, .{job}) catch h.io.async(Job.run, .{job});
     }
 
     /// Answers every call that ended, and waits for one to end first when none has. The results

@@ -5143,6 +5143,73 @@ fn treeOnHand(named: bool) !void {
     }
 }
 
+test "a steer and a turn's end do not wait for another agent's call on the hand" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    // `async` runs its call on the caller's thread here, as in a server with more busy tasks than
+    // processors.
+    var threaded: std.Io.Threaded = .init(testing.allocator, .{
+        .async_limit = .nothing,
+        .environ = testing.environ,
+    });
+    defer threaded.deinit();
+    // Agent 1's Bash writes `busy`, waits for `release` for at most 10 s, then writes `ended`. The
+    // hand runs one Bash call at a time, so the root's `echo quick` waits behind it.
+    var mock: Mock = try .startIn("script", "zeptos/hand-steer-agents.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, threaded.io(), .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{ .root = work, .command = try arena.print(
+                "{s} hand --stdio -C {s} 2>/dev/null",
+                .{ zeptos_bin, work },
+            ) }),
+            zeptos.plugins.codeMode(),
+        },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-claude", .max_depth = 2 });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "start", .request_id = "r1" });
+    while (try session.next()) |event| if (event.payload == .run_completed) break;
+    for (0..500) |_| {
+        if (tmp.dir.access(io, "busy", .{})) break else |_| {}
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.AgentNeverRan;
+
+    _ = try session.send(.{ .prompt = "check it", .request_id = "r2" });
+    while (try session.next()) |event| if (event.payload == .tool_call and
+        std.mem.eql(u8, event.payload.tool_call.tool, "Bash")) break;
+    _ = try session.send(.{ .prompt = "what are you doing", .request_id = "r3", .steer = true });
+    var steered = false;
+    while (try session.next()) |event| switch (event.payload) {
+        .run_steered => steered = true,
+        // The model answered the steer while agent 1's call still runs on the hand.
+        .assistant_message => |m| if (std.mem.eql(u8, m.text, "Steered."))
+            try testing.expectError(error.FileNotFound, tmp.dir.access(io, "ended", .{})),
+        .run_completed => break,
+        else => {},
+    };
+    try testing.expect(steered);
+    try testing.expectEqualStrings("Steered.", session.get("r2").?.result.?.ok.message);
+    // So did the turn's end on the hand.
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "ended", .{}));
+
+    // The end of the root's turn left agent 1's call alone.
+    try tmp.dir.writeFile(io, .{ .sub_path = "release", .data = "" });
+    var last: []const u8 = "";
+    while (try session.next()) |event| if (event.payload == .run_completed) {
+        last = try arena.dupe(u8, session.get(event.request_id).?.result.?.ok.message);
+    };
+    try testing.expectEqualStrings("Got it.", last);
+    try tmp.dir.access(io, "ended", .{});
+}
+
 test "queued turns select named hands at dispatch and reuse each attachment" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

@@ -1,7 +1,8 @@
 //! The brain's connection to one hand: `zeptos exec --runner-connect` dials a hand that listens,
 //! as `zeptos hand --listen` does, sends its tool calls as `Call` requests, and reads the replies. The
 //! calls of every agent of a tree share the connection and run side by side, `max_requests` at
-//! once. A cell and the `CancelTurn` that ends a turn run alone, after the requests before them.
+//! once. A cell runs alone, after the requests before it. The `CancelTurn` that ends a turn names
+//! its session alone, so it goes out beside the calls of other agents.
 //! `zeptos exec --hand COMMAND` starts a hand instead and speaks the same frames over its stdin and
 //! stdout, one a line, the stdio transport (spec deviation D-7).
 //!
@@ -467,7 +468,7 @@ pub const Hand = struct {
         lease: ?*const Lease = null,
         /// Set to the message of an `Err` reply, in the request's arena.
         message: ?*[]const u8 = null,
-        /// Runs with no other request, for a cell or the end of a turn.
+        /// Runs with no other request, for a cell.
         alone: bool = false,
         /// The session has no past, which the hand hears unless it restarted since.
         fresh: bool = false,
@@ -852,7 +853,7 @@ pub const Hand = struct {
         _ = self.request(
             arena.allocator(),
             .{ .cancel_turn = .{ .session_id = session_id } },
-            .{ .alone = true },
+            .{},
         ) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},

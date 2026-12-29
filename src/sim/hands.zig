@@ -396,14 +396,21 @@ fn clientRun(
     // One to four callers share the connection, as a reply's calls and a tree's agents do.
     var callers: [4]?Io.Future(void) = @splat(null);
     const width = 1 + w.random().uintLessThan(u32, callers.len);
+    var ending = false;
     for (callers[0..width]) |*caller|
-        caller.* = try io.concurrent(clientCalls, .{ w, hand, process, calls, first, arena });
-    // The session ends turns while the agents beside it call on, and one that ends when no turn
-    // of the session follows parks the hand between their calls.
+        caller.* = try io.concurrent(clientCalls, .{ w, hand, process, calls, first, &ending, arena });
+    // A session stops its own calls before its turn ends, and the agents beside it call on. So a
+    // turn that ends during a call belongs to another session. One that ends when no turn of the
+    // session follows parks the hand between their calls.
     if (lazy) while (for (calls) |c| {
         if (c.phase == .new or c.phase == .sent) break true;
     } else false) {
-        try hand.endTurn("s");
+        const calling = for (calls) |c| {
+            if (c.phase == .sent) break true;
+        } else false;
+        ending = !calling;
+        try hand.endTurn(if (calling) "root" else "s");
+        ending = false;
         sleepMs(io, 1 + w.random().uintLessThan(u32, 1_000));
         if (hand.parked) totals.parks += 1;
         if (w.failure != null) break;
@@ -421,10 +428,13 @@ fn clientCalls(
     process: u32,
     calls: []Call,
     first: u64,
+    /// The turn of the calls' own session ends, so none starts.
+    ending: *const bool,
     arena: std.mem.Allocator,
 ) void {
     for (calls, first..) |*c, x| {
         if (hand.is_lazy) sleepMs(w.sim.io(), 1 + w.random().uintLessThan(u32, 600));
+        while (ending.*) sleepMs(w.sim.io(), 1);
         if (c.phase != .new) continue;
         c.phase = .sent;
         totals.calls += 1;
