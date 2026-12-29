@@ -59,7 +59,7 @@ zig build swift && cd bindings/swift && swift test   # the Swift package on macO
 - `-Dfull` runs each simulation over its full `seeds` in ReleaseSafe, and adds the `check.tsv` rows and lab walks marked `deep`. `-Dpackets=` limits `spec`, `lab`, `mutate`, `mutants`, and `trace` to some packets, with `sim-NAME` for a simulation's planted bugs. `-Drows=` limits `spec` and `lab` to some configs, and `-Dsim=` takes a list.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=` and `-Dwasm-opt=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it, since a 4-core orb runs it about twice as fast.
-- **Run the tests of the features a change touches, then open a pull request and merge it.** Skip the rest of the suite. Run `zig build spec lab mutate -Dpackets=...` for each packet or simulation the change touches.
+- **Run only the tests relevant to the change, then open a pull request and merge it.** A thread never runs the whole suite, such as `zig build verify`. CI runs it on the pull request and on `main`. Run `zig build spec lab mutate -Dpackets=...` for each packet or simulation the change touches.
 - **Write the tests.** Every behavior change adds or edits a test, and every new check plants a bug that it catches.
 
 ## CI
@@ -79,7 +79,7 @@ Verify runs on each push and pull request, and each of its jobs stays under 5 mi
 - **Release publishes each push to `main`, and waits for no tests.** Commits of type `docs`, `test`, and `ci` alone start no release. If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
-- **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they fix `main` before other work. A newer push replaces a Verify or Main run that has not started, so the newest run covers both commits.
+- **Whoever merges a pull request watches Verify and Main on `main`.** If one fails, they report it, and a separate thread fixes `main`. A newer push replaces a Verify or Main run that has not started, so the newest run covers both commits.
 - **Replay a failed Seed search on the previous commit first.** Each Main run searches new seeds, so a failure can predate the merge. If the seed also fails there, report it as an older bug. Otherwise the merge caused it.
 - **A pull request runs no macOS job.** The organization runs five macOS jobs at a time, and Release waits for one. Verify runs the macOS suites on `main`, where both platforms must pass. Before merging a change to platform code, run its checks on a Mac.
 - **Main searches new seeds on macOS only in its daily run and on dispatch.** The search needs over 90 minutes of macOS jobs.
@@ -683,7 +683,7 @@ Release example:
 
 ## Host safety
 
-- Fix a red Verify or Main run on `main` before anything else.
+- Fix a red Verify or Main run on `main` in a separate thread (**CI**).
 - No paid model call without jxom's approval.
 - Never kill processes by pattern. Kill the pid you started, or close the stdin pipe of `zeptos-mock`.
 - Keep scratch files and TLC metadata in `/tmp`, never in the tree.
