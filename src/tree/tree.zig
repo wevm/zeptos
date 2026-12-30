@@ -831,8 +831,8 @@ pub const Table = struct {
             if (n.status == .closing) n.status = .closed;
             if (n.status != .closed) t.nodes[n.parent].live += 1;
         }
-        // Indexed rows arrive in identity order. A hot node may precede every sleeping node.
-        if (t.residentCount() > t.resident_limit) return error.Corrupt;
+        // The log may hold more residents than the limit, which only admits spawns and prompts: a
+        // completion wakes its idle parent past it (E3), and a host may reopen with a lower one.
         assert(t.nodes[0].live < t.state.count);
         var entries: std.ArrayList([]u8) = .empty;
         defer {
