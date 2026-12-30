@@ -357,6 +357,9 @@ describe('on', () => {
       'A listener returned an invalid `continue`.',
     ],
     ['a boolean', false, 'A listener returned boolean.'],
+    ['a list', [], 'A listener returned Array.'],
+    ['a map', new Map([['deny', 'No.']]), 'A listener returned Map.'],
+    ['a function as the reason', { deny: () => 'No.' }, 'A listener returned an invalid `deny`.'],
   ])('denies a call whose listener returns %s', async (_, answer, message) => {
     const failures: unknown[] = []
     const found = await results({

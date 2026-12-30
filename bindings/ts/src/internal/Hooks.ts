@@ -211,14 +211,20 @@ declare namespace ask {
 }
 
 /**
- * A copy of `answer` without what JSON leaves out. Throws a `TypeError` for one that `event` does not
+ * A copy of `answer` without its undefined fields. Throws a `TypeError` for one that `event` does not
  * take, since a guard written in JavaScript must not approve a call by a misspelled answer.
  */
 function checked(event: Hook.Event, answer: unknown): Answer {
   if (answer === undefined || answer === null) return {}
   if (typeof answer !== 'object') throw new TypeError(`A listener returned ${typeof answer}.`)
-  const copy = JSON.parse(JSON.stringify(answer)) as Record<string, unknown>
-  for (const [key, value] of Object.entries(copy)) {
+  // JSON drops the entries of a map and a field that holds a function, so both would read as no
+  // answer.
+  const kind = Object.prototype.toString.call(answer).slice('[object '.length, -1)
+  if (kind !== 'Object') throw new TypeError(`A listener returned ${kind}.`)
+  const given = Object.entries(answer).filter((entry) => entry[1] !== undefined)
+  const copy = JSON.parse(JSON.stringify(Object.fromEntries(given))) as Record<string, unknown>
+  for (const [key] of given) {
+    const value = copy[key]
     const valid = (() => {
       if (!(fields[event] as readonly string[]).includes(key)) return false
       if (key === 'decision') return value === 'allow' || value === 'ask'
