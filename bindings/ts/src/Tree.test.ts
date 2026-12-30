@@ -731,6 +731,68 @@ describe('createChild', () => {
     await server.close()
   })
 
+  test('reopens a tree that a completion woke past maxAgents', async () => {
+    const server = await Replay.start({ fixture: 'zeptos/agents-wake-full.json', mode: 'script' })
+    const full = Promise.withResolvers<void>()
+    const reopened = Promise.withResolvers<void>()
+    const woken = Promise.withResolvers<void>()
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [
+        anthropic({
+          apiKey: 'sk-replay',
+          baseUrl: server.url,
+          transport: http({
+            async fetch(input, init) {
+              const body = new TextDecoder().decode(init.body as Uint8Array)
+              const wakes = body.includes('<agent_completion agent_id=\\"2\\"')
+              if (wakes) woken.resolve()
+              const stopped = new Promise((resolve) =>
+                init.signal?.addEventListener('abort', resolve, { once: true }),
+              )
+              if (wakes || body.includes('Fill the tree.'))
+                await Promise.race([reopened.promise, stopped])
+              else if (body.includes('Delegated task:')) await Promise.race([full.promise, stopped])
+              return fetch(input, init)
+            },
+          }),
+        }),
+      ],
+      store: Store.memory(),
+    })
+    try {
+      const options = { ...settings, id: 'woken', maxAgents: 2 }
+      const session = await client.session.create(options)
+      // The parent spawns agent 2, which keeps its place after it ends, and goes idle.
+      const parent = await session.child.create({
+        completion: 'host',
+        mode: 'foreground',
+        prompt: 'ping',
+      })
+      await session.child.wait({ id: parent.id, requestId: 'agent-task' })
+
+      // The idle parent holds no place, so a peer fills the tree before the completion wakes it.
+      await session.child.create({ completion: 'host', prompt: 'Fill the tree.' })
+      const extra = { completion: 'host', prompt: 'Say hello.', requestId: 'extra' } as const
+      await expect(session.child.create(extra)).rejects.toMatchObject({ reason: 'full' })
+      full.resolve()
+      await woken.promise
+      await session.dispose()
+
+      const resumed = await client.session.create(options)
+      await expect(resumed.child.create(extra)).rejects.toMatchObject({ reason: 'full' })
+      reopened.resolve()
+      await resumed.settle()
+      const { events } = await resumed.child.history(parent)
+      expect(events.filter((event) => event.type === 'run.completed')).toHaveLength(2)
+      expect(await resumed.child.create(extra)).toMatchObject({ id: 4 })
+      await resumed.settle()
+    } finally {
+      await client.dispose()
+      await server.close()
+    }
+  })
+
   test('recovers only the missing recipient of a foreground prompt', async () => {
     const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
     const store = Store.memory()

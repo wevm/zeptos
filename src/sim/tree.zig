@@ -39,7 +39,9 @@
 //!   provider. That agent and every node below it run on that provider and its harness, and every
 //!   other node on the root's.
 //! - **Concurrency.** At most 16 nodes of one depth are open and hold a place. One seed in five is
-//!   wide: a shallow tree of up to 24 nodes whose agents mostly spawn, so a depth fills.
+//!   wide: a shallow tree of up to 24 nodes whose agents mostly spawn, so a depth fills. In one
+//!   seed in three the host creates node 1, which holds no place while it is idle. A completion
+//!   wakes it past either limit, and a crash then restores the tree as it was.
 //! - **No child of a closing node (E5).** A spawn the table admits found its caller started and
 //!   not closing, in its own turn or in a conversation with the host (D-10), which the world's
 //!   host messages start.
@@ -62,8 +64,9 @@ const Id = core.tree.Id;
 const Usage = semantics.Usage;
 const assert = std.debug.assert;
 
-/// The most nodes a world holds, the root included.
-const max_nodes = 24;
+/// The most ids a world hands out, the root included: a wide world's limit of 24, and one more for
+/// the host's agent, which leaves its place while it is idle and keeps its id.
+const max_nodes = 25;
 /// The open nodes one depth may hold, `limits.max_concurrent` when a host sets none.
 const max_concurrent = 16;
 /// Tool calls in a world before it drains.
@@ -134,8 +137,9 @@ const World = struct {
     config: semantics.Config,
     /// Spawns outnumber the other calls, so one depth fills.
     wide: bool = false,
-    /// The host started node 1 on another provider than the root's.
-    mixed: bool = false,
+    /// The host created node 1 on another provider than the root's. It holds no place while it is
+    /// idle.
+    hosted: bool = false,
     /// The steps up a caller may take to a node it acts for: 0 without a kin policy.
     max_up: u8 = 0,
     table: Table = undefined,
@@ -188,7 +192,7 @@ const World = struct {
     /// Mail for a node opens a spawned child's session, as `schedule` gives it a drive.
     fn hookPost(ctx: ?*anyopaque, id: Id) bool {
         const w = of(ctx);
-        assert(id < w.config.max_nodes);
+        assert(id < max_nodes);
         const s = &w.sessions[id];
         if (s.phase == .off) s.phase = .idle;
         assert(s.phase != .off);
@@ -202,7 +206,7 @@ const World = struct {
     /// closer waits while every other node goes on, as the native host's lock is released.
     fn hookStop(ctx: ?*anyopaque, id: Id) void {
         const w = of(ctx);
-        assert(id < w.config.max_nodes);
+        assert(id < max_nodes);
         const s = &w.sessions[id];
         w.note("stop hook {d} ({s})", .{ id, @tagName(s.phase) });
         if (!driving(s)) return w.stopSession(id);
@@ -266,9 +270,9 @@ const World = struct {
 
     fn count(w: *const World) Id {
         const n: Id = @intCast(w.table.state.count);
-        // The root always exists, and the table never grows past its config.
+        // The root always exists, and only the host's agent takes an id past the limit.
         assert(n >= 1);
-        assert(n <= w.config.max_nodes);
+        assert(n <= max_nodes);
         return n;
     }
 
@@ -657,8 +661,7 @@ const World = struct {
             submit_result,
         };
         const weights = [_]u32{
-            // An idle agent of the host leaves its place, so a mixed world counts ids instead.
-            if (n >= w.config.max_nodes) @intFromBool(!w.mixed) else if (w.wide) 30 else 4,
+            if (n >= w.config.max_nodes) 1 else if (w.wide) 30 else 4,
             3,
             1,
             1,
@@ -713,10 +716,8 @@ const World = struct {
         // E4: whether the policy lets the caller manage the target, when this call would.
         const managed: ?bool = switch (tool) {
             // Only the host closes an agent that it created.
-            .close_agent => if (w.mixed and other == 1 and w.table.nodes[1].status != .closed)
-                (if (id == 1) null else false)
-            else
-                w.manages(id, other),
+            .close_agent => if (w.hosted and other == 1 and id != 1 and
+                w.table.nodes[1].status != .closed) false else w.manages(id, other),
             .interrupt_agent => w.manages(id, other),
             .send_agent_message => if (addressed != null and id != 0 and
                 std.mem.eql(u8, purpose, "delegate")) w.manages(id, other) else null,
@@ -967,7 +968,7 @@ const World = struct {
             );
             var top: Id = @intCast(i);
             while (w.table.nodes[top].parent != 0) top = w.table.nodes[top].parent;
-            const moved = w.mixed and top == 1;
+            const moved = w.hosted and top == 1;
             const provider = w.table.agents[i].provider;
             const harness = w.table.harnessOf(@intCast(i));
             if (!std.mem.eql(u8, provider, if (moved) "other" else "") or
@@ -989,10 +990,14 @@ const World = struct {
                     .{ i, usage.turns, w.table.agents[i].usage.turns },
                 );
         }
-        for (places, 0..) |held, depth| if (held > max_concurrent) return w.fail(
-            "{d} agents hold places at depth {d}, past {d}",
-            .{ held, depth, max_concurrent },
-        );
+        for (places, 0..) |held, depth| {
+            // A completion wakes the host's idle agent whether or not its depth has a place.
+            const most: u32 = max_concurrent + @as(u32, @intFromBool(w.hosted and depth == 1));
+            if (held > most) return w.fail(
+                "{d} agents hold places at depth {d}, past {d}",
+                .{ held, depth, most },
+            );
+        }
         full = @max(full, places[1], places[2]);
         for (0..n) |i| if (w.table.nodes[i].live != live[i]) return w.fail(
             "node {d} counts {d} live children, not {d}",
@@ -1095,7 +1100,7 @@ fn runSeed(seed: u64, trace: bool, quiet: bool) ?[]const u8 {
     const kin: core.tree.Rule = .{ .max_up = w.max_up };
     w.config = .{
         .max_depth = 1 + r.uintLessThan(u8, if (w.wide) 2 else 3),
-        .max_nodes = if (w.wide) 18 + r.uintLessThan(u32, max_nodes - 18 + 1) else 6 +
+        .max_nodes = if (w.wide) 18 + r.uintLessThan(u32, max_nodes - 18) else 6 +
             r.uintLessThan(u32, 7),
         .relative_addressing = r.boolean(),
         .policy = .{ .delegate = kin, .interrupt = kin, .close = kin },
@@ -1103,7 +1108,7 @@ fn runSeed(seed: u64, trace: bool, quiet: bool) ?[]const u8 {
         .unread = 1 + r.uintLessThan(u32, 3),
     };
     assert(w.config.max_nodes >= 6);
-    assert(w.config.max_nodes <= max_nodes);
+    assert(w.config.max_nodes < max_nodes);
     w.table = Table.init(w.gpa, w.config, w.hooks()) catch return "out of memory";
     w.note(
         "seed {d}: max_depth {d}, max_nodes {d}, kin {d}, relative {}",
@@ -1111,9 +1116,9 @@ fn runSeed(seed: u64, trace: bool, quiet: bool) ?[]const u8 {
     );
     w.prompts = 1;
     w.startTurn(0, "user-1") catch w.fail("out of memory", .{});
-    w.mixed = seed % 3 == 1;
-    if (w.mixed) {
-        const created = w.table.createChild(0, "mixed", "t", .{
+    w.hosted = seed % 3 == 1;
+    if (w.hosted) {
+        const created = w.table.createChild(0, "hosted", "t", .{
             .model = "m",
             .effort = "medium",
             .random = @splat(1),

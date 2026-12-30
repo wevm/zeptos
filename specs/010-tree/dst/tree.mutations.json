@@ -1,5 +1,5 @@
 {
-  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, and the last two put an agent on the root's provider instead of its own. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
+  "about": "Planted bugs in src/tree/tree.zig that src/sim/tree.zig must catch. close_late is the bug 7b3ff45 fixed, the next three are bugs the sim found, unread_steer_lost and read_steer_again break the steered completions, the next four break management authority and the places at one depth, restore_on_root and spawn_on_root put an agent on the root's provider instead of its own, and restore_within_limit refuses a tree that a completion woke past its limit. tools/mutate.zig applies one at a time to a copy and requires src/sim/tree_check.sh to fail.",
   "file": "src/tree/tree.zig",
   "code": [
     {
@@ -79,6 +79,12 @@
       "breaks": "an agent runs on its parent's provider",
       "find": ".{ .id = above.provider, .harness = t.harnessOf(caller) };",
       "replace": ".{ .id = above.provider[0..0], .harness = t.harness };"
+    },
+    {
+      "id": "restore_within_limit",
+      "breaks": "restore keeps state past the resident limit",
+      "find": "        assert(t.nodes[0].live < t.state.count);\n        var entries",
+      "replace": "        if (t.residentCount() > t.resident_limit) return error.Corrupt;\n        var entries"
     }
   ]
 }
