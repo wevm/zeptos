@@ -10946,6 +10946,54 @@
     ]
   },
   {
+    "name": "hook-added-cell",
+    "fixture": "zeptos/hook-added-cell.json",
+    "note": "The client adds its first tool.result listener while a Codex cell's first nested call runs beside the second. The listener reads both results.",
+    "provider": "openai",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "exec_command",
+        "answers": [
+          {}
+        ]
+      },
+      {
+        "on": "tool.result",
+        "for": "exec_command",
+        "after": 2,
+        "answers": [
+          {
+            "result": "hooked two"
+          },
+          {
+            "result": "hooked one"
+          }
+        ]
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "hook-stop",
     "fixture": "anthropic/two-turns.json",
     "note": "A Stop block sends its reason to the model and keeps the turn going, and the next Stop hook reads that a stop hook is active",

@@ -6995,30 +6995,28 @@ pub const Engine = struct {
             self.storeFailed("the cell's pending call differs from its journal intent");
             return id;
         }) |at| {
-            if (self.hooked(.post_tool_use)) {
-                // The stored operation holds a PreToolUse hook's replacement input.
-                var fields: reply_mod.Reader = .{ .bytes = self.jpayloads[at] };
-                _ = fields.field() catch unreachable;
-                const stored = fields.field() catch unreachable;
-                const owned = self.gpa.dupe(u8, stored) catch {
-                    self.fail("out of memory for a hook", .{});
-                    return id;
-                };
-                self.nest_hooks.append(
-                    self.gpa,
-                    .{
-                        .op = id,
-                        .slot = @intCast(stream),
-                        .stage = .running,
-                        .logged = true,
-                        .payload = owned,
-                    },
-                ) catch {
-                    self.gpa.free(owned);
-                    self.fail("out of memory for a hook", .{});
-                    return id;
-                };
-            }
+            // The stored operation holds a PreToolUse hook's replacement input.
+            var fields: reply_mod.Reader = .{ .bytes = self.jpayloads[at] };
+            _ = fields.field() catch unreachable;
+            const stored = fields.field() catch unreachable;
+            const owned = self.gpa.dupe(u8, stored) catch {
+                self.fail("out of memory for a hook", .{});
+                return id;
+            };
+            self.nest_hooks.append(
+                self.gpa,
+                .{
+                    .op = id,
+                    .slot = @intCast(stream),
+                    .stage = .running,
+                    .logged = true,
+                    .payload = owned,
+                },
+            ) catch {
+                self.gpa.free(owned);
+                self.fail("out of memory for a hook", .{});
+                return id;
+            };
             self.nest_replays.append(
                 self.gpa,
                 .{ .op = id, .at = at },
@@ -7027,7 +7025,7 @@ pub const Engine = struct {
         };
         // A nested call meets the same hooks as a direct one, as Claude Code's Code Mode calls do.
         switch (kind) {
-            .tool => if (self.hooked(.pre_tool_use) or self.hooked(.post_tool_use)) {
+            .tool => {
                 self.holdNest(id, @intCast(stream), payload);
                 return id;
             },
@@ -7195,19 +7193,12 @@ pub const Engine = struct {
     }
 
     /// Nested call `index` runs: its tool operation goes out, through the journal when it is on.
-    /// Without PostToolUse hooks the engine forgets it.
+    /// The engine keeps the call until it ends, since the host can add a PostToolUse hook meanwhile.
     fn runNestHooked(self: *Engine, index: u32) void {
         const n = &self.nest_hooks.items[index];
         n.stage = .running;
         n.hook = 0;
-        const op = n.op;
-        const slot = n.slot;
-        if (!self.hooked(.post_tool_use)) {
-            const payload = self.nest_hooks.swapRemove(index).payload;
-            defer self.gpa.free(payload);
-            return self.sendCellOp(op, .tool, slot, payload);
-        }
-        self.sendCellOp(op, .tool, slot, n.payload);
+        self.sendCellOp(n.op, .tool, n.slot, n.payload);
     }
 
     /// Ends nested call `index` with `text` as its result, which the cell reads.
@@ -7362,7 +7353,7 @@ pub const Engine = struct {
         const index = for (self.nest_hooks.items, 0..) |n, i| {
             if (n.op == id and n.stage == .running) break @as(u32, @intCast(i));
         } else return self.cell_loop.answer(id, status, bytes);
-        if (status != 0) {
+        if (status != 0 or !self.hooked(.post_tool_use)) {
             self.endNest(index, status, bytes);
             return true;
         }
