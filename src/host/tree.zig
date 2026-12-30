@@ -1426,7 +1426,7 @@ pub const Handle = struct {
         // Set once at spawn and freed with the table.
         const own = if (h.id == 0) "" else t.table.agents[h.id].provider;
         t.mutex.unlock(t.io);
-        return profiles.place(profiles.ctx, own, Table.named(arena, input));
+        return profiles.place(profiles.ctx, own, try Table.named(arena, input));
     }
 
     /// The answer to an agent tool call, with the mutex held, after any wait it blocks on.

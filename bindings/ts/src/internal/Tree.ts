@@ -794,11 +794,9 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
 
   /** A call that readies a provider. Later calls wait, so each child's id follows its call. */
   let placing: Promise<unknown> | undefined
-  /** Where the child of `call` goes, or undefined when the caller stopped meanwhile. */
+  /** Where the child of `call` goes, empty for the parent's provider. */
   const placeOf = async (call: { name: string; node: number; raw: string }) => {
-    const gone = () => closed || stopped.has(call.node)
     while (placing) await placing
-    if (gone()) return undefined
     if (call.name !== 'spawn_agent') return ''
     const own = children.get(call.node)?.provider ?? options.profile.provider.id
     const place = options.place({ own, raw: call.raw })
@@ -809,7 +807,7 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     )
     placing = settled
     try {
-      return await place.then((value) => (gone() ? undefined : value))
+      return await place
     } finally {
       if (placing === settled) placing = undefined
     }
@@ -818,7 +816,8 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
   const tree: Host = {
     async call(call) {
       const place = await placeOf(call)
-      if (place === undefined) return { error: true, text: '' }
+      // The wait can outlast the caller, or the call itself, which then reported another end.
+      if (closed || stopped.has(call.node) || call.signal.aborted) return { error: true, text: '' }
       // The root names its model on each call, since its host may switch it between requests.
       const model = call.node === 0 ? call.model : (children.get(call.node)?.model ?? options.model)
       // The table inherits a child's own effort.

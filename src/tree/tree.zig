@@ -1523,13 +1523,18 @@ pub const Table = struct {
     /// The provider and the model that a `spawn_agent` call names, for the host to place.
     pub const Named = struct { provider: ?[]const u8 = null, model: ?[]const u8 = null };
 
-    pub fn named(arena: std.mem.Allocator, input_bytes: []const u8) Named {
+    /// Reads what the call's input names. Input that is no JSON names nothing, and `call` refuses it.
+    pub fn named(arena: std.mem.Allocator, input_bytes: []const u8) error{OutOfMemory}!Named {
         const input = std.json.parseFromSliceLeaky(
             Value,
             arena,
             input_bytes,
             .{ .parse_numbers = false },
-        ) catch return .{};
+        ) catch |err| switch (err) {
+            // A provider that went unread would put the child on the caller's.
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .{},
+        };
         if (input != .object) return .{};
         return .{
             .provider = stringField(input.object, "provider"),

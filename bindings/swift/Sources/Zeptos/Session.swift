@@ -858,7 +858,8 @@ import Foundation
       let host = try Engine.Host(
         call: { call, signal in
           if let tree = session.agents, AgentTree.names.contains(call.name) {
-            return await tree.call(node, call, hand: root ? current.hand : "")
+            return await tree.call(
+              node, call, hand: root ? current.hand : "", signal: signal)
           }
           return await run(
             call, signal, sessionId, current.workspace, harness: profile.harness, model: model,

@@ -10,7 +10,7 @@ import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
 import * as Util from 'node:util'
-import { Client, Provider, Session, Store, Tree } from 'zeptos'
+import { Client, Plugin, Provider, Session, Store, Tree } from 'zeptos'
 import { hand, stream, workspace } from 'zeptos/plugins'
 import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
@@ -587,6 +587,60 @@ describe('createChild', () => {
       await claude.close()
       await gpt.close()
     }
+  })
+
+  test('starts no agent for a spawn whose deadline passed while its provider was readied', async () => {
+    const server = await Replay.start({ fixture: 'zeptos/agents-lead-late.json', mode: 'script' })
+    // The rules for the other provider's harness take longer than the call may.
+    const read = Promise.withResolvers<void>()
+    const slow = Plugin.from({
+      config: () => ({
+        workspace: {
+          environment: {
+            isGit: false,
+            osVersion: '',
+            platform: 'linux',
+            shell: 'bash',
+            workdir: '/',
+          },
+          async rules(harness) {
+            if (harness === 'codex') await read.promise
+            return { instructions: '', skills: '' }
+          },
+          run: async () => ({ error: true, text: '' }),
+        },
+      }),
+      id: 'slow',
+    })
+    const acme = Provider.define({
+      baseUrl: server.url,
+      id: 'acme',
+      models: { 'acme-gpt': {} },
+      protocol: 'openai-responses',
+    })
+    const client = Client.create({
+      deadlines: { toolMs: 200 },
+      plugins: [slow],
+      providers: [
+        anthropic({ apiKey: 'sk-replay', baseUrl: server.url }),
+        acme({ apiKey: 'sk-replay' }),
+      ],
+    })
+    const session = await client.session.create({ maxDepth: 1, orchestration: 'direct' })
+    const finished = await session.wait(await session.send({ prompt: 'ping' }))
+    expect(finished.result?.ok?.message).toBe('Done.')
+
+    read.resolve()
+    // The host's own agent takes the first id, so the late call took none.
+    const own = await session.child.create({
+      mode: 'foreground',
+      model: 'acme-gpt',
+      provider: 'acme',
+    })
+    expect(own.id).toBe(1)
+    expect(session.child.list()).toMatchObject([{ id: 1, model: 'acme-gpt', provider: 'acme' }])
+    await client.dispose()
+    await server.close()
   })
 
   test('sends each agent to the URL that its provider routes its model to', async () => {

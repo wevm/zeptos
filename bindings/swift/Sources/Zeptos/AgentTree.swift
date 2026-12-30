@@ -607,10 +607,13 @@ import Foundation
     return found.text
   }
 
-  func call(_ node: UInt32, _ call: Engine.Call, hand: String) async -> (Bool, String) {
+  func call(
+    _ node: UInt32, _ call: Engine.Call, hand: String, signal: AbortSignal
+  ) async -> (Bool, String) {
     let place: String
     do { place = try await placed(node, call) } catch { return (true, describe(error)) }
-    guard !closed, !stopped.contains(node) else { return (true, "") }
+    // The wait can outlast the caller, or the call itself, which then reported another end.
+    guard !closed, !stopped.contains(node), !signal.aborted else { return (true, "") }
     let model = children[node]?.model ?? session.model
     // The table inherits a child's own effort.
     let thinking = profile.effort
