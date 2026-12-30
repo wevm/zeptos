@@ -1610,6 +1610,14 @@ const agent_cases = [_]AgentCase{
         .stdout = "Done.\n",
         .harness = .generic,
     },
+    // The root's 429 holds the child's next request too (`agents-throttled`). A child that did not
+    // wait would make the root answer `Early.`.
+    .{
+        .golden = null,
+        .fixture = "zeptos/agents-throttled.json",
+        .stdout = "Held.\nDone.\n",
+        .harness = .generic,
+    },
     // The same flow over Interactions (`gemini-agents-interrupt`).
     .{
         .golden = null,

@@ -1010,34 +1010,37 @@ pub const Session = struct {
         if (options.max_depth > 0) self.agents = try host.tree.Tree.create(gpa, io, .{
             .crashes = if (self.owner) |*o| o.log.crashes() else 0,
             .root_id = self.id,
-            // With its transport, so a child of a session on Claude Code runs on it too.
-            .provider = .{
-                .base_url = runs.net.base_url,
-                .base_path = runs.net.base_path,
-                .api_key = runs.net.api_key,
-                .bearer = runs.net.bearer,
-                .key_header = runs.net.key_header,
-                .transport = runs.net.transport,
+            .profile = .{
+                // With its transport, so a child of a session on Claude Code runs on it too.
+                .provider = .{
+                    .base_url = runs.net.base_url,
+                    .base_path = runs.net.base_path,
+                    .api_key = runs.net.api_key,
+                    .bearer = runs.net.bearer,
+                    .key_header = runs.net.key_header,
+                    .transport = runs.net.transport,
+                },
+                .login = login,
+                .limiter = self.net.limiter.?,
+                .harness = switch (options.harness.?) {
+                    .claude => .claude,
+                    .plain => .plain,
+                    .codex => .codex,
+                    .generic => .generic,
+                    .grok => .grok,
+                    .gemini => .gemini,
+                },
+                .settings = shared,
+                .models = .{ .ctx = &self.opened, .of = Opened.known },
             },
-            .login = login,
             .deadlines = client.options.deadlines,
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
-            .settings = shared,
-            .models = .{ .ctx = &self.opened, .of = Opened.known },
             .max_depth = options.max_depth,
             .max_nodes = options.max_agents + 1,
             .max_drives = options.max_drives,
             .policy = options.policy,
             .relative_addressing = options.relative_addressing,
-            .harness = switch (options.harness.?) {
-                .claude => .claude,
-                .plain => .plain,
-                .codex => .codex,
-                .generic => .generic,
-                .grok => .grok,
-                .gemini => .gemini,
-            },
             // Each agent runs cells of its own, on the root's runtime with the root's limits.
             .cells = if (self.cells) |c| .{ .runtime = c.runtime, .limits = c.limits } else null,
             .events = .{

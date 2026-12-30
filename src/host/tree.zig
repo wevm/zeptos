@@ -45,26 +45,36 @@ const tree = core.tree;
 const Id = tree.Id;
 const Table = semantics.Table;
 
+/// What an agent takes from the provider it runs on.
+pub const Profile = struct {
+    provider: @import("net.zig").Provider,
+    /// The subscription login the provider runs on, which each agent reads for itself, so every
+    /// agent's 401 goes through the shared refresh.
+    login: ?@import("login.zig").Source = null,
+    /// Holds the requests of every session on the provider after a throttled answer, borrowed.
+    limiter: *@import("net.zig").Limiter,
+    /// The harness that writes the agent's requests and whose catalog its workspace serves.
+    harness: semantics.Harness,
+    /// The root's `settings` command without its closing brace, its session id, or its journal
+    /// flag. A child's settings are these with its own session id.
+    settings: []const u8,
+    /// The window of an agent's own model, which `settings` leaves out. Null when the root's
+    /// settings name one for every model, or the provider lists none.
+    models: ?Models = null,
+};
+
 /// What every child shares with the root.
 pub const Config = struct {
     /// The SDK owner of each child. File-backed CLI sessions have no SDK event store.
     root_id: []const u8 = "",
     /// How many holders of the session's lease stopped in a row, for a child's open turn.
     crashes: u32 = 0,
-    provider: @import("net.zig").Provider,
-    /// The subscription login the root runs on, which each child reads for itself, so every
-    /// child's 401 goes through the shared refresh.
-    login: ?@import("login.zig").Source = null,
+    /// The root's provider, which every child runs on.
+    profile: Profile,
     deadlines: @import("net.zig").Deadlines = .{},
     workdir: []const u8,
     environ: ?*const std.process.Environ.Map = null,
     counted_task_ids: bool = false,
-    /// The root's `settings` command without its closing brace, its session id, or its journal
-    /// flag. A child's settings are these with its own session id.
-    settings: []const u8,
-    /// The window of a child's own model, which `settings` leaves out. Null when the root's settings
-    /// name one for every model, or the provider lists none.
-    models: ?Models = null,
     max_depth: u8,
     /// Who may manage whom by kinship (`specs/010-tree/README.md`, amended E4). The default is
     /// strict ancestors only.
@@ -72,9 +82,6 @@ pub const Config = struct {
     /// `send_agent_message` takes `"parent"` and `list_agents` a `relation` filter
     /// (`src/tree/tree.zig`, D-7).
     relative_addressing: bool = false,
-    /// The root's harness, which every child runs on the root's provider, so each child's
-    /// workspace serves that harness's catalog.
-    harness: semantics.Harness = .claude,
     /// The most nodes the table holds, the root included.
     max_nodes: u32 = 256,
     /// The most children whose sessions drive at once, not counting those blocked on another
@@ -104,9 +111,9 @@ pub const Config = struct {
     /// events go to its own sink.
     events: ?Events = null,
     /// The hand every child runs its file and Bash calls on, in place of its workspace, with the
-    /// root's call context. A child's calls name its own session and the root's turn when the
-    /// child opened, as the TypeScript package's children name theirs. Children do not end turns
-    /// on the hand, and the root's `CancelTurn` names only the root.
+    /// root's call context. A child's calls name its own session and model, and the root's turn
+    /// when the child opened, as the TypeScript package's children name theirs. Children do not
+    /// end turns on the hand, and the root's `CancelTurn` names only the root.
     hand: ?ChildHand = null,
     /// A named hand belongs to the spawning turn, even when its child outlives that turn.
     named: ?NamedHands = null,
@@ -314,7 +321,7 @@ pub const Tree = struct {
             .policy = config.policy,
             .max_nodes = config.max_nodes,
             .relative_addressing = config.relative_addressing,
-            .harness = config.harness,
+            .harness = config.profile.harness,
         }, .{
             .ctx = t,
             .reserve = hookReserve,
@@ -872,25 +879,27 @@ pub const Tree = struct {
         // Set once at spawn and freed with the table, which outlives every child's session.
         const model = t.table.agents[id].model;
         t.mutex.unlock(t.io);
+        const profile = &t.config.profile;
         defer Unended.deinit(&unended, gpa);
         const live = gpa.create(Live) catch return null;
         live.* = .{
             .host = .{ .tree = t, .id = id, .session = session, .queue = .{ .gpa = gpa } },
-            .net = .init(gpa, t.io, t.config.provider),
+            .net = .init(gpa, t.io, profile.provider),
             .ws = .init(gpa, t.io, t.config.workdir),
             .journal = undefined,
         };
         live.net.deadlines = t.config.deadlines;
+        live.net.limiter = profile.limiter;
         // A transport keeps one conversation per session, such as one `claude` process.
         live.net.session = &live.host.session;
-        if (t.config.login) |source| _ = live.net.useLogin(source) catch false;
+        if (profile.login) |source| _ = live.net.useLogin(source) catch false;
         live.ws.environ = t.config.environ;
         live.ws.background = true;
         live.ws.counted_task_ids = t.config.counted_task_ids;
         live.ws.session = &live.host.session;
         // The codex catalog, which the generic and gemini harnesses share, cuts `exec_command`
         // output by the child's own model.
-        live.ws.codex = switch (t.config.harness) {
+        live.ws.codex = switch (profile.harness) {
             .codex, .generic, .gemini => true,
             .claude, .grok, .plain => false,
         };
@@ -903,6 +912,11 @@ pub const Tree = struct {
             live.host.queue.hand_context = h.context.*;
             live.host.queue.hand_context.turn = @atomicLoad(u32, &h.context.turn, .monotonic);
             live.host.queue.hand_context.session_id = &live.host.session;
+            live.host.queue.hand_context.model = model;
+            live.host.queue.hand_context.output_token_budget = core.remote.outputTokenBudget(
+                profile.harness == .claude,
+                model,
+            );
         }
         // A new agent has no past, even in a session that has one.
         live.host.queue.hand_context.fresh = true;
@@ -1183,13 +1197,14 @@ pub const Tree = struct {
 
     /// Sends a child's settings, which the table writes. False when the engine refuses them.
     fn configure(t: *Tree, e: *engine.Engine, id: Id) bool {
+        const profile = &t.config.profile;
         var commands: std.Io.Writer.Allocating = .init(t.gpa);
         defer commands.deinit();
         {
             t.mutex.lockUncancelable(t.io);
             defer t.mutex.unlock(t.io);
-            t.table.writeSettings(&commands.writer, id, t.config.settings) catch return false;
-            const known: Known = if (t.config.models) |m| m.of(m.ctx, t.table.agents[id].model) else .{};
+            t.table.writeSettings(&commands.writer, id, profile.settings) catch return false;
+            const known: Known = if (profile.models) |m| m.of(m.ctx, t.table.agents[id].model) else .{};
             if (known.window > 0) commands.writer.print(
                 "{{\"type\":\"settings\",\"context_window_tokens\":{d}}}\x00",
                 .{known.window},
@@ -1274,11 +1289,11 @@ pub const Handle = struct {
         const hand = try named.resolve(named.ctx, name) orelse return e.complete(op, 1, "Unknown hand");
         q.hand = hand;
         q.hand_context = .{
-            .harness = @tagName(t.config.harness),
+            .harness = @tagName(t.config.profile.harness),
             .host_context = named.context.host_context,
             .model = model,
             .output_token_budget = core.remote.outputTokenBudget(
-                t.config.harness == .claude,
+                t.config.profile.harness == .claude,
                 model,
             ),
             .session_id = q.hand_context.session_id,
