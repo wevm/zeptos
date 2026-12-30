@@ -46,6 +46,8 @@
 //!   then report a call without a reply.
 //! - A process keeps in memory what each file held when the model read it, so after a restart a Write
 //!   over a file asks for a Read first. That answer equals any result, as an interrupted one does.
+//!   An Edit applies, and its result leaves out the note that the model knows the file. Only that
+//!   note may be missing, and a note that the run without a crash lacks is a difference.
 //! - Token counts are not compared, since a turn counts the calls of its own process. Neither is
 //!   Codex's `turn_id`, which counts the turns of a process, nor the id of a cell, since a process
 //!   counts on from the ids that the history names.
@@ -410,10 +412,23 @@ fn same(a: Value, b: Value) bool {
     return parts(a, b) == null;
 }
 
-/// Whether two strings agree outside the numbers of turns and cells that they name.
+/// Whether two strings agree outside the numbers of turns and cells that they name, and the note
+/// that only `a`, the text without the crash, may hold.
 fn sameText(a: []const u8, b: []const u8) bool {
     return sameOutside(a, b, "\"turn_id\":\"", "\"") or
-        sameOutside(a, b, "Script running with cell ID ", "\n");
+        sameOutside(a, b, "Script running with cell ID ", "\n") or
+        lostNote(a, b);
+}
+
+/// What an Edit says of a file whose text the process knows that the model read.
+const file_state = " (file state is current in your context \u{2014} no need to Read it back)";
+
+/// Whether `b` is `a` without its note on the file's state.
+fn lostNote(a: []const u8, b: []const u8) bool {
+    const at = std.mem.indexOf(u8, a, file_state) orelse return false;
+    if (b.len != a.len - file_state.len) return false;
+    return std.mem.eql(u8, a[0..at], b[0..at]) and
+        std.mem.eql(u8, a[at + file_state.len ..], b[at..]);
 }
 
 /// Whether two strings agree outside the texts from `key` to `close`.
