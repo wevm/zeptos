@@ -6,7 +6,7 @@ import Foundation
 ///
 /// Listeners of an event run one at a time, in the order the client added them. Each reads a tool's
 /// input as the ones before it changed it, and the first `deny` ends the round. A listener added
-/// during a turn answers from the next turn on.
+/// during a turn answers from the next event on.
 ///
 /// When the process ends before the session stores an answer, a resumed turn asks again, so a
 /// listener's own effects must be safe to repeat.

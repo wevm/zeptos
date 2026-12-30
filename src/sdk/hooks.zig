@@ -4,7 +4,7 @@
 //!
 //! Listeners of an event run one at a time, in the order the client added them. Each reads a tool's
 //! input as the ones before it changed it, and the first `deny` ends the round. A listener added
-//! during a turn answers from the next turn on.
+//! during a turn answers from the next event on.
 //!
 //! When the process ends before the session stores an answer, a resumed turn asks again, so a
 //! listener's own effects must be safe to repeat (specs/015-hooks/README.md, Restart).
@@ -301,7 +301,16 @@ pub const Listeners = struct {
         var input = inputOf(event, arena, from, wire);
         var answers: std.ArrayList(event.Answer()) = .empty;
         for (try self.of(arena, event)) |listener| {
-            const answer = self.call(event, listener, input) catch |err| {
+            // The engine would skip an answer whose input is no object, and the call would run.
+            const outcome: anyerror!event.Answer() = if (self.call( // tidy: vtable
+                event,
+                listener,
+                input,
+            )) |answer|
+                if (try fits(event, arena, answer)) answer else error.InvalidInput
+            else |err|
+                err;
+            const answer = outcome catch |err| {
                 try self.report(arena, .{ .event = event, .err = err });
                 if (event != .tool_call) continue;
                 try answers.append(arena, .{ .deny = broken });
@@ -336,12 +345,7 @@ pub const Listeners = struct {
     ) anyerror!event.Answer() { // tidy: vtable
         self.turn.lockUncancelable(self.io);
         defer self.turn.unlock(self.io);
-        const answer = try listener.run(listener.ctx, input);
-        // The engine would skip an answer whose input is no object, and the call would run.
-        if (event == .tool_call) if (answer.input) |changed| {
-            if (!try isObject(input.arena, changed)) return error.InvalidInput;
-        };
-        return answer;
+        return listener.run(listener.ctx, input);
     }
 
     fn report(self: *Listeners, arena: std.mem.Allocator, failure: Failure) error{OutOfMemory}!void {
@@ -423,8 +427,15 @@ fn commandOf(arena: std.mem.Allocator, tool: []const u8, input: []const u8) ?[]c
     return if (field) |s| s.value else null;
 }
 
-fn isObject(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!bool {
-    _ = core.json.parse(struct {}, arena, text) catch |err| switch (err) {
+/// Whether the engine can read `answer`: the input of a call is a JSON object.
+fn fits(
+    comptime event: Event,
+    arena: std.mem.Allocator,
+    answer: event.Answer(),
+) error{OutOfMemory}!bool {
+    if (event != .tool_call) return true;
+    const input = answer.input orelse return true;
+    _ = core.json.parse(struct {}, arena, input) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return false,
     };

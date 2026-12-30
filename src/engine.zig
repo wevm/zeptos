@@ -260,7 +260,7 @@ pub const OpKind = enum(u16) {
     /// failed, and they add nothing. Flag `nested_flag` marks a Code Mode cell's nested call. On
     /// cancel the engine sends `cancel` with this operation as `stream`. Only a session whose
     /// `settings` or last `hooks` command names an event sends it. A `hooks` command replaces the
-    /// events between turns, and one sent during a turn takes effect at the next.
+    /// events at once, also during a turn.
     hook = 11,
     /// Attach the named hand for this turn. Payload: its UTF-8 id. Status 0 returns the working
     /// directory, 2 the same for a hand that runs cells. Any other status fails the turn.
@@ -1037,8 +1037,6 @@ pub const Engine = struct {
     hand_switched: bool = false,
     /// `hooks` in `settings`: the events the host has hooks for (`core.hooks`).
     hook_set: hooks.Set = .{},
-    /// The events a `hooks` command named, which the next turn starts with.
-    next_hooks: ?hooks.Set = null,
     /// The engine began a turn, so the session's SessionStart hooks ran.
     session_started: bool = false,
     /// The event of the hook operation the `hooking` phase waits for.
@@ -1699,13 +1697,9 @@ pub const Engine = struct {
                         self.active_hand,
                         if (cmd.hand_name != null) self.workdir else null,
                     );
-                if (cmd.hooks) |list| self.hook_set = try hookSet(list);
+                if (cmd.hooks) |list| self.takeHooks(try hookSet(list));
             },
-            // The running turn keeps the events it began with, so no call is asked about by halves.
-            .hooks => {
-                self.next_hooks = try hookSet(cmd.hooks orelse return error.InvalidCommand);
-                if (self.phase == .idle) self.takeHooks();
-            },
+            .hooks => self.takeHooks(try hookSet(cmd.hooks orelse return error.InvalidCommand)),
             .send => {
                 const text = (cmd.text orelse return error.InvalidCommand).value;
                 const id = (cmd.request_id orelse return error.InvalidCommand).value;
@@ -3248,7 +3242,6 @@ pub const Engine = struct {
             // A begin that fails ends its run, and the next queued request may start in its place.
             if (self.phase == .queued) {
                 self.takeModel();
-                self.takeHooks();
                 if (self.manual) self.beginManual() else self.begin();
                 continue;
             }
@@ -4223,10 +4216,17 @@ pub const Engine = struct {
         return set;
     }
 
-    /// Moves the events a `hooks` command named into place, where a run reads them from its start.
-    fn takeHooks(self: *Engine) void {
-        self.hook_set = self.next_hooks orelse return;
-        self.next_hooks = null;
+    /// Asks the host about the events of `set` from now on. The cores read two of them ahead of time:
+    /// whether a call waits for a verdict, and whether a turn asks before it completes.
+    fn takeHooks(self: *Engine, set: hooks.Set) void {
+        self.hook_set = set;
+        // A turn that a Stop hook continued asks again at its next end, also once the hook is gone.
+        self.state.stop = self.state.stop or self.hooked(.stop);
+        if (self.phase != .tools) return;
+        const n = self.reply.calls.items.len;
+        for (self.reply.calls.items, self.calls[0..n], self.call_hooks[0..n]) |call, *state, hook| {
+            if (state.phase == .waiting) state.gated = hook.permit or self.preHooked(call);
+        }
     }
 
     /// Moves the model a `switch` named into `model`, where a run reads it from its start.

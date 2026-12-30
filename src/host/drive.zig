@@ -262,6 +262,8 @@ pub const Queue = struct {
                     const h = self.hooks.?;
                     const agent = self.agent.?.id;
                     const answers = try h.ask(h.ctx, arena.allocator(), agent, op.payload);
+                    // The answer can start the next call, which meets a listener that this one added.
+                    try self.tellHooks(e);
                     try e.complete(op.header.id, 0, answers);
                 },
                 // Only SDK sessions register named hands. Never route one to the CLI workspace.

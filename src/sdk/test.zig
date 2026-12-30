@@ -3638,6 +3638,54 @@ test "a tool_call listener whose input is no object denies its call, and a remov
     try testing.expect(std.mem.indexOf(u8, request, "removed listener") == null);
 }
 
+/// A listener that removes itself from its client before it answers.
+fn Leaving(comptime event: zeptos.hooks.Event) type {
+    return struct {
+        client: *zeptos.Client,
+        answer: event.Answer(),
+        asked: u32 = 0,
+
+        fn run(ctx: ?*anyopaque, _: event.Input()) anyerror!event.Answer() { // tidy: vtable
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            self.asked += 1;
+            self.client.off(event, .{ .ctx = self, .run = run });
+            return self.answer;
+        }
+    };
+}
+
+test "a listener that removes itself during a turn answers once, and later calls need no permit" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("zeptos/hook-restart.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
+        });
+        defer client.deinit();
+        var guard: Leaving(.tool_call) = .{ .client = &client, .answer = .{ .deny = "Once." } };
+        var end: Leaving(.turn_end) = .{ .client = &client, .answer = .{ .@"continue" = "Go on." } };
+        try client.on(.tool_call, .{ .ctx = &guard, .run = Leaving(.tool_call).run });
+        try client.on(.turn_end, .{ .ctx = &end, .run = Leaving(.turn_end).run });
+        const session = try client.session(.{ .model = "custom-claude", .orchestration = .direct });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+        try testing.expectEqual(1, guard.asked);
+        try testing.expectEqual(1, end.asked);
+    }
+    // The second request is the first to name the calls.
+    const results = try resultsBefore(arena, record, "toolu_02Echo");
+    try testing.expect(std.mem.indexOf(u8, results[0], "Once.") != null);
+    try testing.expectEqualStrings("two", results[1]);
+}
+
 /// A permit that allows every call but a Write.
 fn permitNoWrite(_: ?*anyopaque, call: zeptos.plugin.ToolCall) ?[]const u8 {
     return if (std.mem.eql(u8, call.name, "Write")) "Writes are closed." else null;

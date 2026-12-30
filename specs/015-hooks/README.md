@@ -49,8 +49,9 @@ stateDiagram-v2
 ```
 
 An event without listeners costs nothing, since the engine asks only for the events that the host
-names. A `hooks` command replaces those names. During a turn it takes effect at the next one, so a turn
-never asks about some of its calls and not others.
+names. A `hooks` command replaces those names at once, also during a turn. A call that has not begun
+follows the change, so a guard added during a turn answers for the calls still to come. No stored
+verdict depends on the names, since a restart may open the session with others.
 
 ### Listeners
 
@@ -205,10 +206,10 @@ step, and the others are state invariants.
 
 - **K1. SessionStart hooks answer at most once in a process on one harness, before the first new prompt there goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the session_start listener answers leaves it due for the next prompt`.
 - **K2. UserPromptSubmit hooks answer for each prompt before a model reads it, also for one sent during a turn, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `spec:blocked_steer_sent`, `spec:steer_unasked`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`, `code:steer_hook_skipped`, `code:steer_block_silent`, `code:steer_context_lost`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`, `scenario:hook-steer`, `scenario:hook-steer-block`.
-- **K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that the mode does not ask for.** Inv `HookDecides`. Mutation `spec:allow_skips_permit`, `code:ask_runs_in_bypass`, `code:nested_ask_runs`, `code:nested_permit_ignored`. Test `scenario:hook-pre-ask-bypass`, `scenario:hook-cell-ask-bypass`, `scenario:hook-cell-ask`.
+- **K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that the mode does not ask for.** Inv `HookDecides`. Mutation `spec:allow_skips_permit`, `code:ask_runs_in_bypass`, `code:nested_ask_runs`, `code:nested_permit_ignored`, `code:waiting_call_unasked`. Test `scenario:hook-pre-ask-bypass`, `scenario:hook-added`, `scenario:hook-cell-ask-bypass`, `scenario:hook-cell-ask`.
 - **K4. No hook and no permit is asked again about a call whose verdict the log holds.** Inv `AskedOnce`. Mutation `spec:verdict_asked_again`, `code:verdict_asked_again`, `code:resume_forgets_denial`, `code:post_asked_again`, `code:verdict_of_earlier_reply`, `code:context_not_stored`, `code:nested_texts_not_stored`. Test `scenario:hook-restart-4`, `scenario:hook-post-restart`, `scenario:hook-context-restart`, `scenario:journal-fails-hook-codex-cell`, `zig:src/sdk/test.zig#a resumed turn asks about a call that has the id and the input of an earlier one`.
 - **K5. PostToolUse hooks run only on a call that succeeded.** Inv `PostAfterOk`. Mutation `spec:post_after_error`, `code:post_after_error`. Test `scenario:hook-post-failed-tool`.
-- **K6. Stop hooks keep a turn going at most 8 times, and as often as they block until then.** Inv `StopsCapped`. Mutation `spec:stop_uncapped`, `code:stop_blocks_once`. Test `scenario:hook-stop-cap`.
+- **K6. Stop hooks keep a turn going at most 8 times, and as often as they block until then.** Inv `StopsCapped`. Mutation `spec:stop_uncapped`, `code:stop_blocks_once`, `code:continued_stop_forgotten`. Test `scenario:hook-stop-cap`, `zig:src/sdk/test.zig#a listener that removes itself during a turn answers once, and later calls need no permit`.
 - **K7. An answer that the engine cannot read denies nothing and adds nothing.** Inv `FailedIsSilent`. Mutation `spec:failed_hook_denies`, `code:failed_hook_denies`. Test `scenario:hook-fails`.
 - **K8. A cancel ends the turn whichever hook it waits for, and a call whose tool answered keeps its result.** Inv `CancelEnds`. Mutation `spec:cancel_waits_for_hook`, `code:cancel_waits_for_hook`, `code:hook_cancel_unsent`, `code:held_result_lost`, `code:cancelled_replay_ends`. Test `zig:src/sdk/test.zig#a cancel before the session_start listener answers leaves it due for the next prompt`, `zig:src/sdk/test.zig#a cancel while a tool_result listener answers keeps the result the tool gave`, `zig:src/sdk/test.zig#a turn cancelled while it takes its results from its log keeps them for the next prompt`.
 - **K9. Every turn ends.** Property `TurnEnds` under weak fairness of the host's answers. Mutation `spec:lost_stop_answer`, `code:lost_stop_answer`. Test `scenario:hook-fails`.
@@ -267,7 +268,7 @@ host does. It walks every edge of the four graphs, 342,395 in all. After each st
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
-Thirty-two planted faults in the engine each fail the integration test that their check names. The lab
+Thirty-four planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
 
 [Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:
@@ -292,6 +293,7 @@ The scenarios compare every request, hook input and journal row between the Zig 
 
 The model leaves out:
 
+- A change of the events during a turn. `hook-added` adds listeners between two calls of one reply in every SDK, and a test of the Zig SDK removes them there.
 - How answers merge, which the proof and its differential lab cover.
 - Listeners and their deadlines, which the hosts own. `hook-fails`, `hook-pre-rewrite` and `hook-agent` compare them between the hosts, and `Client.test.ts` covers the deadline.
 - The shapes that harnesses other than claude send. `hook-codex`, `hook-grok`, `hook-generic`, `hook-gemini`, `hook-plain` and `hook-codex-cell` compare them, and the crash sweep ends each at every store append.

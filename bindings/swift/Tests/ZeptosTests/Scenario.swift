@@ -220,6 +220,8 @@ enum Scenario {
     var seen: [String: Int] = [:]
     var calls: [String: Int] = [:]
     var asked: [JSON] = []
+    /// The scenario's listeners that the client has yet to add.
+    var listeners: [JSON] = []
     var admissions: Future<Void>?
     var notify: () -> Void = {}
   }
@@ -423,7 +425,8 @@ enum Scenario {
           ? [provider] : [provider, second],
         // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
         retrySeed: 0, store: recording.store(scenario["storeFails"])))
-    for spec in scenario["listeners"]?.array ?? [] { addListener(spec, client, counts) }
+    counts.listeners = scenario["listeners"]?.array ?? []
+    addDue(client, counts)
 
     let s = scenario["session"] ?? .object([])
     var sessionOptions = Session.CreateOptions(
@@ -623,10 +626,18 @@ enum Scenario {
     ])
   }
 
+  /// Adds the listeners whose turn has come: each once the ones before it read `after` events.
+  @ZeptosActor static func addDue(_ client: Client, _ counts: Counts) {
+    let read = counts.asked.count
+    let due = counts.listeners.filter { ($0["after"]?.int ?? 0) <= read }
+    counts.listeners.removeAll { ($0["after"]?.int ?? 0) <= read }
+    for spec in due { addListener(spec, client, counts) }
+  }
+
   /// Adds a scenario's listener `spec` to `client`, which records into `counts.asked`.
   @ZeptosActor static func addListener(_ spec: JSON, _ client: Client, _ counts: Counts) {
     let on = spec["on"]?.string ?? ""
-    let script = Answers(spec, counts)
+    let script = Answers(spec, client, counts)
     switch on {
     case "session.start":
       client.on(.sessionStart) { event in
@@ -675,6 +686,7 @@ enum Scenario {
       client.on(.error) { failure in
         counts.asked.append(
           .object([("on", .string("error")), ("event", failure.event.map { .string($0) })]))
+        addDue(client, counts)
       }
     }
   }
@@ -682,10 +694,12 @@ enum Scenario {
   /// The answers of one listener, in turn, the last for every later event.
   @ZeptosActor final class Answers {
     private var calls = 0
+    private weak var client: Client?
     private let counts: Counts
     private let spec: JSON
 
-    init(_ spec: JSON, _ counts: Counts) {
+    init(_ spec: JSON, _ client: Client, _ counts: Counts) {
+      self.client = client
       self.counts = counts
       self.spec = spec
     }
@@ -697,6 +711,7 @@ enum Scenario {
       if let names, !names.contains(subject) { return nil }
       await counts.admissions?.value
       counts.asked.append(.object([("on", spec["on"])] + fields))
+      if let client { addDue(client, counts) }
       let answers = spec["answers"]?.array ?? []
       let answer = answers[min(calls, answers.count - 1)]
       calls += 1

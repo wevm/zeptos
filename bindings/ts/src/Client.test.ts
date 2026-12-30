@@ -351,6 +351,11 @@ describe('on', () => {
     ['a misspelled field', { denied: 'No.' }, 'A listener returned an invalid `denied`.'],
     ['an unknown decision', { decision: 'stop' }, 'A listener returned an invalid `decision`.'],
     ['an input that is a list', { input: ['Paris'] }, 'A listener returned an invalid `input`.'],
+    [
+      "another event's answer",
+      { continue: 'Go on.' },
+      'A listener returned an invalid `continue`.',
+    ],
     ['a boolean', false, 'A listener returned boolean.'],
   ])('denies a call whose listener returns %s', async (_, answer, message) => {
     const failures: unknown[] = []
@@ -384,7 +389,7 @@ describe('on', () => {
     ])
   })
 
-  test('asks a listener added during a turn from the next turn on', async () => {
+  test('asks a listener added during a turn from the next event on', async () => {
     const server = await Replay.start({ fixture: 'anthropic/two-turns.json' })
     const client = Client.create({ providers: [anthropic({ baseUrl: server.url })] })
     const heard: string[] = []
@@ -396,9 +401,9 @@ describe('on', () => {
     const session = await client.session.create({ model: 'custom-claude' })
 
     await session.wait(await session.send({ prompt: 'one' }))
-    expect(heard).toStrictEqual(['submit one'])
+    expect(heard).toStrictEqual(['submit one', 'end'])
     await session.wait(await session.send({ prompt: 'two' }))
-    expect(heard).toStrictEqual(['submit one', 'later two', 'end'])
+    expect(heard).toStrictEqual(['submit one', 'end', 'later two', 'end'])
     await client.dispose()
   })
 })

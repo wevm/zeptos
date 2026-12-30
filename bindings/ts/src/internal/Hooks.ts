@@ -19,6 +19,15 @@ const wireNames = {
 
 const events = Object.keys(wireNames) as readonly Hook.Event[]
 
+/** The fields each event's answer may hold. */
+const fields: Record<Hook.Event, readonly (keyof Answer)[]> = {
+  'session.start': ['context'],
+  'prompt.submit': ['context', 'deny'],
+  'tool.call': ['context', 'decision', 'deny', 'input'],
+  'tool.result': ['context', 'result'],
+  'turn.end': ['continue'],
+}
+
 /** What the model reads when a guard broke. The error itself goes to the client's listeners. */
 const broken = 'A `tool.call` listener of the application failed, so this call did not run.'
 
@@ -129,7 +138,8 @@ export function create(options: create.Options): Hooks {
       return JSON.stringify(answers.map((answer) => toWire(event, answer)))
     },
 
-    watch({ agent, told }) {
+    watch(watchOptions) {
+      const { agent, told } = watchOptions
       let last = ''
       const tell = () => {
         const names = events
@@ -181,7 +191,7 @@ async function ask(options: ask.Options): Promise<{ answer: Answer } | { error: 
       Promise.resolve().then(() => listener({ ...value, signal: asking.signal })),
       ended,
     ])
-    return { answer: checked(answer) }
+    return { answer: checked(event, answer) }
   } catch (error) {
     return { error }
   } finally {
@@ -201,19 +211,20 @@ declare namespace ask {
 }
 
 /**
- * A copy of `answer` without what JSON leaves out. Throws a `TypeError` for one the engine would
- * skip, since a guard written in JavaScript must not approve a call by a misspelled answer.
+ * A copy of `answer` without what JSON leaves out. Throws a `TypeError` for one that `event` does not
+ * take, since a guard written in JavaScript must not approve a call by a misspelled answer.
  */
-function checked(answer: unknown): Answer {
+function checked(event: Hook.Event, answer: unknown): Answer {
   if (answer === undefined || answer === null) return {}
   if (typeof answer !== 'object') throw new TypeError(`A listener returned ${typeof answer}.`)
   const copy = JSON.parse(JSON.stringify(answer)) as Record<string, unknown>
   for (const [key, value] of Object.entries(copy)) {
     const valid = (() => {
+      if (!(fields[event] as readonly string[]).includes(key)) return false
       if (key === 'decision') return value === 'allow' || value === 'ask'
       if (key === 'input')
         return typeof value === 'object' && value !== null && !Array.isArray(value)
-      return ['context', 'continue', 'deny', 'result'].includes(key) && typeof value === 'string'
+      return typeof value === 'string'
     })()
     if (!valid) throw new TypeError(`A listener returned an invalid \`${key}\`.`)
   }

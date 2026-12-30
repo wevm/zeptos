@@ -3,7 +3,7 @@
 `client.on` adds a listener that the client asks at five points of a turn, on every harness: `session.start`, `prompt.submit`, `tool.call`, `tool.result`, and `turn.end`. A listener returns what should change, or nothing. `event.tool` is the harness's name for the tool, and `event.command` holds a shell command on every harness:
 
 ```ts
-// A listener that adds context before a tool call, and one that replaces the result
+// A listener that adds context before a tool call, and one that replaces the result.
 import { Client } from 'zeptos/lite'
 import { tool } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'

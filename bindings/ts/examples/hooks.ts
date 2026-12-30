@@ -7,7 +7,7 @@
  * Usage: `pnpm example examples/hooks.ts PROMPT`
  * @module
  */
-// A listener that adds context before a tool call, and one that replaces the result
+// A listener that adds context before a tool call, and one that replaces the result.
 import { Client } from 'zeptos/lite'
 import { tool } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'

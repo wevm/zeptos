@@ -183,9 +183,10 @@ const Scenario = struct {
 
 /// One listener: its event, the tools or session sources it answers for, joined by `|`, or empty
 /// for all, and the answers it returns in turn, the last for every later event. A `null` answer
-/// makes the listener fail.
+/// makes the listener fail. The client adds the listener once the ones before it read `after` events.
 const ListenerSpec = struct {
     on: []const u8,
+    after: u32 = 0,
     @"for": []const u8 = "",
     answers: []const std.json.Value,
 };
@@ -617,7 +618,11 @@ const Tools = struct {
 /// A scenario's listener: it records each event it reads and returns its spec's answers in turn.
 const Asked = struct {
     spec: ListenerSpec,
+    client: *zeptos.Client,
     log: *std.json.Array,
+    /// Every listener of the scenario, of which some wait for their `after`.
+    all: []Asked,
+    added: bool = false,
     /// In the sweep, a question is asked again after the crash when no record holds its answer, and
     /// gets its latest answer. A batch can ask several about its calls, which their ids tell apart.
     /// Of the others, only the last one before the crash can come again.
@@ -627,6 +632,18 @@ const Asked = struct {
     /// The questions of the session that the store's own refusal ended. The run without a crash
     /// asks those again too, so they do not count here.
     refused: ?usize = null,
+
+    /// Adds the listener to its client once it is due.
+    fn add(self: *Asked) !void {
+        if (self.added or self.log.items.len < self.spec.after) return;
+        self.added = true;
+        const name = try std.mem.replaceOwned(u8, self.log.allocator, self.spec.on, ".", "_");
+        const event = std.meta.stringToEnum(zeptos.hooks.Event, name) orelse
+            return error.UnknownEvent;
+        switch (event) {
+            inline else => |named| try self.client.on(named, self.listener(named)),
+        }
+    }
 
     /// The listener for `event`, whose strings and JSON the transcript names as TypeScript does.
     fn listener(self: *Asked, comptime event: zeptos.hooks.Event) zeptos.hooks.Listener(event) {
@@ -694,6 +711,7 @@ const Asked = struct {
             if (value) |v| try entry.put(a, names[1], v);
         };
         try self.log.append(.{ .object = entry });
+        for (self.all) |*other| try other.add();
         return .{ .object = entry };
     }
 
@@ -754,16 +772,10 @@ fn addListeners(
     log: *std.json.Array,
     probe: ?*sweep.Probe,
 ) !void {
-    for (specs) |spec| {
-        const asked = try arena.create(Asked);
-        asked.* = .{ .spec = spec, .log = log, .probe = probe };
-        const name = try std.mem.replaceOwned(u8, arena, spec.on, ".", "_");
-        const event = std.meta.stringToEnum(zeptos.hooks.Event, name) orelse
-            return error.UnknownEvent;
-        switch (event) {
-            inline else => |named| try client.on(named, asked.listener(named)),
-        }
-    }
+    const all = try arena.alloc(Asked, specs.len);
+    for (specs, all) |spec, *asked|
+        asked.* = .{ .spec = spec, .client = client, .log = log, .all = all, .probe = probe };
+    for (all) |*asked| try asked.add();
 }
 
 /// A running `zeptos-mock` recording into `record`.

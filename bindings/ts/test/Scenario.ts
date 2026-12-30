@@ -159,9 +159,11 @@ export type Scenario = {
 
 /**
  * One listener: its event, the tools or session sources it answers for, joined by `|`, and the
- * answers it returns in turn, the last for every later event. A `null` answer makes it throw.
+ * answers it returns in turn, the last for every later event. A `null` answer makes it throw. The
+ * client adds it once the ones before it read `after` events.
  */
 type ListenerSpec = {
+  after?: number | undefined
   answers: readonly (Record<string, unknown> | null)[]
   for?: string | undefined
   on: Hook.Event | 'error'
@@ -652,13 +654,16 @@ export async function run(scenario: Scenario): Promise<unknown> {
 
 /** Adds a scenario's `listeners` to `client`, which record into `log`. */
 function addListeners(client: Client.Client, options: addListeners.Options) {
-  const { log, specs } = options
-  for (const spec of specs) {
+  const { log } = options
+  const waiting = [...options.specs]
+  const read = (entry: unknown) => {
+    log.push(entry)
+    addDue()
+  }
+  const add = (spec: ListenerSpec) => {
     if (spec.on === 'error') {
-      client.on('error', (failure) => {
-        log.push({ on: 'error', event: failure.event })
-      })
-      continue
+      client.on('error', (failure) => read({ on: 'error', event: failure.event }))
+      return
     }
     const names = spec.for?.split('|')
     let calls = 0
@@ -666,7 +671,7 @@ function addListeners(client: Client.Client, options: addListeners.Options) {
     const listener = (event: Partial<Record<string, unknown>>): never => {
       const subject = event.tool ?? event.source
       if (names && !names.includes(String(subject))) return undefined as never
-      log.push(record(spec.on, event))
+      read(record(spec.on, event))
       const answer = spec.answers[Math.min(calls, spec.answers.length - 1)]
       calls += 1
       if (!answer) throw new Error('The scenario fails this listener.')
@@ -674,6 +679,14 @@ function addListeners(client: Client.Client, options: addListeners.Options) {
     }
     client.on(spec.on, listener)
   }
+  const addDue = () => {
+    const due = waiting.filter((spec) => (spec.after ?? 0) <= log.length)
+    for (const spec of due) {
+      waiting.splice(waiting.indexOf(spec), 1)
+      add(spec)
+    }
+  }
+  addDue()
 }
 
 declare namespace addListeners {

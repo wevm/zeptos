@@ -3533,6 +3533,8 @@ pub const Session = struct {
             .{ .session_id = self.id },
             op.payload,
         );
+        // The answer can start the next call, which meets a listener that this one added.
+        try self.tellHooks();
         return self.engine.complete(op.header.id, 0, answer);
     }
 
