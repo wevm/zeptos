@@ -1031,7 +1031,8 @@ pub const Table = struct {
 
     /// A child's settings commands, written to `w`, each followed by a NUL byte: the root's
     /// `settings` (without its closing brace) with the child's session id and journaling, then
-    /// its model and effort. A child always journals, since its journal is what a parked engine
+    /// its model and effort. An empty effort replaces the root's with the model's own. An agent
+    /// that moved back to the root's provider needs that. A child always journals, since its journal is what a parked engine
     /// resumes from.
     pub fn writeSettings(
         t: *Table,
@@ -1048,7 +1049,7 @@ pub const Table = struct {
             .{
                 .type = "settings",
                 .model = a.model,
-                .effort = if (a.thinking.len == 0) null else a.thinking,
+                .effort = a.thinking,
                 .default_hand = if (a.hand.len == 0) null else a.hand,
             },
             .{ .emit_null_optional_fields = false },

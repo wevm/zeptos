@@ -17173,6 +17173,57 @@
     ]
   },
   {
+    "name": "agents-mixed-return",
+    "note": "A Claude lead with a high effort starts an agent on GPT, which starts one back on the lead's provider. That agent runs at its own model's effort, not at the lead's.",
+    "fixture": "zeptos/agents-mixed.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5",
+      "harness": "claude",
+      "effort": "high",
+      "maxTokens": 4000,
+      "maxDepth": 2
+    },
+    "steps": [
+      {
+        "child": {
+          "prompt": "Say hello.",
+          "requestId": "gpt",
+          "provider": "acme",
+          "model": "acme-gpt",
+          "private": true
+        }
+      },
+      {
+        "childWait": {
+          "id": 1,
+          "requestId": "agent-task"
+        }
+      },
+      {
+        "child": {
+          "parentId": 1,
+          "prompt": "ping",
+          "requestId": "back",
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5",
+          "private": true
+        }
+      },
+      {
+        "childWait": {
+          "id": 2,
+          "requestId": "agent-task"
+        }
+      }
+    ]
+  },
+  {
     "name": "agents-mixed-codex",
     "note": "A GPT lead's host starts a Claude agent at another provider. Its own agent stays on that provider and harness, and each result reaches the parent as text.",
     "fixture": "zeptos/agents-mixed-codex.json",
