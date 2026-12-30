@@ -792,24 +792,39 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     }
   }
 
-  /** A call that readies a provider. Later calls wait, so each child's id follows its call. */
-  let placing: Promise<unknown> | undefined
+  /**
+   * The spawn of each agent that readies a provider, by node. The agent's later calls wait for it,
+   * so they keep their order, and the calls of other agents do not.
+   */
+  const placing = new Map<number, Promise<void>>()
   /** Where the child of `call` goes, empty for the parent's provider. */
-  const placeOf = async (call: { name: string; node: number; raw: string }) => {
-    while (placing) await placing
-    if (call.name !== 'spawn_agent') return ''
+  const placeOf = async (call: {
+    name: string
+    node: number
+    raw: string
+    signal: AbortSignal
+  }) => {
+    while (placing.has(call.node)) await placing.get(call.node)
+    if (call.name !== 'spawn_agent' || call.signal.aborted) return ''
     const own = children.get(call.node)?.provider ?? options.profile.provider.id
     const place = options.place({ own, raw: call.raw })
     if (typeof place === 'string') return place
-    const settled = place.then(
-      () => {},
-      () => {},
+    // A call that ended waits no longer, since a provider's rules may never come.
+    const ready = new Promise<string>((resolve, reject) => {
+      place.then(resolve, reject)
+      call.signal.addEventListener('abort', () => resolve(''), { once: true })
+    })
+    placing.set(
+      call.node,
+      ready.then(
+        () => {},
+        () => {},
+      ),
     )
-    placing = settled
     try {
-      return await place
+      return await ready
     } finally {
-      if (placing === settled) placing = undefined
+      placing.delete(call.node)
     }
   }
 

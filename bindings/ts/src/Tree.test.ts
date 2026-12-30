@@ -589,10 +589,11 @@ describe('createChild', () => {
     }
   })
 
-  test('starts no agent for a spawn whose deadline passed while its provider was readied', async () => {
+  test('ends a spawn past its deadline while its provider is readied, and holds up no other call', async () => {
     const server = await Replay.start({ fixture: 'zeptos/agents-lead-late.json', mode: 'script' })
     // The rules for the other provider's harness take longer than the call may.
     const read = Promise.withResolvers<void>()
+    const reading = Promise.withResolvers<void>()
     const slow = Plugin.from({
       config: () => ({
         workspace: {
@@ -604,7 +605,10 @@ describe('createChild', () => {
             workdir: '/',
           },
           async rules(harness) {
-            if (harness === 'codex') await read.promise
+            if (harness === 'codex') {
+              reading.resolve()
+              await read.promise
+            }
             return { instructions: '', skills: '' }
           },
           run: async () => ({ error: true, text: '' }),
@@ -619,7 +623,7 @@ describe('createChild', () => {
       protocol: 'openai-responses',
     })
     const client = Client.create({
-      deadlines: { toolMs: 200 },
+      deadlines: { toolMs: 1000 },
       plugins: [slow],
       providers: [
         anthropic({ apiKey: 'sk-replay', baseUrl: server.url }),
@@ -627,18 +631,40 @@ describe('createChild', () => {
       ],
     })
     const session = await client.session.create({ maxDepth: 1, orchestration: 'direct' })
-    const finished = await session.wait(await session.send({ prompt: 'ping' }))
-    expect(finished.result?.ok?.message).toBe('Done.')
+    const calls: string[] = []
+    session.on('events', (events) => {
+      for (const event of events)
+        if (event.type === 'tool.result')
+          calls.push(`${event.payload.tool} ${event.payload.status}`)
+    })
+    const request = await session.send({ prompt: 'ping' })
+    await reading.promise
+
+    // Another agent's call runs while the spawn waits.
+    const other = await session.child.create({ completion: 'host', prompt: 'Count to three.' })
+    await session.child.wait({ id: other.id, requestId: 'agent-task' })
+    const { events } = await session.child.history(other)
+    expect(events.filter((event) => event.type === 'tool.result')).toMatchObject([
+      { payload: { status: 'completed', tool: 'submit_result' } },
+    ])
+    expect(calls).toStrictEqual([])
+
+    // The lead's next call runs once the spawn has ended.
+    expect((await session.wait(request)).result?.ok?.message).toBe('Done.')
+    expect(calls).toStrictEqual(['spawn_agent failed', 'list_agents completed'])
 
     read.resolve()
-    // The host's own agent takes the first id, so the late call took none.
+    // The host's next agent takes the second id, so the late call took none.
     const own = await session.child.create({
       mode: 'foreground',
       model: 'acme-gpt',
       provider: 'acme',
     })
-    expect(own.id).toBe(1)
-    expect(session.child.list()).toMatchObject([{ id: 1, model: 'acme-gpt', provider: 'acme' }])
+    expect(own.id).toBe(2)
+    expect(session.child.list()).toMatchObject([
+      { id: 1, provider: 'anthropic' },
+      { id: 2, model: 'acme-gpt', provider: 'acme' },
+    ])
     await client.dispose()
     await server.close()
   })

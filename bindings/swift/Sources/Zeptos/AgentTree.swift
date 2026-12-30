@@ -60,7 +60,7 @@ import Foundation
   private let placeChild: PlacingChild
   private let readyPlace: Readying
   /// Settles once a call that readies a provider placed its child.
-  private var placing: Future<Void>?
+  private var placing: [UInt32: Future<Void>] = [:]
   private let open: Opening
   /// How many holders of the session's lease stopped in a row, for a child's open turn.
   private let crashes: UInt32
@@ -588,19 +588,29 @@ import Foundation
     wake()
   }
 
-  /// Where the child of a `spawn_agent` call goes, empty for the parent's provider. A later call
-  /// waits while an earlier one readies a provider, so each child's id follows its call.
-  private func placed(_ node: UInt32, _ call: Engine.Call) async throws -> String {
-    while let placing { await placing.value }
-    guard call.name == "spawn_agent",
+  /// Where the child of a `spawn_agent` call goes, empty for the parent's provider. The agent's
+  /// later calls wait while one readies a provider, so they keep their order, and the calls of
+  /// other agents do not. A call that ended lets them go on, since a provider's rules may never
+  /// come.
+  private func placed(
+    _ node: UInt32, _ call: Engine.Call, signal: AbortSignal
+  ) async throws -> String {
+    while let gate = placing[node] { await gate.value }
+    guard call.name == "spawn_agent", !signal.aborted,
       let (found, new) = placeChild(children[node]?.provider ?? profile.provider.id, call.input)
     else { return "" }
     if let new {
       let gate = Future<Void>()
-      placing = gate
-      defer {
-        placing = nil
+      placing[node] = gate
+      let release: @ZeptosActor () -> Void = { [self] in
+        placing[node] = nil
         gate.resolve(())
+      }
+      let token = signal.onAbort(release)
+      defer {
+        signal.removeListener(token)
+        // An aborted call released its gate, and a later call may hold the node's next one.
+        if !signal.aborted { release() }
       }
       try await readyPlace(new)
     }
@@ -611,7 +621,7 @@ import Foundation
     _ node: UInt32, _ call: Engine.Call, hand: String, signal: AbortSignal
   ) async -> (Bool, String) {
     let place: String
-    do { place = try await placed(node, call) } catch { return (true, describe(error)) }
+    do { place = try await placed(node, call, signal: signal) } catch { return (true, describe(error)) }
     // The wait can outlast the caller, or the call itself, which then reported another end.
     guard !closed, !stopped.contains(node), !signal.aborted else { return (true, "") }
     let model = children[node]?.model ?? session.model
