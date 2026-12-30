@@ -8156,12 +8156,15 @@ const Brain = struct {
         } };
     }
 
+    fn streams(b: *Brain) u32 {
+        b.server.mutex.lockUncancelable(io);
+        defer b.server.mutex.unlock(io);
+        return b.server.streams;
+    }
+
     fn untilStreams(b: *Brain, count: u32) !void {
         for (0..1000) |_| {
-            b.server.mutex.lockUncancelable(io);
-            const open = b.server.streams;
-            b.server.mutex.unlock(io);
-            if (open >= count) return;
+            if (b.streams() >= count) return;
             try io.sleep(.fromMilliseconds(10), .awake);
         }
         return error.TestTimeout;
@@ -8724,14 +8727,18 @@ test "a store server ends a stream that nobody reads" {
         defer remote.deinit();
         const store = remote.store();
         const channel = remote.channel();
-        // More than the sockets hold, so the server's writes wait for a reader.
-        for (0..48) |i| {
-            try store.append(store.ctx, "app/a", @intCast(i), &.{long});
+        // More than the sockets hold, so the server's write waits for a reader.
+        for (0..48) |i| try store.append(store.ctx, "app/a", @intCast(i), &.{long});
+        // An event may take its poll, a ping's wait, and five times `head_ms`, 16.25 s here. A
+        // topic drops what a slow stream has not taken, and a socket can take more late, so no
+        // count of messages makes a write wait. They go on until the server ends both streams.
+        for (0..600) |_| {
             channel.publish(channel.ctx, "app/typing", long);
-        }
+            if (brain.streams() == 0) break;
+            try io.sleep(.fromMilliseconds(100), .awake);
+        } else return error.TestTimeout;
     }
-    // An event may take its poll, a ping's wait, and five times `head_ms`, 16.25 s here.
-    brain.untilConnections(0) catch try brain.untilConnections(0);
+    try brain.untilConnections(0);
 }
 
 test "a store server keeps an open stream past the time of a request" {
