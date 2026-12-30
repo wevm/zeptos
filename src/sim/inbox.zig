@@ -211,15 +211,22 @@ fn queue(w: *World, p: *Proc) ?void {
         finish(w, p);
         return null;
     }
-    if (p.sent == p.seqs.len) {
-        w.fail("X5: p{d} queued its message {d} times", .{ p.id, p.sent });
-        return null;
-    }
-    p.seqs[p.sent] = ib.mine;
-    p.sent += 1;
+    record(w, p);
     // A queued message's seq counts from 1.
     std.debug.assert(p.seq() > 0);
     w.note("p{d} queues {d}", .{ p.id, p.seq() });
+}
+
+/// Records the seq of the message the process queued last, unless `seqs` ends with it.
+fn record(w: *World, p: *Proc) void {
+    const mine = p.inbox.?.mine;
+    std.debug.assert(p.sent <= p.seqs.len);
+    if (mine == p.seq()) return;
+    if (p.sent == p.seqs.len)
+        return w.fail("X5: p{d} queued its message {d} times", .{ p.id, p.sent });
+    p.seqs[p.sent] = mine;
+    p.sent += 1;
+    std.debug.assert(p.seq() == mine);
 }
 
 /// The process that a crash takes: the owner in a run with a process that stays, else `drawn`.
@@ -405,6 +412,9 @@ fn runSeed(gpa: std.mem.Allocator, real_io: Io, seed: u64, trace: bool) !?[]cons
             if (!p.done and !p.killed) {
                 sim.killProcess(p.id);
                 p.killed = true;
+                // `Inbox.queue` unlocks after it publishes the message, so a crash there leaves
+                // a message that an owner can claim and `queue` here never recorded.
+                if (p.inbox != null) record(&w, p);
                 w.crashes += 1;
                 w.note("p{d} crashes ({s})", .{ p.id, @tagName(p.outcome) });
             }
@@ -543,7 +553,7 @@ fn leftovers(w: *World) void {
         const kind = entry.name[dot..];
         if (!std.mem.eql(u8, kind, ".claimed") and !std.mem.eql(u8, kind, ".withdrawn") and
             !std.mem.eql(u8, kind, ".answer")) continue;
-        // A sender killed before it noted its seq has none here.
+        // A sender that queued its message again matches only its last seq.
         const sender = for (w.procs) |p| {
             if (p.seq() == seq) break p;
         } else continue;
