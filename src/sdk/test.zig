@@ -4341,6 +4341,9 @@ test "a session's model starts an agent whose completion starts the next turn, a
             .status = .completed,
             .mode = .background,
             .prompt = children[0].prompt,
+            .provider = children[0].provider,
+            .model = children[0].model,
+            .harness = .claude,
         },
         children[0],
     );
@@ -5797,6 +5800,98 @@ test "child create keys survive restart, belong to one parent and respect tree l
     other.parent_id = first.id;
     other.request_id = "new";
     try testing.expectError(error.ChildRefused, child.create(arena, other));
+}
+
+test "an agent keeps its own provider and key across restarts" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    try tmp.dir.createDir(io, "record", .default_dir);
+    const record = try std.fs.path.join(arena, &.{ work, "record" });
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var claude: Mock = try .startIn("script", "anthropic/hello.json", null);
+    defer claude.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var gpt: Mock = try .startIn("script", "zeptos/agents-mixed.json", record);
+    defer gpt.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const lead = zeptos.providers.anthropic(.{ .api_key = "key-claude", .base_url = claude.url() });
+    const other = zeptos.providers.openai(.{ .api_key = "key-gpt", .base_url = gpt.url() });
+    var gateway = lead;
+    gateway.id = "gateway";
+    const config: zeptos.Session.Options = .{
+        .id = "mixed",
+        .max_depth = 1,
+        .orchestration = .direct,
+    };
+
+    // The second client has lost the agent's provider, and the third has it again.
+    const lists = [_][]const zeptos.Provider{
+        &.{ lead, other }, &.{lead}, &.{ lead, other, gateway },
+    };
+    for (lists, 0..) |list, i| {
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = list,
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(config);
+        defer session.deinit();
+        const child = session.child();
+        if (i == 0) {
+            const node = try child.create(arena, .{
+                .request_id = "gpt",
+                .prompt = "Say hello.",
+                .completion = .host,
+                .model = "acme-gpt",
+                .provider = "openai",
+            });
+            try testing.expectEqual(.codex, node.harness);
+            try testing.expectEqualStrings("openai", node.provider);
+            while (try session.next()) |_| {}
+            continue;
+        }
+        const name = if (i == 1) "lost" else "bye";
+        _ = try child.send(.{ .id = 1, .request_id = name, .prompt = "Say bye." });
+        const answer = try child.wait(.{ .id = 1, .request_id = name });
+        if (i == 2) {
+            try testing.expectEqualStrings("Bye.", answer.result.?.ok.message);
+            // An agent without a provider of its own stays where the session opened.
+            _ = try child.create(arena, .{ .prompt = "Say hello.", .completion = .host });
+            while (try session.next()) |_| {}
+            try session.settings(.{
+                .harness = .claude,
+                .model = "custom-claude",
+                .provider = "gateway",
+            });
+            var tree = try session.tree(testing.allocator);
+            defer tree.deinit();
+            try testing.expectEqualStrings("gateway", tree.nodes[0].provider);
+            const listed = try child.list(arena, .{});
+            for ([_][]const zeptos.Tree.Node{ tree.nodes[1..], listed }) |nodes| {
+                try testing.expectEqual(2, nodes.len);
+                try testing.expectEqualStrings("openai", nodes[0].provider);
+                try testing.expectEqualStrings("anthropic", nodes[1].provider);
+            }
+            continue;
+        }
+        // Only that agent fails, and no other provider reads its history.
+        try testing.expectEqual(.failed, answer.status);
+        try testing.expect(std.mem.indexOf(u8, answer.result.?.err, "no provider named openai") != null);
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        const root = try session.wait("r1");
+        try testing.expectEqualStrings("Hello from zeptos.", root.result.?.ok.message);
+    }
+    for (0..4) |i| {
+        const path = try arena.print("record/req-{d}.json", .{i});
+        const request = try tmp.dir.readFileAlloc(io, path, arena, .limited(1 << 20));
+        // The mock records a key's header without the key.
+        try testing.expect(std.mem.indexOf(u8, request, "\"authorization\"") != null);
+        try testing.expect(std.mem.indexOf(u8, request, "\"x-api-key\"") == null);
+    }
 }
 
 test "child create pages retained threads and wakes the first after restart" {

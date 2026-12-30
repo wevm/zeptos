@@ -236,6 +236,11 @@ as closed. For every other finished revision it looks for the key in the parent'
 delivers only what is missing. It keeps every node when the log holds more residents than
 `max_agents`, after such a wake or when the host reopens the session with a lower limit.
 
+The row of a node on another provider than the root's holds `agent`, with its session, provider and
+harness, in place of `session`. The node resumes on that provider. If the host no longer has it, the
+node's requests fail and no other provider reads its history. A version that knows one provider for
+each tree finds no `session` in such a row and refuses the tree.
+
 An unread message lives in memory. A crash loses it, and also a completion that a running turn had
 accepted and not read.
 
@@ -245,6 +250,7 @@ The host can create children itself, through `child.create`, and talk to them di
 D-9 outside the model.
 
 - **Receipt.** `create_id` names a creation, and the tree saves it before the child's first drive. A repeat with the same ID and prompt returns the same child, and a repeat with another prompt or other options conflicts.
+- **Provider.** A creation can name another provider of the client, with a model. The child then runs the harness that the provider names for the model, at the model's own effort, and the agents it starts inherit all three. Without one, the child keeps its parent's provider and harness.
 - **Ownership.** The root owns the child through `owner/<child>`, and `log/<child>` keeps its committed events, also after a close. A restart logs the end of a turn that the log lost ([J17](../006-journal/README.md)). The log ends a turn before the row in `tree/<root>` does.
 - **Recipients.** A prompt can name 1 to 16 recipients for its result: the host, the parent or other agents.
 - **Withdrawal.** A withdrawal removes the named prompt from the child's mail. After delivery, the child's engine decides a cancel by request ID.
@@ -351,7 +357,7 @@ takes 2,000 seeds and the gate 300.
 One seed in five is wide: its agents favor spawns, so all 16 places at a depth fill. The simulation
 finds each caller's authority by walking the parents and compares it with every close, interrupt and
 delegate message. In one seed in three the host creates an agent, which completions wake past the
-limits. It catches [twelve planted bugs](dst/tree.mutations.json) in that code.
+limits. It catches [fourteen planted bugs](dst/tree.mutations.json) in that code.
 
 Unit tests compare `relation` with explicit ancestor lists on all 874 trees of up to seven nodes.
 

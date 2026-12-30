@@ -25,6 +25,7 @@ import { http } from '../transports/http.js'
 export function ollama(options: ollama.Options = {}): Provider.Provider<'ollama'> {
   return {
     baseUrl: options.baseUrl ?? 'http://localhost:11434/v1',
+    harness: 'generic',
     id: 'ollama',
     transport: options.transport ?? http(),
   }

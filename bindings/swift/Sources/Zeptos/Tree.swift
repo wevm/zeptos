@@ -3,16 +3,23 @@ public struct Tree: Sendable {
   /// One agent, or the session itself at id zero.
   public struct Node: Sendable, Equatable, Codable {
     public let depth: Int
+    /// The harness that runs the node's model.
+    public let harness: String
     public let id: Int
     public let mode: Session.ChildMode
+    /// The model the node runs.
+    public internal(set) var model: String
     public let parentId: Int?
     public let prompt: String
+    /// The id of the provider that the node runs on.
+    public internal(set) var provider: String
     public let status: String
     /// The durable session that owns this node's history.
     public internal(set) var sessionId: String
 
     private enum CodingKeys: String, CodingKey {
-      case depth, id, mode, parentId = "parent", prompt, status, sessionId = "session"
+      case depth, harness, id, mode, model, parentId = "parent", prompt, provider, status
+      case sessionId = "session"
     }
   }
 
@@ -116,11 +123,14 @@ extension Session {
   }
 
   /// The tree now, or just the root when no tree runs. Only the process that runs a shared session
-  /// has its tree, so elsewhere TypeScript throws, and this returns the root.
+  /// has its tree, so elsewhere TypeScript throws, and this returns the root with an empty
+  /// `harness` and `provider`.
   public static func tree(_ session: Session) -> Tree {
-    if let agents = (session.brain ?? session).agents { return Tree(nodes: agents.snapshot()) }
+    let state = session.brain ?? session
+    if let agents = state.agents { return Tree(nodes: agents.snapshot()) }
     return Tree(nodes: [
-      .init(depth: 0, id: 0, mode: .foreground, parentId: nil, prompt: "", status: "running",
+      .init(depth: 0, harness: state.lead.harness, id: 0, mode: .foreground, model: state.model,
+        parentId: nil, prompt: "", provider: state.lead.provider, status: "running",
         sessionId: session.id)
     ])
   }
@@ -151,10 +161,14 @@ extension Session {
   /// Creates a child under the root or another agent. An initial prompt reports to the parent
   /// by default. An empty foreground child accepts only host completion. Supply a request id
   /// to retry the same creation under that parent, otherwise the host generates a UUID.
+  ///
+  /// `provider` is the id of the client's provider that serves the child, on the harness that the
+  /// provider names for `model`, and defaults to the parent's. Another provider than the parent's
+  /// needs `model`, and the child then runs at its model's own effort.
   public static func createChild(
     _ session: Session, parentId: Int = 0, requestId: String? = nil, prompt: String? = nil,
     mode: ChildMode = .background, completion: ChildCompletion? = nil, hand: String? = nil,
-    model: String? = nil
+    model: String? = nil, provider: String? = nil
   ) async throws -> Tree.Node {
     let state = try session.leading()
     guard let parent = UInt32(exactly: parentId) else { throw UnknownChildError(id: parentId) }
@@ -166,7 +180,8 @@ extension Session {
     let route = completion ?? (text.isEmpty ? .host : .parent)
     return try await tree.create(
       parent, requestId: requestId ?? randomUUID(), prompt: text, mode: mode,
-      completion: route.wire(hostOnly: text.isEmpty), hand: hand, model: model)
+      completion: route.wire(hostOnly: text.isEmpty), hand: hand, model: model,
+      provider: provider)
   }
 
   /// Keeps a model-created child under host control. Repeated calls leave the child unchanged.
@@ -273,11 +288,11 @@ extension Session {
     public func create(
       parentId: Int = 0, requestId: String? = nil, prompt: String? = nil,
       mode: ChildMode = .background, completion: ChildCompletion? = nil, hand: String? = nil,
-      model: String? = nil
+      model: String? = nil, provider: String? = nil
     ) async throws -> Tree.Node {
       try await Session.createChild(
         session, parentId: parentId, requestId: requestId, prompt: prompt, mode: mode,
-        completion: completion, hand: hand, model: model)
+        completion: completion, hand: hand, model: model, provider: provider)
     }
     public func get(id: Int, requestId: String) async throws -> Request? {
       try await Session.getChildRequest(session, id: id, requestId: requestId)

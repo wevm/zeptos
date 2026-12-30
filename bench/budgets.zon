@@ -272,7 +272,9 @@
     // plus 16 KiB, as above (2026-12-29, xAI usage).
     // Agent trees on the plain harness: 16,823,376 bytes on an orb, plus 16 KiB as above
     // (2026-12-29, plain agent trees).
-    .zeptos_bytes = 16_839_760,
+    // Agents on other providers: 16,852,048 bytes on CI at dd9942de, +25,856 against main, plus
+    // 16 KiB as above (2026-12-30, agent providers).
+    .zeptos_bytes = 16_868_432,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -499,7 +501,10 @@
     // A tree on the generic harness: 143,587 bytes, plus 100 (2026-12-29, generic agent trees).
     // A prompt's receipt says whether its result comes to the caller: 143,895 bytes, plus 100
     // (2026-12-29, prompt receipts).
-    .tree_wasm_bytes = 143_995,
+    // The provider and harness of each agent, in its row, its creation and the snapshot:
+    // 145,723 bytes on an orb, plus 100, from 143,806 at 510f1ed5 (2026-12-30, agents on other
+    // providers).
+    .tree_wasm_bytes = 145_823,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
@@ -927,7 +932,9 @@
     // Zembed 0.44.2, as zeptos_bytes above: 16,251,472 bytes, plus 16 KiB.
     // DeepSeek on codex, and the grok harness: 16,272,080 bytes on CI at cecf35e,
     // plus 16 KiB (2026-12-29, native harnesses).
-    .zeptos_openai_bytes = 16_288_464,
+    // Agents on other providers: 16,296,912 bytes on CI at dd9942de, +9,600 against main, plus
+    // 16 KiB (2026-12-30, agent providers).
+    .zeptos_openai_bytes = 16_313_296,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

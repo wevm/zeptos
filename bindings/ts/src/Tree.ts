@@ -5,6 +5,8 @@
  * @module
  */
 
+import type * as Provider from './Provider.js'
+
 /** The seven agent statuses. */
 export type Status =
   | 'closed'
@@ -25,14 +27,20 @@ export type Completion = Recipient | readonly Recipient[]
 export type Node = {
   /** The root's depth is 0, and a child's is its parent's plus one. */
   depth: number
+  /** The harness that runs the node's model. */
+  harness: Provider.Harness
   /** The node's id. The root is 0, and an id is never handed out twice. */
   id: number
   /** The root and retained agents run in the foreground. */
   mode: 'background' | 'foreground'
+  /** The model the node runs. */
+  model: string
   /** The node's parent, or `undefined` for the root. */
   parentId: number | undefined
   /** The agent's initial prompt, empty for the root. */
   prompt: string
+  /** The id of the provider that the node runs on. */
+  provider: string
   /** The stable id of this node's session and event log. */
   sessionId: string
   /** The node's status. */

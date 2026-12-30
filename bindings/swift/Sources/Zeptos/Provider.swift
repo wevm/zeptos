@@ -6,6 +6,9 @@ import Foundation
 public struct Provider: Sendable {
   /// The URL each request's path follows.
   public let baseUrl: String
+  /// The harness that runs the provider's models when neither the caller nor `route` names one.
+  /// Nil is `claude`.
+  public let harness: String?
   /// The headers of each request, such as its credentials. Nil adds none.
   public let headers: (@ZeptosActor @Sendable (Transport.Request) async throws -> [(String, String)])?
   /// The provider's id, which `Session.CreateOptions.provider` names.
@@ -14,8 +17,8 @@ public struct Provider: Sendable {
   public let limiter: Limiter?
   /// Picks the harness, base URL, and context window of a model, on a harness when the caller names
   /// one. Returns nil when the provider does not serve the harness's protocol, or serves it to
-  /// another harness. A session on a provider with it needs a model. Nil runs the `claude`
-  /// harness at `baseUrl`.
+  /// another harness. A session on a provider with it needs a model. Nil runs `harness` at
+  /// `baseUrl`.
   public let route: (@Sendable (_ model: String, _ harness: String?) -> Route?)?
   /// A model's list price, as `Model.price` writes it, or nil when it is unknown. Each finished
   /// request's usage then holds its cost.
@@ -28,21 +31,22 @@ public struct Provider: Sendable {
   /// A provider of these fields, as `Provider.from` returns its argument.
   public static func from(
     baseUrl: String, id: String, transport: Transport,
+    harness: String? = nil,
     headers: (@ZeptosActor @Sendable (Transport.Request) async throws -> [(String, String)])? = nil,
     limiter: Limiter? = nil, plan: Bool = false,
     price: (@Sendable (_ model: String) -> String?)? = nil,
     route: (@Sendable (_ model: String, _ harness: String?) -> Route?)? = nil
   ) -> Provider {
     Provider(
-      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, price: price,
-      plan: plan, transport: transport)
+      baseUrl: baseUrl, harness: harness, headers: headers, id: id, limiter: limiter, route: route,
+      price: price, plan: plan, transport: transport)
   }
 
   /// The provider with its requests at `baseUrl`.
   func at(_ baseUrl: String) -> Provider {
     Provider(
-      baseUrl: baseUrl, headers: headers, id: id, limiter: limiter, route: route, price: price,
-      plan: plan, transport: transport)
+      baseUrl: baseUrl, harness: harness, headers: headers, id: id, limiter: limiter, route: route,
+      price: price, plan: plan, transport: transport)
   }
 
   /// The wire protocols the engine speaks.
@@ -438,6 +442,7 @@ public func openai(_ options: OpenAI.Options = .init()) -> Provider {
         framed.body = OpenAI.zstd(request.body)
         return try await transport.request(framed)
       },
+    harness: "codex",
     headers: { _ in
       if let plan {
         let credentials = try await plan()
@@ -482,7 +487,7 @@ public func openaiCompatible(_ options: OpenAICompatible.Options) -> Provider {
   let apiKey = options.apiKey
   return Provider.from(
     baseUrl: options.baseUrl, id: options.id ?? "openaiCompatible",
-    transport: options.transport ?? http(),
+    transport: options.transport ?? http(), harness: "generic",
     headers: { _ in
       guard let key = try await apiKey?.resolve(), !key.isEmpty else { return [] }
       return [("authorization", "Bearer \(key)")]
@@ -510,5 +515,5 @@ public enum Ollama {
 public func ollama(_ options: Ollama.Options = .init()) -> Provider {
   Provider.from(
     baseUrl: options.baseUrl ?? "http://localhost:11434/v1", id: "ollama",
-    transport: options.transport ?? http())
+    transport: options.transport ?? http(), harness: "generic")
 }

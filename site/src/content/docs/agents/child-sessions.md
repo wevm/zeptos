@@ -28,6 +28,39 @@ await client.dispose()
 
 `create` defaults to `background` and requires a prompt. Use `session.child.create({ mode: 'foreground' })` to open an empty conversation without a model call. Either mode accepts follow-ups. Only the host can promote an agent with `retain`.
 
+## Run an agent on another provider
+
+Set `provider` to the id of any provider of the client, and `model` to one that it serves. The agent sends its requests with that provider's key, on the harness that the provider names for the model.
+
+```ts
+// A Claude session whose agent runs on GPT, with that provider's own key.
+import { Client } from 'zeptos'
+import { anthropic, openai } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [
+    anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }),
+    openai({ apiKey: process.env.OPENAI_API_KEY }),
+  ],
+})
+
+const session = await client.session.create({ maxDepth: 1 })
+
+session.on('request', (request) => {
+  if (request.result?.ok) process.stdout.write(`${request.result.ok.message}\n`)
+})
+
+await session.child.create({ model: 'gpt-6.1-sol', prompt: 'Say hello.', provider: 'openai' })
+
+// The agent's result starts a request of the session, which answers it.
+await session.settle()
+
+for (const { harness, id, model, provider } of session.child.list())
+  process.stdout.write(`agent ${id}: ${model} from ${provider} on ${harness}\n`)
+```
+
+Agents exchange only prompts and results, never private reasoning. A restart brings each agent back on its own provider. If the client no longer has that provider, only that agent fails.
+
 ## Keep the same identity
 
 `retain` keeps the child’s ID, parent, transcript and [completion route](/docs/agents/completion-routing). Numeric IDs belong to one tree. Use `sessionId` for [history](/docs/sessions/history) and check both session IDs before relaying text across trees.

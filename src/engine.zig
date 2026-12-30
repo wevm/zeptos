@@ -329,6 +329,7 @@ pub const Sink = struct {
 
 /// The model of a session whose host names none.
 pub const default_model = "claude-opus-5-5";
+const default_effort = "medium";
 
 /// Every buffer the engine owns is sized from these. Defaults are measured in milestone 1
 /// (`bench/budgets.zon`). Reaching a limit fails the run with a typed reason.
@@ -1330,10 +1331,7 @@ pub const Engine = struct {
             },
             .{ &self.session_id, "root" },
             .{ &self.device_id, "" },
-            .{
-                &self.effort,
-                "medium",
-            },
+            .{ &self.effort, default_effort },
             .{ &self.workdir, "." },
             .{ &self.platform, "linux" },
             .{ &self.shell, "bash" },
@@ -1609,7 +1607,11 @@ pub const Engine = struct {
                         &@field(self, name),
                         value.value,
                     );
-                if (cmd.effort != null) self.effort_set = true;
+                if (cmd.effort) |effort| {
+                    // An empty effort takes back one that an earlier command set.
+                    self.effort_set = effort.value.len > 0;
+                    if (!self.effort_set) try self.replace(&self.effort, default_effort);
+                }
                 if (cmd.max_tokens) |n| {
                     self.max_tokens = n.value;
                     self.max_tokens_set = true;

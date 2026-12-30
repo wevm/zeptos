@@ -32,6 +32,12 @@ pub const Tree = struct {
         mode: Mode,
         /// The initial prompt, empty for the root.
         prompt: []const u8,
+        /// The id of the provider the node runs on.
+        provider: []const u8,
+        model: []const u8,
+        harness: Harness,
+
+        pub const Harness = @import("session.zig").Session.Harness;
     };
 
     /// How `b` is related to `a`: the steps up from `a` to their lowest common ancestor, then down
@@ -82,8 +88,42 @@ pub const Tree = struct {
         return ids.toOwnedSlice(gpa);
     }
 
-    /// Copies `agents`' table at this moment.
-    pub fn snapshot(gpa: std.mem.Allocator, agents: *host.tree.Tree) error{OutOfMemory}!Tree {
+    /// What the tree's records leave to the root's session.
+    pub const Root = struct {
+        /// What the root runs on now, which a switch changes.
+        provider: []const u8,
+        model: []const u8,
+        /// The provider the root opened on, which its agents keep through a switch.
+        opened: []const u8,
+    };
+
+    /// The node that `info` describes. Its slices are `info`'s and `root`'s.
+    pub fn nodeOf(info: host.tree.Tree.Info, root: Root) Node {
+        std.debug.assert(root.provider.len > 0);
+        std.debug.assert(root.opened.len > 0);
+        const inherited = if (info.id == 0) root.provider else root.opened;
+        return .{
+            .id = info.id,
+            .session_id = info.session,
+            .parent_id = if (info.node.parent == core.tree.none) null else info.node.parent,
+            .depth = info.node.depth,
+            .status = info.node.status,
+            .mode = info.mode,
+            .prompt = info.prompt,
+            .provider = if (info.provider.len == 0) inherited else info.provider,
+            .model = if (info.id == 0) root.model else info.model,
+            .harness = switch (info.harness) {
+                inline else => |named| @field(Node.Harness, @tagName(named)),
+            },
+        };
+    }
+
+    /// Copies `agents`' table and `root` at this moment.
+    pub fn snapshot(
+        gpa: std.mem.Allocator,
+        agents: *host.tree.Tree,
+        root: Root,
+    ) error{OutOfMemory}!Tree {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
@@ -92,17 +132,15 @@ pub const Tree = struct {
         std.debug.assert(infos.len >= 1);
         const nodes = try a.alloc(Node, infos.len);
         const records = try a.alloc(core.tree.Node, infos.len);
-        for (infos, nodes, records, 0..) |info, *n, *r, i| {
+        // A session can switch its model while the caller still holds the tree.
+        const held: Root = .{
+            .provider = try a.dupe(u8, root.provider),
+            .model = try a.dupe(u8, root.model),
+            .opened = try a.dupe(u8, root.opened),
+        };
+        for (infos, nodes, records) |info, *n, *r| {
             r.* = info.node;
-            n.* = .{
-                .id = @intCast(i),
-                .session_id = info.session,
-                .parent_id = if (info.node.parent == core.tree.none) null else info.node.parent,
-                .depth = info.node.depth,
-                .status = info.node.status,
-                .mode = info.mode,
-                .prompt = info.prompt,
-            };
+            n.* = nodeOf(info, held);
             if (n.parent_id) |parent| std.debug.assert(parent < infos.len);
         }
         return .{ .arena = arena, .nodes = nodes, .records = records };

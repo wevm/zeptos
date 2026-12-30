@@ -10,9 +10,9 @@ import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
 import * as Util from 'node:util'
-import { Client, Session, Store, Tree } from 'zeptos'
+import { Client, Provider, Session, Store, Tree } from 'zeptos'
 import { hand, stream, workspace } from 'zeptos/plugins'
-import { anthropic } from 'zeptos/providers'
+import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 import * as Replay from '../test/Replay.js'
 
@@ -401,11 +401,14 @@ describe('createChild', () => {
     const store = Store.memory()
     const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
     const zeptos = new URL('../../../zig-out/bin/zeptos', import.meta.url).pathname
+    const command = `${zeptos} hand --stdio -C .`
+    const providers = [
+      anthropic({ apiKey: 'sk-replay', baseUrl: server.url }),
+      openaiCompatible({ baseUrl: server.url }),
+    ] as const
     const client = Client.create({
-      plugins: ['local', 'remote'].map((id) =>
-        hand({ command: `${zeptos} hand --stdio -C .`, id }),
-      ),
-      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+      plugins: ['local', 'remote'].map((id) => hand({ command, id })),
+      providers,
       store,
     })
     const options = { ...settings, hand: 'local', id: 'private' }
@@ -414,6 +417,14 @@ describe('createChild', () => {
     await expect(session.child.create({ ...start, hand: 'missing' })).rejects.toThrow(
       Session.InvalidOptionError,
     )
+    // The generic harness reaches no hand, attached or not.
+    const generic = { ...input, model: 'other', provider: 'openaiCompatible' } as const
+    const reason = 'The option `provider` needs to run the model on `codex` or `claude`'
+    await expect(session.child.create(generic)).rejects.toThrow(reason)
+    const lazy = Client.create({ plugins: [hand({ command, workspace: '/' })], providers })
+    const unattached = await lazy.session.create(settings)
+    await expect(unattached.child.create(generic)).rejects.toThrow(reason)
+    await lazy.dispose()
     const child = await session.child.create(start)
     await session.settle()
     const rows = await store.read(`tree/${session.id}`, 0, 100)
@@ -441,6 +452,123 @@ describe('createChild', () => {
     expect((await resumed.history()).events).toStrictEqual([])
     await client.dispose()
     await server.close()
+  })
+
+  test('keeps each agent on its own provider and key across restarts', async () => {
+    const store = Store.memory()
+    const claude = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const gpt = await Replay.start({ fixture: 'zeptos/agents-mixed.json', mode: 'script' })
+    // Each server's requests by the keys they carry. The mock leaves keys out of its records.
+    const keys = new Map<string, Set<string | null>>()
+    const transport = http({
+      fetch(url, init) {
+        const headers = new Headers(init?.headers)
+        const { origin } = new URL(String(url))
+        const seen = keys.get(origin) ?? new Set()
+        seen.add(headers.get('x-api-key')).add(headers.get('authorization'))
+        keys.set(origin, seen)
+        return fetch(url, init)
+      },
+    })
+    const lead = anthropic({ apiKey: 'key-claude', baseUrl: claude.url, transport })
+    const other = openai({ apiKey: 'key-gpt', baseUrl: gpt.url, transport })
+    const config = { plugins: [workspace({ root: '.' })], store }
+    const options = { ...settings, id: 'mixed' }
+
+    const client = Client.create({ ...config, providers: [lead, other] })
+    const session = await client.session.create(options)
+    const child = await session.child.create({
+      ...input,
+      completion: 'host',
+      model: 'acme-gpt',
+      provider: 'openai',
+    })
+    expect(child).toMatchObject({ harness: 'codex', model: 'acme-gpt', provider: 'openai' })
+    await session.settle()
+    // An agent of the agent goes back to the lead's provider.
+    const leaf = await session.child.create({
+      ...input,
+      completion: 'host',
+      model: 'custom-claude',
+      parentId: child.id,
+      provider: 'anthropic',
+    })
+    expect(leaf).toMatchObject({ harness: 'claude', provider: 'anthropic' })
+    await session.settle()
+    const task = await session.child.wait({ id: leaf.id, requestId: 'agent-task' })
+    expect(task.result?.ok?.message).toBe('Hello from zeptos.')
+    await client.dispose()
+
+    // Without its provider only that agent fails, and no other provider reads its history.
+    const alone = Client.create({ ...config, providers: [lead] })
+    const without = await alone.session.create(options)
+    const lost = { id: child.id, prompt: 'Say bye.', requestId: 'lost' }
+    await without.child.send(lost)
+    const failed = await without.child.wait(lost)
+    expect(failed).toMatchObject({ status: 'failed' })
+    expect(failed.result?.error).toContain('no provider named openai')
+    await without.send({ prompt: 'ping', requestId: 'r1' })
+    expect((await without.wait({ requestId: 'r1' })).status).toBe('completed')
+    await alone.dispose()
+
+    const again = Client.create({ ...config, providers: [lead, other] })
+    const resumed = await again.session.create(options)
+    const bye = { id: child.id, prompt: 'Say bye.', requestId: 'bye' }
+    await resumed.child.send(bye)
+    expect((await resumed.child.wait(bye)).result?.ok?.message).toBe('Bye.')
+    await again.dispose()
+    expect(keys).toStrictEqual(
+      new Map([
+        [gpt.url, new Set([null, 'Bearer key-gpt'])],
+        [claude.url, new Set(['key-claude', null])],
+      ]),
+    )
+    await claude.close()
+    await gpt.close()
+  })
+
+  test('sends each agent to the URL that its provider routes its model to', async () => {
+    const lead = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const first = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const second = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const urls = new Map([
+      ['custom-first', first.url],
+      ['custom-second', second.url],
+    ])
+    const sent: string[] = []
+    const transport = http({
+      async fetch(url, init) {
+        const { model } = (await new Response(init?.body).json()) as { model: string }
+        sent.push(`${model} ${new URL(String(url)).origin}`)
+        return fetch(url, init)
+      },
+    })
+    const split = Provider.from({
+      baseUrl: 'http://unrouted.test',
+      id: 'split',
+      route(options) {
+        const baseUrl = urls.get(options.model)
+        return baseUrl ? { baseUrl, contextWindow: undefined, harness: 'claude' } : undefined
+      },
+      transport,
+    })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: lead.url }), split],
+    })
+    const session = await client.session.create(settings)
+    const start = { completion: 'host', prompt: 'Say hello.', provider: 'split' } as const
+    for (const model of urls.keys()) {
+      const child = await session.child.create({ ...start, model })
+      const task = await session.child.wait({ id: child.id, requestId: 'agent-task' })
+      expect(task.result?.ok).toMatchObject({ message: 'Hello from zeptos.', model })
+    }
+    await expect(session.child.create({ ...start, model: 'other' })).rejects.toThrow(
+      Session.InvalidOptionError,
+    )
+    expect(sent).toStrictEqual([`custom-first ${first.url}`, `custom-second ${second.url}`])
+    await client.dispose()
+    await Promise.all([lead.close(), first.close(), second.close()])
   })
 
   test('refuses creation at depth zero without a tree', async () => {
@@ -1317,19 +1445,25 @@ describe('closeChild', () => {
       expect(run.session.child.list()).toStrictEqual([
         {
           depth: 1,
+          harness: 'claude',
           id: 1,
           parentId: 0,
           mode: 'background',
+          model: 'custom-claude',
           prompt: 'Say hello.',
+          provider: 'anthropic',
           sessionId: expect.any(String),
           status: 'completed',
         },
         {
           depth: 2,
+          harness: 'claude',
           id: 2,
           parentId: 1,
           mode: 'background',
+          model: 'custom-claude',
           prompt: 'Say hi.',
+          provider: 'anthropic',
           sessionId: expect.any(String),
           status: 'completed',
         },
@@ -1370,10 +1504,13 @@ describe('closeChild', () => {
     expect(run.session.child.list()).toStrictEqual([
       {
         depth: 1,
+        harness: 'claude',
         id: 1,
         parentId: 0,
         mode: 'background',
+        model: 'custom-claude',
         prompt: 'Say hello.',
+        provider: 'anthropic',
         sessionId: expect.any(String),
         status: 'completed',
       },

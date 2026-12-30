@@ -346,6 +346,13 @@ const examples: readonly {
     stdout: 'mcp__everything__echo: [{"type":"text","text":"Echo: hi"}]\nDone.\n',
   },
   {
+    file: 'examples/mixed-agents.ts',
+    fixture: 'zeptos/mixed-agents.json',
+    mode: 'script',
+    openai: true,
+    stdout: 'The GPT agent says hello.\nagent 1: gpt-6.1-sol from openai on codex\n',
+  },
+  {
     file: 'examples/parallel.ts',
     fixture: 'zeptos/bash-parallel.json',
     stdout: 'one\ntwo\nDone.\ntogether: true\n',

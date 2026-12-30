@@ -26,9 +26,9 @@
 //!   whose root is node 0. `policy` is empty for the default policy, or 8 bytes: `max_up` and
 //!   `max_down` for `delegate`, `interrupt`, `close`, and `budget`, in that order. `flags` has
 //!   bit 0 set for the agent tools' relative forms (D-7), and the bits above it hold the root's
-//!   harness, which every node runs: 0 claude, 1 codex, 2 grok, 3 generic, 4 gemini,
-//!   5 plain. A JavaScript caller that omits it passes 0, a claude tree without relative forms.
-//!   `zt_close(tree)` frees it.
+//!   harness, which every node on the root's provider runs: 0 claude, 1 codex, 2 grok, 3 generic,
+//!   4 gemini, 5 plain. A JavaScript caller that omits it passes 0, a claude tree without relative
+//!   forms. `zt_close(tree)` frees it.
 //! - `zt_call(tree, caller, name_ptr, name_len, input_ptr, input_len, model_ptr, model_len,
 //!   effort_ptr, effort_len, random_ptr, hand_ptr, hand_len) -> result`: one agent tool call.
 //!   `input` is the JSON the model sent, `model` and `effort` the caller's, and `random` 16
@@ -68,7 +68,8 @@
 //! - `zt_interrupting(tree, caller, node) -> u32`: 1 while the `interrupt_agent` of `caller` on
 //!   `node` still waits: `node` runs and `caller` was not told to interrupt or close, else 0.
 //! - `zt_snapshot(tree) -> result`: every node as JSON, the root first: `id`, `parent` (null for
-//!   the root), `depth`, `status`, `mode`, `prompt`, and `session`.
+//!   the root), `depth`, `status`, `mode`, `prompt`, `session`, `provider` (empty for the root's),
+//!   `model` (empty for the root), and `harness`.
 //! - `zt_page(tree, start, limit, depth)` returns the same shape from an inclusive node id.
 //! - Result accessors: `zt_result_kind`, `zt_result_error`, `zt_result_value`, `zt_result_ptr`,
 //!   `zt_result_len`, and `zt_result_free`.
@@ -298,6 +299,14 @@ export fn zt_create_child(
             if (v != .string or v.string.len == 0) return -2;
             @field(options, name) = v.string;
         }
+    }
+    if (input.object.get("provider")) |v| {
+        const harness = input.object.get("harness") orelse return -2;
+        if (v != .string or harness != .string) return -2;
+        options.provider = .{
+            .id = v.string,
+            .harness = std.meta.stringToEnum(semantics.Harness, harness.string) orelse return -2,
+        };
     }
     if (input.object.get("mode")) |v| {
         if (v != .string) return -2;
@@ -570,6 +579,12 @@ export fn zt_page(handle: ?*Handle, start: u32, limit: u32, depth: u32) ?*Result
                 try j.write(a.task);
                 try j.objectField("session");
                 try j.write(if (i == 0) "" else @as([]const u8, &a.session));
+                try j.objectField("provider");
+                try j.write(a.provider);
+                try j.objectField("model");
+                try j.write(a.model);
+                try j.objectField("harness");
+                try j.write(@tagName(table.harnessOf(i)));
                 try j.endObject();
             }
             try j.endArray();

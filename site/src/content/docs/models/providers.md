@@ -77,7 +77,7 @@ Examples: [`cost.ts`](https://github.com/wevm/zeptos/blob/main/bindings/ts/examp
 
 ## Custom endpoints
 
-`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own, and a session on the last three names its harness. `xai()` runs `grok`, zeptos's own harness on xAI's Responses API, which keeps the model's reasoning across tool calls. No live turn has checked it yet, and a session that names `generic` stays on Chat Completions. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
+`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own. A session that names no harness runs `claude` on `anthropic()`, `codex` on `openai()`, and `generic` on the other two. `xai()` runs `grok`, zeptos's own harness on xAI's Responses API, which keeps the model's reasoning across tool calls. No live turn has checked it yet, and a session that names `generic` stays on Chat Completions. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
 
 ```ts
 // Six providers on one client, and a session on any of them.

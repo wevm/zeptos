@@ -805,7 +805,7 @@ Examples: [`cost.ts`](./bindings/ts/examples/cost.ts), [`cost.zig`](./examples/c
 
 #### Custom endpoints
 
-`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own, and a session on the last three names its harness. `xai()` runs `grok`, zeptos's own harness on xAI's Responses API, which keeps the model's reasoning across tool calls. No live turn has checked it yet, and a session that names `generic` stays on Chat Completions. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
+`anthropic()`, `openai()`, `openaiCompatible()`, and `ollama()` take options of their own. A session that names no harness runs `claude` on `anthropic()`, `codex` on `openai()`, and `generic` on the other two. `xai()` runs `grok`, zeptos's own harness on xAI's Responses API, which keeps the model's reasoning across tool calls. No live turn has checked it yet, and a session that names `generic` stays on Chat Completions. The `plain` harness sends only a `system` prompt. `Provider.from` sets each part of a provider, and `http({ fetch })` sends requests through another `fetch`:
 
 ```ts
 // Six providers on one client, and a session on any of them.
@@ -1555,7 +1555,7 @@ Examples: [`compact.ts`](./bindings/ts/examples/compact.ts), [`compact.zig`](./e
 
 ### Agent tree
 
-With `maxDepth` above 0, the model starts agents, each a session of its own. A child's completion starts its parent's next turn, and the tree resumes with the session. Every agent runs its session's harness and provider, and a plain agent gets only the agent tools:
+With `maxDepth` above 0, the model starts agents, each a session of its own. A child's completion starts its parent's next turn, and the tree resumes with the session. An agent that the model starts runs its parent's harness and provider, and a plain agent gets only the agent tools:
 
 ```ts
 // The model may start agents one level deep, each a session of its own.
@@ -1584,6 +1584,39 @@ for (const child of session.child.list()) {
 ```
 
 `relativeAddressing` lets an agent message `"parent"` and list agents by kinship, `maxDrives` caps the number of agents that run at once, and `session.child.send` sends one agent a prompt. `zeptos exec --max-depth N` runs the same tree. Examples: [`agents.ts`](./bindings/ts/examples/agents.ts), [`relatives.ts`](./bindings/ts/examples/relatives.ts), [`drives.ts`](./bindings/ts/examples/drives.ts), [`messages.ts`](./bindings/ts/examples/messages.ts), their `.zig` twins in [`examples/`](./examples), and the Swift [`Agents`](./bindings/swift/Examples/Agents/main.swift), [`Relatives`](./bindings/swift/Examples/Relatives/main.swift), [`Drives`](./bindings/swift/Examples/Drives/main.swift), and [`Messages`](./bindings/swift/Examples/Messages/main.swift).
+
+### Agents on other providers
+
+`provider` starts an agent on any provider of the client, with that provider's key and the harness it names for `model`. The two agents exchange only prompts and results, and a restart brings each back on its own provider:
+
+```ts
+// A Claude session whose agent runs on GPT, with that provider's own key.
+import { Client } from 'zeptos'
+import { anthropic, openai } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [
+    anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }),
+    openai({ apiKey: process.env.OPENAI_API_KEY }),
+  ],
+})
+
+const session = await client.session.create({ maxDepth: 1 })
+
+session.on('request', (request) => {
+  if (request.result?.ok) process.stdout.write(`${request.result.ok.message}\n`)
+})
+
+await session.child.create({ model: 'gpt-6.1-sol', prompt: 'Say hello.', provider: 'openai' })
+
+// The agent's result starts a request of the session, which answers it.
+await session.settle()
+
+for (const { harness, id, model, provider } of session.child.list())
+  process.stdout.write(`agent ${id}: ${model} from ${provider} on ${harness}\n`)
+```
+
+An agent keeps its provider for life, and the agents it starts inherit it. If a client no longer has the provider, only that agent fails. Examples: [`mixed-agents.ts`](./bindings/ts/examples/mixed-agents.ts), [`mixed_agents.zig`](./examples/mixed_agents.zig), and the [Swift example](./bindings/swift/Examples/MixedAgents/main.swift).
 
 ### Child sessions
 

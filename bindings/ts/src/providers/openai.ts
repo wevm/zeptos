@@ -33,6 +33,7 @@ export function openai(options: openai.Options = {}): Provider.Provider<'openai'
     baseUrl:
       options.baseUrl ??
       (plan ? 'https://chatgpt.com/backend-api/codex' : 'https://api.openai.com/v1'),
+    harness: 'codex',
     async headers() {
       if (plan) {
         const credentials = await plan()

@@ -29,6 +29,7 @@ Each example is a Zig program on the `zeptos` module (`src/sdk`), imported by th
 | [structured_output.zig](./structured_output.zig) | Answers that follow a JSON Schema, read as `output` | [structured-output.ts](../bindings/ts/examples/structured-output.ts) |
 | [switch.zig](./switch.zig) | A model switched while a request runs, which the queued request starts on | [switch.ts](../bindings/ts/examples/switch.ts) |
 | [agents.zig](./agents.zig) | An agent tree: the model starts a child, and the host lists it | [agents.ts](../bindings/ts/examples/agents.ts) |
+| [mixed_agents.zig](./mixed_agents.zig) | A Claude session with an agent on GPT, each on its own provider and key | [mixed-agents.ts](../bindings/ts/examples/mixed-agents.ts) |
 | [relatives.zig](./relatives.zig) | Relative addressing: `"parent"` and kinship filters in an agent tree | [relatives.ts](../bindings/ts/examples/relatives.ts) |
 | [messages.zig](./messages.zig) | The host sends one agent a prompt, and reads each agent's events | [messages.ts](../bindings/ts/examples/messages.ts) |
 | [drives.zig](./drives.zig) | `max_drives`: one agent runs at a time, the next in arrival order | [drives.ts](../bindings/ts/examples/drives.ts) |

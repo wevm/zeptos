@@ -37,6 +37,9 @@ pub const Provider = struct {
     key_header: []const u8 = "x-api-key",
     /// The subscription login that authorizes the requests in place of `api_key`.
     plan: ?Plan = null,
+    /// The harness that runs the provider's models when neither the caller nor `definition` names
+    /// one.
+    harness: catalog.Harness = .claude,
     /// The limiter the provider's sessions share, which a host may share across clients too.
     /// Null takes the client's own limiter for this provider.
     limiter: ?*host.net.Limiter = null,
@@ -191,6 +194,7 @@ pub fn openai(options: OpenAIOptions) Provider {
         .base_url = base_url,
         .api_key = options.api_key orelse "",
         .bearer = true,
+        .harness = .codex,
         .plan = if (options.plan) |p| .{ .home = p.home, .kind = .chatgpt } else null,
         .prices = &catalog.providers.openai,
         .transport = options.transport,
@@ -221,6 +225,7 @@ pub fn openaiCompatible(options: OpenAICompatibleOptions) Provider {
         .base_url = options.base_url,
         .api_key = options.api_key orelse "",
         .bearer = true,
+        .harness = .generic,
         .transport = options.transport,
     };
 }
@@ -240,6 +245,7 @@ pub fn ollama(options: OllamaOptions) Provider {
         .id = "ollama",
         .base_url = options.base_url,
         .api_key = "",
+        .harness = .generic,
         .transport = options.transport,
     };
 }
@@ -267,6 +273,12 @@ pub fn from(options: FromOptions) Provider {
         .api_key = options.api_key orelse "",
         .bearer = options.protocol.bearer(),
         .key_header = options.protocol.keyHeader(),
+        .harness = switch (options.protocol) {
+            .@"anthropic-messages" => .claude,
+            .@"openai-responses" => .codex,
+            .@"openai-chat-completions" => .generic,
+            .@"gemini-interactions" => .gemini,
+        },
         .transport = options.transport,
     };
 }

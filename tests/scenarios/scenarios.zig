@@ -208,6 +208,18 @@ const Step = struct {
         attachments: []const struct { mediaType: []const u8, data: []const u8, name: []const u8 = "" } = &.{},
     } = null,
     wait: ?[]const u8 = null,
+    /// `session.child().create`, whose node the results record without its status, which may move.
+    child: ?struct {
+        prompt: []const u8 = "",
+        requestId: []const u8,
+        parentId: u32 = 0,
+        model: ?[]const u8 = null,
+        provider: ?[]const u8 = null,
+        /// The child's turn ends without a word to its parent.
+        private: bool = false,
+    } = null,
+    childSend: ?struct { id: u32, prompt: []const u8, requestId: []const u8 } = null,
+    childWait: ?struct { id: u32, requestId: []const u8 } = null,
     steer: ?[]const u8 = null,
     cancel: ?struct { requestId: ?[]const u8 = null } = null,
     compact: ?bool = null,
@@ -1103,9 +1115,11 @@ fn run(
         run_state.stepAcross(step) catch |err| switch (err) {
             error.Closed,
             error.CompactionFailed,
+            error.Conflict,
             error.InvalidCommand,
             error.QueueFull,
             error.RequestNotFound,
+            error.UnknownProvider,
             => {
                 var o: std.json.ObjectMap = .empty;
                 try o.put(arena, "error", .{ .string = @errorName(err) });
@@ -1229,7 +1243,7 @@ fn run(
             rows = (try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{})).array;
         };
         const normalized = try normalize(arena, io, .{ .array = rows }, root);
-        const name = for ([_][]const u8{ "journal/", "log/", "owner/" }) |prefix| {
+        const name = for ([_][]const u8{ "child/", "journal/", "log/", "owner/" }) |prefix| {
             if (std.mem.cutPrefix(u8, scope, prefix)) |id| {
                 if (isHexId(id)) break try arena.print("{s}<hex>", .{prefix});
             }
@@ -1483,6 +1497,33 @@ const Run = struct {
             try self.submit(send);
         } else if (s.wait) |id| {
             try self.results.append(try outcome(self.arena, try session.wait(id)));
+        } else if (s.child) |c| {
+            const node = try session.child().create(self.arena, .{
+                .completion = if (c.private) .host else null,
+                .model = c.model,
+                .parent_id = c.parentId,
+                .prompt = c.prompt,
+                .provider = c.provider,
+                .request_id = c.requestId,
+            });
+            var o: std.json.ObjectMap = .empty;
+            try o.put(self.arena, "harness", .{ .string = @tagName(node.harness) });
+            try o.put(self.arena, "id", .{ .integer = node.id });
+            // The session may free its own copies before the transcript is written.
+            try o.put(self.arena, "model", .{ .string = try self.arena.dupe(u8, node.model) });
+            try o.put(self.arena, "provider", .{ .string = try self.arena.dupe(u8, node.provider) });
+            var result: std.json.ObjectMap = .empty;
+            try result.put(self.arena, "child", .{ .object = o });
+            try self.results.append(.{ .object = result });
+        } else if (s.childSend) |c| {
+            _ = try session.child().send(
+                .{ .id = c.id, .prompt = c.prompt, .request_id = c.requestId },
+            );
+        } else if (s.childWait) |c| {
+            // The first turn has a request once it starts.
+            while (try session.next()) |_| {}
+            const request = try session.child().wait(.{ .id = c.id, .request_id = c.requestId });
+            try self.results.append(try outcome(self.arena, request));
         } else if (s.steer) |id| {
             _ = try session.steer(id);
         } else if (s.cancel) |c| {
@@ -1859,7 +1900,8 @@ fn normalize(
         .object => |o| object: {
             var out: std.json.ObjectMap = .empty;
             for (o.keys(), o.values()) |k, v| {
-                const child = (std.mem.eql(u8, k, "session") and o.contains("node")) or
+                const child = (std.mem.eql(u8, k, "session") and
+                    (o.contains("node") or o.contains("harness"))) or
                     (std.mem.eql(u8, k, "session_id") and (o.contains("kind") or
                         (o.contains("agent_id") and o.contains("mode"))));
                 if (child and v == .string and isHexId(v.string)) {

@@ -55,6 +55,8 @@ import Testing
     var env: (String, String) = ("ANTHROPIC_BASE_URL", "")
     let fixture: String
     var mode = "replay"
+    /// `zeptos-mock` also stands in for OpenAI.
+    var openai = false
     let stdout: String
     /// The server is `zeptos-sim`, whose queue the example posts a fault to.
     var zeptosSim = false
@@ -126,6 +128,9 @@ import Testing
       name: "Messages", fixture: "zeptos/messages.json", mode: "script",
       stdout: "Hello from zeptos.\nfirst request: agent-task\nagent 1: Private goodbye.\n"
         + "denied: no request\nreceiver: Notice received.\n"),
+    Row(
+      name: "MixedAgents", fixture: "zeptos/mixed-agents.json", mode: "script", openai: true,
+      stdout: "The GPT agent says hello.\nagent 1: gpt-6.1-sol from openai on codex\n"),
     Row(
       name: "NotesPlugin", fixture: "anthropic/hello.json",
       stdout: "Session main, 1 open\nHello from zeptos.\n"),
@@ -217,6 +222,7 @@ import Testing
       "PATH": Scenario.root.path + "/zig-out/bin:/usr/bin:/bin", "ZEPTOS_RETRY_SEED": "0",
       row.env.0: mock.url + row.env.1,
     ]
+    if row.openai { process.environment?["OPENAI_BASE_URL"] = mock.url + "/v1" }
     let stdout = Pipe()
     process.standardOutput = stdout
     let errors = work.appendingPathComponent("stderr")
