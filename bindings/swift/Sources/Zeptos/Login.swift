@@ -750,11 +750,14 @@ extension Login {
     -> (status: Int, body: String)
   {
     let controller = AbortController()
+    Diag.log("post \(url) enters")
     let timer = Task { @ZeptosActor in
+      Diag.log("post \(url) timer starts")
       await sleep(ms: issuerWait)
+      Diag.log("post \(url) timer ends")
       controller.abort()
     }
-    defer { timer.cancel() }
+    defer { timer.cancel(); Diag.log("post \(url) returns") }
     do {
       let response = try await HTTP.send(
         Transport.Request(

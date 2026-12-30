@@ -1,0 +1,63 @@
+name: Diagnose Swift login
+on:
+  push:
+    branches: [diag/swift-login-refresh]
+
+concurrency:
+  cancel-in-progress: true
+  group: diag-swift-login
+
+jobs:
+  swift:
+    name: Diagnose
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: swift
+
+      - name: Build programs
+        run: |
+          "$ZIG" build -Dcpu=baseline --summary failures
+          "$ZIG" build swift --summary failures
+
+      - name: Start Postgres
+        id: postgres
+        uses: ikalnytskyi/action-setup-postgres@v8
+
+      - name: Build tests
+        working-directory: bindings/swift
+        run: swift build --build-tests
+
+      # The first 75 s of the suite hold the login test, so each round stops there.
+      - name: Run rounds
+        env:
+          ZEPTOS_POSTGRES_URL: ${{ steps.postgres.outputs.connection-uri }}
+          ZEPTOS_SCENARIO_SHARD: 0/2
+        working-directory: bindings/swift
+        run: |
+          mkdir -p /tmp/diag-out
+          for round in 1 2 3; do
+            swift test --skip-build > /tmp/diag-out/round-$round.log 2>&1 &
+            pid=$!
+            sleep 75
+            pkill -P $pid || true
+            kill $pid || true
+            sleep 3
+            echo "round $round"
+            grep -E 'DIAG|NeverAnswers' /tmp/diag-out/round-$round.log | grep -vE 'started' | head -80
+          done
+
+      - name: Upload samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag
+          path: /tmp/diag-out
+          retention-days: 3

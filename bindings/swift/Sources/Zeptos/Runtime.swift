@@ -6,7 +6,7 @@ import Foundation
 /// does in TypeScript.
 @globalActor public actor ZeptosActor {
   /// The one instance.
-  public static let shared = ZeptosActor()
+  public static let shared = { Diag.start(); return ZeptosActor() }()
 }
 
 /// The base of every error the package throws: a namespaced `name`, such as

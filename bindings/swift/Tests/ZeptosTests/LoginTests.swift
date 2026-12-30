@@ -294,9 +294,11 @@ import Zeptos
     try saved.write(toFile: "\(home)/claude.json", atomically: false, encoding: .utf8)
     let login = Login.create(.init(home: home, issuer: .claude, tokenUrl: issuer.url))
 
+    Diag.log("never \(issuer.url) begins")
     let start = Date()
     #expect(await Self.code { try await login.plan() } == "issuer-unreachable")
     let elapsed = Date().timeIntervalSince(start)
+    Diag.log("never \(issuer.url) elapsed \(elapsed)")
 
     #expect(elapsed >= 19)
     #expect(elapsed < 29)
