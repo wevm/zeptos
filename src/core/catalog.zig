@@ -146,6 +146,26 @@ pub const Definition = struct {
         return null;
     }
 
+    /// The ids of the known models, sorted, in `arena`.
+    pub fn list(
+        self: *const Definition,
+        arena: std.mem.Allocator,
+    ) error{OutOfMemory}![]const []const u8 {
+        var ids: std.ArrayList([]const u8) = .empty;
+        for (self.models) |m| try ids.append(arena, m.id);
+        var lines = std.mem.splitScalar(u8, self.model_lines, '\n');
+        while (lines.next()) |line| if (line.len > 0) {
+            // The lines are zeptos's own, so a malformed one is a bug.
+            try ids.append(arena, readModel(line).?.id);
+        };
+        std.sort.pdq([]const u8, ids.items, {}, struct {
+            fn less(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.less);
+        return ids.items;
+    }
+
     /// Where a session sends the model `id`, on `harness` when the caller names one. Null when the
     /// provider does not serve the harness's protocol, or serves it to another harness.
     pub fn route(self: *const Definition, id: []const u8, harness: ?Harness) ?Route {

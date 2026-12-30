@@ -30,11 +30,12 @@
 //!   message is.
 //! - `submit_result` checks the schemas that `output_contract` builds (type, enum, properties,
 //!   required, additionalProperties, items), not all of JSON Schema.
-//! - A node runs on its parent's provider and harness, unless the host creates it on another one
-//!   (`ChildOptions.provider`). A `harness` in `spawn_agent` may only name the caller's. The row of
-//!   a node on another provider than the root's holds its session under `agent`, where versions
-//!   that know one provider per tree miss it and refuse the log. They would otherwise send the
-//!   node's history to the root's provider.
+//! - A node runs on its parent's provider and harness, unless the host (`ChildOptions.provider`)
+//!   or `spawn_agent` names another one. The host places what a call names (`Context.place`),
+//!   since it alone knows the models. A `harness` in `spawn_agent` may only name the caller's.
+//!   The row of a node on another provider than the root's holds its session under `agent`, where
+//!   versions that know one provider per tree miss it and refuse the log. They would otherwise
+//!   send the node's history to the root's provider.
 //! - With `relative_addressing`, `send_agent_message` takes `"parent"` for the caller's parent
 //!   and `list_agents` a `relation` filter over `State.relation` (D-7). Off, agents are
 //!   addressed by id only.
@@ -1436,6 +1437,8 @@ pub const Table = struct {
         hand: []const u8 = "",
         options: ChildOptions = .{},
         route: Route = .{},
+        /// Where a `spawn_agent` call puts its child. Only that tool reads it.
+        place: Place = .parent,
     };
 
     pub const Target = union(enum) { host, parent, node: Id };
@@ -1498,6 +1501,46 @@ pub const Table = struct {
     /// A provider by its id, empty for the root's, and the harness that runs the child's model
     /// there, which counts only when the provider is not the parent's.
     pub const Placement = struct { id: []const u8, harness: Harness };
+
+    /// Where the host puts the child of a `spawn_agent` call, which names a provider by its id and
+    /// whose models only the host knows.
+    pub const Place = union(enum) {
+        /// The parent's provider, which the call named or left out.
+        parent,
+        /// Another provider.
+        other: Placement,
+        /// The call names a provider that the tool does not list.
+        unknown,
+        /// The call names another provider and no model.
+        no_model,
+        /// The named provider does not run the model for agents of this tree.
+        unserved,
+        /// The call names no provider, and its model belongs to this one, not to the parent's. The
+        /// tree never guesses who pays.
+        elsewhere: []const u8,
+    };
+
+    /// The provider and the model that a `spawn_agent` call names, for the host to place.
+    pub const Named = struct { provider: ?[]const u8 = null, model: ?[]const u8 = null };
+
+    /// Reads what the call's input names. Input that is no JSON names nothing, and `call` refuses it.
+    pub fn named(arena: std.mem.Allocator, input_bytes: []const u8) error{OutOfMemory}!Named {
+        const input = std.json.parseFromSliceLeaky(
+            Value,
+            arena,
+            input_bytes,
+            .{ .parse_numbers = false },
+        ) catch |err| switch (err) {
+            // A provider that went unread would put the child on the caller's.
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return .{},
+        };
+        if (input != .object) return .{};
+        return .{
+            .provider = stringField(input.object, "provider"),
+            .model = stringField(input.object, "model"),
+        };
+    }
 
     /// The harness node `id` runs.
     pub fn harnessOf(t: *const Table, id: Id) Harness {
@@ -1687,6 +1730,31 @@ pub const Table = struct {
                 .{ harness, @tagName(t.harnessOf(caller)) },
             ),
         };
+        const provider = stringField(input, "provider") orelse if (input.contains("provider"))
+            return .{ .err = "provider must be a string" }
+        else
+            "";
+        const model = stringField(input, "model") orelse "";
+        switch (context.place) {
+            .parent => {},
+            .other => |place| defaults.options.provider = place,
+            .unknown => return .{ .err = try arena.print(
+                "provider {s} is not one that spawn_agent lists",
+                .{provider},
+            ) },
+            .no_model => return .{ .err = try arena.print(
+                "Name a model of provider {s}. Yours does not run there.",
+                .{provider},
+            ) },
+            .unserved => return .{ .err = try arena.print(
+                "provider {s} does not run {s} for agents here",
+                .{ provider, model },
+            ) },
+            .elsewhere => |id| return .{ .err = try arena.print(
+                "{s} is a model of provider {s}. Set provider to run the child there.",
+                .{ model, id },
+            ) },
+        }
         // Agent budgets are not served, so a budget is refused before the child exists.
         if (input.get("budget_usd")) |budget| if (budget != .null)
             return .{
@@ -1707,7 +1775,9 @@ pub const Table = struct {
         defaults.model = stringField(input, "model") orelse context.model;
         // An agent without an effort runs on its model's default, and so do the agents it starts.
         const inherited = if (caller == 0) context.effort else t.agents[caller].thinking;
-        defaults.effort = stringField(input, "thinking") orelse inherited;
+        // An effort of the parent's model may not exist on another provider's.
+        const fallback = if (context.place == .other) "" else inherited;
+        defaults.effort = stringField(input, "thinking") orelse fallback;
         const key = if (foreground) "agent-foreground" else "";
         const id = switch (try t.startChild(caller, prompt, schema, defaults, key)) {
             .created => |id| id,

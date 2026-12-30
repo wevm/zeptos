@@ -66,6 +66,8 @@ pub const Options = struct {
     /// With `agents`, coordination also takes `agent_id: "parent"` and `list_agents` filters by
     /// `relation` (`relative_splices`). Off, the agent tools are `agents.json` as written.
     relative_addressing: bool = false,
+    /// With `agents`, the `provider` field of `spawn_agent`. Empty leaves it out.
+    agent_providers: AgentProviders = .{},
     /// Tools the host defines, as comma-joined `{"name","description","input_schema"}`
     /// objects, sent after the catalog.
     host_tools: []const u8 = "",
@@ -434,7 +436,11 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
             if (bypassSteer(options) != null) edit.removeOnce(bash_first.dedicated_line);
         }
         // A cell reaches the agent tools as it reaches the catalog.
-        if (options.agents) try writeAgentNested(out, options.relative_addressing);
+        if (options.agents) try writeAgentNested(
+            out,
+            options.relative_addressing,
+            options.agent_providers,
+        );
         // A cell reaches the host's tools last, as Codex CLI declares a session's dynamic tools.
         try out.raw(options.host_nested);
         try out.raw("\",\"input_schema\":");
@@ -471,6 +477,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     if (options.agents and !options.code_mode) try writeAgentTools(
         out,
         options.relative_addressing,
+        options.agent_providers,
         .messages,
     );
     if (options.host_tools.len != 0 and !options.code_mode) {
@@ -1150,11 +1157,39 @@ const agent_tools: [agent_names.len]Tool = blk: {
 /// no such scalar, and the tree decodes a string that holds the value its contract asks for.
 pub const AgentShape = enum { messages, responses, plain, loose, chat };
 
+/// The `provider` field of `spawn_agent`, which only a session whose agents may run on several
+/// providers offers (`Engine.setAgentProviders`): its member of the input schema, and its
+/// property of the TypeScript declaration, escaped for a JSON string. Both are empty otherwise.
+pub const AgentProviders = struct {
+    schema: []const u8 = "",
+    types: []const u8 = "",
+};
+
+/// Where `AgentProviders` goes in `spawn_agent`, after `model`, whose provider it names.
+const provider_at: struct { schema: u32, types: u32 } = blk: {
+    @setEvalBranchQuota(1_000_000);
+    std.debug.assert(std.mem.eql(u8, agent_names[1], "spawn_agent"));
+    break :blk .{
+        .schema = splice(agent_tools[1].schema, "\"thinking\":{", "").at,
+        .types = splice(
+            agent_types[1].plain,
+            "  // Defaults to the parent's reasoning level.",
+            "",
+        ).at,
+    };
+};
+
 /// The agent tools as direct tools in `shape`, joined to the list `out` ends in. The codex harness
 /// sends the same text, since the agent tree is zeptos's own and Codex CLI's has other tools.
-pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.Error!void {
+pub fn writeAgentTools(
+    out: *json.Out,
+    relative: bool,
+    providers: AgentProviders,
+    shape: AgentShape,
+) json.Error!void {
     std.debug.assert(out.len > 0);
-    for (agent_tools, relative_splices, plain_splices) |tool, edit, cut| {
+    std.debug.assert(relative_splices[1] == null);
+    for (agent_tools, relative_splices, plain_splices, 0..) |tool, edit, cut, i| {
         if (out.buffer[out.len - 1] != '[') try out.byte(',');
         try out.raw(switch (shape) {
             .messages, .plain => "{\"name\":\"",
@@ -1172,6 +1207,7 @@ pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.E
         var at: u32 = 0;
         for ([_]?Splice{
             if (relative) edit else null,
+            if (i == 1) .{ .at = provider_at.schema, .len = 0, .new = providers.schema } else null,
             switch (shape) {
                 .messages, .responses => null,
                 .plain, .loose, .chat => cut,
@@ -1190,8 +1226,13 @@ pub fn writeAgentTools(out: *json.Out, relative: bool, shape: AgentShape) json.E
 
 /// The agent tools' entries in Code Mode's `exec` description, JSON-escaped, in the form both
 /// harnesses' `code-tools.json` take from Codex CLI's template.
-pub fn writeAgentNested(out: *json.Out, relative: bool) json.Error!void {
-    for (agent_tools, agent_types) |tool, types| {
+pub fn writeAgentNested(
+    out: *json.Out,
+    relative: bool,
+    providers: AgentProviders,
+) json.Error!void {
+    std.debug.assert(agent_types[1].relative == null);
+    for (agent_tools, agent_types, 0..) |tool, types, i| {
         try out.raw("\\n\\n### `");
         try out.raw(tool.name);
         try out.raw("`\\n");
@@ -1201,7 +1242,11 @@ pub fn writeAgentNested(out: *json.Out, relative: bool) json.Error!void {
         try out.raw("declare const tools: { ");
         try out.raw(tool.name);
         try out.raw("(args: ");
-        try out.raw(if (relative) types.relative orelse types.plain else types.plain);
+        const args = if (relative) types.relative orelse types.plain else types.plain;
+        const at = if (i == 1) provider_at.types else 0;
+        try out.raw(args[0..at]);
+        if (i == 1) try out.raw(providers.types);
+        try out.raw(args[at..]);
         try out.raw("): Promise<");
         try out.raw(types.result);
         try out.raw(">; };\\n```");

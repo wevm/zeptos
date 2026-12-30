@@ -147,6 +147,25 @@ on with other work, free to read a steer from the user, and the completion comes
 `interrupt_agent` is the one call that blocks. It returns once the target's turn has stopped, which the
 host can force. If the caller itself closes meanwhile, the call ends at once.
 
+### Providers
+
+An agent runs on its parent's provider unless `spawn_agent` names another one of the client. The
+tool offers `provider` only when the client has two or more that can run agents. It lists each
+provider's models, up to 32, and otherwise says that the provider runs any model it serves.
+
+The host places the child, since the tree knows no models. The tree then starts it at its model's
+own effort, or refuses the call and starts nothing:
+
+| The call names | The tree |
+| --- | --- |
+| No provider, and a model that only another provider lists | Names that provider, and never guesses who pays |
+| A provider that the tool does not list | Refuses it |
+| Another provider and no model | Asks for a model |
+| Another provider, and a model that agents cannot run there | Refuses it |
+
+The two agents exchange prompts and results as text. No request holds the private reasoning of an
+agent on another provider.
+
 ### Close
 
 A close marks the target and every open node below it `closing` in one step. From then on none of

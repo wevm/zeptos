@@ -5894,6 +5894,85 @@ test "an agent keeps its own provider and key across restarts" {
     }
 }
 
+test "a lead starts an agent on another provider, whose key and history stay its own" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    const fixture = "zeptos/agents-lead-mixed.json";
+    var mocks: [2]Mock = undefined;
+    for (&mocks, [_][]const u8{ "claude", "gpt" }) |*mock, name| {
+        try tmp.dir.createDir(io, name, .default_dir);
+        mock.* = try .startIn("script", fixture, try std.fs.path.join(arena, &.{ work, name }));
+    }
+    defer for (&mocks) |*mock| mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    // One model more than `spawn_agent` lists of a provider.
+    const acme = zeptos.Provider.define(.{
+        .id = "acme",
+        .base_url = "https://api.acme.example/v1",
+        .protocol = .@"openai-responses",
+        .models = comptime models: {
+            const Model = std.meta.Child(@FieldType(zeptos.Provider.Definition, "models"));
+            var models: [33]Model = undefined;
+            for (models[0..32], 0..) |*model, i|
+                model.* = .{ .id = std.fmt.comptimePrint("acme-other-{d}", .{i}) };
+            models[32] = .{ .id = "acme-gpt" };
+            const listed = models;
+            break :models &listed;
+        },
+    });
+    const providers = [_]zeptos.Provider{
+        zeptos.providers.anthropic(.{ .api_key = "key-claude", .base_url = mocks[0].url() }),
+        acme(.{ .api_key = "key-gpt", .base_url = mocks[1].url() }),
+    };
+    for ([_][]const u8{ "first", "restarted" }) |run| {
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &providers,
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .id = "lead",
+            .max_depth = 1,
+            .orchestration = .direct,
+        });
+        defer session.deinit();
+        const child = session.child();
+        if (std.mem.eql(u8, run, "first")) {
+            _ = try session.send(.{ .prompt = "ping" });
+            while (try session.next()) |_| {}
+        } else {
+            _ = try child.send(.{ .id = 1, .request_id = run, .prompt = "Again." });
+            const answer = try child.wait(.{ .id = 1, .request_id = run });
+            try testing.expectEqualStrings("Again, hello.", answer.result.?.ok.message);
+        }
+        // The three refused calls started no agent.
+        const nodes = try child.list(arena, .{});
+        try testing.expectEqual(1, nodes.len);
+        try testing.expectEqualStrings("acme", nodes[0].provider);
+        try testing.expectEqualStrings("acme-gpt", nodes[0].model);
+        try testing.expectEqual(.codex, nodes[0].harness);
+    }
+    const first = try tmp.dir.readFileAlloc(io, "claude/req-0.json", arena, .limited(1 << 20));
+    try testing.expect(std.mem.indexOf(u8, first, "; acme: any model it serves.") != null);
+    try testing.expect(std.mem.indexOf(u8, first, "acme-other-0") == null);
+    // The mock records a key's header without the key.
+    for ([_][3][]const u8{
+        .{ "claude/req-0.json", "\"x-api-key\"", "\"authorization\"" },
+        .{ "gpt/req-0.json", "\"authorization\"", "\"x-api-key\"" },
+        .{ "gpt/req-3.json", "\"authorization\"", "\"x-api-key\"" },
+    }) |row| {
+        const request = try tmp.dir.readFileAlloc(io, row[0], arena, .limited(1 << 20));
+        try testing.expect(std.mem.indexOf(u8, request, row[1]) != null);
+        try testing.expect(std.mem.indexOf(u8, request, row[2]) == null);
+    }
+}
+
 test "child create pages retained threads and wakes the first after restart" {
     var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
     defer scratch.deinit();

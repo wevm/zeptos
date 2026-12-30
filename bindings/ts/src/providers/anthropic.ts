@@ -32,6 +32,7 @@ export function anthropic(options: anthropic.Options = {}): Provider.Provider<'a
       return key ? { 'x-api-key': key } : {}
     },
     id: 'anthropic',
+    models: () => Models.list(models),
     plan: options.plan !== undefined,
     // A subscription charges nothing for each token.
     price: (model) => (options.plan ? undefined : Models.find(models, model)?.price),

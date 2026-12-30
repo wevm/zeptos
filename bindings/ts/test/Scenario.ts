@@ -83,6 +83,11 @@ export type Scenario = {
   parallelTools?: boolean | undefined
   /** Sessions send at once, as agents do: the requests go by session. */
   concurrent?: boolean | undefined
+  /**
+   * The client of an agent tree has `acme` too, which `spawn_agent` then lists. A client without a
+   * tree always has it.
+   */
+  mixed?: boolean | undefined
   /** The `permissionMode` option, `bypass` when undefined. */
   permissionMode?: 'ask' | 'bypass' | undefined
   /**
@@ -459,7 +464,10 @@ export async function run(scenario: Scenario): Promise<unknown> {
           ]
         : []),
     ],
-    providers: provider === second ? [provider] : [provider, second],
+    providers:
+      provider === second || (scenario.session.maxDepth && !scenario.mixed)
+        ? [provider]
+        : [provider, second],
     store,
   })
 

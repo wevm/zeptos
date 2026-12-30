@@ -116,6 +116,8 @@ pub const Options = struct {
     /// With `agents`, coordination takes `agent_id: "parent"` and `list_agents` a `relation`
     /// filter, as on the claude harness.
     relative_addressing: bool = false,
+    /// With `agents`, the `provider` field of `spawn_agent`. Empty leaves it out.
+    agent_providers: claude.AgentProviders = .{},
     /// The request is a compaction's summary call, and how it asks.
     summary: ?Summary = null,
     /// The host's base prompt, unescaped, in place of Codex's for the model. Empty sends Codex's.
@@ -885,7 +887,8 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         else if (cells) code_exec_end else null,
         .more = if (options.agents and !local) .{
             .nested = options.code_mode,
-            .write = agentWriter(options),
+            .ctx = &options,
+            .write = writeAgents,
         } else null,
         .host_tools = if (options.code_mode or local) "" else options.host_tools,
         .parallel_tool_calls = !local,
@@ -929,18 +932,17 @@ fn writeKnownBody(
             "\",\"role\":\"developer\",\"tools\":[{\"type\":\"namespace\",\"name\":\"functions\",\"d" ++
                 "escription\":\"\",\"tools\":[",
         );
-        const write_agents = if (options.agents) agentWriter(options) else null;
         // Agent nodes run the workspace's tools, so the agent tools come with Codex's.
         if (options.agents) std.debug.assert(options.tools);
         const tools_start = out.len;
         if (options.code_mode) {
             try out.raw(code_catalog[0..if (options.tools) code_exec_end else code_nested_start]);
-            if (write_agents) |write| try write(out);
+            if (options.agents) try writeAgents(&options, out);
             try out.raw(options.host_nested);
             try out.raw(code_catalog[code_exec_end..]);
         } else if (options.tools) {
             try out.raw(known_catalog);
-            if (write_agents) |write| try write(out);
+            if (options.agents) try writeAgents(&options, out);
         }
         if (options.host_tools.len > 0 and !options.code_mode) {
             if (out.len > tools_start) try out.byte(',');
@@ -972,28 +974,14 @@ fn writeKnownBody(
 }
 
 /// Writes the agent tools in the session's form: `exec`'s nested entries in Code Mode, and
-/// functions otherwise, with or without relative addressing.
-fn agentWriter(options: Options) *const fn (*json.Out) json.Error!void {
+/// functions otherwise.
+fn writeAgents(ctx: *const anyopaque, out: *json.Out) json.Error!void {
+    const options: *const Options = @ptrCast(@alignCast(ctx));
     std.debug.assert(options.agents);
-    const forms = struct {
-        fn nested(out: *json.Out) json.Error!void {
-            return claude.writeAgentNested(out, false);
-        }
-        fn nestedRelative(out: *json.Out) json.Error!void {
-            return claude.writeAgentNested(out, true);
-        }
-        fn direct(out: *json.Out) json.Error!void {
-            return claude.writeAgentTools(out, false, .responses);
-        }
-        fn directRelative(out: *json.Out) json.Error!void {
-            return claude.writeAgentTools(out, true, .responses);
-        }
-    };
-    if (options.code_mode) return if (options.relative_addressing)
-        forms.nestedRelative
-    else
-        forms.nested;
-    return if (options.relative_addressing) forms.directRelative else forms.direct;
+    const relative = options.relative_addressing;
+    const providers = options.agent_providers;
+    if (options.code_mode) return claude.writeAgentNested(out, relative, providers);
+    return claude.writeAgentTools(out, relative, providers, .responses);
 }
 
 const Role = enum { developer, user };

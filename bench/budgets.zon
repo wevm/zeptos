@@ -459,7 +459,9 @@
     // (2026-12-29, plain agent trees).
     // The note of an interrupted turn: 750,618 bytes on an orb, plus 256
     // (2026-12-29, interrupted note).
-    .wasm_bytes = 750_874,
+    // The provider field of `spawn_agent` and the list that `settings` takes: 754,800 bytes on an
+    // orb, plus 256 (2026-12-30, lead providers).
+    .wasm_bytes = 755_056,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -504,7 +506,9 @@
     // The provider and harness of each agent, in its row, its creation and the snapshot:
     // 145,723 bytes on an orb, plus 100, from 143,806 at 510f1ed5 (2026-12-30, agents on other
     // providers).
-    .tree_wasm_bytes = 145_823,
+    // The place of a child that `spawn_agent` puts on another provider, and its refusals:
+    // 147,995 bytes on an orb, plus 100 (2026-12-30, lead providers).
+    .tree_wasm_bytes = 148_095,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).
@@ -753,7 +757,9 @@
     // Zembed 0.44.2, as zeptos_bytes above: 16,025,552 bytes, plus 16 KiB.
     // The live text that a server keeps for a late device: 16,044,240 bytes on CI at 508c577, plus
     // 16 KiB (2026-12-29, late text).
-    .zeptos_anthropic_bytes = 16_060_624,
+    // The provider field of `spawn_agent`: 16,066,768 bytes on CI, from 16,057,936 at 2324ff21, plus
+    // 16 KiB (2026-12-30, lead providers).
+    .zeptos_anthropic_bytes = 16_083_152,
     // With the known codex models: 1,415,632 bytes, +25,856 (2026-11-20, known
     // codex models).
     // With the ChatGPT lane: 1,439,696 bytes, +24,064, since the openai build now links the shared
@@ -1185,7 +1191,9 @@
     // (2026-12-25, offline retries).
     // The note of an interrupted turn: 522,811 bytes on an orb, plus 256
     // (2026-12-29, interrupted note).
-    .wasm_openai_bytes = 523_067,
+    // The provider field of `spawn_agent`: 526,650 bytes, from 522,862 at 2324ff21, plus 256
+    // (2026-12-30, lead providers).
+    .wasm_openai_bytes = 526_906,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1426,7 +1434,9 @@
     // plus 256 (2026-12-29, xAI usage).
     // The note of an interrupted turn: 262,292 bytes on an orb, plus 256
     // (2026-12-29, interrupted note).
-    .wasm_chat_bytes = 262_548,
+    // The provider field of `spawn_agent`: 265,616 bytes, from 262,343 at 2324ff21, plus 256
+    // (2026-12-30, lead providers).
+    .wasm_chat_bytes = 265_872,
     // The gemini family alone, Interactions with the gemini harness: 2,415,824 and 201,547 bytes,
     // plus 256 each (2026-12-29, gemini).
     // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI
@@ -1438,7 +1448,9 @@
     // The other native builds' margin: 2,621,136 bytes on an orb at c66b530a, plus 16 KiB. Agents that
     // share the wait after a 429 take 1,152 of it (2026-12-30, provider profiles).
     .zeptos_gemini_bytes = 2_637_520,
-    .wasm_gemini_bytes = 214_709,
+    // The provider field of `spawn_agent`: 217,827 bytes, from 214,504 at 2324ff21, plus 256
+    // (2026-12-30, lead providers).
+    .wasm_gemini_bytes = 218_083,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

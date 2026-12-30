@@ -303,6 +303,13 @@ const cases = [_]Case{
             "denied: no request\nreceiver: Notice received.\n",
     },
     .{
+        .example = "lead_providers",
+        .fixture = "zeptos/lead-providers.json",
+        .mode = "script",
+        .openai = true,
+        .stdout = "GPT says hello.\nagent 1: gpt-6.1-sol from openai on codex\n",
+    },
+    .{
         .example = "mixed_agents",
         .fixture = "zeptos/mixed-agents.json",
         .mode = "script",

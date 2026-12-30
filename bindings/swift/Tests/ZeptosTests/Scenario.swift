@@ -418,7 +418,10 @@ enum Scenario {
         parallelTools: scenario["parallelTools"]?.bool ?? false,
         permissionMode: scenario["permissionMode"]?.string ?? "bypass",
         permit: scenario["permit"]?.string == "allow" ? allow : nil, plugins: plugins,
-        providers: scenario["provider"]?.string == "acme" ? [provider] : [provider, second],
+        // `spawn_agent` lists `acme` only in a tree that asks for it.
+        providers: scenario["provider"]?.string == "acme"
+          || ((scenario["session"]?["maxDepth"]?.int ?? 0) > 0 && scenario["mixed"]?.bool != true)
+          ? [provider] : [provider, second],
         // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
         retrySeed: 0, store: recording.store(scenario["storeFails"])))
 

@@ -1,0 +1,113 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_mx110\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_mx110\", \"call_id\": \"call_lead_cell\", \"name\": \"exec\", \"input\": \"const child = await tools.spawn_agent({ model: \\\"acme-claude\\\", prompt: \\\"Ask a helper.\\\", provider: \\\"acme\\\" });\\ntext(JSON.stringify(child));\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_mx110\", \"call_id\": \"call_lead_cell\", \"name\": \"exec\", \"input\": \"const child = await tools.spawn_agent({ model: \\\"acme-claude\\\", prompt: \\\"Ask a helper.\\\", provider: \\\"acme\\\" });\\ntext(JSON.stringify(child));\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_mx110\", \"status\": \"completed\", \"model\": \"gpt-6.1-sol\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "ping",
+  "unless": "call_lead_cell"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_mx111\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"acme-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"thinking\", \"thinking\": \"\", \"signature\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"thinking_delta\", \"thinking\": \"Plan.\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"signature_delta\", \"signature\": \"c2lnLWNoaWxk\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 1, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_child_cell\", \"name\": \"exec\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 1, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"code\\\": \\\"const helper = await tools.spawn_agent({ completion: \\\\\\\"host\\\\\\\", model: \\\\\\\"gpt-6.1-sol\\\\\\\", prompt: \\\\\\\"Count to three.\\\\\\\", provider: \\\\\\\"openai\\\\\\\" });\\\\ntext(JSON.stringify(helper));\\\\nconst receipt = await tools.submit_result({ output: \\\\\\\"The helper counts.\\\\\\\" });\\\\ntext(receipt);\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 1}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "Delegated task:\\nAsk a helper.",
+  "unless": "toolu_child_cell",
+  "delay_ms": 1500
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_mx112\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"acme-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Reported.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_child_cell"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_mx113\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_mx113\", \"call_id\": \"call_helper_cell\", \"name\": \"exec\", \"input\": \"text(await tools.submit_result({ output: \\\"one two three\\\" }));\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"custom_tool_call\", \"id\": \"ctc_mx113\", \"call_id\": \"call_helper_cell\", \"name\": \"exec\", \"input\": \"text(await tools.submit_result({ output: \\\"one two three\\\" }));\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_mx113\", \"status\": \"completed\", \"model\": \"gpt-6.1-sol\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "Delegated task:\\nCount to three.",
+  "unless": "call_helper_cell"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_mx114\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_mx114\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_mx114\", \"content_index\": 0, \"delta\": \"Counted.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_mx114\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Counted.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_mx114\", \"status\": \"completed\", \"model\": \"gpt-6.1-sol\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "call_helper_cell"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_mx115\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_mx115\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_mx115\", \"content_index\": 0, \"delta\": \"Waiting.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_mx115\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Waiting.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_mx115\", \"status\": \"completed\", \"model\": \"gpt-6.1-sol\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "call_lead_cell",
+  "unless": "agent_id=\\\"1\\\" status="
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_mx116\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_mx116\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 0, \"item_id\": \"msg_mx116\", \"content_index\": 0, \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"message\", \"id\": \"msg_mx116\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_mx116\", \"status\": \"completed\", \"model\": \"gpt-6.1-sol\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\n"
+  },
+  "when": "agent_id=\\\"1\\\" status=",
+  "unless": "Done."
+ }
+]

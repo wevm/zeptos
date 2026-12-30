@@ -97,6 +97,11 @@ export type Provider<id extends string = string, model extends string = string> 
    */
   readonly limiter?: Limiter | undefined
   /**
+   * Returns the ids of the models the provider lists. A lead whose agents may run on several
+   * providers reads them, so it can name one. @default no models, and a lead must know their names
+   */
+  readonly models?: (() => readonly string[]) | undefined
+  /**
    * Whether a subscription plan authorizes the requests instead of an API key, so the engine
    * shapes Claude requests as Claude Code's, as native `zeptos` does on a saved login. @default false
    */
@@ -170,10 +175,13 @@ export function define(definition: define.Options): Definition {
         return { authorization: `Bearer ${key}` }
       },
       id,
+      models: () => Models.list(definition.models),
       price: (model) => Models.find(definition.models, model)?.price,
       route(target) {
         const known = Models.find(definition.models, target.model)
-        const spoken = target.harness ? protocols[target.harness] : (known?.protocol ?? protocol)
+        const spoken = target.harness
+          ? Models.protocols[target.harness]
+          : (known?.protocol ?? protocol)
         const served = spoken === protocol ? definition.baseUrl : endpoints?.[spoken]
         if (served === undefined) return undefined
         const own = spoken === 'openai-responses' ? responsesHarness : harnesses[spoken]
@@ -234,16 +242,6 @@ export declare namespace define {
     protocol?: Protocol | undefined
   }
 }
-
-/** The protocol each harness speaks. */
-const protocols = {
-  claude: 'anthropic-messages',
-  codex: 'openai-responses',
-  gemini: 'gemini-interactions',
-  generic: 'openai-chat-completions',
-  grok: 'openai-responses',
-  plain: 'anthropic-messages',
-} as const satisfies Record<Harness, Protocol>
 
 /** The harness that runs a model on each protocol, beside Responses' `responsesHarness`. */
 const harnesses = {

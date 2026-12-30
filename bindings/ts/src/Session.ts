@@ -41,6 +41,7 @@ import * as Hooks from './internal/Hooks.js'
 import type * as Engine from './internal/Engine.js'
 import * as Inbox from './internal/Inbox.js'
 import * as Live from './internal/Live.js'
+import * as Models from './internal/Models.js'
 import * as Rows from './internal/Rows.js'
 import * as AgentTree from './internal/Tree.js'
 import * as Plugin from './Plugin.js'
@@ -841,6 +842,58 @@ export async function create<
     await owner?.release({ cut: true })
     throw error
   })
+  /** The harness that runs an agent on `model` of a provider other than the session's. */
+  const agentHarness = (chosen: Provider.Provider, model: string): Provider.Harness => {
+    const own =
+      routeModel(chosen, { harness: undefined, model })?.harness ?? chosen.harness ?? 'claude'
+    if (hands && own !== 'codex' && own !== 'claude')
+      throw new InvalidOptionError({
+        option: 'provider',
+        reason: 'needs to run the model on `codex` or `claude` with the hand plugin',
+      })
+    // A Claude subscription expects Claude Code's prompt.
+    if (chosen.plan && own === 'claude' && options.system)
+      throw new InvalidOptionError({
+        option: 'provider',
+        reason: 'takes no `system` on a Claude subscription',
+      })
+    return own
+  }
+  const runsAgent = (chosen: Provider.Provider, model: string): boolean => {
+    try {
+      agentHarness(chosen, model)
+      return true
+    } catch {
+      return false
+    }
+  }
+  /** The models that `chosen` lists and agents can run, on `fixed` when it is given. */
+  const agentModels = (chosen: Provider.Provider, fixed?: Provider.Harness) =>
+    (chosen.models?.() ?? []).filter((model) => {
+      if (!fixed) return runsAgent(chosen, model)
+      // Without a route the provider serves every model on the session's harness.
+      if (!chosen.route) return true
+      const natural = chosen.route({ harness: undefined, model })?.harness
+      return natural !== undefined && Models.protocols[natural] === Models.protocols[fixed]
+    })
+  /**
+   * The providers that agents on `own`, which runs `on`, may start agents on, `own` first.
+   * Undefined without another one, so a session on one provider sends what it always did.
+   */
+  const agentProviders = (own: Provider.Provider, on: Provider.Harness) => {
+    if (maxDepth === 0) return undefined
+    const others = client.providers.flatMap((entry) => {
+      if (entry.id === own.id) return []
+      // The session's provider keeps its harness for every agent that comes back to it.
+      const fixed = entry.id === provider.id ? harness : undefined
+      const models = agentModels(entry, fixed)
+      // A provider that lists no models is there when its default harness runs agents.
+      const unlisted = !entry.models?.().length && runsAgent(entry, '')
+      return fixed || models.length > 0 || unlisted ? [{ id: entry.id, models }] : []
+    })
+    if (others.length === 0) return undefined
+    return [{ id: own.id, models: agentModels(own, on) }, ...others]
+  }
   // What every node of the session's tree shares, its session id and journal flag aside.
   const opening = {
     type: 'settings' as const,
@@ -865,6 +918,7 @@ export async function create<
     context_window_tokens: compaction?.windowTokens,
     ...(maxDepth > 0 ? { max_depth: maxDepth } : {}),
     ...(options.relativeAddressing ? { relative_addressing: true } : {}),
+    agent_providers: agentProviders(provider, harness),
     resource_id: options.resourceId,
     ...(codeMode ? { orchestration: 'code-mode' } : {}),
     ...(configured.stream
@@ -942,6 +996,7 @@ export async function create<
         // model.
         settings: JSON.stringify({
           ...opening,
+          agent_providers: agentProviders(chosen, harness),
           context_window_tokens: undefined,
           effort: undefined,
           harness,
@@ -968,21 +1023,43 @@ export async function create<
         option: 'provider',
         reason: 'names no provider of the client',
       })
-    const harness =
-      routeModel(chosen, { harness: undefined, model })?.harness ?? chosen.harness ?? 'claude'
-    if (hands && harness !== 'codex' && harness !== 'claude')
-      throw new InvalidOptionError({
-        option: 'provider',
-        reason: 'needs to run the model on `codex` or `claude` with the hand plugin',
-      })
-    // A Claude subscription expects Claude Code's prompt.
-    if (chosen.plan && harness === 'claude' && options.system)
-      throw new InvalidOptionError({
-        option: 'provider',
-        reason: 'takes no `system` on a Claude subscription',
-      })
+    const harness = agentHarness(chosen, model)
     await addProfile({ harness, id })
     return harness
+  }
+  /** Places the child of a `spawn_agent` call, as `placeChild` of `src/sdk/session.zig` does. */
+  const placeChild = (call: { own: string; raw: string }): Promise<string> | string => {
+    const input = (() => {
+      try {
+        return (JSON.parse(call.raw) ?? {}) as { model?: unknown; provider?: unknown }
+      } catch {
+        return {}
+      }
+    })()
+    const model = typeof input.model === 'string' ? input.model : undefined
+    if (typeof input.provider !== 'string') {
+      if (model === undefined) return ''
+      const lists = (entry: Provider.Provider) => entry.models?.().includes(model) ?? false
+      if (client.providers.some((entry) => entry.id === call.own && lists(entry))) return ''
+      const other = client.providers.find(
+        (entry) =>
+          entry.id !== call.own &&
+          lists(entry) &&
+          (entry.id === provider.id || runsAgent(entry, model)),
+      )
+      return other ? JSON.stringify({ kind: 'elsewhere', provider: other.id }) : ''
+    }
+    const id = input.provider
+    if (id === call.own) return ''
+    const chosen = client.providers.find((entry) => entry.id === id)
+    if (!chosen) return JSON.stringify({ kind: 'unknown' })
+    if (model === undefined) return JSON.stringify({ kind: 'no_model' })
+    if (id === provider.id) return JSON.stringify({ harness, kind: 'other', provider: '' })
+    if (!runsAgent(chosen, model)) return JSON.stringify({ kind: 'unserved' })
+    const own = agentHarness(chosen, model)
+    const place = JSON.stringify({ harness: own, kind: 'other', provider: id })
+    if (profiles.has(placeKey({ harness: own, provider: id }))) return place
+    return addProfile({ harness: own, id }).then(() => place)
   }
 
   if (maxDepth > 0) {
@@ -1098,6 +1175,7 @@ export async function create<
       maxDrives,
       maxNodes: (options.maxAgents ?? 255) + 1,
       model,
+      place: placeChild,
       open(child) {
         const childRoute = route(child.session, child)
         const record = state.children.get(child.id)!

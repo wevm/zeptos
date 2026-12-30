@@ -15,6 +15,9 @@ public struct Provider: Sendable {
   public let id: String
   /// Holds this provider's requests after a throttled answer. Nil shares one per client.
   public let limiter: Limiter?
+  /// The ids of the models the provider lists. A lead whose agents may run on several providers
+  /// reads them, so it can name one. Nil lists none, and a lead must know their names.
+  public let models: (@Sendable () -> [String])?
   /// Picks the harness, base URL, and context window of a model, on a harness when the caller names
   /// one. Returns nil when the provider does not serve the harness's protocol, or serves it to
   /// another harness. A session on a provider with it needs a model. Nil runs `harness` at
@@ -33,20 +36,20 @@ public struct Provider: Sendable {
     baseUrl: String, id: String, transport: Transport,
     harness: String? = nil,
     headers: (@ZeptosActor @Sendable (Transport.Request) async throws -> [(String, String)])? = nil,
-    limiter: Limiter? = nil, plan: Bool = false,
+    limiter: Limiter? = nil, models: (@Sendable () -> [String])? = nil, plan: Bool = false,
     price: (@Sendable (_ model: String) -> String?)? = nil,
     route: (@Sendable (_ model: String, _ harness: String?) -> Route?)? = nil
   ) -> Provider {
     Provider(
-      baseUrl: baseUrl, harness: harness, headers: headers, id: id, limiter: limiter, route: route,
-      price: price, plan: plan, transport: transport)
+      baseUrl: baseUrl, harness: harness, headers: headers, id: id, limiter: limiter,
+      models: models, route: route, price: price, plan: plan, transport: transport)
   }
 
   /// The provider with its requests at `baseUrl`.
   func at(_ baseUrl: String) -> Provider {
     Provider(
-      baseUrl: baseUrl, harness: harness, headers: headers, id: id, limiter: limiter, route: route,
-      price: price, plan: plan, transport: transport)
+      baseUrl: baseUrl, harness: harness, headers: headers, id: id, limiter: limiter,
+      models: models, route: route, price: price, plan: plan, transport: transport)
   }
 
   /// The wire protocols the engine speaks.
@@ -160,6 +163,15 @@ public struct Provider: Sendable {
       }
     }
 
+    /// The ids of the known models, sorted, as `Definition.list` in `src/core/catalog.zig`.
+    func list() -> [String] { (Array(models.keys) + Definition.list(modelLines)).sorted() }
+
+    /// The ids in `lines`, sorted.
+    static func list(_ lines: String) -> [String] {
+      lines.utf8.split(separator: UInt8(ascii: "\n"))
+        .map { String(decoding: $0.prefix { $0 != UInt8(ascii: " ") }, as: UTF8.self) }.sorted()
+    }
+
     /// What the definition knows of the model `id`.
     func model(_ id: String) -> Model? {
       models[id] ?? Definition.find(modelLines, id)
@@ -256,6 +268,7 @@ public struct Provider: Sendable {
           if path.hasSuffix("/interactions") { return [("x-goog-api-key", key)] }
           return [("authorization", "Bearer \(key)")]
         },
+        models: { definition.list() },
         price: { model in definition.model(model)?.price },
         route: { model, harness in
           let known = definition.model(model)
@@ -364,7 +377,7 @@ public func anthropic(_ options: Anthropic.Options = .init()) -> Provider {
       if let plan { return [("authorization", "Bearer \(try await plan())")] }
       guard let key = try await apiKey?.resolve(), !key.isEmpty else { return [] }
       return [("x-api-key", key)]
-    }, plan: plan != nil,
+    }, models: { Provider.Definition.list(anthropicModels) }, plan: plan != nil,
     price: Provider.listPrice(anthropicModels, plan: plan != nil))
 }
 
@@ -453,7 +466,7 @@ public func openai(_ options: OpenAI.Options = .init()) -> Provider {
       }
       guard let key = try await apiKey?.resolve(), !key.isEmpty else { return [] }
       return [("authorization", "Bearer \(key)")]
-    }, plan: plan != nil,
+    }, models: { Provider.Definition.list(openaiModels) }, plan: plan != nil,
     price: Provider.listPrice(openaiModels, plan: plan != nil))
 }
 

@@ -472,7 +472,9 @@ pub const Tail = struct {
 /// `insert_at` before `insert`, and otherwise tool objects after `tools`, each led by a comma.
 pub const More = struct {
     nested: bool,
-    write: *const fn (out: *json.Out) json.Error!void,
+    /// Passed to `write`, and borrowed for the call.
+    ctx: *const anyopaque,
+    write: *const fn (ctx: *const anyopaque, out: *json.Out) json.Error!void,
 };
 
 /// The `compaction` object of Codex's turn metadata. Its strategy is always `memento`.
@@ -513,14 +515,14 @@ pub fn writeTail(out: *json.Out, tail: Tail) json.Error!void {
         const at = if (placed) tail.insert_at else tail.tools.len;
         try out.raw(tail.before);
         try out.raw(tail.tools[0..at]);
-        if (nested) try tail.more.?.write(out);
+        if (nested) try tail.more.?.write(tail.more.?.ctx, out);
         try out.raw(tail.insert);
         try out.raw(tail.after);
         const resume_at = tail.resume_at orelse at;
         std.debug.assert(resume_at >= at);
         std.debug.assert(resume_at <= tail.tools.len);
         try out.raw(tail.tools[resume_at..]);
-        if (tail.more) |m| if (!m.nested) try m.write(out);
+        if (tail.more) |m| if (!m.nested) try m.write(m.ctx, out);
         if (tail.host_tools.len > 0) {
             if (tail.tools.len > 0) try out.byte(',');
             try out.raw(tail.host_tools);

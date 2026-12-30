@@ -12,6 +12,26 @@ const words: Readonly<Record<string, Provider.Protocol>> = {
   responses: 'openai-responses',
 }
 
+/** The protocol each harness speaks. */
+export const protocols = {
+  claude: 'anthropic-messages',
+  codex: 'openai-responses',
+  gemini: 'gemini-interactions',
+  generic: 'openai-chat-completions',
+  grok: 'openai-responses',
+  plain: 'anthropic-messages',
+} as const satisfies Record<Provider.Harness, Provider.Protocol>
+
+/** The ids that `models` holds, sorted, as `Definition.list` in `src/core/catalog.zig` returns them. */
+export function list(models: Provider.define.Options['models']): readonly string[] {
+  if (typeof models !== 'string') return Object.keys(models ?? {}).sort()
+  return models
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => line.slice(0, line.indexOf(' ')))
+    .sort()
+}
+
 /** What `models` knows of the model `id`, as `readModel` in `src/core/catalog.zig` reads a line. */
 export function find(
   models: Provider.define.Options['models'],

@@ -30,9 +30,11 @@
 //!   4 gemini, 5 plain. A JavaScript caller that omits it passes 0, a claude tree without relative
 //!   forms. `zt_close(tree)` frees it.
 //! - `zt_call(tree, caller, name_ptr, name_len, input_ptr, input_len, model_ptr, model_len,
-//!   effort_ptr, effort_len, random_ptr, hand_ptr, hand_len) -> result`: one agent tool call.
-//!   `input` is the JSON the model sent, `model` and `effort` the caller's, and `random` 16
-//!   bytes for a spawned child's session id. Kind 0 is the answer (`zt_result_error` says
+//!   effort_ptr, effort_len, random_ptr, hand_ptr, hand_len, place_ptr, place_len) -> result`:
+//!   one agent tool call. `input` is the JSON the model sent, `model` and `effort` the caller's,
+//!   and `random` 16 bytes for a spawned child's session id. `place` is where the host puts the
+//!   child of a `spawn_agent` call, as `placeOf` reads it, or empty for the caller's provider.
+//!   Kind 0 is the answer (`zt_result_error` says
 //!   whether it is an error). Kind 1 is an `interrupt_agent` of node
 //!   `zt_result_value`: the host waits until that node no longer runs or its session stopped,
 //!   then answers with `zt_report(tree, caller, node)`.
@@ -241,6 +243,8 @@ export fn zt_call(
     random_ptr: ?[*]const u8,
     hand_ptr: ?[*]const u8,
     hand_len: u32,
+    place_ptr: ?[*]const u8,
+    place_len: u32,
 ) ?*Result {
     const h = live(handle, caller) orelse return null;
     const name = bytesOf(name_ptr, name_len) orelse return null;
@@ -251,12 +255,17 @@ export fn zt_call(
     const random = (random_ptr orelse return null)[0..16].*;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const place = placeOf(
+        arena,
+        bytesOf(place_ptr, place_len) orelse return null,
+    ) orelse return null;
     const outcome = h.table.call(
-        arena_state.allocator(),
+        arena,
         caller,
         name,
         input,
-        .{ .model = model, .effort = effort, .random = random, .hand = hand },
+        .{ .model = model, .effort = effort, .random = random, .hand = hand, .place = place },
     ) catch return null;
     return switch (outcome) {
         .answer => |a| text(0, a.err, 0, a.text),
@@ -265,6 +274,37 @@ export fn zt_call(
             assert(node < h.table.state.count);
             break :interrupted text(1, false, node, "");
         },
+    };
+}
+
+/// Reads where the host puts the child of a `spawn_agent` call: the name of a `Table.Place` in
+/// `kind`, with the `provider` of `other` and `elsewhere`, and the `harness` of `other`. Empty is
+/// the parent's provider. Null when the host wrote another form.
+fn placeOf(arena: std.mem.Allocator, bytes: []const u8) ?semantics.Table.Place {
+    if (bytes.len == 0) return .parent;
+    const place = std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{}) catch return null;
+    if (place != .object) return null;
+    const kind = place.object.get("kind") orelse return null;
+    if (kind != .string) return null;
+    const Kind = std.meta.Tag(semantics.Table.Place);
+    switch (std.meta.stringToEnum(Kind, kind.string) orelse return null) {
+        inline .parent, .unknown, .no_model, .unserved => |tag| return tag,
+        .elsewhere => {
+            const provider = place.object.get("provider") orelse return null;
+            return if (provider == .string) .{ .elsewhere = provider.string } else null;
+        },
+        .other => return .{ .other = placement(place.object) orelse return null },
+    }
+}
+
+/// The `provider` and `harness` members of `object`, or null without both.
+fn placement(object: std.json.ObjectMap) ?semantics.Table.Placement {
+    const provider = object.get("provider") orelse return null;
+    const harness = object.get("harness") orelse return null;
+    if (provider != .string or harness != .string) return null;
+    return .{
+        .id = provider.string,
+        .harness = std.meta.stringToEnum(semantics.Harness, harness.string) orelse return null,
     };
 }
 
@@ -300,14 +340,8 @@ export fn zt_create_child(
             @field(options, name) = v.string;
         }
     }
-    if (input.object.get("provider")) |v| {
-        const harness = input.object.get("harness") orelse return -2;
-        if (v != .string or harness != .string) return -2;
-        options.provider = .{
-            .id = v.string,
-            .harness = std.meta.stringToEnum(semantics.Harness, harness.string) orelse return -2,
-        };
-    }
+    if (input.object.contains("provider"))
+        options.provider = placement(input.object) orelse return -2;
     if (input.object.get("mode")) |v| {
         if (v != .string) return -2;
         options.mode = std.meta.stringToEnum(@TypeOf(options.mode), v.string) orelse return -2;

@@ -1616,7 +1616,35 @@ for (const { harness, id, model, provider } of session.child.list())
   process.stdout.write(`agent ${id}: ${model} from ${provider} on ${harness}\n`)
 ```
 
-An agent keeps its provider for life, and the agents it starts inherit it. If a client no longer has the provider, only that agent fails. Examples: [`mixed-agents.ts`](./bindings/ts/examples/mixed-agents.ts), [`mixed_agents.zig`](./examples/mixed_agents.zig), and the [Swift example](./bindings/swift/Examples/MixedAgents/main.swift).
+The model picks a provider too. `spawn_agent` lists each provider of the client with its models, so an agent can spend on any key the client holds:
+
+```ts
+// Claude may start agents on each provider of the client, here GPT.
+import { Client } from 'zeptos'
+import { anthropic, openai } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [
+    anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }),
+    openai({ apiKey: process.env.OPENAI_API_KEY }),
+  ],
+})
+
+const session = await client.session.create({ maxDepth: 1 })
+
+session.on('request', (request) => {
+  if (request.result?.ok) process.stdout.write(`${request.result.ok.message}\n`)
+})
+
+// The model reads the providers and their models from its `spawn_agent` tool.
+await session.send({ prompt: 'Have GPT say hello' })
+await session.settle()
+
+for (const { harness, id, model, provider } of session.child.list())
+  process.stdout.write(`agent ${id}: ${model} from ${provider} on ${harness}\n`)
+```
+
+An agent keeps its provider for life, and the agents it starts inherit it unless they name another. If a client no longer has the provider, only that agent fails. Examples: [`lead-providers.ts`](./bindings/ts/examples/lead-providers.ts), [`lead_providers.zig`](./examples/lead_providers.zig), its [Swift twin](./bindings/swift/Examples/LeadProviders/main.swift), [`mixed-agents.ts`](./bindings/ts/examples/mixed-agents.ts), [`mixed_agents.zig`](./examples/mixed_agents.zig), and the [Swift example](./bindings/swift/Examples/MixedAgents/main.swift).
 
 ### Child sessions
 
