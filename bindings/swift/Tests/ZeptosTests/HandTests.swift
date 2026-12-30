@@ -1110,7 +1110,7 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)))
-  @ZeptosActor func refusesAHarnessOtherThanCodexAndClaudeABearerRefusalAndNoRuntimeId()
+  @ZeptosActor func refusesThePlainHarnessABearerRefusalAndNoRuntimeId()
     async throws
   {
     let handDir = try HandServers.temporary("zeptos-hand-")
@@ -1123,10 +1123,10 @@ import Testing
     let client = try Client.create(
       .init(plugins: [try hand(.init(token: "t", url: listener.url))], providers: providers))
     await #expect {
-      _ = try await client.session.create(.init(harness: "generic", model: "custom"))
+      _ = try await client.session.create(.init(harness: "plain", model: "custom"))
     } throws: {
       ($0 as? Session.InvalidOptionError)?.message
-        == "The option `harness` needs to be `codex` or `claude` with the hand plugin."
+        == "The option `harness` cannot be `plain` with the hand plugin."
     }
     // The refused session closed its connection, so the hand serves the next brain.
     let session = try await client.session.create(.init(harness: "codex", model: "custom-gpt"))
