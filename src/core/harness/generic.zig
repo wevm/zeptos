@@ -31,6 +31,14 @@ const codex = @import("codex.zig");
 
 pub const Environment = codex.Environment;
 
+/// The user message before the prompt that follows a cancelled turn, which the generic, grok, and
+/// gemini harnesses send. The text is zeptos's own, in the tag of Codex CLI's `TurnAborted`. Codex's
+/// text tells of its commands and does not say that the task is over, and a model without a note
+/// goes back to the cancelled task. The grok and gemini summaries keep it with the prompts, since
+/// they keep the cancelled one too.
+pub const interrupted_text = "<turn_aborted>\nThe previous turn was interrupted before it " ++
+    "finished. Its task no longer applies unless a later message asks for it.\n</turn_aborted>";
+
 pub const Options = struct {
     model: []const u8,
     /// The tag of the provider and model the request goes to. Reasoning and signatures in

@@ -6,7 +6,7 @@ Each file holds a header line with the Claude Code version, then one `spawn` lin
 
 | File | Session | Model answers |
 | --- | --- | --- |
-| `turns.jsonl` | Four turns on `claude-opus-5-5`: a held Bash call (`echo hi`), a text turn, a Bash call (`sleep 5`) canceled while it runs, and a turn after the cancel | A scripted `zeptos-mock script` fixture of five answers |
+| `turns.jsonl` | Four turns on `claude-opus-5-5`: a held Bash call (`echo hi`), a text turn, a Bash call (`sleep 5`) canceled while it runs, and a turn after the cancel, whose message starts with the interrupted note | A scripted `zeptos-mock script` fixture of five answers |
 | `example.jsonl` | `examples/claude_code.zig ping`: a probe, then one turn on the session's default model | `anthropic/hello.json` |
 | `background-hold.jsonl` | One turn on `claude-opus-5-5` that starts `sleep 30; echo late` in the background and answers `Waiting.`, so the request holds in the engine until a cancel through the inbox | `zeptos/bash-background-hold.json` with the tool named `mcp__zeptos__Bash` |
 | `resume.jsonl` | Two text turns on `claude-opus-5-5` with the process stopped between them (`ClaudeCode.stop`), so the second starts with `--resume` | Two scripted text answers |

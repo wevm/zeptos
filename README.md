@@ -270,7 +270,7 @@ In Zig, `store.Sqlite` and `store.Postgres` keep the same tables, so either bind
 
 ### Resume
 
-A persistent session commits `send`, `move`, `replace`, `steer` and `cancel` before it reports success, including inbox replies and `zeptos send`. For a running request, `cancel` commits the stop request. Use `wait` for the outcome.
+A persistent session commits `send`, `move`, `replace`, `steer` and `cancel` before it reports success, including inbox replies and `zeptos send`. For a running request, `cancel` commits the stop request. Use `wait` for the outcome. The next prompt tells the model that the turn before it was interrupted, except on the `plain` harness.
 
 Before an upgrade, finish interrupted turns that use hands or host tools. Older journals lack the target identity that recovery now checks. Until a named hand confirms the interrupted turn's workspace, `cancel` for that turn reports `busy`.
 

@@ -157,8 +157,8 @@ its syncs and how an open tells a torn append from a damaged one.
 ### Checkpoints
 
 A log that only grows makes every resume slower. Between turns the engine may store a **checkpoint**: the
-history, the request table, the cell values and the compaction state. A resume reads the last checkpoint
-and the records after it.
+history, the request table, the cell values, the compaction state and whether the last turn was
+cancelled. A resume reads the last checkpoint and the records after it.
 
 The engine waits until the records since the last checkpoint outweigh the state. All checkpoints of a
 session together then take no more bytes than its records, as the
@@ -231,6 +231,12 @@ next record only once the log holds every end before it.
 A **cancel** decides how the turn ends, and a crash must not undo that decision. The `cancelling` record
 goes out ahead of everything else. The calls then stop, and each open step receives an outcome without
 new work. A restart that finds the record ends the turn cancelled.
+
+Without a word on the cancel, the model reads the cancelled prompt as open work. On every harness but
+`plain`, the next prompt therefore starts with a note that the turn before it was interrupted. The note
+shares the prompt's segment, so the prompt's intent stores both, and a summary cuts history at the same
+places. A restart between the cancel and the prompt reads the need for a note from the `cancelling`
+record or from the checkpoint. A run cancelled before its prompt joined history needs none.
 
 A turn that [stopped six processes](../020-server/README.md#the-limit-of-crashes) ends the
 same way: the seventh stores the `cancelling` record first and acts on nothing after it. The turn then

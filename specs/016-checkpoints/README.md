@@ -135,7 +135,8 @@ $\max(s, 16\thinspace\text{KiB})$ bytes of records after it, for a state of size
 One case checkpoints early: a request that leaves the window of 1,024 remembered ids.
 
 The checkpoint carries its own format version. The engine writes the oldest version that can hold the
-state, up to 4, and refuses a later one with `unsupported`.
+state, up to 5, and refuses a later one with `unsupported`. Version 5 says that the last turn before the
+checkpoint was cancelled, so an older zeptos cannot open a store that ends in one.
 
 ## Laws and invariants
 

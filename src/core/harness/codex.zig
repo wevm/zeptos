@@ -124,6 +124,8 @@ pub const Options = struct {
     /// tools of `exec`, the permissions, and the environment. Off, the request offers only the
     /// host's tools. Off is zeptos's own, for a host with no workspace to run Codex's tools.
     tools: bool = true,
+    /// The turn before the prompt was cancelled, so `interrupted_text` comes before the prompt.
+    interrupted: bool = false,
 };
 
 /// A summary call: `remote` asks the API for its `compaction` item, and `local` asks the model
@@ -452,6 +454,12 @@ pub fn writePrompt(
     first: bool,
 ) json.Error!void {
     var n: u32 = 0;
+    if (options.interrupted) {
+        try itemStart(out, options, segment, &n, .developer);
+        try out.escaped(interrupted_text);
+        try itemEnd(out);
+        try out.byte(',');
+    }
     if (first or options.hand_switched) {
         if (try writeContext(out, options, segment, &n)) try out.byte(',');
     } else if (options.sent) |sent| if (options.tools) try writeChanges(
@@ -471,6 +479,12 @@ pub fn writePrompt(
         try out.raw("}}");
     };
 }
+
+/// `INTERRUPTED_NEUTRAL_GUIDANCE` in Codex's `context/turn_aborted.rs`, which goes out as a
+/// developer message. Codex's other text names the user, and an agent may have cancelled the turn.
+const interrupted_text = "<turn_aborted>\nThe previous turn was interrupted on purpose. Any " ++
+    "running unified exec processes may still be running in the background. If any " ++
+    "tools/commands were aborted, they may have partially executed.\n</turn_aborted>";
 
 /// The session's context, comma-joined: the hands summary when a hand is ready, the
 /// permissions, and the environment. A first prompt starts with it, and a summary puts it back.
