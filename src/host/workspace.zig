@@ -465,7 +465,7 @@ pub const Workspace = struct {
         cwd: []const u8,
     ) error{OutOfMemory}!Ran {
         const io = self.io;
-        var child = std.process.spawn(io, .{
+        var child = spawn.plain(io, .{
             .argv = &.{
                 "bash",
                 "-c",

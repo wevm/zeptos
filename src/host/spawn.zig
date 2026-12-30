@@ -1,7 +1,7 @@
 //! Starts a Bash command for the workspace without copying zeptos's address space. On Linux the
 //! child is a `clone(CLONE_VM | CLONE_VFORK)` that sets up its descriptors, group, and directory
 //! and calls `execve`, as musl's `posix_spawn` does (`src/process/posix_spawn.c`). Elsewhere it
-//! is `std.process.spawn`, which forks.
+//! is `std.process.spawn`, one at a time (`plain`).
 //!
 //! A fork of a process that holds a request near the 32 MiB `request_bytes` copies its page
 //! tables and write-protects every page, so the next write to each page faults. `std.Io.Threaded`
@@ -27,9 +27,26 @@ pub fn spawn(
     gpa: std.mem.Allocator,
     options: std.process.SpawnOptions,
 ) std.process.SpawnError!std.process.Child {
-    if (comptime builtin.os.tag != .linux) return std.process.spawn(io, options);
-    if (!served(options)) return std.process.spawn(io, options);
+    if (comptime builtin.os.tag != .linux) return plain(io, options);
+    if (!served(options)) return plain(io, options);
     return cloneSpawn(gpa, options);
+}
+
+/// Held while a process starts. Descriptors belong to the process, so one lock serves every `Io`.
+var starting: std.Io.Mutex = .init;
+
+/// `std.process.spawn`, one at a time outside Linux. macOS has no `pipe2`, so std opens a pipe and
+/// then marks it close-on-exec, and a command that another thread starts in between inherits the
+/// pipe. A reader of the first command's output then waited until the second command ended. The
+/// lock is no cancelation point, so a caller that reads no `error.Canceled` loses none.
+pub fn plain(
+    io: std.Io,
+    options: std.process.SpawnOptions,
+) std.process.SpawnError!std.process.Child {
+    if (comptime builtin.os.tag == .linux) return std.process.spawn(io, options);
+    starting.lockUncancelable(io);
+    defer starting.unlock(io);
+    return std.process.spawn(io, options);
 }
 
 fn served(options: std.process.SpawnOptions) bool {

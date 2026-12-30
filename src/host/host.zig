@@ -16,6 +16,7 @@ pub const cell = @import("cell.zig");
 pub const mcp = @import("mcp.zig");
 pub const pricing = @import("hand").pricing;
 pub const heap = @import("heap.zig");
+pub const spawn = @import("spawn.zig");
 pub const postgres = @import("postgres.zig");
 
 /// A lowercase version 4 UUID for a session, request, or sandbox run, as `crypto.randomUUID()`.

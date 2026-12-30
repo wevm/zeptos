@@ -52,6 +52,7 @@
 //! drops the connection, so the call's outcome is unknown.
 const std = @import("std");
 const dialer = @import("dialer.zig");
+const spawnPlain = @import("spawn.zig").plain;
 const core = @import("core");
 const tls = std.crypto.tls;
 const ws = core.websocket;
@@ -643,7 +644,7 @@ pub const Hand = struct {
     fn start(self: *Hand, deadline_ms: u64) Error!void {
         std.debug.assert(self.wire == .down);
         std.debug.assert(self.child == null);
-        self.child = std.process.spawn(
+        self.child = spawnPlain(
             self.io,
             .{
                 .argv = &.{ "sh", "-c", self.command.? },
