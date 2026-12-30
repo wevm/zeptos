@@ -28,6 +28,7 @@ export function openaiCompatible<const id extends string = 'openaiCompatible'>(
 ): Provider.Provider<id> {
   return {
     baseUrl: options.baseUrl,
+    harness: 'generic',
     async headers() {
       const key = typeof options.apiKey === 'function' ? await options.apiKey() : options.apiKey
       return key ? { authorization: `Bearer ${key}` } : {}

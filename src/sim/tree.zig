@@ -35,6 +35,9 @@
 //! - **Management authority (E4).** A close, an interrupt, or a delegate message goes through
 //!   exactly when the target hangs below a node that the policy lets the caller act for, found by
 //!   walking the parents, not by the relation the table computes.
+//! - **Placement, across restores.** In one seed of three the host first starts an agent on another
+//!   provider. That agent and every node below it run on that provider and its harness, and every
+//!   other node on the root's.
 //! - **Concurrency.** At most 16 nodes of one depth are open and hold a place. One seed in five is
 //!   wide: a shallow tree of up to 24 nodes whose agents mostly spawn, so a depth fills.
 //! - **No child of a closing node (E5).** A spawn the table admits found its caller started and
@@ -131,6 +134,8 @@ const World = struct {
     config: semantics.Config,
     /// Spawns outnumber the other calls, so one depth fills.
     wide: bool = false,
+    /// The host started node 1 on another provider than the root's.
+    mixed: bool = false,
     /// The steps up a caller may take to a node it acts for: 0 without a kin policy.
     max_up: u8 = 0,
     table: Table = undefined,
@@ -652,7 +657,8 @@ const World = struct {
             submit_result,
         };
         const weights = [_]u32{
-            if (n >= w.config.max_nodes) 1 else if (w.wide) 30 else 4,
+            // An idle agent of the host leaves its place, so a mixed world counts ids instead.
+            if (n >= w.config.max_nodes) @intFromBool(!w.mixed) else if (w.wide) 30 else 4,
             3,
             1,
             1,
@@ -706,7 +712,12 @@ const World = struct {
             std.mem.indexOf(u8, input, "\"parent\"") == null) w.table.nodes[other] else null;
         // E4: whether the policy lets the caller manage the target, when this call would.
         const managed: ?bool = switch (tool) {
-            .close_agent, .interrupt_agent => w.manages(id, other),
+            // Only the host closes an agent that it created.
+            .close_agent => if (w.mixed and other == 1 and w.table.nodes[1].status != .closed)
+                (if (id == 1) null else false)
+            else
+                w.manages(id, other),
+            .interrupt_agent => w.manages(id, other),
             .send_agent_message => if (addressed != null and id != 0 and
                 std.mem.eql(u8, purpose, "delegate")) w.manages(id, other) else null,
             else => null,
@@ -954,6 +965,16 @@ const World = struct {
                 "node {d} has depth {d} under {d} (E1)",
                 .{ i, node.depth, node.parent },
             );
+            var top: Id = @intCast(i);
+            while (w.table.nodes[top].parent != 0) top = w.table.nodes[top].parent;
+            const moved = w.mixed and top == 1;
+            const provider = w.table.agents[i].provider;
+            const harness = w.table.harnessOf(@intCast(i));
+            if (!std.mem.eql(u8, provider, if (moved) "other" else "") or
+                harness != @as(semantics.Harness, if (moved) .codex else .claude)) return w.fail(
+                "node {d} runs on provider '{s}' and harness {t}, not its parent's",
+                .{ i, provider, harness },
+            );
             if (node.status != .closed) live[node.parent] += 1;
             const open_node = node.status != .closing and node.status != .closed;
             if (open_node and !node.parked) places[node.depth] += 1;
@@ -1090,6 +1111,17 @@ fn runSeed(seed: u64, trace: bool, quiet: bool) ?[]const u8 {
     );
     w.prompts = 1;
     w.startTurn(0, "user-1") catch w.fail("out of memory", .{});
+    w.mixed = seed % 3 == 1;
+    if (w.mixed) {
+        const created = w.table.createChild(0, "mixed", "t", .{
+            .model = "m",
+            .effort = "medium",
+            .random = @splat(1),
+            .options = .{ .model = "n", .provider = .{ .id = "other", .harness = .codex } },
+        }) catch return "the host cannot start an agent on another provider";
+        assert(created == .created);
+        assert(created.created == 1);
+    }
     var steps: u32 = 0;
     while (w.failure == null and steps < 2_000 and w.tick(null)) steps += 1;
     if (w.failure == null and !w.skipped) w.drain();

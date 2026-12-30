@@ -750,10 +750,12 @@ enum Differential {
   /// A tree node as the TypeScript runner writes it, without `parentId` at the root.
   static func node(_ node: Tree.Node) -> JSON {
     .object([
-      ("depth", .number(Double(node.depth))), ("id", .number(Double(node.id))),
-      ("mode", .string(node.mode.rawValue)),
+      ("depth", .number(Double(node.depth))), ("harness", .string(node.harness)),
+      ("id", .number(Double(node.id))), ("mode", .string(node.mode.rawValue)),
+      ("model", .string(node.model)),
       ("parentId", node.parentId.map { .number(Double($0)) }),
-      ("prompt", .string(node.prompt)), ("status", .string(node.status)),
+      ("prompt", .string(node.prompt)), ("provider", .string(node.provider)),
+      ("status", .string(node.status)),
     ])
   }
 

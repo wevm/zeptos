@@ -175,6 +175,20 @@ type ToolSpec = {
 /** One step. Exactly one field is set, but for `crashes` beside `reopen`. */
 type Step = {
   cancel?: { requestId?: string | undefined } | undefined
+  /** `session.child.create`, whose node the results record without its status, which may move. */
+  child?:
+    | {
+        model?: string | undefined
+        parentId?: number | undefined
+        /** The child's turn ends without a word to its parent. */
+        private?: boolean | undefined
+        prompt: string
+        provider?: string | undefined
+        requestId: string
+      }
+    | undefined
+  childSend?: { id: number; prompt: string; requestId: string } | undefined
+  childWait?: { id: number; requestId: string } | undefined
   compact?: true | undefined
   /**
    * With `reopen`, how many holders stopped in the open turn before the one that just closed. The
@@ -485,7 +499,20 @@ export async function run(scenario: Scenario): Promise<unknown> {
     try {
       if (step.send) await session.send(step.send)
       else if (step.wait) results.push(outcome(await session.wait({ requestId: step.wait })))
-      else if (step.steer) await session.steer({ requestId: step.steer })
+      else if (step.child) {
+        const { private: own, ...rest } = step.child
+        const node = await session.child.create({
+          ...rest,
+          ...(own ? { completion: 'host' as const } : {}),
+        })
+        const { harness, id, model, provider } = node
+        results.push({ child: { harness, id, model, provider } })
+      } else if (step.childSend) await session.child.send(step.childSend)
+      else if (step.childWait) {
+        // The first turn has a request once it starts.
+        await session.settle()
+        results.push(outcome(await session.child.wait(step.childWait)))
+      } else if (step.steer) await session.steer({ requestId: step.steer })
       else if (step.cancel) {
         if (step.cancel.requestId) await session.cancel({ requestId: step.cancel.requestId })
         else await session.cancel()
@@ -531,6 +558,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
         if (!(error instanceof Error)) return ''
         if (error.name === 'Session.CommandError' && 'code' in error)
           return `${error.name} ${String(error.code)}`
+        if (error.message.includes('`provider`')) return `${error.name} provider`
         return error.name
       })()
       const name = refusals[key]
@@ -589,7 +617,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
         // Agents change their nodes at once, so the order of a tree's rows varies, and its last row
         // for each node does not.
         const rows = fix(scenario.concurrent && scope.startsWith('tree/') ? lastByNode(all) : all)
-        const name = scope.replace(/^(journal|log|owner)\/[0-9a-f]{32}$/, '$1/<hex>')
+        const name = scope.replace(/^(child|journal|log|owner)\/[0-9a-f]{32}$/, '$1/<hex>')
         return { name: fix(name) as string, rows, text: JSON.stringify(rows) }
       }),
   )
@@ -781,9 +809,11 @@ function journalRow(row: string) {
  */
 const refusals: Readonly<Record<string, string>> = {
   'Session.ClosedError': 'Closed',
+  'Session.CommandError conflict': 'Conflict',
   'Session.CommandError invalid-command': 'InvalidCommand',
   'Session.CommandError queue-full': 'QueueFull',
   'Session.CompactionError': 'CompactionFailed',
+  'Session.InvalidOptionError provider': 'UnknownProvider',
   'Session.RequestNotFoundError': 'RequestNotFound',
 }
 
@@ -837,7 +867,7 @@ function normalize(value: unknown, workdir: string): unknown {
         const [key, item] = entry
         if (typeof item === 'string') {
           const child =
-            (key === 'session' && 'node' in value) ||
+            (key === 'session' && ('node' in value || 'harness' in value)) ||
             (key === 'session_id' && ('kind' in value || ('agent_id' in value && 'mode' in value)))
           if (child && /^[0-9a-f]{32}$/.test(item)) return [key, '<hex>']
         }

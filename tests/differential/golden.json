@@ -2985,10 +2985,13 @@
    "ok": [
     {
      "depth": 1,
+     "harness": "claude",
      "id": 1,
      "mode": "background",
+     "model": "custom-claude",
      "parentId": 0,
      "prompt": "Say hello.",
+     "provider": "anthropic",
      "status": "completed"
     }
    ]
@@ -3018,17 +3021,23 @@
    "ok": [
     {
      "depth": 0,
+     "harness": "claude",
      "id": 0,
      "mode": "foreground",
+     "model": "custom-claude",
      "prompt": "",
+     "provider": "anthropic",
      "status": "running"
     },
     {
      "depth": 1,
+     "harness": "claude",
      "id": 1,
      "mode": "background",
+     "model": "custom-claude",
      "parentId": 0,
      "prompt": "Say hello.",
+     "provider": "anthropic",
      "status": "closed"
     }
    ]
@@ -3151,18 +3160,24 @@
    "ok": [
     {
      "depth": 1,
+     "harness": "claude",
      "id": 1,
      "mode": "background",
+     "model": "custom-claude",
      "parentId": 0,
      "prompt": "Say hello.",
+     "provider": "anthropic",
      "status": "completed"
     },
     {
      "depth": 2,
+     "harness": "claude",
      "id": 2,
      "mode": "background",
+     "model": "custom-claude",
      "parentId": 1,
      "prompt": "Say hi.",
+     "provider": "anthropic",
      "status": "completed"
     }
    ]
@@ -3298,25 +3313,34 @@
    "ok": [
     {
      "depth": 0,
+     "harness": "claude",
      "id": 0,
      "mode": "foreground",
+     "model": "custom-claude",
      "prompt": "",
+     "provider": "anthropic",
      "status": "running"
     },
     {
      "depth": 1,
+     "harness": "claude",
      "id": 1,
      "mode": "background",
+     "model": "custom-claude",
      "parentId": 0,
      "prompt": "Say hello.",
+     "provider": "anthropic",
      "status": "completed"
     },
     {
      "depth": 1,
+     "harness": "claude",
      "id": 2,
      "mode": "background",
+     "model": "custom-claude",
      "parentId": 0,
      "prompt": "Say bye.",
+     "provider": "anthropic",
      "status": "completed"
     }
    ]

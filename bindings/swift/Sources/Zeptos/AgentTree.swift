@@ -21,15 +21,18 @@ import Foundation
   private let maxDrives: Int
   private let defaultHand: String
   private let hands: Set<String>
-  /// What an agent takes from the provider it runs on, `Profile` of `src/host/tree.zig`. The
-  /// session's `open` holds the provider itself and its limiter.
-  struct Profile {
+  /// What an agent takes from the provider it runs on, `Profile` of `src/host/tree.zig`.
+  @ZeptosActor struct Profile {
     /// The effort an agent inherits when the session sets none.
     let effort: String
     /// The harness that writes the agent's requests and whose tools its workspace serves.
     let harness: String
+    /// Holds the provider's requests after a throttled answer.
+    let limiter: Provider.Limiter
     /// The list price of an agent's own model, or nil when it is unknown.
     let priceOf: ((String) -> String?)?
+    /// Where the agent's requests go.
+    let provider: Provider
     /// The root's `settings` command without its session id, its journal flag, or its `}`.
     let settings: [UInt8]
     /// The context window of an agent's own model, which `settings` leaves out, or 0 when it is
@@ -37,10 +40,18 @@ import Foundation
     let windowOf: ((String) -> Int)?
   }
 
-  /// The root's provider, which every node runs on.
+  /// Prepares provider `id` for an agent on `model`, and returns the harness it runs. Throws
+  /// `Session.InvalidOptionError` when the agent cannot run there.
+  typealias Placing = @ZeptosActor (_ id: String, _ model: String) async throws -> String
+  /// Opens a child's engine from its node id, session id, model, journal length, and profile.
+  typealias Opening = @ZeptosActor (UInt32, String, String?, Int, Profile) throws -> Engine
+
+  /// The root's provider, which a node runs on unless its creation names another.
   private let profile: Profile
-  /// Opens a child's engine from its node id, session id, model, and journal length.
-  private let open: @ZeptosActor (UInt32, String, String?, Int) throws -> Engine
+  /// The profile of a node on another provider than the root's.
+  private let profileOf: @ZeptosActor (Place) -> Profile
+  private let place: Placing
+  private let open: Opening
   /// How many holders of the session's lease stopped in a row, for a child's open turn.
   private let crashes: UInt32
   private var savedCount: Int
@@ -52,7 +63,7 @@ import Foundation
   private var virgin: Set<UInt32>
   private var loading: [UInt32: Future<Void>] = [:]
   private var restored: [UInt32: [String]] = [:]
-  private var children: [UInt32: (engine: Engine, model: String, effort: String)] = [:]
+  private var children: [UInt32: (engine: Engine, model: String)] = [:]
   private var busy: Set<UInt32> = []
   private var starting: Set<UInt32> = []
   private var stopped: Set<UInt32> = []
@@ -66,14 +77,28 @@ import Foundation
   private var closed = false
   private(set) var changed = Future<Void>()
 
+  /// A provider by its id, on one harness.
+  struct Place: Hashable {
+    let harness: String
+    let provider: String
+  }
+
   struct Saved {
     let count: Int
     let hands: Set<String>
     let rows: [String]
     var journals: [UInt32: [String]]
     var logs: [UInt32: ChildLog] = [:]
+    /// The places of the agents on other providers than the root's, each with one of its models.
+    var places: [Place: String] = [:]
     var idle: Set<UInt32> = []
     var virgin: Set<UInt32> = []
+  }
+
+  /// The session of the node that a row describes. Only a node on another provider than the root's
+  /// has `agent`, in place of `session`.
+  private static func sessionId(_ row: JSON) -> String? {
+    (row["agent"]?["session"] ?? row["session"])?.string
   }
 
   private static func idleRow(_ record: JSON) -> Bool {
@@ -94,8 +119,13 @@ import Foundation
     var pending: [UInt32: [UInt32]] = [:]
     for row in rows {
       guard let record = try? JSON.parse(row), let number = record["node"]?.number,
-        let node = UInt32(exactly: number), let id = record["session"]?.string
+        let node = UInt32(exactly: number), let id = sessionId(record)
       else { throw BaseError("The saved agent tree is corrupt.") }
+      if let agent = record["agent"] {
+        guard let harness = agent["harness"]?.string, let provider = agent["provider"]?.string
+        else { throw BaseError("The saved agent tree is corrupt.") }
+        saved.places[Place(harness: harness, provider: provider)] = record["model"]?.string ?? ""
+      }
       let matches = record["hand"]?.string.map { hands.contains($0) } ?? hands.isEmpty
       if node != 0 && !matches {
         throw Session.InvalidOptionError(option: "hand", reason: "must match the saved agent tree")
@@ -153,11 +183,13 @@ import Foundation
 
   init(
     _ session: Session, options: Session.CreateOptions, profile: Profile, defaultHand: String?,
-    saved: Saved, crashes: UInt32,
-    open: @escaping @ZeptosActor (UInt32, String, String?, Int) throws -> Engine
+    saved: Saved, crashes: UInt32, profileOf: @escaping @ZeptosActor (Place) -> Profile,
+    place: @escaping Placing, open: @escaping Opening
   ) throws {
     self.session = session
     self.open = open
+    self.place = place
+    self.profileOf = profileOf
     self.defaultHand = defaultHand ?? ""
     self.profile = profile
     maxDrives = options.maxDrives ?? 64
@@ -238,8 +270,7 @@ import Foundation
   /// A first row reserves the child before any journal or admission can reach the store.
   fileprivate func save(_ row: String) {
     guard let record = try? JSON.parse(row), let number = record["node"]?.number,
-      let node = UInt32(exactly: number),
-      let id = record["session"]?.string
+      let node = UInt32(exactly: number), let id = Self.sessionId(record)
     else { return session.storeFailed(BaseError("The saved agent tree is corrupt.")) }
     let first = node != 0 && logs[node] == nil
     let created = record["create_id"]?.string != nil
@@ -306,10 +337,22 @@ import Foundation
   }
 
   func snapshot(start: UInt32 = 0, limit: UInt32 = .max, depth: UInt32 = .max) -> [Tree.Node] {
+    page(start: start, limit: limit, depth: depth).map { node in
+      var node = node
+      if node.id == 0 {
+        node.sessionId = session.id
+        node.model = session.model
+      }
+      if node.provider.isEmpty { node.provider = session.lead.provider }
+      return node
+    }
+  }
+
+  /// The nodes as the table holds them, with an empty provider for the root's.
+  private func page(start: UInt32, limit: UInt32, depth: UInt32 = .max) -> [Tree.Node] {
     guard !closed, let reply = Reply(zt_page(handle, start, limit, depth)),
-      var nodes = try? JSONDecoder().decode([Tree.Node].self, from: Data(reply.text.utf8))
+      let nodes = try? JSONDecoder().decode([Tree.Node].self, from: Data(reply.text.utf8))
     else { return [] }
-    if start == 0 && !nodes.isEmpty { nodes[0].sessionId = session.id }
     return nodes
   }
 
@@ -427,6 +470,12 @@ import Foundation
   private func engine(_ node: UInt32) throws -> Engine {
     if node == 0 { return session.engine }
     if let child = children[node] { return child.engine }
+    guard let row = page(start: node, limit: 1).first else {
+      throw BaseError("The child has no snapshot.")
+    }
+    let profile =
+      row.provider.isEmpty
+      ? self.profile : profileOf(Place(harness: row.harness, provider: row.provider))
     let shared = profile.settings
     guard let result = Reply(zt_settings(handle, node, shared, UInt32(shared.count)))
     else { throw BaseError("The agent tree ran out of memory.") }
@@ -437,9 +486,9 @@ import Foundation
       throw BaseError("The agent tree returned invalid settings.")
     }
     let entries = restored.removeValue(forKey: node)
-    let model = commands[1]["model"]?.string ?? ""
-    let child = try open(node, id, model, entries?.count ?? 0)
-    children[node] = (child, model, commands[1]["effort"]?.string ?? "")
+    let model = row.model
+    let child = try open(node, id, model, entries?.count ?? 0, profile)
+    children[node] = (child, model)
     let window = profile.windowOf?(model) ?? 0
     let price = profile.priceOf?(model)
     // The settings leave out the root's window and price, since a child may run another model.
@@ -529,7 +578,8 @@ import Foundation
   func call(_ node: UInt32, _ call: Engine.Call, hand: String) async -> (Bool, String) {
     guard !closed, !stopped.contains(node) else { return (true, "") }
     let model = children[node]?.model ?? session.model
-    let thinking = children[node]?.effort ?? profile.effort
+    // The table inherits a child's own effort.
+    let thinking = profile.effort
     let random = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
     let raw = zt_call(
       handle, node, Array(call.name.utf8), UInt32(call.name.utf8.count),
@@ -597,17 +647,27 @@ import Foundation
   /// The shared tree admits and deduplicates each host creation under its parent.
   func create(
     _ parent: UInt32, requestId: String, prompt: String, mode: Session.ChildMode,
-    completion: JSON, hand: String?, model: String?
+    completion: JSON, hand: String?, model: String?, provider: String?
   ) async throws -> Tree.Node {
     if let hand, !hands.contains(hand) {
       throw Session.InvalidOptionError(option: "hand", reason: "names no hand of the client")
     }
     let gate = try await acquire()
     defer { gate.resolve(()) }
+    let placement: Place? = try await {
+      guard let provider else { return nil }
+      let lead = session.lead
+      if provider == lead.provider { return Place(harness: lead.harness, provider: "") }
+      // Without a model the child has to stay on its parent's provider, which the tree checks.
+      guard let model else { return Place(harness: lead.harness, provider: provider) }
+      return Place(harness: try await place(provider, model), provider: provider)
+    }()
     let input = JSON.object([
       ("request_id", .string(requestId)), ("prompt", .string(prompt)),
       ("mode", .string(mode.rawValue)), ("completion", completion),
       ("model", model.map { .string($0) }), ("hand", hand.map { .string($0) }),
+      ("provider", placement.map { .string($0.provider) }),
+      ("harness", placement.map { .string($0.harness) }),
     ]).text
     // The tree validates the override and inherits non-root settings even for sleeping parents.
     let rootModel = session.model

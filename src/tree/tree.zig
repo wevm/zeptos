@@ -30,8 +30,11 @@
 //!   message is.
 //! - `submit_result` checks the schemas that `output_contract` builds (type, enum, properties,
 //!   required, additionalProperties, items), not all of JSON Schema.
-//! - Every node runs the root's harness, one of `Harness`: a child's `harness` may only name it.
-//!   A child on another harness would need its own provider, which the hosts give only the root.
+//! - A node runs on its parent's provider and harness, unless the host creates it on another one
+//!   (`ChildOptions.provider`). A `harness` in `spawn_agent` may only name the caller's. The row of
+//!   a node on another provider than the root's holds its session under `agent`, where versions
+//!   that know one provider per tree miss it and refuse the log. They would otherwise send the
+//!   node's history to the root's provider.
 //! - With `relative_addressing`, `send_agent_message` takes `"parent"` for the caller's parent
 //!   and `list_agents` a `relation` filter over `State.relation` (D-7). Off, agents are
 //!   addressed by id only.
@@ -91,7 +94,7 @@ pub const Config = struct {
     /// `send_agent_message` takes `"parent"` and `list_agents` a `relation` filter (D-7). The
     /// root's `settings` carry the same flag, so the harness offers the matching schemas.
     relative_addressing: bool = false,
-    /// The harness every node runs, the root's.
+    /// The root's harness, which every node on the root's provider runs.
     harness: Harness = .claude,
 };
 
@@ -169,6 +172,10 @@ pub const Agent = struct {
     virgin: bool = false,
     schema: []u8 = &.{},
     model: []u8 = &.{},
+    /// The id of the provider the node runs on, empty for the root's.
+    provider: []u8 = &.{},
+    /// The harness on `provider`. Null on the root's provider, where the node runs the root's.
+    harness: ?Harness = null,
     /// The spawning turn's hand stays with this node across revisions and restarts.
     hand: []u8 = &.{},
     thinking: []u8 = &.{},
@@ -208,8 +215,9 @@ pub const Agent = struct {
     to_chat: bool = false,
 
     fn free(a: *Agent, gpa: std.mem.Allocator) void {
-        for ([_][]u8{ a.role, a.task, a.schema, a.model, a.thinking, a.hand, a.create_id }) |s|
-            gpa.free(s);
+        for ([_][]u8{
+            a.role, a.task, a.schema, a.model, a.provider, a.thinking, a.hand, a.create_id,
+        }) |s| gpa.free(s);
         for (a.mail.items) |m| m.free(gpa);
         a.mail.deinit(gpa);
         gpa.free(a.initial);
@@ -647,10 +655,20 @@ pub const Table = struct {
                     .{ "schema", ag.schema },
                     .{ "model", ag.model },
                     .{ "thinking", ag.thinking },
-                    .{ "session", session },
                 }) |field| {
                     try j.objectField(field[0]);
                     try j.write(@as([]const u8, field[1]));
+                }
+                if (ag.harness) |harness| {
+                    try j.objectField("agent");
+                    try j.write(.{
+                        .session = session,
+                        .provider = ag.provider,
+                        .harness = @tagName(harness),
+                    });
+                } else {
+                    try j.objectField("session");
+                    try j.write(session);
                 }
                 inline for (.{
                     .{ "result", ag.result },
@@ -778,7 +796,12 @@ pub const Table = struct {
                 tree.Status,
                 stringField(row, "status") orelse "",
             ) orelse return error.Corrupt;
-            const session = stringField(row, "session") orelse "";
+            // Only a node on another provider than the root's has `agent`.
+            const own: ?std.json.ObjectMap = if (row.get("agent")) |v| switch (v) {
+                .object => |fields| fields,
+                else => return error.Corrupt,
+            } else null;
+            const session = stringField(own orelse row, "session") orelse "";
             if (id == 0 or id > t.state.count or parent >= id or session.len != 32)
                 return error.Corrupt;
             if (id == t.state.count and !try t.reserve(id)) return error.Corrupt;
@@ -811,6 +834,15 @@ pub const Table = struct {
                 name,
             ) = try gpa.dupe(u8, stringField(row, name) orelse "");
             @memcpy(&a.session, session);
+            if (own) |fields| {
+                const provider = stringField(fields, "provider") orelse "";
+                if (provider.len == 0) return error.Corrupt;
+                a.harness = std.meta.stringToEnum(
+                    Harness,
+                    stringField(fields, "harness") orelse "",
+                ) orelse return error.Corrupt;
+                a.provider = try gpa.dupe(u8, provider);
+            }
             try t.readReports(id, parent, row);
             if (stringField(row, "result")) |r| a.result = try gpa.dupe(u8, r);
             if (stringField(row, "output")) |o| a.output = try gpa.dupe(u8, o);
@@ -1457,8 +1489,22 @@ pub const Table = struct {
         mode: enum { foreground, background } = .background,
         completion: ?Completion = null,
         model: ?[]const u8 = null,
+        /// Null keeps the parent's provider. Another one needs `model`.
+        provider: ?Placement = null,
         hand: ?[]const u8 = null,
     };
+
+    /// A provider by its id, empty for the root's, and the harness that runs the child's model
+    /// there, which counts only when the provider is not the parent's.
+    pub const Placement = struct { id: []const u8, harness: Harness };
+
+    /// The harness node `id` runs.
+    pub fn harnessOf(t: *const Table, id: Id) Harness {
+        assert(id < t.state.count);
+        const a = &t.agents[id];
+        assert((a.harness == null) == (a.provider.len == 0));
+        return a.harness orelse t.harness;
+    }
 
     pub fn retain(t: *Table, id: Id) error{ UnknownChild, ChildRefused, OutOfMemory }!void {
         if (id == 0 or id >= t.state.count) return error.UnknownChild;
@@ -1633,11 +1679,11 @@ pub const Table = struct {
         if (stringField(input, "harness")) |harness| if (!std.mem.eql(
             u8,
             harness,
-            @tagName(t.harness),
+            @tagName(t.harnessOf(caller)),
         )) return .{
             .err = try arena.print(
                 "harness {s} is not served for agents; omit it to inherit {s}",
-                .{ harness, @tagName(t.harness) },
+                .{ harness, @tagName(t.harnessOf(caller)) },
             ),
         };
         // Agent budgets are not served, so a budget is refused before the child exists.
@@ -1658,7 +1704,9 @@ pub const Table = struct {
                 } },
         } else "{\"type\":\"string\"}";
         defaults.model = stringField(input, "model") orelse context.model;
-        defaults.effort = stringField(input, "thinking") orelse context.effort;
+        // An agent without an effort runs on its model's default, and so do the agents it starts.
+        const inherited = if (caller == 0) context.effort else t.agents[caller].thinking;
+        defaults.effort = stringField(input, "thinking") orelse inherited;
         const key = if (foreground) "agent-foreground" else "";
         const id = switch (try t.startChild(caller, prompt, schema, defaults, key)) {
             .created => |id| id,
@@ -1666,7 +1714,7 @@ pub const Table = struct {
             .failed => return .{ .err = "the host cannot start another agent session" },
         };
         var s: std.json.Stringify = .{ .writer = w };
-        writeStart(&s, &t.agents[id], id, t.harness) catch return error.OutOfMemory;
+        writeStart(&s, &t.agents[id], id, t.harnessOf(id)) catch return error.OutOfMemory;
         return .ok;
     }
 
@@ -1694,9 +1742,16 @@ pub const Table = struct {
             return error.InvalidCommand;
         if (options.model) |m| if (m.len == 0 or !std.unicode.utf8ValidateSlice(m))
             return error.InvalidCommand;
+        // A model of one provider means nothing on another, so a change of provider names both.
+        const moves = if (options.provider) |p|
+            !std.mem.eql(u8, p.id, t.agents[parent].provider)
+        else
+            false;
+        if (moves and options.model == null) return error.InvalidCommand;
         for (t.agents[1..t.state.count], 1..) |a, i| {
             if (t.nodes[i].parent != parent or !std.mem.eql(u8, key, a.create_id)) continue;
             if (foreground != a.conversation) return error.Conflict;
+            if (options.provider) |p| if (!std.mem.eql(u8, p.id, a.provider)) return error.Conflict;
             if (!std.mem.eql(Id, route.slice(), a.initial)) return error.Conflict;
             if (options.model) |m| if (!std.mem.eql(u8, m, a.model)) return error.Conflict;
             if (options.hand) |h| if (!std.mem.eql(u8, h, a.hand)) return error.Conflict;
@@ -1712,6 +1767,8 @@ pub const Table = struct {
             defaults.model = t.agents[parent].model;
             defaults.effort = t.agents[parent].thinking;
         }
+        // An effort of the parent's model may not exist on the child's.
+        if (moves) defaults.effort = "" else defaults.options.provider = null;
         return t.startChild(parent, prompt, "{\"type\":\"string\"}", defaults, key);
     }
 
@@ -1769,6 +1826,11 @@ pub const Table = struct {
         a.task = try gpa.dupe(u8, task);
         a.schema = try gpa.dupe(u8, schema);
         a.model = try gpa.dupe(u8, context.options.model orelse context.model);
+        const above = &t.agents[caller];
+        const place: Placement = context.options.provider orelse
+            .{ .id = above.provider, .harness = t.harnessOf(caller) };
+        a.provider = try gpa.dupe(u8, place.id);
+        a.harness = if (place.id.len == 0) null else place.harness;
         const inherited = if (caller == 0) context.hand else t.agents[caller].hand;
         a.hand = try gpa.dupe(u8, context.options.hand orelse inherited);
         a.thinking = try gpa.dupe(u8, context.effort);
@@ -2172,7 +2234,7 @@ pub const Table = struct {
         try s.objectField("model");
         try s.beginObject();
         try s.objectField("backend");
-        try s.write(@tagName(t.harness));
+        try s.write(@tagName(t.harnessOf(id)));
         try s.objectField("model");
         try s.write(a.model);
         try s.endObject();

@@ -63,14 +63,27 @@ pub const Profile = struct {
     models: ?Models = null,
 };
 
+/// Makes the profile of an agent on another provider than the root's. Called from drive threads
+/// without the tree's lock. The profile outlives the tree.
+pub const Profiles = struct {
+    ctx: *anyopaque,
+    of: *const fn (
+        *anyopaque,
+        provider: []const u8,
+        harness: semantics.Harness,
+    ) error{OutOfMemory}!*const Profile,
+};
+
 /// What every child shares with the root.
 pub const Config = struct {
     /// The SDK owner of each child. File-backed CLI sessions have no SDK event store.
     root_id: []const u8 = "",
     /// How many holders of the session's lease stopped in a row, for a child's open turn.
     crashes: u32 = 0,
-    /// The root's provider, which every child runs on.
+    /// The root's provider, which a child runs on unless its creation names another.
     profile: Profile,
+    /// The other providers. Null for a host that has only the root's.
+    profiles: ?Profiles = null,
     deadlines: @import("net.zig").Deadlines = .{},
     workdir: []const u8,
     environ: ?*const std.process.Environ.Map = null,
@@ -674,6 +687,11 @@ pub const Tree = struct {
         mode: @FieldType(ChildOptions, "mode"),
         /// The initial prompt lives in the snapshot arena.
         prompt: []const u8,
+        /// Empty for the root, whose session holds its model.
+        model: []const u8,
+        /// The provider's id, empty for the root's.
+        provider: []const u8,
+        harness: semantics.Harness,
     };
 
     /// Every node in id order, the root first, copied into `arena`.
@@ -699,6 +717,9 @@ pub const Tree = struct {
                 .session = try arena.dupe(u8, if (i == 0) t.config.root_id else &a.session),
                 .mode = if (i == 0 or a.foreground) .foreground else .background,
                 .prompt = try arena.dupe(u8, a.task),
+                .model = try arena.dupe(u8, a.model),
+                .provider = try arena.dupe(u8, a.provider),
+                .harness = t.table.harnessOf(i),
             };
             used += 1;
         }
@@ -744,6 +765,7 @@ pub const Tree = struct {
     }
 
     pub const ChildOptions = Table.ChildOptions;
+    pub const Placement = Table.Placement;
     pub const Completion = Table.Completion;
     pub const Target = Table.Target;
 
@@ -879,8 +901,8 @@ pub const Tree = struct {
         // Set once at spawn and freed with the table, which outlives every child's session.
         const model = t.table.agents[id].model;
         t.mutex.unlock(t.io);
-        const profile = &t.config.profile;
         defer Unended.deinit(&unended, gpa);
+        const profile = t.profileOf(id) orelse return null;
         const live = gpa.create(Live) catch return null;
         live.* = .{
             .host = .{ .tree = t, .id = id, .session = session, .queue = .{ .gpa = gpa } },
@@ -913,6 +935,7 @@ pub const Tree = struct {
             live.host.queue.hand_context.turn = @atomicLoad(u32, &h.context.turn, .monotonic);
             live.host.queue.hand_context.session_id = &live.host.session;
             live.host.queue.hand_context.model = model;
+            live.host.queue.hand_context.harness = @tagName(profile.harness);
             live.host.queue.hand_context.output_token_budget = core.remote.outputTokenBudget(
                 profile.harness == .claude,
                 model,
@@ -920,7 +943,8 @@ pub const Tree = struct {
         }
         // A new agent has no past, even in a session that has one.
         live.host.queue.hand_context.fresh = true;
-        if (t.config.cells) |limits| {
+        // Code Mode runs on two harnesses. An agent on another one calls its tools directly.
+        if (t.config.cells) |limits| if (profile.harness == .claude or profile.harness == .codex) {
             live.cells = .{
                 .gpa = gpa,
                 .io = t.io,
@@ -928,7 +952,7 @@ pub const Tree = struct {
                 .limits = limits.limits,
             };
             live.host.queue.cells = &live.cells.?;
-        }
+        };
         // A saved tree journals each child as the root is journaled, beside it or in the host's
         // store, and an ephemeral one in memory only.
         var name: [64]u8 = undefined;
@@ -1195,9 +1219,24 @@ pub const Tree = struct {
         t.broadcast();
     }
 
+    /// What child `id` takes from its provider. Null when the host has none to give.
+    fn profileOf(t: *Tree, id: Id) ?*const Profile {
+        std.debug.assert(id != 0);
+        t.mutex.lockUncancelable(t.io);
+        // Set once at spawn and freed with the table, as the child's model is.
+        const provider = t.table.agents[id].provider;
+        const harness = t.table.harnessOf(id);
+        t.mutex.unlock(t.io);
+        if (provider.len == 0) return &t.config.profile;
+        const profiles = t.config.profiles orelse return null;
+        const profile = profiles.of(profiles.ctx, provider, harness) catch return null;
+        std.debug.assert(profile.harness == harness);
+        return profile;
+    }
+
     /// Sends a child's settings, which the table writes. False when the engine refuses them.
     fn configure(t: *Tree, e: *engine.Engine, id: Id) bool {
-        const profile = &t.config.profile;
+        const profile = t.profileOf(id) orelse return false;
         var commands: std.Io.Writer.Allocating = .init(t.gpa);
         defer commands.deinit();
         {
@@ -1284,16 +1323,17 @@ pub const Handle = struct {
         t.mutex.lockUncancelable(t.io);
         const model = t.table.agents[h.id].model;
         const matches = std.mem.eql(u8, name, t.table.agents[h.id].hand);
+        const harness = t.table.harnessOf(h.id);
         t.mutex.unlock(t.io);
         if (!matches) return e.complete(op, 1, "Wrong hand");
         const hand = try named.resolve(named.ctx, name) orelse return e.complete(op, 1, "Unknown hand");
         q.hand = hand;
         q.hand_context = .{
-            .harness = @tagName(t.config.profile.harness),
+            .harness = @tagName(harness),
             .host_context = named.context.host_context,
             .model = model,
             .output_token_budget = core.remote.outputTokenBudget(
-                t.config.profile.harness == .claude,
+                harness == .claude,
                 model,
             ),
             .session_id = q.hand_context.session_id,

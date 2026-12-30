@@ -79,8 +79,11 @@ pub const Session = struct {
     harness: Harness = .claude,
     /// The caller set the context window, so a model switch keeps it.
     window_set: bool = false,
-    /// The provider and harness the session opened on, which its agents keep.
+    /// The provider and harness the session opened on, which its agents keep unless their
+    /// creation names another provider.
     opened: Opened,
+    /// What the agents on other providers take from them.
+    places: Places = .{},
     workspace: ?host.workspace.Workspace,
     /// The session reads the rules and skills of the workspace and the user.
     rules: bool = false,
@@ -473,10 +476,10 @@ pub const Session = struct {
         /// `generic` Codex CLI's prompt and tools as Chat Completions requests, for
         /// `providers.openaiCompatible`, and `gemini` zeptos's own prompt and shell tool as
         /// Interactions requests, for `providers.google`. Null takes the harness the provider
-        /// names for the model, such as `generic` on `providers.groq`, and `claude` when it names
-        /// none. `grok` sends zeptos's own prompt and tools as xAI Responses requests, and is the
-        /// default of `providers.xai`. It calls its tools directly and offers no hand or
-        /// background task.
+        /// names for the model, such as `generic` on `providers.groq` and `codex` on
+        /// `providers.openai`. `grok` sends zeptos's own prompt and tools as xAI Responses
+        /// requests, and is the default of `providers.xai`. It calls its tools directly and offers
+        /// no hand or background task.
         harness: ?Harness = null,
         /// The system prompt in place of the harness's: Claude Code's on `claude`, Codex CLI's
         /// base prompt on `codex` and `generic`, and zeptos's own on `grok` and `gemini`. The harness keeps
@@ -512,8 +515,9 @@ pub const Session = struct {
         provider: ?[]const u8 = null,
         /// How many levels deep the host and the model may start agents. Each
         /// agent is a session of its own, on a thread of its own, running the workspace's tools
-        /// in the same root, on the session's harness and provider. A plain agent gets only the
-        /// agent tools. 0 offers none, as the TypeScript package's default.
+        /// in the same root, on its parent's harness and provider unless `Children.create`
+        /// names another provider. A plain agent gets only the agent tools. 0 offers none, as the
+        /// TypeScript package's default.
         max_depth: u8 = 0,
         /// The resident agent limit, from 1 to 100,000. Idle and closed host threads retain
         /// their ids without counting against this limit. The directory holds up to 100,000 ids.
@@ -617,6 +621,10 @@ pub const Session = struct {
         UnknownChild,
         /// The agent takes no more prompts, such as a closed one.
         ChildRefused,
+        /// `provider` names no provider of the client.
+        UnknownProvider,
+        /// The provider does not serve the model on a harness of this build.
+        HarnessUnavailable,
         /// With `inbox`, the client's store cannot be read or written.
         StoreUnavailable,
     };
@@ -712,6 +720,182 @@ pub const Session = struct {
         }
     };
 
+    /// What agents on other providers than the session's take from them. The session's caller adds
+    /// a place before an agent needs it, and drive threads read them.
+    const Places = struct {
+        mutex: std.Io.Mutex = .init,
+        list: std.ArrayList(*Place) = .empty,
+        /// The settings an agent on another provider shares with the session.
+        options: Options = .{},
+        facts: ?host.environment.Environment = null,
+    };
+
+    /// One provider on one harness.
+    const Place = struct {
+        id: []const u8,
+        opened: Opened,
+        profile: host.tree.Profile,
+    };
+
+    /// Where `Children.create` puts a child on provider `id`, whose place it adds.
+    fn placementOf(
+        self: *Session,
+        id: []const u8,
+        model: ?[]const u8,
+    ) Error!host.tree.Tree.Placement {
+        const root = self.opened.harness;
+        const provider = for (self.client.options.providers) |*p| {
+            if (std.mem.eql(u8, p.id, id)) break p;
+        } else return error.UnknownProvider;
+        if (provider == self.opened.provider) return .{ .id = "", .harness = treeHarness(root) };
+        // Without a model the child has to stay on its parent's provider, which the tree checks.
+        const named = model orelse return .{ .id = id, .harness = treeHarness(root) };
+        const target = Target.of(provider, named, null) catch return error.HarnessUnavailable;
+        const served = switch (target.harness) {
+            inline else => |harness| comptime engine.serves(harness),
+        };
+        if (!served) return error.HarnessUnavailable;
+        const hands = self.hand != null or self.default_hand != null;
+        if (hands and target.harness != .claude and target.harness != .codex)
+            return error.HandUnavailable;
+        // A Claude subscription expects Claude Code's prompt.
+        if (provider.plan != null and target.harness == .claude and
+            self.places.options.system != null) return error.InvalidCommand;
+        try self.addPlace(id, named, target.harness);
+        return .{ .id = id, .harness = treeHarness(target.harness) };
+    }
+
+    fn treeHarness(harness: Harness) @FieldType(host.tree.Profile, "harness") {
+        return switch (harness) {
+            inline else => |named| @field(
+                @FieldType(host.tree.Profile, "harness"),
+                @tagName(named),
+            ),
+        };
+    }
+
+    /// Adds what an agent on provider `id` and `harness` takes from it, once. A provider that the
+    /// client no longer has refuses every request, so an agent that a store restored on it ends
+    /// its turn with that error and goes on once a client has the provider again.
+    fn addPlace(
+        self: *Session,
+        id: []const u8,
+        model: []const u8,
+        harness: Harness,
+    ) error{OutOfMemory}!void {
+        std.debug.assert(id.len > 0);
+        for (self.places.list.items) |place|
+            if (place.opened.harness == harness and std.mem.eql(u8, place.id, id)) return;
+        const data = self.data.allocator();
+        const providers = self.client.options.providers;
+        const at: ?usize = for (providers, 0..) |p, i| {
+            if (std.mem.eql(u8, p.id, id)) break i;
+        } else null;
+        const name = try data.dupe(u8, id);
+        const provider: *const Provider = if (at) |i| &providers[i] else missing: {
+            const message = try data.print(
+                "The client has no provider named {s}, which this agent runs on.",
+                .{id},
+            );
+            const answer = try data.create(Missing);
+            answer.* = .{ .gpa = self.gpa, .refusal = try std.json.Stringify.valueAlloc(data, .{
+                .type = "error",
+                .@"error" = .{ .type = "invalid_request_error", .message = message },
+            }, .{}) };
+            const missing = try data.create(Provider);
+            missing.* = .{
+                .id = name,
+                .base_url = "missing://provider",
+                .api_key = "",
+                .transport = .{ .ctx = answer, .request = Missing.request },
+            };
+            break :missing missing;
+        };
+        // A provider may have stopped serving the harness, which its own answer then says.
+        const target = Target.of(provider, model, harness) catch Target{
+            .net = .{ .base_url = provider.base_url, .api_key = provider.api_key },
+            .harness = harness,
+        };
+        const limiter = provider.limiter orelse if (at) |i| &self.client.limiters[i] else held: {
+            const own = try data.create(host.net.Limiter);
+            own.* = .{};
+            break :held own;
+        };
+        var options = self.places.options;
+        options.harness = harness;
+        const code = harness == .claude or harness == .codex;
+        const place = try data.create(Place);
+        place.* = .{
+            .id = name,
+            .opened = .{ .provider = provider, .harness = harness, .window_set = false },
+            .profile = .{
+                .provider = target.net,
+                .login = loginOf(provider),
+                .limiter = limiter,
+                .harness = treeHarness(harness),
+                .settings = try self.sharedSettings(options, self.places.facts.?, .{
+                    .provider = try identityOf(data, provider.*),
+                    .plan = provider.plan != null,
+                    .code_mode = self.cells != null and code,
+                }),
+                .models = .{ .ctx = &place.opened, .of = Opened.known },
+            },
+        };
+        self.places.mutex.lockUncancelable(self.io);
+        defer self.places.mutex.unlock(self.io);
+        try self.places.list.append(data, place);
+    }
+
+    fn profileOf(
+        ctx: *anyopaque,
+        id: []const u8,
+        harness: @FieldType(host.tree.Profile, "harness"),
+    ) error{OutOfMemory}!*const host.tree.Profile {
+        const self: *Session = @ptrCast(@alignCast(ctx));
+        self.places.mutex.lockUncancelable(self.io);
+        defer self.places.mutex.unlock(self.io);
+        for (self.places.list.items) |place|
+            if (place.profile.harness == harness and std.mem.eql(u8, place.id, id))
+                return &place.profile;
+        // `Children.create` and the restore add every place before an agent runs on it.
+        unreachable;
+    }
+
+    /// Answers each request to a provider that the client no longer has.
+    const Missing = struct {
+        gpa: std.mem.Allocator,
+        refusal: []const u8,
+
+        const Body = struct {
+            gpa: std.mem.Allocator,
+            reader: std.Io.Reader,
+
+            fn close(ctx: ?*anyopaque) void {
+                const body: *Body = @ptrCast(@alignCast(ctx.?));
+                body.gpa.destroy(body);
+            }
+        };
+
+        fn request(
+            ctx: ?*anyopaque,
+            _: host.net.Transport.Request,
+        ) host.net.Transport.Error!host.net.Transport.Response {
+            const missing: *Missing = @ptrCast(@alignCast(ctx.?));
+            const body = missing.gpa.create(Body) catch return error.RequestFailed;
+            body.* = .{ .gpa = missing.gpa, .reader = .fixed(missing.refusal) };
+            return .{ .status = 400, .body = &body.reader, .ctx = body, .close = Body.close };
+        }
+    };
+
+    fn loginOf(provider: *const Provider) ?host.login.Source {
+        const plan = provider.plan orelse return null;
+        return .{
+            .home = plan.home,
+            .name = if (plan.kind == .claude) "claude.json" else "chatgpt.json",
+            .issuer = if (plan.kind == .claude) host.login.claude else host.login.chatgpt,
+        };
+    }
+
     /// Where a session sends a model's requests, and the harness that writes them.
     const Target = struct {
         net: host.net.Provider,
@@ -733,7 +917,9 @@ pub const Session = struct {
                     .key_header = provider.key_header,
                     .transport = provider.transport,
                 },
-                .harness = harness orelse .claude,
+                .harness = harness orelse switch (provider.harness) {
+                    inline else => |named| @field(Harness, @tagName(named)),
+                },
             };
             if (provider.definition == null) return target;
             const wanted: ?catalog.Harness = if (harness) |h| switch (h) {
@@ -874,11 +1060,7 @@ pub const Session = struct {
         self.net.session = self.id;
         self.provider = try identityOf(data, provider);
         // A plan's login authorizes every request, read and refreshed as `zeptos` reads it.
-        const login: ?host.login.Source = if (provider.plan) |plan| .{
-            .home = plan.home,
-            .name = if (plan.kind == .claude) "claude.json" else "chatgpt.json",
-            .issuer = if (plan.kind == .claude) host.login.claude else host.login.chatgpt,
-        } else null;
+        const login = loginOf(&provider);
         if (login) |source| if (!(self.net.useLogin(source) catch false)) return error.NoLogin;
         self.plan = login != null;
 
@@ -1007,6 +1189,20 @@ pub const Session = struct {
             };
         errdefer if (self.tree_log) |*l| l.deinit();
         if (self.tree_log) |*log| log.count = self.locked.tree_count orelse log.count;
+        if (options.max_depth > 0) {
+            self.places.facts = facts;
+            self.places.options = options;
+            // `given`'s slices are the caller's. What the lead's model and result alone take stays
+            // with it.
+            self.places.options.system = if (options.system) |s| try data.dupe(u8, s) else null;
+            self.places.options.resource_id =
+                if (options.resource_id) |r| try data.dupe(u8, r) else null;
+            self.places.options.model = null;
+            self.places.options.effort = null;
+            self.places.options.max_tokens = null;
+            self.places.options.output_schema = null;
+            self.places.options.compaction = .{};
+        }
         if (options.max_depth > 0) self.agents = try host.tree.Tree.create(gpa, io, .{
             .crashes = if (self.owner) |*o| o.log.crashes() else 0,
             .root_id = self.id,
@@ -1022,17 +1218,11 @@ pub const Session = struct {
                 },
                 .login = login,
                 .limiter = self.net.limiter.?,
-                .harness = switch (options.harness.?) {
-                    .claude => .claude,
-                    .plain => .plain,
-                    .codex => .codex,
-                    .generic => .generic,
-                    .grok => .grok,
-                    .gemini => .gemini,
-                },
+                .harness = treeHarness(options.harness.?),
                 .settings = shared,
                 .models = .{ .ctx = &self.opened, .of = Opened.known },
             },
+            .profiles = .{ .ctx = self, .of = profileOf },
             .deadlines = client.options.deadlines,
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
@@ -1526,7 +1716,8 @@ pub const Session = struct {
 
     /// The agent tree at this moment, root first. Empty of children without `max_depth`.
     pub fn tree(self: *Session, gpa: std.mem.Allocator) error{OutOfMemory}!Tree {
-        if (self.agents) |t| return Tree.snapshot(gpa, t);
+        const root = self.treeRoot();
+        if (self.agents) |t| return Tree.snapshot(gpa, t, root);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
         const nodes = try arena.allocator().alloc(Tree.Node, 1);
@@ -1538,10 +1729,21 @@ pub const Session = struct {
             .status = .running,
             .mode = .foreground,
             .prompt = "",
+            .provider = try arena.allocator().dupe(u8, root.provider),
+            .model = try arena.allocator().dupe(u8, root.model),
+            .harness = self.harness,
         };
         const records = try arena.allocator().alloc(@import("core").tree.Node, 1);
         records[0] = .{ .status = .running };
         return .{ .arena = arena, .nodes = nodes, .records = records };
+    }
+
+    fn treeRoot(self: *const Session) Tree.Root {
+        std.debug.assert(self.provider_at < self.client.options.providers.len);
+        return .{
+            .provider = self.client.options.providers[self.provider_at].id,
+            .model = self.engine.model,
+        };
     }
 
     // Admissions share the TypeScript wire shape: a string, node number or list of either.
@@ -1791,6 +1993,10 @@ pub const Session = struct {
         for (infos[1..], 1..) |info, i| {
             const id: u32 = @intCast(i);
             if (self.children.contains(id)) continue;
+            const harness: Harness = switch (info.harness) {
+                inline else => |named| @field(Harness, @tagName(named)),
+            };
+            if (info.provider.len > 0) try self.addPlace(info.provider, info.model, harness);
             const state = try data.create(ChildState);
             state.* = .{
                 .session_id = try data.dupe(u8, info.session),
@@ -1828,7 +2034,12 @@ pub const Session = struct {
             mode: Tree.Mode = .background,
             /// Defaults to the parent for an initial prompt, otherwise the host.
             completion: ?Tree.Completion = null,
+            /// Null keeps the parent's model.
             model: ?[]const u8 = null,
+            /// The id of the client's provider that serves the child, on the harness that the
+            /// provider names for `model`. Null keeps the parent's. Another provider needs
+            /// `model`, and the child then runs at its model's own effort.
+            provider: ?[]const u8 = null,
             hand: ?[]const u8 = null,
         };
 
@@ -1867,6 +2078,10 @@ pub const Session = struct {
                     .mode = options.mode,
                     .completion = options.completion,
                     .model = options.model,
+                    .provider = if (options.provider) |provider|
+                        try s.placementOf(provider, options.model)
+                    else
+                        null,
                     .hand = options.hand,
                 },
             ) catch |err| {
@@ -2056,15 +2271,7 @@ pub const Session = struct {
                 options.depth orelse std.math.maxInt(u8),
             );
             const nodes = try arena.alloc(Tree.Node, infos.len);
-            for (infos, nodes) |info, *node| node.* = .{
-                .id = info.id,
-                .session_id = info.session,
-                .parent_id = info.node.parent,
-                .depth = info.node.depth,
-                .status = info.node.status,
-                .mode = info.mode,
-                .prompt = info.prompt,
-            };
+            for (infos, nodes) |info, *node| node.* = Tree.nodeOf(info, self.session.treeRoot());
             return nodes;
         }
 
@@ -2544,10 +2751,6 @@ pub const Session = struct {
     /// A session that holds a lease keeps the model of a switch without `harness` in its store. It
     /// reopens on that model while its `model` option stays the same.
     pub const SettingsError = Error || error{
-        /// `provider` names no provider of the client.
-        UnknownProvider,
-        /// The provider does not serve the protocol `harness` speaks.
-        HarnessUnavailable,
         /// The provider's `plan` names no login this build reads.
         NoLogin,
     };
@@ -2688,6 +2891,33 @@ pub const Session = struct {
         facts: host.environment.Environment,
         known: host.tree.Known,
     ) engine.Error![]const u8 {
+        const prefix = try self.sharedSettings(options, facts, .{
+            .provider = self.provider,
+            .plan = self.plan,
+            .code_mode = self.cells != null,
+        });
+        var bytes: std.Io.Writer.Allocating = .init(self.gpa);
+        defer bytes.deinit();
+        writeOwn(&bytes.writer, self, prefix, known) catch return error.OutOfMemory;
+        try self.engine.command(bytes.written());
+        return prefix;
+    }
+
+    /// What a node's settings name of its provider.
+    const On = struct {
+        /// `identityOf` the provider.
+        provider: []const u8,
+        plan: bool,
+        code_mode: bool,
+    };
+
+    /// The settings that the nodes on one provider and `options.harness` share.
+    fn sharedSettings(
+        self: *Session,
+        options: Options,
+        facts: host.environment.Environment,
+        on: On,
+    ) error{OutOfMemory}![]const u8 {
         // A model without a workspace learns the sandbox's tools from their declaration.
         const workspace = self.workspace != null or self.hand != null or self.default_hand != null;
         const declared: ?[]u8 = if (comptime !engine.serves(.codex) and !engine.serves(.claude))
@@ -2696,24 +2926,19 @@ pub const Session = struct {
         defer if (declared) |d| self.gpa.free(d);
         var shared: std.Io.Writer.Allocating = .init(self.gpa);
         defer shared.deinit();
-        writeSettings(&shared.writer, self, options, facts, declared) catch
+        writeSettings(&shared.writer, self, options, facts, declared, on) catch
             return error.OutOfMemory;
         shared.writer.undo(1);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        const rules = try self.loadRules(arena.allocator(), self.harness);
+        const rules = try self.loadRules(arena.allocator(), options.harness.?);
         if (rules.instructions.len + rules.skills.len > 0) {
             const text = std.json.Stringify.valueAlloc(arena.allocator(), rules, .{}) catch
                 return error.OutOfMemory;
             std.debug.assert(text[0] == '{');
             shared.writer.print(",{s}", .{text[1 .. text.len - 1]}) catch return error.OutOfMemory;
         }
-        const prefix = try self.data.allocator().dupe(u8, shared.written());
-        var bytes: std.Io.Writer.Allocating = .init(self.gpa);
-        defer bytes.deinit();
-        writeOwn(&bytes.writer, self, prefix, known) catch return error.OutOfMemory;
-        try self.engine.command(bytes.written());
-        return prefix;
+        return self.data.allocator().dupe(u8, shared.written());
     }
 
     /// The settings only this session has, after `prefix`.
@@ -2793,6 +3018,7 @@ pub const Session = struct {
         options: Options,
         facts: host.environment.Environment,
         declared: ?[]const u8,
+        on: On,
     ) std.Io.Writer.Error!void {
         const client = self.client.options;
         var json: std.json.Stringify = .{
@@ -2804,8 +3030,8 @@ pub const Session = struct {
         try put(&json, "type", "settings");
         try put(&json, "harness", @tagName(options.harness.?));
         try put(&json, "model", options.model);
-        try put(&json, "provider", self.provider);
-        if (self.plan) try put(&json, "plan", true);
+        try put(&json, "provider", on.provider);
+        if (on.plan) try put(&json, "plan", true);
         try put(&json, "system", options.system);
         try put(&json, "max_tokens", options.max_tokens);
         if (options.effort) |effort| try put(&json, "effort", @tagName(effort));
@@ -2829,7 +3055,7 @@ pub const Session = struct {
         if (options.max_depth > 0) try put(&json, "max_depth", options.max_depth);
         if (options.relative_addressing) try put(&json, "relative_addressing", true);
         if (options.resource_id) |id| try put(&json, "resource_id", id);
-        if (self.cells != null) try put(&json, "orchestration", "code-mode");
+        if (on.code_mode) try put(&json, "orchestration", "code-mode");
         if (self.client.stream) |s| {
             try put(&json, "live_deltas", true);
             try put(&json, "tool_input_deltas", s.tool_input);

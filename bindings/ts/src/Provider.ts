@@ -81,6 +81,11 @@ export type Provider<id extends string = string, model extends string = string> 
   readonly '~models'?: model | undefined
   /** The API origin that the engine's request paths, such as `/v1/messages`, are appended to. */
   readonly baseUrl: string
+  /**
+   * The harness that runs the provider's models when neither the caller nor `route` names one.
+   * @default 'claude'
+   */
+  readonly harness?: Harness | undefined
   /** Returns the credentials to add to one request. */
   headers?: ((request: Transport.Request) => HeadersInit | Promise<HeadersInit>) | undefined
   /** Names the provider when a client has several. */
@@ -105,7 +110,7 @@ export type Provider<id extends string = string, model extends string = string> 
    * Picks the harness, base URL, and context window of a model, on `harness` when the caller names
    * one. Returns undefined when the provider does not serve the harness's protocol, or serves it to
    * another harness. A session on a provider with it needs a `model`.
-   * @default the `claude` harness at `baseUrl`
+   * @default `harness` at `baseUrl`
    */
   readonly route?:
     | ((options: { harness: Harness | undefined; model: string }) => Route | undefined)

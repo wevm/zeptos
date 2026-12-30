@@ -78,14 +78,20 @@ export const refusals = [
 export type Node = {
   /** The root's depth is 0, and a child's is its parent's plus one. */
   depth: number
+  /** The harness that the node runs. */
+  harness: (typeof harnesses)[number]
   /** The node's id. The root is 0. */
   id: number
   /** The node's execution mode. */
   mode: Tree.Node['mode']
+  /** The node's model, empty for the root. */
+  model: string
   /** The node's parent, or `null` for the root. */
   parent: number | null
   /** The node's initial prompt. */
   prompt: string
+  /** The id of the node's provider, empty for the root's. */
+  provider: string
   /** The node's session id. */
   session: string
   /** The node's status. */
@@ -100,6 +106,8 @@ export type Child = {
   id: number
   /** The model the child runs. */
   model: string
+  /** What the child takes from its provider. */
+  profile: Profile
   /** The child's session id. */
   session: string
 }
@@ -153,6 +161,8 @@ export type Host = {
     model?: string | undefined
     parentId: number
     prompt: string
+    /** Another provider than the parent's, empty for the root's, and the harness on it. */
+    provider?: { harness: Profile['harness']; id: string } | undefined
     requestId: string
     rootModel: string
   }): Promise<number>
@@ -323,8 +333,10 @@ export declare namespace open {
      */
     open(child: Child): Engine.Engine
     policy?: Tree.Policy | undefined
-    /** The root's provider, which every node runs on. */
+    /** The root's provider, which a node runs on unless its creation names another. */
     profile: Profile
+    /** The profile of a node on another provider than the root's. */
+    profileOf(node: Pick<Node, 'harness' | 'provider'>): Profile
     /** The agent tools' relative forms: `"parent"` and `relation` (D-7). */
     relativeAddressing?: boolean | undefined
     /** Reports mail the engine rejected after the tree admitted it. */
@@ -474,9 +486,8 @@ function take(exports: Exports, result: number) {
 }
 
 function open(exports: Exports, handle: number, options: open.Options, release: () => void) {
-  const { profile } = options
   /** Each child's engine from its first mail until it stops, and whether its turn runs. */
-  const children = new Map<number, { engine: Engine.Engine; model: string; effort: string }>()
+  const children = new Map<number, { engine: Engine.Engine; model: string }>()
   const stopped = new Set<number>()
   /** Running children told to close, which stop once their canceled turn ends. */
   const closing = new Set<number>()
@@ -566,6 +577,7 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     if (open) return open.engine
     const snapshot = page({ limit: 1, start: node })[0]
     if (!snapshot) return undefined
+    const profile = snapshot.provider ? options.profileOf(snapshot) : options.profile
     const shared = encoder.encode(profile.settings)
     const settings = take(
       exports,
@@ -576,12 +588,15 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     const commands = settings.split('\0').filter((command) => command.length > 0)
     let top = snapshot
     while (top.parent) top = page({ limit: 1, start: top.parent })[0]!
-    const { effort = '', model = '' } = JSON.parse(commands[1] ?? '{}') as {
-      effort?: string
-      model?: string
-    }
-    const engine = options.open({ agent: top.session, id: node, model, session: snapshot.session })
-    children.set(node, { effort, engine, model })
+    const { model } = snapshot
+    const engine = options.open({
+      agent: top.session,
+      id: node,
+      model,
+      profile,
+      session: snapshot.session,
+    })
+    children.set(node, { engine, model })
     const window = profile.windowOf?.(model) ?? 0
     if (window > 0)
       commands.push(JSON.stringify({ type: 'settings', context_window_tokens: window }))
@@ -773,8 +788,8 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     async call(call) {
       // The root names its model on each call, since its host may switch it between requests.
       const model = call.node === 0 ? call.model : (children.get(call.node)?.model ?? options.model)
-      const effort =
-        call.node === 0 ? profile.effort : (children.get(call.node)?.effort ?? profile.effort)
+      // The table inherits a child's own effort.
+      const { effort } = options.profile
       const random = crypto.getRandomValues(new Uint8Array(16))
       const inputs = [call.name, call.raw, model, effort, call.hand ?? ''].map((text) =>
         encoder.encode(text),
@@ -830,18 +845,21 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
       return code === 0 ? undefined : refusals[code - 1]
     },
     async create(input) {
-      const { completion, hand, mode, model, parentId, prompt, requestId, rootModel } = input
+      const { completion, hand, mode, model, parentId, prompt, provider, requestId, rootModel } =
+        input
       const body = JSON.stringify({
         request_id: requestId,
         prompt,
         mode,
         completion,
         model,
+        provider: provider?.id,
+        harness: provider?.harness,
         hand,
       })
       // The table inherits a non-root parent's settings even if its engine has no drive.
-      const inputs = [body, rootModel, profile.effort, options.defaultHand ?? ''].map((value) =>
-        encoder.encode(value),
+      const inputs = [body, rootModel, options.profile.effort, options.defaultHand ?? ''].map(
+        (value) => encoder.encode(value),
       )
       const random = crypto.getRandomValues(new Uint8Array(16))
       const code = withBytes(exports, [...inputs, random], (pointers) => {

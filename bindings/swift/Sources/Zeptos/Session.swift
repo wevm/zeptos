@@ -115,7 +115,8 @@ import Foundation
     public var effort: String?
     /// The default hand id. Required when the client offers multiple named hands.
     public var hand: String?
-    /// `claude`, `plain`, `codex`, `generic`, `grok`, or `gemini`. @default 'claude'
+    /// `claude`, `plain`, `codex`, `generic`, `grok`, or `gemini`. @default the one the provider
+    /// names
     public var harness: String?
     /// The session id. @default a random UUID
     public var id: String?
@@ -125,8 +126,8 @@ import Foundation
     public var leaseMs: Int?
     /// The most active agents. Idle host-created threads keep their identities. @default 255
     public var maxAgents: Int?
-    /// How many levels deep the model may start agents, on the session's harness. A plain agent
-    /// gets only the agent tools. @default 0
+    /// How many levels deep the model may start agents, on their parent's harness and
+    /// provider. A plain agent gets only the agent tools. @default 0
     public var maxDepth: Int?
     /// The most agents whose turns run at once. @default 64
     public var maxDrives: Int?
@@ -311,6 +312,9 @@ import Foundation
   var inbox:
     (claimed: () -> UInt64, release: (Bool) async -> Void, stop: () async -> Void)?
   var known: (requests: Set<String>, steered: Set<String>)?
+  /// The harness and the provider's id that the session opened on. Empty on a device that shares a
+  /// session.
+  var lead = AgentTree.Place(harness: "", provider: "")
   /// The context window of a model on the session's provider, or 0 when it is unknown. Nil when
   /// the caller set the window or the provider has no definition.
   var windowOf: ((String) -> Int)?
@@ -351,14 +355,19 @@ import Foundation
   }
 
   /// `options` with the harness and context window its provider names for its model, and the route
-  /// they come from. A provider without a `route` changes nothing.
+  /// they come from. A provider without a `route` changes only a missing harness, to its own.
   private static func route(_ client: Client, _ options: CreateOptions) throws
     -> (CreateOptions, Provider.Route?)
   {
     let provider =
       options.provider == nil
       ? client.providers.first : client.providers.first { $0.id == options.provider }
-    guard let provider, let route = provider.route else { return (options, nil) }
+    guard let provider else { return (options, nil) }
+    guard let route = provider.route else {
+      var routed = options
+      routed.harness = options.harness ?? provider.harness
+      return (routed, nil)
+    }
     guard let model = options.model else {
       throw InvalidOptionError(
         option: "model", reason: "needs to name a model of the `\(provider.id)` provider")
@@ -436,6 +445,7 @@ import Foundation
       id: id, client: client, model: switches?.model ?? model,
       resourceId: options.resourceId, store: store)
     session.switches = switches
+    session.lead = AgentTree.Place(harness: options.harness ?? "claude", provider: chosen.id)
     session.priceOf = chosen.price
     let state = OpenState(journaled: journal.count, written: log.count)
     if let own = chosen.route, let route,
@@ -508,7 +518,7 @@ import Foundation
     // Runs a `run_on_hand` call: each step is an `sh.command` on the turn's hand or the other.
     func offload(
       _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String, _ own: String,
-      model: String?
+      harness: String, model: String?
     ) async -> (error: Bool, text: String) {
       func reach(_ hand: String) async -> String? {
         guard let target = configured.hands[hand],
@@ -525,18 +535,19 @@ import Foundation
             return await run(
               Engine.Call(
                 cell: false, id: "\(call.id)-\(count)", input: .null, name: "sh.command", raw: input),
-              signal, sessionId, configured.hands[hand], model: model)
+              signal, sessionId, configured.hands[hand], harness: harness, model: model)
           })
       } catch {
         return (true, describe(error))
       }
     }
 
-    // Runs one call of a plugin tool or the workspace for session `sessionId`. `model` is the
-    // child's, or nil for the root, whose model can change between requests.
+    // Runs one call of a plugin tool or the workspace for session `sessionId` on `harness`. `model`
+    // is the child's, or nil for the root, whose model can change between requests.
     func run(
       _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String,
-      _ workspace: Plugin.Workspace?, model: String?, hand: String = "", resumed: Bool = false
+      _ workspace: Plugin.Workspace?, harness: String, model: String?, hand: String = "",
+      resumed: Bool = false
     ) async -> (
       error: Bool, text: String
     ) {
@@ -547,7 +558,7 @@ import Foundation
         return session.status != .closed && !signal.aborted && monotonicMs() < expires
       }
       if call.name == configured.offload {
-        return await offload(call, signal, sessionId, hand, model: model)
+        return await offload(call, signal, sessionId, hand, harness: harness, model: model)
       }
       guard let plugin = configured.tools[call.name], let tool = plugin.ops.tool else {
         // The workspace answers every other name, with its own text for one it lacks.
@@ -573,7 +584,7 @@ import Foundation
                       Engine.Call(
                         cell: false, id: callId, input: (try? JSON.parse(input)) ?? .null,
                         name: name, raw: input), signal, sessionId, workspace,
-                      model: model, resumed: resumed)
+                      harness: harness, model: model, resumed: resumed)
                   }) : nil))
         } catch {
           return (true, describe(error))
@@ -609,16 +620,18 @@ import Foundation
       toolMs: toolMs)
     let modelCalls = client.options.limits?.modelCalls ?? 500
     // A throttled answer to one session holds the provider's other sessions too.
-    let limiter: Provider.Limiter = {
+    func limiterOf(_ provider: Provider) -> Provider.Limiter {
       if let own = provider.limiter { return own }
       if let shared = client.limiters.known[provider.id] { return shared }
       let made = Provider.limiter()
       client.limiters.known[provider.id] = made
       return made
-    }()
+    }
+    let limiter = limiterOf(provider)
     let maxDepth = options.maxDepth ?? 0
     let maxDrives = options.maxDrives ?? 64
     let hand = configured.workspace?.hand
+    let hands = hand != nil || named || configured.workspace?.selectHand != nil
     // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
     // with the workspace that runs the cells' calls, or the default `codeMode()`. Asked for by a
     // client plugin, it runs without a workspace too, and its cells call only the plugins' tools.
@@ -640,7 +653,6 @@ import Foundation
       if maxDepth > 0 && workspace == nil {
         return InvalidOptionError(option: "maxDepth", reason: "needs the workspace plugin")
       }
-      let hands = hand != nil || named || configured.workspace?.selectHand != nil
       if hands && harness != "codex" && harness != "claude" {
         return InvalidOptionError(
           option: "harness", reason: "needs to be `codex` or `claude` with the hand plugin")
@@ -692,12 +704,14 @@ import Foundation
     var declared: String?
     if env == nil, let cells = rootCells { declared = try await CellModule.declarations(cells) }
     // A hand's files may be on another machine, where the workspace plugin does not read.
-    let reads = harness != "plain" && defaultHand == nil
+    func rulesOf(_ harness: String) async throws -> Plugin.Workspace.Rules? {
+      if harness == "plain" || defaultHand != nil { return nil }
+      // The gemini harness's texts are zeptos's own too, so it reads the generic one's files.
+      return try await configured.workspace?.rules?(harness == "gemini" ? "generic" : harness)
+    }
     let rules: Plugin.Workspace.Rules?
     do {
-      rules = reads ? try await configured.workspace?.rules?(
-        // The gemini harness's texts are zeptos's own too, so it reads the generic one's files.
-        harness == "gemini" ? "generic" : harness) : nil
+      rules = try await rulesOf(harness)
     } catch {
       // The session never opens, so no later dispose releases its lease.
       session.emit(.status, .closed)
@@ -724,8 +738,7 @@ import Foundation
         ("date", .string(Session.today())),
         // The time zone every harness but claude and plain tells the model, as the native host
         // reads it.
-        ("timezone", ["codex", "gemini", "generic", "grok"].contains(options.harness ?? "")
-          ? .string(Session.timezone()) : nil),
+        ("timezone", Session.readsTimezone(harness) ? .string(Session.timezone()) : nil),
         ("context_window_tokens", compaction?.windowTokens.map { .number(Double($0)) }),
         ("max_depth", maxDepth > 0 ? .number(Double(maxDepth)) : nil),
         ("relative_addressing", options.relativeAddressing == true ? .bool(true) : nil),
@@ -782,8 +795,7 @@ import Foundation
     if let hooks {
       hookHost = { payload, signal in await Hook.run(hooks, payload: payload, signal: signal) }
     }
-    let open: @ZeptosActor (UInt32, String, String?, Int) throws -> Engine = {
-      node, sessionId, model, journaled in
+    let open: AgentTree.Opening = { node, sessionId, model, journaled, profile in
       let root = node == 0
       let log = session.agents?.logs[node]
       let current = root ? state : OpenState(journaled: journaled, written: log?.written ?? 0)
@@ -797,11 +809,14 @@ import Foundation
             return await tree.call(node, call, hand: root ? current.hand : "")
           }
           return await run(
-            call, signal, sessionId, current.workspace, model: model, hand: current.hand,
-            resumed: journaled > 0)
+            call, signal, sessionId, current.workspace, harness: profile.harness, model: model,
+            hand: current.hand, resumed: journaled > 0)
         },
         cells: try {
-          guard codeMode else { return nil }
+          // Code Mode runs on two harnesses, and an agent on another one calls its tools directly.
+          guard codeMode, profile.harness == "claude" || profile.harness == "codex" else {
+            return nil
+          }
           // The root takes the cells opened above, and each agent opens its own.
           if root, let cells = rootCells {
             rootCells = nil
@@ -834,7 +849,7 @@ import Foundation
         },
         fail: fail, hook: root ? hookHost : nil,
         idle: { signal in await current.workspace?.idle?(sessionId, signal) ?? false },
-        modelCalls: modelCalls, limiter: limiter,
+        modelCalls: modelCalls, limiter: profile.limiter,
         notices: { current.workspace?.notices?(sessionId) ?? [] },
         permit: { call, signal in
           do {
@@ -845,7 +860,7 @@ import Foundation
                 signal: signal))
           } catch { return describe(error) }
         },
-        provider: provider, reap: { current.workspace?.reap?(sessionId) },
+        provider: profile.provider, reap: { current.workspace?.reap?(sessionId) },
         selectHand: { selector, signal in
           // A failed or cancelled selection cannot leave another turn's workspace available.
           current.hand = ""
@@ -901,6 +916,62 @@ import Foundation
         throw error
       }
     }
+    let profile = AgentTree.Profile(
+      // As `childEffort` in `src/engine.zig`: these APIs apply the model's own effort when none is
+      // set.
+      effort: options.effort ?? (harness == "claude" || harness == "codex" ? "medium" : ""),
+      harness: harness, limiter: limiter, priceOf: session.priceOf, provider: provider,
+      settings: Array(JSON.object(opening).text.dropLast().utf8), windowOf: session.windowOf)
+    // What agents on other providers than the session's take from them.
+    var profiles: [AgentTree.Place: AgentTree.Profile] = [:]
+
+    // Adds the profile of an agent at `place`, once.
+    func addProfile(_ place: AgentTree.Place, _ model: String) async throws {
+      if profiles[place] != nil { return }
+      // An agent restored on a provider the client no longer has ends its turn with that error, and
+      // goes on once a client has the provider again.
+      let chosen =
+        client.providers.first { $0.id == place.provider } ?? missingProvider(place.provider)
+      let harness = place.harness
+      let provider = chosen.route?(model, harness).map { chosen.at($0.baseUrl) } ?? chosen
+      let rules = try await rulesOf(harness)
+      let cells = codeMode && (harness == "claude" || harness == "codex")
+      // The effort, the token limit, and the window that the caller chose are for the lead's model.
+      let own: [String: JSON?] = [
+        "context_window_tokens": .some(nil), "effort": .some(nil), "harness": .string(harness),
+        "instructions": .some(text(rules?.instructions)), "max_tokens": .some(nil),
+        "model": .some(nil), "orchestration": .some(cells ? "code-mode" : nil),
+        "plan": .some(chosen.plan ? .bool(true) : nil),
+        "provider": .string("\(provider.id) \(provider.baseUrl)"),
+        "skills": .some(text(rules?.skills)),
+        "timezone": .some(
+          Session.readsTimezone(harness) ? .string(Session.timezone()) : nil),
+      ]
+      let settings = opening.map { field in (field.0, own[field.0] ?? field.1) }
+      profiles[place] = AgentTree.Profile(
+        effort: "", harness: harness, limiter: limiterOf(chosen), priceOf: chosen.price,
+        provider: provider, settings: Array(JSON.object(settings).text.dropLast().utf8),
+        windowOf: chosen.route.map { route in { route($0, harness)?.contextWindow ?? 0 } })
+    }
+
+    let place: AgentTree.Placing = { id, model in
+      guard let chosen = client.providers.first(where: { $0.id == id }) else {
+        throw InvalidOptionError(option: "provider", reason: "names no provider of the client")
+      }
+      let harness = chosen.route?(model, nil)?.harness ?? chosen.harness ?? "claude"
+      if hands && harness != "codex" && harness != "claude" {
+        throw InvalidOptionError(
+          option: "provider",
+          reason: "needs to run the model on `codex` or `claude` with the hand plugin")
+      }
+      // A Claude subscription expects Claude Code's prompt.
+      if chosen.plan && harness == "claude" && options.system != nil {
+        throw InvalidOptionError(
+          option: "provider", reason: "takes no `system` on a Claude subscription")
+      }
+      try await addProfile(AgentTree.Place(harness: harness, provider: id), model)
+      return harness
+    }
     do {
       if maxDepth > 0 {
         let saved = try await AgentTree.read(session, journal: journal, hands: session.hands)
@@ -910,17 +981,14 @@ import Foundation
           await owner?.release(false)
           return open
         }
-        let profile = AgentTree.Profile(
-          // As `childEffort` in `src/engine.zig`: these APIs apply the model's own effort when none
-          // is set.
-          effort: options.effort ?? (harness == "claude" || harness == "codex" ? "medium" : ""),
-          harness: harness, priceOf: session.priceOf,
-          settings: Array(JSON.object(opening).text.dropLast().utf8), windowOf: session.windowOf)
+        for (place, model) in saved.places { try await addProfile(place, model) }
         session.agents = try AgentTree(
           session, options: options, profile: profile, defaultHand: defaultHand, saved: saved,
-          crashes: owner?.crashes ?? 0, open: open)
+          crashes: owner?.crashes ?? 0,
+          // `createChild` and the restore add each profile before its agent runs.
+          profileOf: { profiles[$0]! }, place: place, open: open)
       }
-      session.engine = try open(0, id, nil, journal.count)
+      session.engine = try open(0, id, nil, journal.count, profile)
     } catch {
       session.agents?.close()
       session.agents = nil
@@ -1115,6 +1183,9 @@ import Foundation
     formatter.dateFormat = "yyyy-MM-dd"
     return formatter.string(from: Date())
   }
+
+  /// Whether the harness tells the model the time zone.
+  static func readsTimezone(_ harness: String) -> Bool { harness != "claude" && harness != "plain" }
 
   /// The time zone the codex harness tells the model: `TZ`, else the zone `/etc/localtime`
   /// links to, else the system's, as `Environment.timezone` reads it.
@@ -1948,4 +2019,16 @@ struct Requests {
 
   /// The requests in arrival order.
   var values: [Session.Request] { ids.compactMap { items[$0] } }
+}
+
+/// Refuses every request of an agent whose provider the client no longer has.
+private func missingProvider(_ id: String) -> Provider {
+  let message = "The client has no provider named \(id), which this agent runs on."
+  let body = JSON.object([
+    ("type", .string("error")),
+    ("error", .object([("type", .string("invalid_request_error")), ("message", .string(message))])),
+  ]).text
+  return Provider.from(
+    baseUrl: "missing://provider", id: id,
+    transport: Transport.from { _ in .init(status: 400, body: .init(bytes: Array(body.utf8))) })
 }

@@ -231,6 +231,11 @@ A restart rebuilds the table from the latest row of each node. It treats a node 
 as closed. For every other finished revision it looks for the key in the parent's journal and
 delivers only what is missing.
 
+The row of a node on another provider than the root's holds `agent`, with its session, provider and
+harness, in place of `session`. The node resumes on that provider. If the host no longer has it, the
+node's requests fail and no other provider reads its history. A version that knows one provider for
+each tree finds no `session` in such a row and refuses the tree.
+
 An unread message lives in memory. A crash loses it, and also a completion that a running turn had
 accepted and not read.
 
@@ -240,6 +245,7 @@ The host can create children itself, through `child.create`, and talk to them di
 D-9 outside the model.
 
 - **Receipt.** `create_id` names a creation, and the tree saves it before the child's first drive. A repeat with the same ID and prompt returns the same child, and a repeat with another prompt or other options conflicts.
+- **Provider.** A creation can name another provider of the client, with a model. The child then runs the harness that the provider names for the model, at the model's own effort, and the agents it starts inherit all three. Without one, the child keeps its parent's provider and harness.
 - **Ownership.** The root owns the child through `owner/<child>`, and `log/<child>` keeps its committed events, also after a close. A restart logs the end of a turn that the log lost ([J17](../006-journal/README.md)). The log ends a turn before the row in `tree/<root>` does.
 - **Recipients.** A prompt can name 1 to 16 recipients for its result: the host, the parent or other agents.
 - **Withdrawal.** A withdrawal removes the named prompt from the child's mail. After delivery, the child's engine decides a cancel by request ID.

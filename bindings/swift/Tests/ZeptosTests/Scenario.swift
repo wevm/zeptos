@@ -471,6 +471,27 @@ enum Scenario {
               steer: send["steer"]?.bool))
         } else if let wait = step["wait"]?.string {
           results.append(outcome(try await session.wait(requestId: wait)))
+        } else if let child = step["child"] {
+          let node = try await Session.createChild(
+            session, parentId: child["parentId"]?.int ?? 0, requestId: child["requestId"]?.string,
+            prompt: child["prompt"]?.string,
+            completion: child["private"]?.bool == true ? .host : nil,
+            model: child["model"]?.string, provider: child["provider"]?.string)
+          let fields: [(String, JSON?)] = [
+            ("harness", .string(node.harness)), ("id", .number(Double(node.id))),
+            ("model", .string(node.model)), ("provider", .string(node.provider)),
+          ]
+          results.append(.object([("child", .object(fields))]))
+        } else if let send = step["childSend"] {
+          _ = try await Session.sendChild(
+            session, id: send["id"]?.int ?? 0, prompt: send["prompt"]?.string ?? "",
+            requestId: send["requestId"]?.string)
+        } else if let wait = step["childWait"] {
+          // The first turn has a request once it starts.
+          try await session.settle()
+          let request = try await Session.waitChild(
+            session, id: wait["id"]?.int ?? 0, requestId: wait["requestId"]?.string ?? "")
+          results.append(outcome(request))
         } else if let steer = step["steer"]?.string {
           _ = try await session.steer(requestId: steer)
         } else if let cancel = step["cancel"] {
@@ -571,7 +592,7 @@ enum Scenario {
         scenario["concurrent"]?.bool == true && scope.hasPrefix("tree/")
           ? lastByNode(all) : .array(all))
       let name = scope.replacingOccurrences(
-        of: #"^(journal|log|owner)/[0-9a-f]{32}$"#, with: "$1/<hex>", options: .regularExpression)
+        of: #"^(child|journal|log|owner)/[0-9a-f]{32}$"#, with: "$1/<hex>", options: .regularExpression)
       scoped.append((fix(.string(name)).string ?? name, rows, rows.text))
     }
     scoped.sort { ($0.name, $0.text) < ($1.name, $1.text) }
@@ -790,6 +811,9 @@ enum Scenario {
     case let error as Session.CommandError where error.code == "queue-full": return "QueueFull"
     case let error as Session.CommandError where error.code == "invalid-command":
       return "InvalidCommand"
+    case let error as Session.CommandError where error.code == "conflict": return "Conflict"
+    case let error as Session.InvalidOptionError where error.option == "provider":
+      return "UnknownProvider"
     case is Session.CompactionError: return "CompactionFailed"
     case is Session.RequestNotFoundError: return "RequestNotFound"
     default: return nil
@@ -851,7 +875,7 @@ enum Scenario {
       return .array(items.map { normalize($0, workdir: workdir, dates: dates) })
     case let .object(entries):
       return .object(entries.map { key, item in
-        let child = (key == "session" && value["node"] != nil)
+        let child = (key == "session" && (value["node"] != nil || value["harness"] != nil))
           || (key == "session_id" && (value["kind"] != nil
             || (value["agent_id"] != nil && value["mode"] != nil)))
         if child, item.string?.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {

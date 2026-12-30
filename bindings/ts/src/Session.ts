@@ -46,6 +46,7 @@ import * as AgentTree from './internal/Tree.js'
 import * as Plugin from './Plugin.js'
 import * as Provider from './Provider.js'
 import * as Store from './Store.js'
+import * as Transport from './Transport.js'
 import type * as Tree from './Tree.js'
 
 /** A session's lifecycle: open from {@link create} until {@link dispose}. */
@@ -220,14 +221,17 @@ type Base<
 }
 
 type TreeRow = {
+  /** Only a node on another provider than the root's has it, in place of `session`. */
+  agent?: { harness: Provider.Harness; provider: string; session: string }
   create_id?: string
   hand?: string
   idle?: boolean
+  model: string
   node: number
   parent: number
   reports?: readonly { targets: readonly number[] }[]
   revision?: number
-  session: string
+  session?: string
   status: Tree.Status
   virgin?: boolean
   waited?: number
@@ -291,12 +295,19 @@ type Internal = {
     | undefined
   /** Every request id the session's log names, and those steered into a turn, with `inbox`. */
   known: { requests: Set<string>; steered: Set<string> } | undefined
+  /** The provider and harness the session opened on. Unset while another process runs it. */
+  lead: { harness: Provider.Harness; provider: string } | undefined
   /** The last assistant message of each request the log has not ended. */
   messages: Map<string, string>
   /** The model of the running request, or the last one to run, for the workspace and the tree. */
   model: string
   /** The model that ran each request the log had not ended at open. */
   models: Map<string, string>
+  /**
+   * Prepares provider `id` for an agent on `model`, and returns the harness it runs. Throws
+   * {@link InvalidOptionError} when the agent cannot run there.
+   */
+  place: ((options: { id: string; model: string }) => Promise<Provider.Harness>) | undefined
   /** Looks up a request in the event log as it stood at open. */
   prior: Store.Recovery['request']
   /** Each request by id. A finished request changes here once the store holds its events. */
@@ -422,7 +433,7 @@ export async function create<
   // A provider made by `Provider.define` picks by the model, so the session names one.
   const target = routeModel(chosen, { harness: options.harness, model: options.model })
   const provider = target ? { ...chosen, baseUrl: target.baseUrl } : chosen
-  const chosenHarness = target?.harness ?? options.harness
+  const chosenHarness = target?.harness ?? options.harness ?? chosen.harness
 
   // The engine compiles off the main thread while the store and the plugins load, and the session
   // awaits it once they are done. A failed compile rejects that await.
@@ -493,9 +504,11 @@ export async function create<
     emit,
     inbox: undefined,
     known,
+    lead: { harness: chosenHarness ?? 'claude', provider: chosen.id },
     messages: new Map(),
     model: opened.switches?.model ?? model,
     models: new Map(),
+    place: undefined,
     priceOf: chosen.price,
     prior: written ? opened.recovery?.request : undefined,
     requests: new Map(),
@@ -540,6 +553,7 @@ export async function create<
       /** Lets the hand that only this agent uses rest. */
       endTurn: own?.endTurn,
       hand: undefined as string | undefined,
+      harness: child?.profile.harness ?? chosenHarness,
       /** The child's model. The root's can change between requests. */
       model: child?.model,
       /** The session's journal held records when it opened. */
@@ -653,9 +667,10 @@ export async function create<
           dispatch,
           harness: (() => {
             // The gemini harness's one tool is the codex catalog's `exec_command`.
-            if (chosenHarness === 'gemini') return 'codex'
-            if (chosenHarness === undefined || chosenHarness === 'plain') return 'claude'
-            return chosenHarness
+            const { harness } = target
+            if (harness === 'gemini') return 'codex'
+            if (harness === undefined || harness === 'plain') return 'claude'
+            return harness
           })(),
           input: call.raw,
           model: target.model ?? state.model,
@@ -727,10 +742,11 @@ export async function create<
   }
   const limits = { modelCalls: shared.options.limits?.modelCalls ?? 500 }
   // A throttled answer to one session holds the provider's other sessions too.
-  const limiter =
-    chosen.limiter ??
-    shared.limiters.get(chosen) ??
-    shared.limiters.set(chosen, Provider.limiter()).get(chosen)!
+  const limiterOf = (entry: Provider.Provider) =>
+    entry.limiter ??
+    shared.limiters.get(entry) ??
+    shared.limiters.set(entry, Provider.limiter()).get(entry)!
+  const limiter = limiterOf(chosen)
   const maxDepth = options.maxDepth ?? 0
   const maxDrives = options.maxDrives ?? 64
   const hand = configured.workspace?.hand
@@ -816,18 +832,17 @@ export async function create<
 
   const compaction = options.compaction ?? shared.options.compaction
   // A hand's files may be on another machine, where the workspace plugin does not read.
-  const rules =
+  const rulesOf = async (harness: Provider.Harness) =>
     harness === 'plain' || defaultHand !== undefined
       ? undefined
       : // The gemini harness's texts are zeptos's own too, so it reads the generic one's files.
-        await configured.workspace
-          ?.rules?.(harness === 'gemini' ? 'generic' : harness)
-          .catch(async (error: unknown) => {
-            // The session never opens, so no later dispose releases its lease.
-            emit('status', 'closed')
-            await owner?.release({ cut: true })
-            throw error
-          })
+        configured.workspace?.rules?.(harness === 'gemini' ? 'generic' : harness)
+  const rules = await rulesOf(harness).catch(async (error: unknown) => {
+    // The session never opens, so no later dispose releases its lease.
+    emit('status', 'closed')
+    await owner?.release({ cut: true })
+    throw error
+  })
   // What every node of the session's tree shares, its session id and journal flag aside.
   const opening = {
     type: 'settings' as const,
@@ -848,9 +863,7 @@ export async function create<
     // The time zone the codex, gemini, generic, and grok harnesses tell the model, as the native
     // host reads it. Only they read it, and `Intl` costs 5 ms and 5 MB on its first use in Bun, so
     // the claude and plain harnesses skip it.
-    ...(harness === 'codex' || harness === 'gemini' || harness === 'generic' || harness === 'grok'
-      ? { timezone: Environment.timezone() }
-      : {}),
+    ...(readsTimezone(harness) ? { timezone: Environment.timezone() } : {}),
     context_window_tokens: compaction?.windowTokens,
     ...(maxDepth > 0 ? { max_depth: maxDepth } : {}),
     ...(options.relativeAddressing ? { relative_addressing: true } : {}),
@@ -905,6 +918,70 @@ export async function create<
       : {}),
   }
 
+  /** What agents on other providers than the session's take from them, by {@link placeKey}. */
+  const profiles = new Map<string, AgentTree.Profile>()
+  /** Adds the profile of an agent on provider `id` and `harness`, once. */
+  const addProfile = async (place: { harness: Provider.Harness; id: string; model: string }) => {
+    const { harness, id, model } = place
+    const key = placeKey({ harness, provider: id })
+    if (profiles.has(key)) return
+    // An agent restored on a provider the client no longer has ends its turn with that error, and
+    // goes on once a client has the provider again.
+    const chosen = client.providers.find((entry) => entry.id === id) ?? missingProvider(id)
+    const baseUrl = chosen.route?.({ harness, model })?.baseUrl ?? chosen.baseUrl
+    const rules = await rulesOf(harness)
+    const cells = codeMode && (harness === 'claude' || harness === 'codex')
+    profiles.set(key, {
+      effort: '',
+      harness,
+      limiter: limiterOf(chosen),
+      priceOf: chosen.price,
+      provider: { ...chosen, baseUrl },
+      // The effort, the token limit, and the window that the caller chose are for the lead's model.
+      settings: JSON.stringify({
+        ...opening,
+        context_window_tokens: undefined,
+        effort: undefined,
+        harness,
+        instructions: rules?.instructions || undefined,
+        max_tokens: undefined,
+        model: undefined,
+        orchestration: cells ? 'code-mode' : undefined,
+        plan: chosen.plan ? true : undefined,
+        provider: `${id} ${baseUrl}`,
+        skills: rules?.skills || undefined,
+        timezone: readsTimezone(harness) ? Environment.timezone() : undefined,
+      }).slice(0, -1),
+      windowOf: chosen.route
+        ? (model) => chosen.route!({ harness, model })?.contextWindow ?? 0
+        : undefined,
+    })
+  }
+  state.place = async (place) => {
+    const { id, model } = place
+    const chosen = client.providers.find((entry) => entry.id === id)
+    if (!chosen)
+      throw new InvalidOptionError({
+        option: 'provider',
+        reason: 'names no provider of the client',
+      })
+    const harness =
+      routeModel(chosen, { harness: undefined, model })?.harness ?? chosen.harness ?? 'claude'
+    if ((hand || named) && harness !== 'codex' && harness !== 'claude')
+      throw new InvalidOptionError({
+        option: 'provider',
+        reason: 'needs to run the model on `codex` or `claude` with the hand plugin',
+      })
+    // A Claude subscription expects Claude Code's prompt.
+    if (chosen.plan && harness === 'claude' && options.system)
+      throw new InvalidOptionError({
+        option: 'provider',
+        reason: 'takes no `system` on a Claude subscription',
+      })
+    await addProfile({ harness, id, model })
+    return harness
+  }
+
   if (maxDepth > 0) {
     const trees = await shared.treeModule()
     const scope = `tree/${id}`
@@ -935,9 +1012,18 @@ export async function create<
     // needs those older records, and only when the root still owes an acknowledgement.
     if (recipients.has(0) && opened.recovery?.journalFrom)
       journals.set(0, await readAll(store, `journal/${id}`))
-    for (const { create_id, idle, node, session: childId, virgin } of latest.values()) {
+    for (const row of latest.values()) {
+      const { agent, create_id, idle, model, node, virgin } = row
       if (node === 0) continue
-      const child = newChild(childId)
+      if (agent)
+        await addProfile({ harness: agent.harness, id: agent.provider, model }).catch(
+          async (error: unknown) => {
+            await owner?.release({ cut: true })
+            emit('status', 'closed')
+            throw error
+          },
+        )
+      const child = newChild(sessionOf(row))
       state.children.set(node, child)
       child.idle = !!create_id && idle === true
       child.virgin = virgin === true
@@ -1030,10 +1116,14 @@ export async function create<
                   signal: call.signal,
                 })
               : run(call, childRoute),
-          // Each agent runs its own cells on the shared module, with the root's limits.
-          cells: openCells(),
+          // Each agent runs its own cells on the shared module, with the root's limits. Code Mode
+          // runs on two harnesses, and an agent on another one calls its tools directly.
+          cells:
+            child.profile.harness === 'claude' || child.profile.harness === 'codex'
+              ? openCells()
+              : undefined,
           deadlines,
-          limiter: profile.limiter,
+          limiter: child.profile.limiter,
           limits,
           emit(json) {
             const event = Pages.childEvent(json)
@@ -1086,7 +1176,7 @@ export async function create<
               sessionId: child.session,
               signal: call.signal,
             }),
-          provider: profile.provider,
+          provider: child.profile.provider,
           selectHand: childRoute.selectHand,
           session: child.session,
           async store(records) {
@@ -1132,6 +1222,8 @@ export async function create<
       },
       policy: options.policy,
       profile,
+      // `createChild` and the restore add each profile before its agent runs.
+      profileOf: (node) => profiles.get(placeKey(node))!,
       rejected(input) {
         if (!input.request.startsWith(childPrefix)) return
         const child = state.children.get(input.node)!
@@ -1149,7 +1241,7 @@ export async function create<
       save(row) {
         const node = JSON.parse(row) as TreeRow
         const first = node.node !== 0 && !state.children.has(node.node)
-        if (first) state.children.set(node.node, newChild(node.session))
+        if (first) state.children.set(node.node, newChild(sessionOf(node)))
         if (node.node !== 0) {
           const child = state.children.get(node.node)!
           child.idle = !!node.create_id && node.idle === true
@@ -1160,7 +1252,7 @@ export async function create<
           await logged
           if (logFailed) return
           try {
-            if (first) await store.append(`owner/${node.session}`, 0, [JSON.stringify(id)])
+            if (first) await store.append(`owner/${sessionOf(node)}`, 0, [JSON.stringify(id)])
           } catch (error) {
             logFailed = true
             return fail(error)
@@ -1483,9 +1575,11 @@ async function share(
     hands: new Map(),
     inbox: undefined,
     known: { requests: new Set(), steered: new Set() },
+    lead: undefined,
     messages: new Map(),
     model: options.model ?? 'claude-opus-5-5',
     models: new Map(),
+    place: undefined,
     priceOf: undefined,
     prior: undefined,
     requests: new Map(),
@@ -2111,6 +2205,38 @@ async function openSandbox(limits: Cell.Limits): Promise<Cell.Sandbox> {
   })
 }
 
+/** Names a provider on a harness, as a node of the tree does. */
+function placeKey(node: Pick<AgentTree.Node, 'harness' | 'provider'>): string {
+  return `${node.harness} ${node.provider}`
+}
+
+/** Refuses every request of an agent whose provider the client no longer has. */
+function missingProvider(id: string): Provider.Provider {
+  const message = `The client has no provider named ${id}, which this agent runs on.`
+  return {
+    baseUrl: 'missing://provider',
+    id,
+    transport: Transport.from({
+      request: async () =>
+        Response.json(
+          { error: { message, type: 'invalid_request_error' }, type: 'error' },
+          { status: 400 },
+        ),
+      type: 'http',
+    }),
+  }
+}
+
+/** Whether the harness tells the model the time zone. */
+function readsTimezone(harness: Provider.Harness): boolean {
+  return harness !== 'claude' && harness !== 'plain'
+}
+
+/** The session id of the node that a tree row describes. */
+function sessionOf(row: TreeRow): string {
+  return (row.agent?.session ?? row.session)!
+}
+
 /**
  * Where `options.model` runs on `provider`, or undefined for a provider that leaves the harness to
  * the session. Throws {@link InvalidOptionError} for a missing model, and for a harness whose
@@ -2275,8 +2401,9 @@ export declare namespace create {
     system?: string | undefined
     /**
      * How many levels deep the model may start agents with the agent tools. Each agent is an
-     * engine of its own running the workspace's tools in the same root, on the session's harness
-     * and provider. A plain agent gets only the agent tools. Needs the workspace plugin.
+     * engine of its own running the workspace's tools in the same root, on its parent's
+     * harness and provider unless {@link createChild} names another provider. A plain agent gets
+     * only the agent tools. Needs the workspace plugin.
      * @default 0, no agent tools
      */
     maxDepth?: number | undefined
@@ -3144,26 +3271,33 @@ export function tree(session: Session): Tree.Tree {
       nodes: [
         {
           depth: 0,
+          harness: state.lead!.harness,
           id: 0,
           mode: 'foreground',
+          model: state.model,
           parentId: undefined,
           prompt: '',
+          provider: state.lead!.provider,
           sessionId: session.id,
           status: 'running',
         },
       ],
     }
-  return { nodes: state.tree.snapshot().map((node) => publicNode(node, session.id)) }
+  return { nodes: state.tree.snapshot().map((node) => publicNode(node, session)) }
 }
 
-function publicNode(node: AgentTree.Node, root: string): Tree.Node {
+function publicNode(node: AgentTree.Node, session: Session): Tree.Node {
+  const { lead, model } = leading(session)[internal]
   return {
     depth: node.depth,
+    harness: node.harness,
     id: node.id,
     mode: node.mode,
+    model: node.id === 0 ? model : node.model,
     parentId: node.parent ?? undefined,
     prompt: node.prompt,
-    sessionId: node.id === 0 ? root : node.session,
+    provider: node.provider || lead!.provider,
+    sessionId: node.id === 0 ? session.id : node.session,
     status: node.status,
   }
 }
@@ -3187,7 +3321,7 @@ export function children(session: Session, options: children.Options = {}): read
   const host = leading(session)[internal].tree
   // A cursor past the last possible u32 id must not wrap back to the root at the wasm boundary.
   if (!host || after >= 0xffffffff || (depth !== undefined && depth < 1)) return []
-  return host.page({ depth, limit, start: after + 1 }).map((node) => publicNode(node, session.id))
+  return host.page({ depth, limit, start: after + 1 }).map((node) => publicNode(node, session))
 }
 
 /** Types of {@link children}. */
@@ -3462,6 +3596,7 @@ export async function createChild(
     model,
     parentId = 0,
     prompt = '',
+    provider,
     requestId = crypto.randomUUID(),
   } = options
   if (typeof prompt !== 'string' || !prompt.isWellFormed() || (!prompt && mode !== 'foreground'))
@@ -3475,6 +3610,14 @@ export async function createChild(
     if (!state.tree) throw new ChildRefusedError({ id: parentId, reason: 'too-deep' })
     if (hand !== undefined && !state.hands.has(hand))
       throw new InvalidOptionError({ option: 'hand', reason: 'names no hand of the client' })
+    const placement = await (async () => {
+      const { harness, provider: lead } = state.lead!
+      if (provider === undefined) return undefined
+      if (provider === lead) return { harness, id: '' }
+      // Without a model the child has to stay on its parent's provider, which the tree checks.
+      if (model === undefined) return { harness, id: provider }
+      return { harness: await state.place!({ id: provider, model }), id: provider }
+    })()
     const code = await state.tree.create({
       completion,
       hand,
@@ -3482,6 +3625,7 @@ export async function createChild(
       model,
       parentId,
       prompt,
+      provider: placement,
       requestId,
       rootModel: state.model,
     })
@@ -3493,7 +3637,7 @@ export async function createChild(
         id: parentId,
         reason: AgentTree.refusals[-code - 4] ?? 'unknown',
       })
-    return publicNode(state.tree.page({ limit: 1, start: code })[0]!, session.id)
+    return publicNode(state.tree.page({ limit: 1, start: code })[0]!, session)
   })
 }
 
@@ -3502,10 +3646,16 @@ export declare namespace createChild {
   type Options = {
     /** The configured hand id. @default the parent's hand */
     hand?: string | undefined
-    /** A model from the session's provider. @default the parent's model */
+    /** A model from the child's provider. @default the parent's model */
     model?: string | undefined
     /** The parent node. @default 0 */
     parentId?: number | undefined
+    /**
+     * The id of the client's provider that serves the child, on the harness that the provider names
+     * for `model`. Another provider than the parent's needs `model`, and the child then runs at its
+     * model's own effort. @default the parent's provider
+     */
+    provider?: string | undefined
     /** The creation key within this parent, with the limits of {@link sendChild}. @default a UUID */
     requestId?: string | undefined
   } & (
