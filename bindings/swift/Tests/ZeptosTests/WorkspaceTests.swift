@@ -143,7 +143,7 @@ import Testing
       try? FileManager.default.removeItem(atPath: dir)
     }
     let bodies = texts.map { text in
-      text.replacingOccurrences(of: work, with: "<workdir>")
+      Scenario.undated(text).replacingOccurrences(of: work, with: "<workdir>")
         .replacingOccurrences(
           of: taskFile, with: "<tasks>/<task>.output", options: .regularExpression)
         .replacingOccurrences(of: marker, with: "<marker>", options: .regularExpression)
@@ -258,7 +258,7 @@ import Testing
   static func harnessBodies(_ texts: [String], work: String) throws -> [String] {
     try texts.map { text in
       let body = try JSON.parse(text)
-      var named = text
+      var named = Scenario.undated(text)
       // A known model's item ids name the session, and its cache key is another id.
       for id in [body["client_metadata"]?["session_id"]?.string, body["prompt_cache_key"]?.string]
       {

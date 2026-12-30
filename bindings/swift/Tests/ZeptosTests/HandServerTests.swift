@@ -165,7 +165,8 @@ import Testing
     return String(cString: real)
   }
 
-  /// Every request in `record`, with the session, the directories, and machine facts named.
+  /// Every request in `record`, with the session, the directories, the date, and machine
+  /// facts named.
   static func sent(_ record: String, _ dirs: [(String, String)]) throws -> [String] {
     let names = try FileManager.default.contentsOfDirectory(atPath: record).sorted {
       Int($0.dropFirst(4).dropLast(5)) ?? 0 < Int($1.dropFirst(4).dropLast(5)) ?? 0
@@ -183,7 +184,7 @@ import Testing
         .string ?? ""
       body = body.replacingOccurrences(of: session, with: "<session>")
       for (label, dir) in dirs { body = body.replacingOccurrences(of: dir, with: label) }
-      return body
+      return Scenario.undated(body)
         .replacingOccurrences(
           of: "<timezone>[^<]*</timezone>", with: "<timezone><tz></timezone>",
           options: .regularExpression)
