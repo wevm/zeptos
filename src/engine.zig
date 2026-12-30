@@ -5011,6 +5011,20 @@ pub const Engine = struct {
         self.fail("tool results exceeded {d} bytes", .{self.limits.result_bytes});
     }
 
+    /// Leaves call `index` without a text when a replayed result does not fit, and returns whether
+    /// the run goes on. The log holds each result as the tool gave it, so one that a PostToolUse
+    /// hook shortened can leave no room for itself or for the results after it, and no hook is asked
+    /// again. The later model call's stored history holds what the model read. After a cancel, a
+    /// result past the limit reads as an empty error, as in `takeHeld`.
+    fn dropResult(self: *Engine, index: u16, err: reply_mod.Error) bool {
+        if (err == error.OutOfMemory or !self.settled()) {
+            self.resultFailed(err);
+            return false;
+        }
+        self.reply.calls.items[index].result = .{ .start = 0, .end = 0 };
+        return true;
+    }
+
     /// Returns `kept`, a prefix of `segment`, as its own allocation, and frees the rest.
     fn shrink(self: *Engine, segment: []u8, kept: []const u8) error{OutOfMemory}![]u8 {
         std.debug.assert(kept.ptr == segment.ptr);
@@ -5919,7 +5933,8 @@ pub const Engine = struct {
                     none
                 else
                     storedDenial(self.jpayloads[at], index) orelse none;
-                self.reply.setResult(index, denial.text) catch |err| return self.resultFailed(err);
+                self.reply.setResult(index, denial.text) catch |err|
+                    if (!self.dropResult(index, err)) return;
                 hook.parts.appendSlice(self.gpa, denial.parts) catch
                     return self.fail("out of memory for a hook answer", .{});
             },
@@ -6546,11 +6561,7 @@ pub const Engine = struct {
 
     fn takeResult(self: *Engine, index: u16, ok: bool, bytes: []const u8, how: Finish) void {
         const stored = self.writeResult(index, ok, bytes, how) catch |err| blk: {
-            // A PostToolUse hook can have shortened this result, and no hook is asked again. The
-            // later model call's stored history holds what the hook answered, and after a cancel a
-            // result past its limit reads as an empty error, as in `takeHeld`.
-            if (err == error.OutOfMemory or !self.settled()) return self.resultFailed(err);
-            self.reply.calls.items[index].result = .{ .start = 0, .end = 0 };
+            if (!self.dropResult(index, err)) return;
             break :blk Stored{ .ok = false, .shown = "" };
         };
         if (how.emit) self.emitTool(
@@ -9094,7 +9105,8 @@ pub const Engine = struct {
                     self.gpa,
                     crash_text,
                 ) catch return self.fail("out of memory for a cell", .{});
-                self.reply.setResult(index, text.items) catch |err| return self.resultFailed(err);
+                self.reply.setResult(index, text.items) catch |err|
+                    if (!self.dropResult(index, err)) return;
                 self.emitTool(self.reply.calls.items[index], .result, "failed", text.items);
                 self.carryOut(
                     tools.step(&self.tool_reply, .{ .ran = .{ .index = index, .ok = false } }),

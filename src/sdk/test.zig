@@ -4036,6 +4036,123 @@ test "a turn whose hook shortened a result past the limit resumes from its log" 
     }
 }
 
+/// The tool `look`, whose result fills `Limits.result_bytes`, 8 MiB, and a permit that allows its
+/// first `allowed` calls and denies the rest.
+const LongLook = struct {
+    text: []const u8 = "",
+    allowed: u32,
+    calls: u32 = 0,
+    asked: u32 = 0,
+
+    const definition: zeptos.plugin.Tool = .{
+        .name = "look",
+        .description = "Looks at a place.",
+        .input_schema = "{\"type\":\"object\",\"properties\":{\"at\":{\"type\":\"string\"}}}",
+        .effect = .external,
+    };
+
+    fn run(
+        ctx: ?*anyopaque,
+        _: zeptos.plugin.ToolCall,
+    ) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *LongLook = @ptrCast(@alignCast(ctx.?));
+        self.calls += 1;
+        return .{ .text = self.text };
+    }
+
+    fn permit(ctx: ?*anyopaque, _: zeptos.plugin.ToolCall) ?[]const u8 {
+        const self: *LongLook = @ptrCast(@alignCast(ctx.?));
+        self.asked += 1;
+        return if (self.asked > self.allowed) "Not this one." else null;
+    }
+
+    fn plugin(self: *LongLook) zeptos.Plugin {
+        return .{ .id = "tools", .tools = &.{definition}, .run = .{ .ctx = self, .call = run } };
+    }
+};
+
+/// Runs a turn of three `look` calls whose results a hook shortens to one byte, so the full text
+/// that the log keeps of the first leaves no room for a later one. Process `i` stops when the store
+/// refuses the append after `refusals[i]` others, and one more process ends the turn. The last two
+/// send the same model call. Returns its messages, which must be equal.
+fn resumePastLimit(arena: std.mem.Allocator, look: *LongLook, refusals: []const u32) ![]const u8 {
+    std.debug.assert(refusals.len > 0);
+    const long = try testing.allocator.alloc(u8, 8 << 20);
+    defer testing.allocator.free(long);
+    @memset(long, 'x');
+    look.text = long;
+    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+        .hook_event_name = "PostToolUse",
+        .updated_tool_output = "-",
+    } } };
+    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 0 };
+    defer disk.memory.deinit();
+    var sent: [2][]const u8 = .{ "", "" };
+    for (0..refusals.len + 1) |process| {
+        const last = process == refusals.len;
+        disk.appended = 0;
+        disk.after = if (last) std.math.maxInt(u32) - 1 else refusals[process];
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        {
+            const fixture = if (process == 0) "zeptos/look-twice.json" else "anthropic/hello.json";
+            var mock: Mock = try .start(fixture, record);
+            defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+            var client: zeptos.Client = try .init(testing.allocator, io, .{
+                .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+                .plugins = &.{look.plugin()},
+                .defaults = &.{},
+                .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
+                .permission_mode = .ask,
+                .permit = .{ .ctx = look, .call = LongLook.permit },
+                .store = disk.store(),
+            });
+            defer client.deinit();
+            const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+            defer session.deinit();
+            if (process == 0) _ = try session.send(.{ .prompt = "Look.", .request_id = "r1" });
+            if (last) {
+                try testing.expectEqual(.completed, (try session.wait("r1")).status);
+            } else while (session.next() catch null) |_| {}
+        }
+        if (process + 1 < refusals.len) continue;
+        // The first process sends the prompt before it sends the results.
+        const request = try recorded(arena, record, if (process == 0) 1 else 0);
+        sent[process + 1 - refusals.len] = try std.json.Stringify.valueAlloc(
+            arena,
+            request.object.get("messages").?,
+            .{},
+        );
+    }
+    try testing.expectEqualStrings(sent[0], sent[1]);
+    return sent[1];
+}
+
+test "a turn that denied a call after a shortened result past the limit resumes from its log" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var look: LongLook = .{ .allowed = 1 };
+    // The store took the second model call and refused its reply.
+    const sent = try resumePastLimit(arena_state.allocator(), &look, &.{5});
+    try testing.expectEqual(2, std.mem.count(u8, sent, "Not this one."));
+    try testing.expectEqual(1, look.calls);
+    try testing.expectEqual(3, look.asked);
+}
+
+test "a turn that lost a call after a shortened result past the limit resumes from its log" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var look: LongLook = .{ .allowed = 2 };
+    // The store refused the second call's result, so the next process ends that call interrupted.
+    // It took that process's model call and refused its reply.
+    const sent = try resumePastLimit(arena_state.allocator(), &look, &.{ 5, 2 });
+    try testing.expectEqual(1, std.mem.count(u8, sent, "outcome is unknown"));
+    try testing.expectEqual(1, std.mem.count(u8, sent, "Not this one."));
+    try testing.expectEqual(2, look.calls);
+}
+
 test "a cancel while a turn takes its structured output from its log ends it cancelled" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
