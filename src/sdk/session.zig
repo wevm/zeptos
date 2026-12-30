@@ -142,6 +142,8 @@ pub const Session = struct {
     attached: std.StringHashMapUnmanaged(*host.hand.Hand) = .empty,
     attach_mutex: std.Io.Mutex = .init,
     default_hand: ?[]const u8 = null,
+    /// The events that the engine was told have listeners (`hooks.Listeners.events`).
+    hook_events: u8 = 0,
     workdir: []const u8 = "",
     /// The agents' events since `next` last took them, from the agents' threads, each owned.
     child_mutex: std.Io.Mutex = .init,
@@ -1321,6 +1323,7 @@ pub const Session = struct {
             },
             .profiles = .{ .ctx = self, .of = profileOf, .place = placeChild },
             .deadlines = client.options.deadlines,
+            .hooks = .{ .ctx = self, .events = agentHooks, .ask = askAgent },
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
             .max_depth = options.max_depth,
@@ -2621,6 +2624,7 @@ pub const Session = struct {
             }
             // The root's mail: a completion starts a turn once the engine is idle.
             if (self.agents) |t| if (try t.root().serve(self.engine) > 0) continue;
+            try self.tellHooks();
             _ = self.engine.poll();
             if (self.events.items.len != 0) continue;
             if (self.engine.stopped and !self.engine.yielded) continue;
@@ -3008,7 +3012,17 @@ pub const Session = struct {
         defer bytes.deinit();
         writeOwn(&bytes.writer, self, prefix, known) catch return error.OutOfMemory;
         try self.engine.command(bytes.written());
+        try self.tellHooks();
         return prefix;
+    }
+
+    /// Names the events that have listeners to the engine, once they changed.
+    fn tellHooks(self: *Session) engine.Error!void {
+        const set = self.client.listeners.events(false);
+        if (set == self.hook_events or self.engine.stopped) return;
+        var buffer: [128]u8 = undefined;
+        try self.engine.command(@import("core").hooks.command(&buffer, set));
+        self.hook_events = set;
     }
 
     /// What a node's settings name of its provider.
@@ -3069,13 +3083,6 @@ pub const Session = struct {
         try w.writeAll(",\"session_id\":");
         try std.json.Stringify.value(self.id, .{}, w);
         if (self.client.options.store != null) try w.writeAll(",\"journal\":true");
-        // Only the root session runs the client's hooks. Agents of its tree take none.
-        var names: [5][]const u8 = undefined;
-        const events = self.client.options.hooks.events(&names);
-        if (events.len > 0) {
-            try w.writeAll(",\"hooks\":");
-            try std.json.Stringify.value(events, .{}, w);
-        }
         if (self.client.tools.count() != 0) {
             try w.writeAll(",\"tools\":");
             var json: std.json.Stringify = .{ .writer = w };
@@ -3218,6 +3225,7 @@ pub const Session = struct {
     fn command(self: *Session, value: anytype) Error!void {
         // The engine stopped with its turn open, so the session is over once `next` runs.
         if (self.engine.stopped) return error.Closed;
+        try self.tellHooks();
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
         std.json.Stringify.value(value, .{}, &bytes.writer) catch return error.OutOfMemory;
@@ -3516,12 +3524,35 @@ pub const Session = struct {
         }
     }
 
-    /// Runs the client's hooks for a hook operation and answers with their outputs.
+    /// Asks the client's listeners for a hook operation and answers with what they returned.
     fn runHooks(self: *Session, op: Op) Error!void {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        const answer = try hooks.run(arena.allocator(), self.client.options.hooks, op.payload);
+        const answer = try self.client.listeners.ask(
+            arena.allocator(),
+            .{ .session_id = self.id },
+            op.payload,
+        );
         return self.engine.complete(op.header.id, 0, answer);
+    }
+
+    /// `host.drive.Hooks.events` for the session's agents.
+    fn agentHooks(ctx: *anyopaque) u8 {
+        const self: *const Session = @ptrCast(@alignCast(ctx));
+        return self.client.listeners.events(true);
+    }
+
+    /// `host.drive.Hooks.ask`, from the thread that drives the agent.
+    fn askAgent(
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        agent: u32,
+        payload: []const u8,
+    ) error{OutOfMemory}![]const u8 {
+        const self: *const Session = @ptrCast(@alignCast(ctx));
+        std.debug.assert(agent != 0);
+        const from: hooks.Origin = .{ .session_id = self.id, .agent_id = agent };
+        return self.client.listeners.ask(arena, from, payload);
     }
 
     fn selectHand(self: *Session, op: Op) Error!void {

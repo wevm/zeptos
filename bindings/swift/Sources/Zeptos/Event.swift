@@ -25,8 +25,8 @@ public struct Event: Sendable, Equatable, Codable {
     case assistantDelta(Text)
     case assistantMessage(Text)
     case inputAccepted(InputAccepted)
-    /// A `UserPromptSubmit` hook blocked the prompt of `requestId`, which was steered into the
-    /// request. No model reads it, and the request goes on without it. `reason` is the hook's, or
+    /// A `prompt.submit` listener blocked the prompt of `requestId`, which was steered into the
+    /// request. No model reads it, and the request goes on without it. `reason` is the listener's, or
     /// empty.
     case inputBlocked(reason: String, requestId: String)
     case modelAttemptRetrying(Retrying)

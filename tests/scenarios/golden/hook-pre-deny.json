@@ -202,24 +202,22 @@
    "costUsd": 0.00082
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "weather",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_01Weather",
+   "input": {
     "city": "Paris"
-   }
+   },
+   "tool": "weather"
   },
   {
-   "matcher": "other|weather",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
-    "city": "Paris"
-   }
+   "on": "tool.call",
+   "callId": "toolu_01Weather",
+   "input": {
+    "city": "Lyon"
+   },
+   "tool": "weather"
   }
  ],
  "store": {

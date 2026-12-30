@@ -481,16 +481,15 @@
    "outputTokens": 60
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "Write",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "Write",
-   "tool_use_id": "toolu_01Cell/code-2",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_01Cell/code-2",
+   "input": {
     "file_path": "<root>/notes.txt",
     "content": "one\ntwo\n"
-   }
+   },
+   "tool": "Write"
   }
  ],
  "store": {

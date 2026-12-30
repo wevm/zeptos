@@ -82,6 +82,10 @@ pub const Queue = struct {
     deadline_ms: ?i64 = null,
     /// Asks about gated calls. Null denies them.
     permit: ?Permit = null,
+    /// Asks the host's listeners about an agent's tool calls. zeptos has none.
+    hooks: ?Hooks = null,
+    /// The events that the engine was told have listeners.
+    hook_events: u8 = 0,
     /// A flag a signal handler sets. Once it reads true while a run is open, the loop asks the
     /// engine to yield.
     yield_signal: ?*const std.atomic.Value(bool) = null,
@@ -206,6 +210,7 @@ pub const Queue = struct {
         };
         while (true) {
             try self.checkYield(e, net.io);
+            try self.tellHooks(e);
             _ = e.poll();
             if (self.inbox) |inbox| _ = try serve(inbox, e, true);
             // A command takes effect at the next poll.
@@ -250,8 +255,15 @@ pub const Queue = struct {
                     try self.model.land(self.gpa, e);
                     try net.perform(e, op.header, op.payload);
                 },
-                // zeptos sets no hooks, so no hook operation reaches it. An empty answer adds nothing.
-                .hook => try e.complete(op.header.id, 0, "[]"),
+                .hook => {
+                    var arena: std.heap.ArenaAllocator = .init(self.gpa);
+                    defer arena.deinit();
+                    // The engine asks only about events that `tellHooks` named.
+                    const h = self.hooks.?;
+                    const agent = self.agent.?.id;
+                    const answers = try h.ask(h.ctx, arena.allocator(), agent, op.payload);
+                    try e.complete(op.header.id, 0, answers);
+                },
                 // Only SDK sessions register named hands. Never route one to the CLI workspace.
                 .select_hand => {
                     if (cancelled(self.items.items[self.head..], op.header.id)) continue;
@@ -434,6 +446,16 @@ pub const Queue = struct {
         );
     }
 
+    /// Names the events that have listeners to the engine, once they changed.
+    fn tellHooks(self: *Queue, e: *engine.Engine) engine.Error!void {
+        const h = self.hooks orelse return;
+        const set = h.events(h.ctx);
+        if (set == self.hook_events) return;
+        var buffer: [128]u8 = undefined;
+        try e.command(core.hooks.command(&buffer, set));
+        self.hook_events = set;
+    }
+
     /// Answers permit operation `id` with what `permit` decides. It runs beside the loop, which
     /// serves the inbox, the lease, and the agent's mail every `tick_ms` while a person thinks, so
     /// a cancel ends the question.
@@ -534,6 +556,20 @@ pub const Queue = struct {
             }
         }
     }
+};
+
+/// The listeners of an SDK client, which the agents of a tree ask from their own threads.
+pub const Hooks = struct {
+    ctx: *anyopaque,
+    /// The events with a listener, one bit for each of `core.hooks.Event`.
+    events: *const fn (ctx: *anyopaque) u8,
+    /// Answers the hook operation `payload` of node `agent` with a JSON array in `arena`.
+    ask: *const fn (
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        agent: u32,
+        payload: []const u8,
+    ) error{OutOfMemory}![]const u8,
 };
 
 /// Asks a person whether each call that `ask` mode gates may run.

@@ -1,4 +1,4 @@
-// A PreToolUse hook that adds context, and a PostToolUse hook that replaces the result, as
+// A listener that adds context before a tool call, and one that replaces the result, as
 // `bindings/ts/examples/hooks.ts` does. `ANTHROPIC_BASE_URL` points it at another origin.
 import Foundation
 import Zeptos
@@ -10,37 +10,8 @@ let weather = Plugin.Tool(
     #"{"properties":{"city":{"type":"string"}},"required":["city"],"type":"object"}"#),
   name: "weather")
 
-// Each event holds matchers, and each matcher the callbacks for the tools it names.
-let hooks: Hook.Hooks = [
-  .PostToolUse: [
-    .init(
-      hooks: [
-        { _, _ in
-          .init(
-            hookSpecificOutput: .init(
-              hookEventName: .PostToolUse, updatedToolOutput: "Sunny, 21 °C, checked by a hook"))
-        }
-      ], matcher: "weather")
-  ],
-  .PreToolUse: [
-    .init(
-      hooks: [
-        { input, _ in
-          if case let .preToolUse(toolInput, toolName, _) = input {
-            print("\(input.hookEventName.rawValue): \(toolName) \(toolInput?.text ?? "null")")
-          }
-          return .init(
-            hookSpecificOutput: .init(
-              additionalContext: "Give temperatures in Celsius.", hookEventName: .PreToolUse,
-              permissionDecision: "allow"))
-        }
-      ], matcher: "weather")
-  ],
-]
-
 let client = try await Client.Lite.create(
   .init(
-    hooks: hooks,
     plugins: [tools(.init(call: { _ in "Sunny, 21 °C" }, definitions: [weather]))],
     providers: [
       anthropic(
@@ -48,6 +19,16 @@ let client = try await Client.Lite.create(
           apiKey: environment["ANTHROPIC_API_KEY"].map { .value($0) },
           baseUrl: environment["ANTHROPIC_BASE_URL"]))
     ]))
+
+await client.on(.toolCall) { event in
+  // A guard returns `.init(deny: "why")`, and nil leaves the call as it is.
+  if event.tool != "weather" { return nil }
+  print("tool.call: \(event.tool) \(event.input.text)")
+  return .init(context: "Give temperatures in Celsius.")
+}
+await client.on(.toolResult) { event in
+  event.tool == "weather" ? .init(result: "Sunny, 21 °C, checked by a hook") : nil
+}
 
 let session = try await client.session.create()
 

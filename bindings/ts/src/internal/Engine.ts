@@ -67,6 +67,7 @@ export type Command = Readonly<Record<string, unknown>> & {
   type:
     | 'cancel'
     | 'compact'
+    | 'hooks'
     | 'move'
     | 'notice'
     | 'replace'

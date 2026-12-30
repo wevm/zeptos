@@ -293,34 +293,34 @@
    "outputTokens": 10
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "exec_command",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "exec_command",
-   "tool_use_id": "call_hook1/code-1",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "call_hook1/code-1",
+   "command": "echo one",
+   "input": {
     "cmd": "echo one"
-   }
+   },
+   "tool": "exec_command"
   },
   {
-   "matcher": "exec_command",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "exec_command",
-   "tool_use_id": "call_hook1/code-1",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "call_hook1/code-1",
+   "command": "echo rewritten",
+   "input": {
     "cmd": "echo rewritten"
    },
-   "tool_response": "Chunk ID: <n>\nWall time: <n> seconds\nProcess exited with code 0\nOriginal token count: 3\nOutput:\nrewritten\n"
+   "result": "Chunk ID: <n>\nWall time: <n> seconds\nProcess exited with code 0\nOriginal token count: 3\nOutput:\nrewritten\n",
+   "tool": "exec_command"
   },
   {
-   "matcher": "exec_command",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "exec_command",
-   "tool_use_id": "call_hook1/code-2",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "call_hook1/code-2",
+   "command": "echo two",
+   "input": {
     "cmd": "echo two"
-   }
+   },
+   "tool": "exec_command"
   }
  ],
  "store": {

@@ -258,8 +258,9 @@ pub const OpKind = enum(u16) {
     /// fields (`core.hooks`). Completion status 0 with a JSON array of Claude Code hook outputs,
     /// one per hook that matched, which the engine merges. Any other status means the hooks
     /// failed, and they add nothing. Flag `nested_flag` marks a Code Mode cell's nested call. On
-    /// cancel the engine sends `cancel` with this operation as `stream`. Only a session with
-    /// `hooks` in `settings` sends it, for the events it names.
+    /// cancel the engine sends `cancel` with this operation as `stream`. Only a session whose
+    /// `settings` or last `hooks` command names an event sends it. A `hooks` command replaces the
+    /// events between turns, and one sent during a turn takes effect at the next.
     hook = 11,
     /// Attach the named hand for this turn. Payload: its UTF-8 id. Status 0 returns the working
     /// directory, 2 the same for a hand that runs cells. Any other status fails the turn.
@@ -1036,6 +1037,8 @@ pub const Engine = struct {
     hand_switched: bool = false,
     /// `hooks` in `settings`: the events the host has hooks for (`core.hooks`).
     hook_set: hooks.Set = .{},
+    /// The events a `hooks` command named, which the next turn starts with.
+    next_hooks: ?hooks.Set = null,
     /// The engine began a turn, so the session's SessionStart hooks ran.
     session_started: bool = false,
     /// The event of the hook operation the `hooking` phase waits for.
@@ -1577,6 +1580,7 @@ pub const Engine = struct {
             move,
             @"switch",
             yield,
+            hooks,
         };
         switch (std.meta.stringToEnum(Type, cmd.type.value) orelse return error.InvalidCommand) {
             .settings => {
@@ -1695,13 +1699,12 @@ pub const Engine = struct {
                         self.active_hand,
                         if (cmd.hand_name != null) self.workdir else null,
                     );
-                if (cmd.hooks) |list| {
-                    var set: hooks.Set = .{};
-                    for (list) |name| {
-                        set.add(hooks.parseEvent(name.value) orelse return error.InvalidCommand);
-                    }
-                    self.hook_set = set;
-                }
+                if (cmd.hooks) |list| self.hook_set = try hookSet(list);
+            },
+            // The running turn keeps the events it began with, so no call is asked about by halves.
+            .hooks => {
+                self.next_hooks = try hookSet(cmd.hooks orelse return error.InvalidCommand);
+                if (self.phase == .idle) self.takeHooks();
             },
             .send => {
                 const text = (cmd.text orelse return error.InvalidCommand).value;
@@ -3245,6 +3248,7 @@ pub const Engine = struct {
             // A begin that fails ends its run, and the next queued request may start in its place.
             if (self.phase == .queued) {
                 self.takeModel();
+                self.takeHooks();
                 if (self.manual) self.beginManual() else self.begin();
                 continue;
             }
@@ -4210,6 +4214,19 @@ pub const Engine = struct {
         const copy = try self.gpa.dupe(u8, value);
         self.gpa.free(field.*);
         field.* = copy;
+    }
+
+    /// The set of the events that a command lists by Claude Code's names.
+    fn hookSet(list: []const json.String) error{InvalidCommand}!hooks.Set {
+        var set: hooks.Set = .{};
+        for (list) |name| set.add(hooks.parseEvent(name.value) orelse return error.InvalidCommand);
+        return set;
+    }
+
+    /// Moves the events a `hooks` command named into place, where a run reads them from its start.
+    fn takeHooks(self: *Engine) void {
+        self.hook_set = self.next_hooks orelse return;
+        self.next_hooks = null;
     }
 
     /// Moves the model a `switch` named into `model`, where a run reads it from its start.

@@ -25,6 +25,7 @@
   let defaults: [Plugin]
   let plugins: [Plugin]
   let limiters: Limiters
+  let hooks: HookListeners
   private var namespaces: [String: any Sendable] = [:]
 
   /// The names a plugin with client actions cannot take.
@@ -39,7 +40,7 @@
     public var channel: Channel?
     /// Context compaction for every session. @default each harness's default
     public var compaction: Session.Compaction?
-    /// The model call, tool call, and permit deadlines.
+    /// The model call, tool call, permit, and listener deadlines.
     public var deadlines: Deadlines?
     /// Plugins a plugin of the same id or capability replaces. @default `defaults()`
     public var defaults: [Plugin]?
@@ -48,8 +49,6 @@
     /// provider bills both. A tool call always waits for its record. @default false, or true for
     /// sessions that share a `remote` store
     public var eagerCalls: Bool?
-    /// Claude Code's hooks, which only each root session runs.
-    public var hooks: Hook.Hooks?
     /// The engine's limits.
     public var limits: Limits?
     /// Whether every tool call of a reply runs beside the others. Without it, only consecutive
@@ -76,8 +75,7 @@
     /// Creates the options.
     public init(
       channel: Channel? = nil, compaction: Session.Compaction? = nil, deadlines: Deadlines? = nil,
-      defaults: [Plugin]? = nil, eagerCalls: Bool? = nil, hooks: Hook.Hooks? = nil,
-      limits: Limits? = nil,
+      defaults: [Plugin]? = nil, eagerCalls: Bool? = nil, limits: Limits? = nil,
       parallelTools: Bool? = nil, permissionMode: String? = nil,
       permit: (@ZeptosActor @Sendable (Plugin.ToolCall) async throws -> String?)? = nil,
       plugins: [Plugin]? = nil, providers: [Provider], remote: Store? = nil,
@@ -88,7 +86,6 @@
       self.deadlines = deadlines
       self.defaults = defaults
       self.eagerCalls = eagerCalls
-      self.hooks = hooks
       self.limits = limits
       self.parallelTools = parallelTools
       self.permissionMode = permissionMode
@@ -102,12 +99,15 @@
   }
 
   /// How long a model request may wait for its head, between two reads, and in all, and how
-  /// long a tool call and a permit may take, in milliseconds.
+  /// long a tool call, a permit, and a listener's answer may take, in milliseconds.
   public struct Deadlines: Sendable {
     /// @default 1_800_000
     public var attemptMs: Double?
     /// @default 600_000
     public var firstByteMs: Double?
+    /// The time a listener that answers an event may take, such as one of `.toolCall`, before it
+    /// counts as failed. @default 600_000
+    public var hookMs: Double?
     /// @default 1_800_000
     public var permitMs: Double?
     /// @default 300_000
@@ -117,11 +117,12 @@
 
     /// Creates the deadlines.
     public init(
-      attemptMs: Double? = nil, firstByteMs: Double? = nil, permitMs: Double? = nil,
-      stallMs: Double? = nil, toolMs: Double? = nil
+      attemptMs: Double? = nil, firstByteMs: Double? = nil, hookMs: Double? = nil,
+      permitMs: Double? = nil, stallMs: Double? = nil, toolMs: Double? = nil
     ) {
       self.attemptMs = attemptMs
       self.firstByteMs = firstByteMs
+      self.hookMs = hookMs
       self.permitMs = permitMs
       self.stallMs = stallMs
       self.toolMs = toolMs
@@ -178,7 +179,10 @@
   /// The provider limiters, which a session and its brain share.
   @ZeptosActor final class Limiters { var known: [String: Provider.Limiter] = [:] }
 
-  private init(_ options: CreateOptions, defaults: [Plugin], limiters: Limiters? = nil) throws {
+  private init(
+    _ options: CreateOptions, defaults: [Plugin], hooks: HookListeners? = nil,
+    limiters: Limiters? = nil
+  ) throws {
     let plugins = options.plugins ?? []
     for list in [defaults, plugins] {
       var ids = Set<String>()
@@ -195,6 +199,7 @@
         ids.insert(plugin.id)
       }
     }
+    self.hooks = hooks ?? HookListeners(timeoutMs: options.deadlines?.hookMs ?? 600_000)
     self.limiters = limiters ?? Limiters()
     self.options = options
     self.defaults = defaults
@@ -214,8 +219,8 @@
     try Client(options, defaults: options.defaults ?? Zeptos.defaults())
   }
 
-  /// This client for the brain of a shared session on `store`, with its limiters. Its sessions
-  /// stream their deltas, so a remote log takes whole messages.
+  /// This client for the brain of a shared session on `store`, with its limiters and hook
+  /// listeners. Its sessions stream their deltas, so a remote log takes whole messages.
   func fork(_ store: Store) throws -> Client {
     var options = self.options
     options.channel = nil
@@ -224,7 +229,8 @@
     options.store = store
     let streams = (defaults + plugins).contains { $0.id == "stream" }
     return try Client(
-      options, defaults: streams ? defaults : defaults + [stream()], limiters: limiters)
+      options, defaults: streams ? defaults : defaults + [stream()], hooks: hooks,
+      limiters: limiters)
   }
 
   /// The client without default plugins, as `zeptos/lite`.
@@ -238,6 +244,59 @@
   /// The client actions of plugin `id`, as `Value`, or nil.
   public func actions<Value>(_ id: String, as type: Value.Type = Value.self) -> Value? {
     namespaces[id] as? Value
+  }
+
+  /// Adds `listener` for a hook event. Each session and agent of the client asks it from its next
+  /// turn on, and what it returns changes the turn.
+  @discardableResult
+  public func on<Input, Answer>(
+    _ event: Hook.Key<Input, Answer>, _ listener: @escaping Hook.Listener<Input, Answer>
+  ) -> Listener {
+    hooks.add(event, once: false, listener)
+  }
+
+  /// Adds `listener` for a hook event. Same as `on`.
+  @discardableResult
+  public func addListener<Input, Answer>(
+    _ event: Hook.Key<Input, Answer>, _ listener: @escaping Hook.Listener<Input, Answer>
+  ) -> Listener {
+    hooks.add(event, once: false, listener)
+  }
+
+  /// Adds `listener` for the next hook `event` only.
+  @discardableResult
+  public func once<Input, Answer>(
+    _ event: Hook.Key<Input, Answer>, _ listener: @escaping Hook.Listener<Input, Answer>
+  ) -> Listener {
+    hooks.add(event, once: true, listener)
+  }
+
+  /// Removes `listener` from a hook event.
+  public func off<Input, Answer>(_ event: Hook.Key<Input, Answer>, _ listener: Listener) {
+    hooks.remove(event.event, listener.id)
+  }
+
+  /// Removes `listener` from a hook event. Same as `off`.
+  public func removeListener<Input, Answer>(
+    _ event: Hook.Key<Input, Answer>, _ listener: Listener
+  ) {
+    hooks.remove(event.event, listener.id)
+  }
+
+  /// Removes every listener of a hook event.
+  public func removeAllListeners<Input, Answer>(_ event: Hook.Key<Input, Answer>) {
+    hooks.removeAll(event.event)
+  }
+
+  /// Removes every listener of every event, also of the hook events.
+  public override func removeAllListeners() {
+    super.removeAllListeners()
+    hooks.removeAll()
+  }
+
+  /// The number of listeners of a hook event.
+  public func listenerCount<Input, Answer>(_ event: Hook.Key<Input, Answer>) -> Int {
+    hooks.count(event.event)
   }
 
   /// Disposes every open session.
@@ -259,6 +318,11 @@
     }
     emit(.session, session)
   }
+}
+
+extension EventKey where Map == Client.EventMap, Value == ListenerError {
+  /// A listener threw, or one that answers a hook event missed `deadlines.hookMs`.
+  public static var error: Self { .init("error") }
 }
 
 extension EventKey where Map == Client.EventMap, Value == Session {

@@ -42,7 +42,7 @@
 - [**Local models**](#local-models): free sessions on a local model through `zeptos-sim`
 - [**Plugins**](#plugins): typed namespaces on the client and on each session
 - [**Host tools and permissions**](#host-tools-and-permissions): tools the host runs, and a permit before each call
-- [**Hooks**](#hooks): callbacks before and after tool calls, on a prompt, and at a turn's end, which block, rewrite, or add context
+- [**Hooks**](#hooks): `client.on` listeners around tool calls, on a prompt, and at a turn's end, which deny, rewrite, or add context
 - [**MCP servers**](#mcp-servers): the tools of MCP servers over stdio or HTTP, framed as Claude Code and Codex CLI frame them
 - [**Workspaces**](#workspaces): Read, Write, Edit, and Bash in a directory, with background commands
 - [**Rules and skills**](#rules-and-skills): `AGENTS.md`, `CLAUDE.md`, and skills, found as Claude Code and Codex CLI find them
@@ -491,7 +491,7 @@ import { Client, Store } from 'zeptos'
 import { server } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 
-// Each project has its own key, plugins, and hooks.
+// Each project has its own key, plugins, and listeners.
 const project = Client.create({
   providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
 })
@@ -1382,51 +1382,16 @@ Each call receives a `signal`, which aborts when the host cancels the request. E
 
 ### Hooks
 
-`hooks` takes Claude Code's hook callbacks for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SessionStart`, on every harness. A matcher names the tool as the harness does, such as `Bash` on claude and grok, or `exec_command` on codex, generic, and gemini. Each returns Claude Code's hook output, and the strictest decision of the matching hooks wins. A `UserPromptSubmit` hook also answers for a prompt sent with `steer`. A prompt it blocks there reaches no model, and an `input.blocked` event names the request and the reason:
+`client.on` adds a listener that the client asks at five points of a turn, on every harness: `session.start`, `prompt.submit`, `tool.call`, `tool.result`, and `turn.end`. A listener returns what should change, or nothing. `event.tool` is the harness's name for the tool, and `event.command` holds a shell command on every harness:
 
 ```ts
-// A PreToolUse hook that adds context, and a PostToolUse hook that replaces the result
+// A listener that adds context before a tool call, and one that replaces the result
 import { Client } from 'zeptos/lite'
 import { tool } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 import { z } from 'zod'
 
 const client = Client.create({
-  // Each event holds matchers, and each matcher the callbacks for the tools it names.
-  hooks: {
-    PostToolUse: [
-      {
-        hooks: [
-          () => ({
-            hookSpecificOutput: {
-              hookEventName: 'PostToolUse',
-              updatedToolOutput: 'Sunny, 21 °C, checked by a hook',
-            },
-          }),
-        ],
-        matcher: 'weather',
-      },
-    ],
-    PreToolUse: [
-      {
-        hooks: [
-          (input) => {
-            process.stdout.write(
-              `${input.hookEventName}: ${input.toolName} ${JSON.stringify(input.toolInput)}\n`,
-            )
-            return {
-              hookSpecificOutput: {
-                additionalContext: 'Give temperatures in Celsius.',
-                hookEventName: 'PreToolUse',
-                permissionDecision: 'allow',
-              },
-            }
-          },
-        ],
-        matcher: 'weather',
-      },
-    ],
-  },
   plugins: [
     tool({
       description: 'Returns the weather in a city.',
@@ -1437,9 +1402,29 @@ const client = Client.create({
   ],
   providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
 })
+
+client.on('tool.call', (event) => {
+  // A guard returns `{ deny: 'why' }`, and nothing leaves the call as it is.
+  if (event.tool !== 'weather') return
+  process.stdout.write(`tool.call: ${event.tool} ${JSON.stringify(event.input)}\n`)
+  return { context: 'Give temperatures in Celsius.' }
+})
+client.on('tool.result', (event) => {
+  if (event.tool === 'weather') return { result: 'Sunny, 21 °C, checked by a hook' }
+})
 ```
 
-A `Stop` block keeps the turn going up to eight times, and calls in a Code Mode cell meet the tool hooks too. After a crash, a hook whose answer was not stored runs again, so its effects must be safe to repeat. Examples: [`hooks.ts`](./bindings/ts/examples/hooks.ts), [`hooks.zig`](./examples/hooks.zig), and the [Swift example](./bindings/swift/Examples/ToolHooks/main.swift).
+| Event | Asked | May return |
+| --- | --- | --- |
+| `session.start` | Before the first prompt after a session opens | `context` |
+| `prompt.submit` | Before a model reads a prompt, also one sent with `steer` or by an agent | `context`, or `deny` to block the prompt |
+| `tool.call` | Before each tool call, also one in a Code Mode cell | `context`, `input`, `decision`, or `deny` to stop the call |
+| `tool.result` | After each tool call that succeeded | `context`, or `result` to replace the result |
+| `turn.end` | When the model would end its turn | `continue`, a reason to go on, up to eight times a turn |
+
+Listeners run in order, and each reads the input that the ones before it changed. A `tool.call` listener that throws or misses `deadlines.hookMs` denies its call. Any other failure adds nothing, and `client.on('error')` reports both. The tool calls of agents reach the listeners too, with an `agentId`.
+
+After a crash, a listener whose answer was not stored is asked again, so its effects must be safe to repeat. Examples: [`hooks.ts`](./bindings/ts/examples/hooks.ts), [`hooks.zig`](./examples/hooks.zig), and the [Swift example](./bindings/swift/Examples/ToolHooks/main.swift).
 
 ### MCP servers
 

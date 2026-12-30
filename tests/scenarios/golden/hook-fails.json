@@ -164,7 +164,8 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_01Weather",
-        "content": "Sunny, 21 C"
+        "content": "PreToolUse:weather hook error: A `tool.call` listener of the application failed, so this call did not run.",
+        "is_error": true
        }
       ]
      }
@@ -201,41 +202,43 @@
    "costUsd": 0.00082
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "error",
+   "event": "session.start"
+  },
+  {
+   "on": "prompt.submit",
    "prompt": "Weather in Paris?"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
-    "city": "Paris"
-   }
+   "on": "error",
+   "event": "prompt.submit"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_01Weather",
+   "input": {
     "city": "Paris"
    },
-   "tool_response": "Sunny, 21 C"
+   "tool": "weather"
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "It is sunny in Paris.",
-   "stop_hook_active": false
+   "on": "error",
+   "event": "tool.call"
+  },
+  {
+   "on": "turn.end",
+   "continued": false,
+   "message": "It is sunny in Paris."
+  },
+  {
+   "on": "error",
+   "event": "turn.end"
   }
  ],
  "store": {
@@ -265,28 +268,20 @@
     ]
    },
    {
-    "record": "0100000000010000",
-    "fields": []
-   },
-   {
-    "record": "0100000001010000",
-    "fields": []
-   },
-   {
-    "record": "0200000000000000",
+    "record": "0100000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Weather\",\"content\":\"Sunny, 21 C\"}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Weather\",\"content\":\"PreToolUse:weather hook error: A `tool.call` listener of the application failed, so this call did not run.\",\"is_error\":true}]}"
     ]
    },
    {
-    "record": "0200000001000000",
+    "record": "0100000001000000",
     "fields": [
      "end_turn",
      " "
     ]
    },
    {
-    "record": "0300000003000000",
+    "record": "0200000003000000",
     "fields": []
    }
   ],
@@ -315,32 +310,18 @@
     "protocol_version": 1,
     "request_id": "r1",
     "seq": 2,
-    "type": "tool.call",
+    "type": "tool.result",
     "payload": {
      "call_id": "toolu_01Weather",
      "tool": "weather",
-     "arguments": {
-      "city": "Paris"
-     },
-     "model_call_index": 0
+     "status": "failed",
+     "result": "PreToolUse:weather hook error: A `tool.call` listener of the application failed, so this call did not run."
     }
    },
    {
     "protocol_version": 1,
     "request_id": "r1",
     "seq": 3,
-    "type": "tool.result",
-    "payload": {
-     "call_id": "toolu_01Weather",
-     "tool": "weather",
-     "status": "completed",
-     "result": "Sunny, 21 C"
-    }
-   },
-   {
-    "protocol_version": 1,
-    "request_id": "r1",
-    "seq": 4,
     "type": "assistant.delta",
     "payload": {
      "model_call_index": 1,
@@ -352,7 +333,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 5,
+    "seq": 4,
     "type": "assistant.message",
     "payload": {
      "model_call_index": 1,
@@ -364,7 +345,7 @@
    {
     "protocol_version": 1,
     "request_id": "r1",
-    "seq": 6,
+    "seq": 5,
     "type": "run.completed",
     "payload": {
      "status": "completed",

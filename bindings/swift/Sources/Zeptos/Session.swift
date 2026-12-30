@@ -503,7 +503,6 @@ import Foundation
     let permit =
       client.options.permit
       ?? { _ in "No permit handler is configured, so this call was denied." }
-    let hooks = client.options.hooks
     // Reports what an operation of an engine's host threw, and closes the session.
     let fail: @ZeptosActor (Error) -> Void = { failure in
       session.emit(.error, ListenerError(error: failure, event: nil))
@@ -843,10 +842,6 @@ import Foundation
     let messages = MessageMap()
     messages.text = logged
     let stream = configured.stream
-    var hookHost: (@ZeptosActor (String, AbortSignal) async -> String)?
-    if let hooks {
-      hookHost = { payload, signal in await Hook.run(hooks, payload: payload, signal: signal) }
-    }
     let open: AgentTree.Opening = { node, sessionId, model, journaled, profile in
       let root = node == 0
       let log = session.agents?.logs[node]
@@ -900,7 +895,12 @@ import Foundation
             session.storeFailed(BaseError("The child emitted an invalid event."))
           }
         },
-        fail: fail, hook: root ? hookHost : nil,
+        fail: fail,
+        hook: { payload, signal in
+          await client.hooks.run(
+            payload: payload, agentId: root ? nil : Int(node), sessionId: id, signal: signal
+          ) { client.emit(.error, $0) }
+        },
         idle: { signal in await current.workspace?.idle?(sessionId, signal) ?? false },
         modelCalls: modelCalls, limiter: profile.limiter,
         notices: { current.workspace?.notices?(sessionId) ?? [] },
@@ -928,7 +928,13 @@ import Foundation
         },
         session: sessionId,
         store: { records in try await append(records, node, sessionId, current) })
-      return try Engine(host: host)
+      let engine = try Engine(host: host)
+      // The engine learns the events that have listeners now and whenever they change.
+      engine.unwatch = client.hooks.watch(agent: !root) { [weak engine] names in
+        _ = engine?.command(
+          .object([("type", .string("hooks")), ("hooks", .array(names.map { .string($0) }))]))
+      }
+      return engine
     }
 
     func append(_ records: [[UInt8]], _ node: UInt32, _ sessionId: String, _ current: OpenState)
@@ -1091,8 +1097,6 @@ import Foundation
           ("price", session.priceOf?(session.model).map { .string($0) }),
           ("default_hand", defaultHand.map { .string($0) }),
           ("session_id", .string(id)), ("journal", .bool(true)),
-          // Only the root session runs the client's hooks.
-          ("hooks", hooks.map { hooks in .array(Hook.events(hooks).map { .string($0) }) }),
           ("output_schema", options.outputSchema),
         ]))
     // The journal's rows are already base64, and the restored turn's events continue the log's

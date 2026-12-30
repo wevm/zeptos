@@ -1156,95 +1156,94 @@
    "costUsd": 0.00009
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "startup",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "say hi"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "say hi"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "call_hook1",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "call_hook1",
+   "command": "echo one",
+   "input": {
     "command": "echo one",
     "description": "Print it"
-   }
+   },
+   "tool": "Bash"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "call_hook1",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "call_hook1",
+   "command": "echo rewritten",
+   "input": {
     "command": "echo rewritten",
     "description": "Print it"
    },
-   "tool_response": "rewritten"
+   "tool": "Bash"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "call_hook2",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "call_hook1",
+   "command": "echo rewritten",
+   "input": {
+    "command": "echo rewritten",
+    "description": "Print it"
+   },
+   "result": "rewritten",
+   "tool": "Bash"
+  },
+  {
+   "on": "tool.call",
+   "callId": "call_hook2",
+   "command": "echo two",
+   "input": {
     "command": "echo two",
     "description": "Print it"
-   }
+   },
+   "tool": "Bash"
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Done.",
-   "stop_hook_active": false
+   "on": "turn.end",
+   "continued": false,
+   "message": "Done."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Checked.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Checked."
   },
   {
-   "matcher": "",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "resume"
   },
   {
-   "matcher": "resume",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "resume"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "again"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "again"
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Again.",
-   "stop_hook_active": false
+   "on": "turn.end",
+   "continued": false,
+   "message": "Again."
   }
  ],
  "store": {

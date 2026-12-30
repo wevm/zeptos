@@ -93,7 +93,7 @@ import Testing
       stdout: "{\"city\":\"Paris\",\"population\":2100000}\n"),
     Row(
       name: "ToolHooks", fixture: "anthropic/tool.json",
-      stdout: "PreToolUse: weather {\"city\":\"Paris\"}\n"
+      stdout: "tool.call: weather {\"city\":\"Paris\"}\n"
         + "weather: Sunny, 21 °C, checked by a hook\nIt is sunny in Paris.\n"),
     Row(
       name: "Background", fixture: "zeptos/bash-background-round.json",

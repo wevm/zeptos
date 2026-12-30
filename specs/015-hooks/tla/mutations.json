@@ -19,7 +19,7 @@
       "replace": "        defer self.session_started = true;\n        if (!self.session_started and self.hooked(.session_start))\n",
       "check": [
         "sdk",
-        "-Dsdk-filter=a cancel before the SessionStart hook answers"
+        "-Dsdk-filter=a cancel before the session_start listener answers"
       ]
     },
     {
@@ -136,7 +136,7 @@
       "id": "failed_hook_denies",
       "breaks": "K7",
       "find": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{};\n        switch (self.hooking) {\n",
-      "replace": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{ .decision = .deny };\n        if (std.mem.eql(u8, bytes, \"[null]\")) return self.fail(\"a hook failed\", .{});\n        switch (self.hooking) {\n",
+      "replace": "        ) catch return self.fail(\"out of memory for a hook answer\", .{}) else .{ .decision = .deny };\n        if (std.mem.eql(u8, bytes, \"[null]\") or std.mem.eql(u8, bytes, \"[]\"))\n            return self.fail(\"a hook failed\", .{});\n        switch (self.hooking) {\n",
       "check": [
         "scenarios",
         "-Dscenario=hook-fails"
@@ -149,7 +149,7 @@
       "replace": "        if (self.phase == .closing or self.phase == .hooking) return;\n",
       "check": [
         "sdk",
-        "-Dsdk-filter=a cancel before the SessionStart hook answers"
+        "-Dsdk-filter=a cancel before the session_start listener answers"
       ]
     },
     {
@@ -163,7 +163,7 @@
       "id": "lost_stop_answer",
       "breaks": "K9",
       "find": "            .stop => {\n                const plan = self.tstep(.{ .stopped",
-      "replace": "            .stop => {\n                if (status != 0 or std.mem.eql(u8, bytes, \"[null]\")) return;\n                const plan = self.tstep(.{ .stopped",
+      "replace": "            .stop => {\n                if (status != 0 or std.mem.eql(u8, bytes, \"[null]\") or std.mem.eql(u8, bytes, \"[]\")) return;\n                const plan = self.tstep(.{ .stopped",
       "check": [
         "scenarios",
         "-Dscenario=hook-fails"
@@ -186,7 +186,7 @@
       "replace": "                    self.reply.calls.items[i].is_error = !self.takeHeld(index);\n",
       "check": [
         "sdk",
-        "-Dsdk-filter=a cancel while a PostToolUse hook answers"
+        "-Dsdk-filter=a cancel while a tool_result listener answers"
       ]
     },
     {

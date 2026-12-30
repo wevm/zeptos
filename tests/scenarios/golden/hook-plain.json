@@ -268,64 +268,53 @@
    "outputTokens": 8
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "startup",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "say hi"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "say hi"
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": false
+   "on": "turn.end",
+   "continued": false,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello again.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello again."
   },
   {
-   "matcher": "",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "resume"
   },
   {
-   "matcher": "resume",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "resume"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "again"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "again"
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello again.",
-   "stop_hook_active": false
+   "on": "turn.end",
+   "continued": false,
+   "message": "Hello again."
   }
  ],
  "store": {

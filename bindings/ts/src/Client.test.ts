@@ -8,7 +8,9 @@ import * as Os from 'node:os'
 import * as Path from 'node:path'
 import { Client, Plugin } from 'zeptos'
 import { Client as LiteClient } from 'zeptos/lite'
+import { tool, workspace } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
+import { z } from 'zod'
 
 import * as Replay from '../test/Replay.js'
 import { tools } from '../test/Tools.js'
@@ -278,5 +280,125 @@ describe('create', () => {
     ).toThrowErrorMatchingInlineSnapshot(
       `[Plugin.ReservedError: The plugin id "send" is the name of a built-in member.]`,
     )
+  })
+})
+
+/** The result of each tool call of the first turn, in order, on a client that `listen` prepares. */
+async function results(options: {
+  deadlines?: { hookMs: number } | undefined
+  fixture: string
+  listen: (client: Client.Client) => void
+}): Promise<readonly { result: string; status: string }[]> {
+  const root = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-listeners-'))
+  const server = await Replay.start({ fixture: options.fixture })
+  const client = Client.create({
+    deadlines: options.deadlines,
+    plugins: [
+      workspace({ root }),
+      tool({
+        description: 'Returns the weather in a city.',
+        input: z.object({ city: z.string() }),
+        name: 'weather',
+        run: () => 'Sunny, 21 C',
+      }),
+    ],
+    providers: [anthropic({ baseUrl: server.url })],
+  })
+  options.listen(client)
+  const session = await client.session.create({ model: 'custom-claude', orchestration: 'direct' })
+  const request = await session.send({ prompt: 'go' })
+  const found: { result: string; status: string }[] = []
+  for await (const event of session.events(request))
+    if (event.type === 'tool.result')
+      found.push({ result: event.payload.result.trim(), status: event.payload.status })
+  await client.dispose()
+  return found
+}
+
+/** What the model reads for a call whose `tool.call` listener failed. */
+const broken = {
+  result:
+    'PreToolUse:weather hook error: A `tool.call` listener of the application failed, so this call did not run.',
+  status: 'failed',
+}
+
+describe('on', () => {
+  test('denies a call whose listener misses `deadlines.hookMs`, and aborts its signal', async () => {
+    const failures: string[] = []
+    let signal: AbortSignal | undefined
+    const found = await results({
+      deadlines: { hookMs: 50 },
+      fixture: 'anthropic/tool.json',
+      listen(client) {
+        client.on('tool.call', (event) => {
+          signal = event.signal
+          return new Promise(() => {})
+        })
+        client.on('error', ({ error, event }) => {
+          failures.push(`${event}: ${(error as Error).message}`)
+        })
+      },
+    })
+
+    expect(found).toStrictEqual([broken])
+    expect(signal?.aborted).toBe(true)
+    expect(failures).toStrictEqual([
+      'tool.call: A `tool.call` listener gave no answer within 50 ms.',
+    ])
+  })
+
+  test.each([
+    ['a misspelled field', { denied: 'No.' }, 'A listener returned an invalid `denied`.'],
+    ['an unknown decision', { decision: 'stop' }, 'A listener returned an invalid `decision`.'],
+    ['an input that is a list', { input: ['Paris'] }, 'A listener returned an invalid `input`.'],
+    ['a boolean', false, 'A listener returned boolean.'],
+  ])('denies a call whose listener returns %s', async (_, answer, message) => {
+    const failures: unknown[] = []
+    const found = await results({
+      fixture: 'anthropic/tool.json',
+      listen(client) {
+        // A guard written in JavaScript has no types to catch these.
+        client.on('tool.call', () => answer as never)
+        client.on('error', ({ error }) => void failures.push((error as Error).message))
+      },
+    })
+
+    expect(found).toStrictEqual([broken])
+    expect(failures).toStrictEqual([message])
+  })
+
+  test('asks a `once` listener for one call, and a removed listener for none', async () => {
+    const found = await results({
+      fixture: 'zeptos/hook-restart.json',
+      listen(client) {
+        const removed = () => ({ deny: 'A removed listener answered.' })
+        client.on('tool.call', removed)
+        client.once('tool.call', () => ({ deny: 'Not the first one.' }))
+        client.off('tool.call', removed)
+      },
+    })
+
+    expect(found).toStrictEqual([
+      { result: 'PreToolUse:Bash hook error: Not the first one.', status: 'failed' },
+      { result: 'two', status: 'completed' },
+    ])
+  })
+
+  test('asks a listener added during a turn from the next turn on', async () => {
+    const server = await Replay.start({ fixture: 'anthropic/two-turns.json' })
+    const client = Client.create({ providers: [anthropic({ baseUrl: server.url })] })
+    const heard: string[] = []
+    client.once('prompt.submit', ({ prompt }) => {
+      heard.push(`submit ${prompt}`)
+      client.on('turn.end', () => void heard.push('end'))
+      client.on('prompt.submit', (event) => void heard.push(`later ${event.prompt}`))
+    })
+    const session = await client.session.create({ model: 'custom-claude' })
+
+    await session.wait(await session.send({ prompt: 'one' }))
+    expect(heard).toStrictEqual(['submit one'])
+    await session.wait(await session.send({ prompt: 'two' }))
+    expect(heard).toStrictEqual(['submit one', 'later two', 'end'])
+    await client.dispose()
   })
 })

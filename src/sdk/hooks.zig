@@ -1,141 +1,358 @@
-//! Hooks: callbacks the engine calls at points of a turn, which may block an action, rewrite a
-//! tool call's input or output, or add context the model reads. The shape is Claude Code's Agent
-//! SDK `hooks` option (`HookCallbackMatcher`, `HookJSONOutput`, Claude Code 2.1.337 in
-//! `oracle.lock`), in Zig's casing, and mirrors `Hook.ts` in the TypeScript package.
+//! Hook listeners: functions that a client asks at five points of a turn, on every harness. A
+//! listener returns what should change, or `.{}` when it has no opinion. `Client.on` adds one. The
+//! module mirrors `Hook.ts` and `internal/Hooks.ts` in the TypeScript package.
 //!
-//! The engine sends one hook operation for each event it reaches (`OpKind.hook`). The session
-//! runs every callback whose matcher matches, in order, and answers with their outputs as one
-//! JSON array, which the engine merges (`src/core/hooks.zig`). A callback that fails adds nothing.
-//! When the process ends before the session stores an answer, a resumed turn runs the callback
-//! again, so its own effects must be safe to repeat (specs/015-hooks/README.md, Restart).
+//! Listeners of an event run one at a time, in the order the client added them. Each reads a tool's
+//! input as the ones before it changed it, and the first `deny` ends the round. A listener added
+//! during a turn answers from the next turn on.
 //!
-//! A Zig callback runs on the thread that calls `next` and returns at once, with no abort
-//! signal, since the session performs one operation at a time. A TypeScript callback may return a
-//! promise and reads a `signal`.
+//! When the process ends before the session stores an answer, a resumed turn asks again, so a
+//! listener's own effects must be safe to repeat (specs/015-hooks/README.md, Restart).
 //!
-//! A matcher matches a tool event's tool name and SessionStart's `source`. It is empty or `*`
-//! for any, or names separated by `|`, as Claude Code reads a matcher of plain names. Claude Code
-//! also reads a regular expression, which zeptos does not.
+//! The engine sends one hook operation for each event it reaches (`OpKind.hook`), writes Claude
+//! Code's hook input, and merges answers in Claude Code's shape (`src/core/hooks.zig`), so this
+//! module turns both into the events below and back.
+//!
+//! What Zig forces to differ from TypeScript:
+//! - A listener is a context and a function. It returns at once, with no abort signal and no
+//!   `deadlines.hookMs`, since Zig cannot stop a call from outside.
+//! - A lead's listener runs on the thread that calls `next`, and an agent's on the thread that
+//!   drives the agent. A client runs one listener at a time, so listeners share a context without a
+//!   lock of their own. A listener that waits for an agent therefore waits forever.
+//! - An event's strings live until the listener returns, and `arena` holds what an answer
+//!   allocates.
+//! - `continue` and `error` are Zig keywords, so they are written `@"continue"` and `@"error"`.
 const std = @import("std");
 const core = @import("core");
 
-/// Each event's matchers, in the order they run.
-pub const Hooks = struct {
-    /// Once a session, before its first turn's first model call. Adds context.
-    session_start: []const Matcher = &.{},
-    /// Before a model reads a prompt. Blocks the turn it would start, or drops a prompt sent with
-    /// `steer`, or adds context.
-    user_prompt_submit: []const Matcher = &.{},
-    /// Before a tool call runs, in its permit's place. Allows, asks, denies, rewrites its input,
-    /// or adds context. Calls nested in a Code Mode cell come here too.
-    pre_tool_use: []const Matcher = &.{},
-    /// After a tool call ran without an error. Blocks, which the model reads beside the result,
-    /// replaces its output, or adds context. It can run twice about one call after a crash, and
-    /// `tool_use_id` names the call it already handled.
-    post_tool_use: []const Matcher = &.{},
-    /// When the model ends its turn. A block sends the reason to the model and keeps the turn
-    /// going, up to eight times a turn.
-    stop: []const Matcher = &.{},
+/// The events a client's listeners answer, and `error`, which only reports.
+pub const Event = enum {
+    /// Before the first prompt after a session opens. Asked for the lead only.
+    session_start,
+    /// Before a model reads a prompt, also one sent with `steer` or by an agent. Asked for the lead
+    /// only.
+    prompt_submit,
+    /// Before a tool call runs, in its permit's place, also one from a Code Mode cell.
+    tool_call,
+    /// After a tool call ran without an error.
+    tool_result,
+    /// When the model would end its turn. Asked for the lead only.
+    turn_end,
+    /// A listener of another event failed.
+    @"error",
 
-    /// The events with at least one matcher, as Claude Code names them.
-    pub fn events(self: Hooks, buffer: *[event_names.len][]const u8) []const []const u8 {
-        var n: u32 = 0;
-        inline for (event_fields, event_names) |field, name| if (@field(self, field).len > 0) {
-            buffer[n] = name;
-            n += 1;
+    /// What a listener of the event reads.
+    pub fn Input(comptime event: Event) type {
+        return switch (event) {
+            .session_start => SessionStart,
+            .prompt_submit => PromptSubmit,
+            .tool_call => ToolCall,
+            .tool_result => ToolResult,
+            .turn_end => TurnEnd,
+            .@"error" => Failure,
         };
-        std.debug.assert(n <= buffer.len);
-        return buffer[0..n];
     }
 
-    fn matchers(self: Hooks, name: []const u8) ?[]const Matcher {
-        inline for (event_fields, event_names) |field, event| if (std.mem.eql(
-            u8,
-            name,
-            event,
-        )) return @field(self, field);
-        return null;
+    /// What a listener of the event returns.
+    pub fn Answer(comptime event: Event) type {
+        return switch (event) {
+            .session_start => Context,
+            .prompt_submit => PromptAnswer,
+            .tool_call => CallAnswer,
+            .tool_result => ResultAnswer,
+            .turn_end => EndAnswer,
+            .@"error" => void,
+        };
     }
 };
 
-const event_fields = [_][]const u8{
-    "session_start",
-    "user_prompt_submit",
-    "pre_tool_use",
-    "post_tool_use",
-    "stop",
-};
-const event_names = [_][]const u8{
-    "SessionStart",
-    "UserPromptSubmit",
-    "PreToolUse",
-    "PostToolUse",
-    "Stop",
-};
+/// A listener of `event`. A `tool_call` listener that returns an error denies the call, since a
+/// broken guard must not approve. In the other events an error adds nothing. The `error` listeners
+/// read each failure.
+pub fn Listener(comptime event: Event) type {
+    return struct {
+        ctx: ?*anyopaque = null,
+        run: *const fn (ctx: ?*anyopaque, event: event.Input()) anyerror!event.Answer(), // tidy: vtable
+    };
+}
 
-pub const Matcher = struct {
-    /// Empty or `*` for any, or names separated by `|`.
-    matcher: []const u8 = "",
-    hooks: []const Callback,
-};
-
-pub const Callback = struct {
-    ctx: ?*anyopaque = null,
-    /// Returns the hook's output. An error adds nothing, as a Claude Code callback that throws.
-    run: *const fn (ctx: ?*anyopaque, input: Input) anyerror!Output, // tidy: vtable
-};
-
-/// What a hook reads: Claude Code's hook input for the event, without its session and directory
-/// fields. Slices live until the session answers the hook.
-pub const Input = struct {
-    /// `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, or `Stop`.
-    hook_event_name: []const u8,
-    /// Tool events: the tool's name.
-    tool_name: []const u8 = "",
-    /// Tool events: the input as JSON. PostToolUse reads the input the call ran with.
-    tool_input: []const u8 = "",
-    /// Tool events: the model's id for the call.
-    tool_use_id: []const u8 = "",
-    /// PostToolUse: the result as JSON, a string, or a cell's output object.
-    tool_response: []const u8 = "",
-    /// UserPromptSubmit: the prompt.
-    prompt: []const u8 = "",
-    /// SessionStart: `startup`, or `resume` for a session restored from its store.
-    source: []const u8 = "",
-    /// Stop: whether a Stop hook already kept this turn going.
-    stop_hook_active: bool = false,
-    /// Stop: the text of the model's last reply.
-    last_assistant_message: []const u8 = "",
-    /// Freed once the session answers, so an output can be allocated here.
+pub const SessionStart = struct {
+    session_id: []const u8,
+    /// `startup`, or `resume` for a session restored from its store.
+    source: []const u8,
     arena: std.mem.Allocator,
 };
 
-pub const Decision = enum { approve, block };
+pub const PromptSubmit = struct {
+    session_id: []const u8,
+    prompt: []const u8,
+    arena: std.mem.Allocator,
+};
 
-pub const PermissionDecision = enum { allow, ask, deny };
+pub const ToolCall = struct {
+    /// The id of the session, also when one of its agents asks.
+    session_id: []const u8,
+    /// The id in `session.child()` of the agent that asks. Null for the lead.
+    agent_id: ?u32,
+    /// The model's id for the call. After a crash it names a call that was already asked about.
+    call_id: []const u8,
+    /// The command line of a shell tool, whatever the harness calls the tool.
+    command: ?[]const u8,
+    /// The tool's input as JSON.
+    input: []const u8,
+    /// The tool's name on the session's harness, such as `Bash` or `exec_command`.
+    tool: []const u8,
+    arena: std.mem.Allocator,
+};
 
-/// A hook's output, Claude Code's `HookJSONOutput`. The default adds nothing.
-pub const Output = struct {
-    /// `block` denies the action. `approve` allows a tool call.
+pub const ToolResult = struct {
+    /// The id of the session, also when one of its agents asks.
+    session_id: []const u8,
+    /// The id in `session.child()` of the agent that asks. Null for the lead.
+    agent_id: ?u32,
+    /// The model's id for the call. After a crash it names a call that was already asked about.
+    call_id: []const u8,
+    /// The command line of a shell tool, whatever the harness calls the tool.
+    command: ?[]const u8,
+    /// The input the call ran with, as JSON.
+    input: []const u8,
+    /// The result as JSON: a string, or a cell's output object.
+    result: []const u8,
+    /// The tool's name on the session's harness, such as `Bash` or `exec_command`.
+    tool: []const u8,
+    arena: std.mem.Allocator,
+};
+
+pub const TurnEnd = struct {
+    session_id: []const u8,
+    /// Whether a listener already kept this turn going.
+    continued: bool,
+    /// The text of the model's last reply.
+    message: []const u8,
+    arena: std.mem.Allocator,
+};
+
+/// A listener of `event` returned `err`.
+pub const Failure = struct { event: Event, err: anyerror }; // tidy: vtable
+
+pub const Context = struct {
+    /// Text that the model reads with the event.
+    context: ?[]const u8 = null,
+};
+
+pub const PromptAnswer = struct {
+    /// Text that the model reads with the prompt.
+    context: ?[]const u8 = null,
+    /// Blocks the prompt with a reason, which the caller reads.
+    deny: ?[]const u8 = null,
+};
+
+pub const Decision = enum {
+    /// Skips the permit.
+    allow,
+    /// Asks for the permit.
+    ask,
+};
+
+pub const CallAnswer = struct {
+    /// Text that the model reads after the round's results.
+    context: ?[]const u8 = null,
     decision: ?Decision = null,
-    /// Why the action is blocked, which the model reads.
-    reason: ?[]const u8 = null,
-    hook_specific_output: ?Specific = null,
+    /// Stops the call with a reason, which the model reads. It takes precedence over the rest.
+    deny: ?[]const u8 = null,
+    /// The input the call runs with instead, a JSON object.
+    input: ?[]const u8 = null,
 };
 
-pub const Specific = struct {
-    /// The event this output answers. Another event's name fails the hook.
-    hook_event_name: []const u8,
-    /// PreToolUse: overrides `decision`.
-    permission_decision: ?PermissionDecision = null,
-    permission_decision_reason: ?[]const u8 = null,
-    /// PreToolUse: the input the call runs with instead, as a JSON object.
-    updated_input: ?[]const u8 = null,
-    /// Context the model reads with the event.
-    additional_context: ?[]const u8 = null,
-    /// PostToolUse: the result text the model reads instead.
-    updated_tool_output: ?[]const u8 = null,
+pub const ResultAnswer = struct {
+    /// Text that the model reads after the round's results.
+    context: ?[]const u8 = null,
+    /// The text the model reads instead of the result.
+    result: ?[]const u8 = null,
 };
+
+pub const EndAnswer = struct {
+    /// Keeps the turn going, up to eight times a turn. The model reads it as the reason to go on.
+    @"continue": ?[]const u8 = null,
+};
+
+/// The events the engine asks about, in the order of `core.hooks.Event`.
+const asked = [_]Event{ .session_start, .prompt_submit, .tool_call, .tool_result, .turn_end };
+
+comptime {
+    std.debug.assert(core.hooks.parseEvent("PreToolUse").? == .pre_tool_use);
+    std.debug.assert(asked[@backingInt(core.hooks.Event.pre_tool_use)] == .tool_call);
+    std.debug.assert(asked[@backingInt(core.hooks.Event.stop)] == .turn_end);
+}
+
+/// What the model reads when a guard broke. The error itself goes to the `error` listeners.
+const broken = "A `tool.call` listener of the application failed, so this call did not run.";
+
+const Entry = union(Event) {
+    session_start: Listener(.session_start),
+    prompt_submit: Listener(.prompt_submit),
+    tool_call: Listener(.tool_call),
+    tool_result: Listener(.tool_result),
+    turn_end: Listener(.turn_end),
+    @"error": Listener(.@"error"),
+};
+
+/// A client's listeners, which its sessions and their agents ask from their own threads.
+pub const Listeners = struct {
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    /// Guards `entries`. No listener runs under it.
+    mutex: std.Io.Mutex = .init,
+    /// Held while a listener runs, so a client runs one at a time.
+    turn: std.Io.Mutex = .init,
+    entries: std.ArrayList(Entry) = .empty,
+    /// The events with a listener, one bit for each of `asked`.
+    set: std.atomic.Value(u8) = .init(0),
+
+    pub fn deinit(self: *Listeners) void {
+        self.entries.deinit(self.gpa);
+        self.* = undefined;
+    }
+
+    pub fn add(
+        self: *Listeners,
+        comptime event: Event,
+        listener: Listener(event),
+    ) error{OutOfMemory}!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        try self.entries.append(self.gpa, @unionInit(Entry, @tagName(event), listener));
+        self.count();
+    }
+
+    /// Removes every entry of `event` with `listener`'s context and function.
+    pub fn remove(self: *Listeners, comptime event: Event, listener: Listener(event)) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var kept: u32 = 0;
+        for (self.entries.items) |entry| {
+            if (entry == event) {
+                const known = @field(entry, @tagName(event));
+                if (known.ctx == listener.ctx and known.run == listener.run) continue;
+            }
+            self.entries.items[kept] = entry;
+            kept += 1;
+        }
+        std.debug.assert(kept <= self.entries.items.len);
+        self.entries.shrinkRetainingCapacity(kept);
+        self.count();
+    }
+
+    fn count(self: *Listeners) void {
+        var set: u8 = 0;
+        for (self.entries.items) |entry| for (asked, 0..) |event, i| {
+            if (entry == event) set |= @as(u8, 1) << @intCast(i);
+        };
+        self.set.store(set, .release);
+    }
+
+    /// The events with a listener that a lead or an agent asks about, for `command`.
+    pub fn events(self: *const Listeners, agent: bool) u8 {
+        const set = self.set.load(.acquire);
+        // An agent asks about its tools alone, so what guides the lead reaches no helper.
+        return if (agent) set & 0b01100 else set;
+    }
+
+    /// The listeners of `event` in order, copied into `arena`.
+    fn of(
+        self: *Listeners,
+        arena: std.mem.Allocator,
+        comptime event: Event,
+    ) error{OutOfMemory}![]const Listener(event) {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        var list: std.ArrayList(Listener(event)) = .empty;
+        for (self.entries.items) |entry| if (entry == event)
+            try list.append(arena, @field(entry, @tagName(event)));
+        return list.items;
+    }
+
+    /// Asks the listeners of the hook operation `payload` and returns their answers as a JSON
+    /// array in `arena`. `agent_id` is null for the lead.
+    pub fn ask(
+        self: *Listeners,
+        arena: std.mem.Allocator,
+        from: Origin,
+        payload: []const u8,
+    ) error{OutOfMemory}![]const u8 {
+        const wire = core.json.parse(Wire, arena, payload) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return "[]",
+        };
+        const event = core.hooks.parseEvent(wire.hook_event_name.value) orelse return "[]";
+        return switch (asked[@backingInt(event)]) {
+            .@"error" => unreachable,
+            inline else => |named| self.round(named, arena, from, wire),
+        };
+    }
+
+    fn round(
+        self: *Listeners,
+        comptime event: Event,
+        arena: std.mem.Allocator,
+        from: Origin,
+        wire: Wire,
+    ) error{OutOfMemory}![]const u8 {
+        var input = inputOf(event, arena, from, wire);
+        var answers: std.ArrayList(event.Answer()) = .empty;
+        for (try self.of(arena, event)) |listener| {
+            const answer = self.call(event, listener, input) catch |err| {
+                try self.report(arena, .{ .event = event, .err = err });
+                if (event != .tool_call) continue;
+                try answers.append(arena, .{ .deny = broken });
+                break;
+            };
+            // The engine takes the first input and the first result, and the last one counts here.
+            if (event == .tool_call) if (answer.input) |changed| {
+                input.input = changed;
+                input.command = commandOf(arena, input.tool, changed);
+                for (answers.items) |*earlier| earlier.input = null;
+            };
+            if (event == .tool_result) if (answer.result) |changed| {
+                input.result = std.json.Stringify.valueAlloc(arena, changed, .{}) catch
+                    return error.OutOfMemory;
+                for (answers.items) |*earlier| earlier.result = null;
+            };
+            try answers.append(arena, answer);
+            if (ends(event, answer)) break;
+        }
+        var out: std.Io.Writer.Allocating = .init(arena);
+        writeAnswers(event, &out.writer, answers.items) catch return error.OutOfMemory;
+        std.debug.assert(out.written().len >= 2);
+        std.debug.assert(out.written()[0] == '[');
+        return out.written();
+    }
+
+    fn call(
+        self: *Listeners,
+        comptime event: Event,
+        listener: Listener(event),
+        input: event.Input(),
+    ) anyerror!event.Answer() { // tidy: vtable
+        self.turn.lockUncancelable(self.io);
+        defer self.turn.unlock(self.io);
+        const answer = try listener.run(listener.ctx, input);
+        // The engine would skip an answer whose input is no object, and the call would run.
+        if (event == .tool_call) if (answer.input) |changed| {
+            if (!try isObject(input.arena, changed)) return error.InvalidInput;
+        };
+        return answer;
+    }
+
+    fn report(self: *Listeners, arena: std.mem.Allocator, failure: Failure) error{OutOfMemory}!void {
+        for (try self.of(arena, .@"error")) |listener|
+            // A failure of an `error` listener is dropped, so a report never loops.
+            self.call(.@"error", listener, failure) catch {};
+    }
+};
+
+/// Who asks: the session, and its agent if not the lead.
+pub const Origin = struct { session_id: []const u8, agent_id: ?u32 = null };
 
 /// Whether hook operation `payload` answers before a model reads a prompt: SessionStart and
 /// UserPromptSubmit. The engine writes the event's name first.
@@ -147,114 +364,146 @@ pub fn beforePrompt(payload: []const u8) bool {
         std.mem.startsWith(u8, name, "UserPromptSubmit\"");
 }
 
-/// Runs every matching callback for the hook operation `payload` and returns their outputs as a
-/// JSON array in `arena`. A payload the session cannot read is answered with no outputs.
-pub fn run(
+/// The hook input as the engine writes it.
+const Wire = struct {
+    hook_event_name: core.json.String,
+    tool_name: ?core.json.String = null,
+    tool_input: core.json.Raw = .{},
+    tool_use_id: ?core.json.String = null,
+    tool_response: core.json.Raw = .{},
+    prompt: ?core.json.String = null,
+    source: ?core.json.String = null,
+    stop_hook_active: bool = false,
+    last_assistant_message: ?core.json.String = null,
+};
+
+fn inputOf(
+    comptime event: Event,
     arena: std.mem.Allocator,
-    hooks: Hooks,
-    payload: []const u8,
-) error{OutOfMemory}![]const u8 {
-    const Wire = struct {
-        hook_event_name: core.json.String,
-        tool_name: ?core.json.String = null,
-        tool_input: core.json.Raw = .{},
-        tool_use_id: ?core.json.String = null,
-        tool_response: core.json.Raw = .{},
-        prompt: ?core.json.String = null,
-        source: ?core.json.String = null,
-        stop_hook_active: bool = false,
-        last_assistant_message: ?core.json.String = null,
+    from: Origin,
+    wire: Wire,
+) event.Input() {
+    const id = from.session_id;
+    return switch (event) {
+        .@"error" => comptime unreachable,
+        .session_start => .{ .session_id = id, .source = textOf(wire.source), .arena = arena },
+        .prompt_submit => .{ .session_id = id, .prompt = textOf(wire.prompt), .arena = arena },
+        .turn_end => .{
+            .session_id = id,
+            .continued = wire.stop_hook_active,
+            .message = textOf(wire.last_assistant_message),
+            .arena = arena,
+        },
+        .tool_call, .tool_result => {
+            var input: event.Input() = undefined;
+            input.session_id = id;
+            input.agent_id = from.agent_id;
+            input.call_id = textOf(wire.tool_use_id);
+            input.command = commandOf(arena, textOf(wire.tool_name), wire.tool_input.bytes);
+            input.input = wire.tool_input.bytes;
+            input.tool = textOf(wire.tool_name);
+            input.arena = arena;
+            if (event == .tool_result) input.result = wire.tool_response.bytes;
+            return input;
+        },
     };
-    const wire = core.json.parse(Wire, arena, payload) catch |err| switch (err) {
+}
+
+fn textOf(field: ?core.json.String) []const u8 {
+    return if (field) |s| s.value else "";
+}
+
+/// The command line in `input` when `tool` is a harness's shell tool.
+fn commandOf(arena: std.mem.Allocator, tool: []const u8, input: []const u8) ?[]const u8 {
+    const Shell = struct { command: ?core.json.String = null, cmd: ?core.json.String = null };
+    const claude = std.mem.eql(u8, tool, "Bash");
+    if (!claude and !std.mem.eql(u8, tool, "exec_command")) return null;
+    const shell = core.json.parse(Shell, arena, input) catch return null;
+    const field = if (claude) shell.command else shell.cmd;
+    return if (field) |s| s.value else null;
+}
+
+fn isObject(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}!bool {
+    _ = core.json.parse(struct {}, arena, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return "[]",
+        else => return false,
     };
-    const input: Input = .{
-        .hook_event_name = wire.hook_event_name.value,
-        .tool_name = if (wire.tool_name) |s| s.value else "",
-        .tool_input = wire.tool_input.bytes,
-        .tool_use_id = if (wire.tool_use_id) |s| s.value else "",
-        .tool_response = wire.tool_response.bytes,
-        .prompt = if (wire.prompt) |s| s.value else "",
-        .source = if (wire.source) |s| s.value else "",
-        .stop_hook_active = wire.stop_hook_active,
-        .last_assistant_message = if (wire.last_assistant_message) |s| s.value else "",
-        .arena = arena,
+    return true;
+}
+
+/// Whether `answer` ends its round: nothing a later listener says could change it.
+fn ends(comptime event: Event, answer: event.Answer()) bool {
+    return switch (event) {
+        .prompt_submit, .tool_call => answer.deny != null,
+        .turn_end => answer.@"continue" != null,
+        else => false,
     };
-    const list = hooks.matchers(input.hook_event_name) orelse return "[]";
-    // A tool event matches its tool, SessionStart its source, and other events match always.
-    const subject = if (input.tool_name.len > 0) input.tool_name else input.source;
-    var out: std.Io.Writer.Allocating = .init(arena);
+}
+
+/// Writes `answers` as Claude Code's hook outputs, which the engine merges.
+fn writeAnswers(
+    comptime event: Event,
+    w: *std.Io.Writer,
+    answers: []const event.Answer(),
+) std.Io.Writer.Error!void {
+    const name = comptime for (asked, 0..) |known, i| {
+        if (known == event) break @as(core.hooks.Event, @fromBackingInt(i)).name();
+    } else unreachable;
     var json: std.json.Stringify = .{
-        .writer = &out.writer,
+        .writer = w,
         .options = .{ .emit_null_optional_fields = false },
     };
-    json.beginArray() catch return error.OutOfMemory;
-    for (list) |m| {
-        if (subject.len > 0 and !matches(m.matcher, subject)) continue;
-        for (m.hooks) |callback| {
-            const output = callback.run(callback.ctx, input) catch {
-                // A failed hook's place holds null, which the engine skips.
-                json.write(null) catch return error.OutOfMemory;
-                continue;
-            };
-            writeOutput(&json, output) catch return error.OutOfMemory;
-        }
-    }
-    json.endArray() catch return error.OutOfMemory;
-    std.debug.assert(out.written().len >= 2);
-    std.debug.assert(out.written()[0] == '[');
-    return out.written();
-}
-
-/// Whether `matcher` matches `subject`: empty or `*` matches any, and otherwise one of its
-/// `|`-separated names equals it.
-fn matches(matcher: []const u8, subject: []const u8) bool {
-    if (matcher.len == 0 or std.mem.eql(u8, matcher, "*")) return true;
-    var names = std.mem.splitScalar(u8, matcher, '|');
-    while (names.next()) |name| if (std.mem.eql(
-        u8,
-        std.mem.trim(u8, name, " "),
-        subject,
-    )) return true;
-    return false;
-}
-
-/// Writes `output` with Claude Code's field names. Updated input is JSON, written as it is.
-fn writeOutput(json: *std.json.Stringify, output: Output) std.Io.Writer.Error!void {
-    try json.beginObject();
-    if (output.decision) |d| {
-        try json.objectField("decision");
-        try json.write(@tagName(d));
-    }
-    if (output.reason) |r| {
-        try json.objectField("reason");
-        try json.write(r);
-    }
-    if (output.hook_specific_output) |s| {
-        try json.objectField("hookSpecificOutput");
+    try json.beginArray();
+    for (answers) |answer| {
         try json.beginObject();
-        try json.objectField("hookEventName");
-        try json.write(s.hook_event_name);
-        if (s.permission_decision) |d| {
-            try json.objectField("permissionDecision");
-            try json.write(@tagName(d));
-        }
-        inline for (.{
-            .{ "permissionDecisionReason", s.permission_decision_reason },
-            .{ "additionalContext", s.additional_context },
-            .{ "updatedToolOutput", s.updated_tool_output },
-        }) |field| if (field[1]) |v| {
-            try json.objectField(field[0]);
-            try json.write(v);
+        const blocked: ?[]const u8 = switch (event) {
+            .prompt_submit => answer.deny,
+            .turn_end => answer.@"continue",
+            else => null,
         };
-        if (s.updated_input) |input| {
-            try json.objectField("updatedInput");
-            try json.beginWriteRaw();
-            try json.writer.writeAll(input);
-            json.endWriteRaw();
+        if (blocked) |reason| {
+            try json.objectField("decision");
+            try json.write("block");
+            try json.objectField("reason");
+            try json.write(reason);
+        }
+        if (event != .turn_end) {
+            try json.objectField("hookSpecificOutput");
+            try json.beginObject();
+            try json.objectField("hookEventName");
+            try json.write(name);
+            if (answer.context) |context| {
+                try json.objectField("additionalContext");
+                try json.write(context);
+            }
+            if (event == .tool_call) try writeVerdict(&json, answer);
+            if (event == .tool_result) if (answer.result) |result| {
+                try json.objectField("updatedToolOutput");
+                try json.write(result);
+            };
+            try json.endObject();
         }
         try json.endObject();
     }
-    try json.endObject();
+    try json.endArray();
+}
+
+fn writeVerdict(json: *std.json.Stringify, answer: CallAnswer) std.Io.Writer.Error!void {
+    const decision: ?[]const u8 =
+        if (answer.deny != null) "deny" else if (answer.decision) |d| @tagName(d) else null;
+    if (decision) |d| {
+        try json.objectField("permissionDecision");
+        try json.write(d);
+    }
+    if (answer.deny) |reason| {
+        try json.objectField("permissionDecisionReason");
+        try json.write(reason);
+    }
+    // The input is JSON, written as it is.
+    if (answer.input) |input| {
+        try json.objectField("updatedInput");
+        try json.beginWriteRaw();
+        try json.writer.writeAll(input);
+        json.endWriteRaw();
+    }
 }

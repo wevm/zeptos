@@ -11,7 +11,7 @@ const zeptos = @import("zeptos");
 const App = struct {
     io: std.Io,
     server: zeptos.Server = undefined,
-    /// Each project has its own key, plugins, and hooks.
+    /// Each project has its own key, plugins, and listeners.
     project: *const zeptos.Client,
     turns: std.atomic.Value(u32) = .init(0),
 

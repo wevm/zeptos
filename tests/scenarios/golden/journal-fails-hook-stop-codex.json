@@ -209,18 +209,16 @@
    "outputTokens": 10
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Done.",
-   "stop_hook_active": false
+   "on": "turn.end",
+   "continued": false,
+   "message": "Done."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Checked.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Checked."
   }
  ],
  "store": {

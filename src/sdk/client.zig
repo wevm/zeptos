@@ -18,7 +18,7 @@ const Session = @import("session.zig").Session;
 const Shared = @import("shared.zig").Shared;
 const Store = @import("store.zig").Store;
 const inboxes = @import("inbox.zig");
-const hooks_mod = @import("hooks.zig");
+const hooks = @import("hooks.zig");
 const offload = @import("core").offload;
 
 pub const Client = struct {
@@ -46,6 +46,9 @@ pub const Client = struct {
     trajectory: bool = false,
     /// One limiter per provider, at its index, which the sessions on that provider share.
     limiters: []host.net.Limiter = &.{},
+    /// What `on` added. A fork borrows its client's.
+    listeners: *hooks.Listeners,
+    forked: bool = false,
 
     pub const Options = struct {
         /// The model vendors the sessions send requests to. A session picks the first unless it
@@ -63,10 +66,6 @@ pub const Client = struct {
         permission_mode: PermissionMode = .bypass,
         /// Answers a permit in `ask` mode. Without one, every call is denied.
         permit: ?Permit = null,
-        /// Callbacks the engine calls before and after tool calls, on a prompt, at a turn's end,
-        /// and at a session's start, which may block, rewrite, or add context. The claude
-        /// harness serves them.
-        hooks: hooks_mod.Hooks = .{},
         /// Whether the engine runs every tool call of a reply beside the others. Without it, only
         /// consecutive calls of tools whose effect is `none` do.
         parallel_tools: bool = false,
@@ -167,7 +166,9 @@ pub const Client = struct {
     /// Checks the plugins once for every session. `options` and every slice it holds are
     /// borrowed and must outlive the client.
     pub fn init(gpa: std.mem.Allocator, io: std.Io, options: Options) InitError!Client {
-        var client: Client = .{ .gpa = gpa, .io = io, .options = options };
+        const listeners = try gpa.create(hooks.Listeners);
+        listeners.* = .{ .gpa = gpa, .io = io };
+        var client: Client = .{ .gpa = gpa, .io = io, .options = options, .listeners = listeners };
         errdefer client.deinit();
         if (options.limits.model_calls == 0) return error.InvalidLimits;
         client.limiters = try gpa.alloc(host.net.Limiter, options.providers.len);
@@ -317,6 +318,10 @@ pub const Client = struct {
     }
 
     pub fn deinit(self: *Client) void {
+        if (!self.forked) {
+            self.listeners.deinit();
+            self.gpa.destroy(self.listeners);
+        }
         self.hands.deinit(self.gpa);
         self.tools.deinit(self.gpa);
         for (self.routes.items) |r| if (r.plugin.namespaced) self.gpa.free(r.name);
@@ -340,7 +345,31 @@ pub const Client = struct {
         options.eager_calls = true;
         var client: Client = try .init(self.gpa, self.io, options);
         if (client.stream == null) client.stream = .{};
+        client.listeners.deinit();
+        self.gpa.destroy(client.listeners);
+        client.listeners = self.listeners;
+        client.forked = true;
         return client;
+    }
+
+    /// Adds a listener for `event`, which each session and agent of the client asks from its next
+    /// turn on. Add listeners before a session opens, since a session that resumes a turn asks at
+    /// once. TypeScript's `client.on`. The listener's context must outlive the client.
+    pub fn on(
+        self: *const Client,
+        comptime event: hooks.Event,
+        listener: hooks.Listener(event),
+    ) error{OutOfMemory}!void {
+        return self.listeners.add(event, listener);
+    }
+
+    /// Removes a listener that `on` added with the same context and function.
+    pub fn off(
+        self: *const Client,
+        comptime event: hooks.Event,
+        listener: hooks.Listener(event),
+    ) void {
+        self.listeners.remove(event, listener);
     }
 
     /// Opens a session on its own engine. Same as `Session.open`.

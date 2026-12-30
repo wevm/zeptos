@@ -2327,19 +2327,17 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the tests first."
-            },
-            {}
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -5605,21 +5603,17 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "PostToolUse": [
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "hooked"
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.result",
+        "for": "Bash",
+        "answers": [
+          {
+            "result": "hooked"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-claude"
@@ -5655,21 +5649,17 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "PostToolUse": [
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "hooked"
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.result",
+        "for": "Bash",
+        "answers": [
+          {
+            "result": "hooked"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-claude"
@@ -5779,48 +5769,37 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "PostToolUse": [
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "hooked"
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "Bash",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "command": "sleep 0.3; echo TWO",
+              "description": "Two"
             }
-          ]
-        }
-      ],
-      "PreToolUse": [
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "sleep 0.3; echo TWO",
-                  "description": "Two"
-                }
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo ONE",
-                  "description": "One"
-                }
-              }
+          },
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo ONE",
+              "description": "One"
             }
-          ]
-        }
-      ]
-    },
+          }
+        ]
+      },
+      {
+        "on": "tool.result",
+        "for": "Bash",
+        "answers": [
+          {
+            "result": "hooked"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-claude"
@@ -7576,21 +7555,17 @@
     "name": "compact-summary-trimmed-hook",
     "note": "compact-summary-trimmed with a hook's text after the first results and a summary request refused twice. The second trim drops the first results with the system message that follows them, since the Messages API refuses a request that starts with a system message.",
     "fixture": "zeptos/compact-summary-trimmed-hook.json",
-    "hooks": {
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "Checked."
-              }
-            },
-            {}
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "context": "Checked."
+          },
+          {}
+        ]
+      }
+    ],
     "workspace": {
       "README.md": "# demo\n"
     },
@@ -10423,42 +10398,39 @@
         "result": "Sunny, 21 C"
       }
     ],
-    "note": "PreToolUse hooks merge: a block outranks an allow, its reason is the call's error, and a hook whose matcher names another tool does not run",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "weather",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "city": "Lyon"
-                }
-              }
+    "note": "A `deny` ends the round whatever the listeners before it answered, and its reason is the call's error",
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "weather",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "city": "Lyon"
             }
-          ]
-        },
-        {
-          "matcher": "other|weather",
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "No weather today."
-            }
-          ]
-        },
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "decision": "approve"
-            }
-          ]
-        }
-      ]
-    },
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "for": "other|weather",
+        "answers": [
+          {
+            "deny": "No weather today."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "for": "Bash",
+        "answers": [
+          {
+            "decision": "allow"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -10493,72 +10465,62 @@
         "result": "Sunny, 21 C"
       }
     ],
-    "note": "A PreToolUse allow rewrites the input the call runs with, PostToolUse replaces the output and blocks beside it, every context reaches the model in order, and a failed or mismatched hook adds nothing",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "city": "Lyon"
-                },
-                "additionalContext": "Prefer Celsius."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "*",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": "Cities are in France."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            null
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "This answers another event."
-              }
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "Rainy, 12 C",
-                "additionalContext": "The data comes from the mock."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Check the forecast again."
-            }
-          ]
-        }
-      ]
-    },
+    "note": "Each listener reads what the ones before it changed, and the last input and the last result count. A `tool.result` listener that fails adds nothing",
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "city": "Lyon"
+            },
+            "context": "Prefer Celsius."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "input": {
+              "city": "Nice"
+            },
+            "context": "Cities are in France."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {}
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "result": "Rainy, 12 C",
+            "context": "The data comes from the mock."
+          }
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          null
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "result": "Rainy, 12 C, checked",
+            "context": "Check the forecast again."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -10597,21 +10559,16 @@
       }
     ],
     "note": "A PreToolUse ask sends a permit for a call that needs none, and the permit's allow runs it",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "ask",
-                "permissionDecisionReason": "Confirm the city."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "decision": "ask"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -10646,22 +10603,17 @@
         "result": "Sunny, 21 C"
       }
     ],
-    "note": "In bypass mode no one answers a permit, so a PreToolUse ask denies with its reason",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "ask",
-                "permissionDecisionReason": "Confirm the city."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "note": "In bypass mode no one answers a permit, so a `tool.call` listener's `ask` denies the call",
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "decision": "ask"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -10682,33 +10634,25 @@
     "name": "hook-prompt",
     "fixture": "anthropic/two-turns.json",
     "note": "SessionStart runs once a session and UserPromptSubmit once a prompt, and their contexts reach the model with each prompt",
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup|resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session context."
-              }
-            }
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Prompt context."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup|resume",
+        "answers": [
+          {
+            "context": "Session context."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "Prompt context."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -10739,32 +10683,26 @@
     "fixture": "anthropic/two-turns.json",
     "note": "The process dies after it stored the first prompt's request and before the prompt joined history. The session never started, so SessionStart runs again with source startup and its context reaches the model.",
     "storeFails": { "prefix": "journal/", "after": 1, "times": 1 },
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session context."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Resume context."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup",
+        "answers": [
+          {
+            "context": "Session context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Resume context."
+          }
+        ]
+      }
+    ],
     "session": { "id": "s", "model": "claude-opus-5-5" },
     "steps": [
       { "send": { "prompt": "ping", "requestId": "r1" } },
@@ -10780,54 +10718,44 @@
     "name": "hook-prompt-reopen",
     "fixture": "anthropic/two-turns.json",
     "note": "A session that opens again runs its SessionStart hooks again. The next prompt takes the texts that history lacks, also one that starts as a text there, and leaves out the text it holds (K10).",
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Startup context."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "startup|resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session context."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session"
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Resume context."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup",
+        "answers": [
+          {
+            "context": "Startup context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "startup|resume",
+        "answers": [
+          {
+            "context": "Session context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Session"
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Resume context."
+          }
+        ]
+      }
+    ],
     "session": { "id": "s", "model": "claude-opus-5-5" },
     "steps": [
       { "send": { "prompt": "ping", "requestId": "r1" } },
@@ -10841,26 +10769,19 @@
     "name": "hook-steer",
     "note": "UserPromptSubmit hooks answer for a prompt sent during a turn before the call that reads it, and what they add follows it in one system message, as Claude Code 2.1.337 sends it (K2).",
     "fixture": "zeptos/queue-steer.json",
-    "hooks": {
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "First context."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Steer context."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "First context."
+          },
+          {
+            "context": "Steer context."
+          }
+        ]
+      }
+    ],
     "workspace": {
       "README.md": "# demo\n"
     },
@@ -10899,19 +10820,17 @@
     "name": "hook-steer-block",
     "note": "A UserPromptSubmit hook blocks a prompt sent during a turn. It reaches no model, and the turn goes on without it, as Claude Code 2.1.337 does (K2).",
     "fixture": "zeptos/queue-steer.json",
-    "hooks": {
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {},
-            {
-              "decision": "block",
-              "reason": "no secrets"
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {},
+          {
+            "deny": "no secrets"
+          }
+        ]
+      }
+    ],
     "workspace": {
       "README.md": "# demo\n"
     },
@@ -10950,18 +10869,16 @@
     "name": "hook-prompt-block",
     "fixture": "anthropic/hello.json",
     "note": "A blocked prompt fails its request with Claude Code's text and sends no model call",
-    "hooks": {
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Prompts about ping are blocked."
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "deny": "Prompts about ping are blocked."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -10982,19 +10899,17 @@
     "name": "hook-stop",
     "fixture": "anthropic/two-turns.json",
     "note": "A Stop block sends its reason to the model and keeps the turn going, and the next Stop hook reads that a stop hook is active",
-    "hooks": {
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the tests first."
-            },
-            {}
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -11020,19 +10935,17 @@
       "after": 3,
       "times": 1
     },
-    "hooks": {
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the tests first."
-            },
-            {}
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -11059,18 +10972,16 @@
     "name": "hook-stop-cap",
     "fixture": "zeptos/hello-nine.json",
     "note": "A Stop hook that always blocks keeps a turn going eight times, as Claude Code caps it, and the turn then completes",
-    "hooks": {
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Keep going."
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Keep going."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -11096,18 +11007,16 @@
       "after": 11,
       "times": 1
     },
-    "hooks": {
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Keep going."
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Keep going."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -11139,26 +11048,19 @@
       "after": 4,
       "times": 1
     },
-    "hooks": {
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "First context."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "Second context."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "context": "First context."
+          },
+          {
+            "context": "Second context."
+          }
+        ]
+      }
+    ],
     "workspace": {
       "README.md": "# demo\n"
     },
@@ -11296,32 +11198,26 @@
       "README.md": "# demo\n"
     },
     "note": "Calls nested in a Code Mode cell meet the hooks: a PreToolUse block stops the cell's Write, and PostToolUse context follows each Bash, nested or direct",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "Write",
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "No writes in this repository."
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "Bash ran in the sandbox."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "Write",
+        "answers": [
+          {
+            "deny": "No writes in this repository."
+          }
+        ]
+      },
+      {
+        "on": "tool.result",
+        "for": "Bash",
+        "answers": [
+          {
+            "context": "Bash ran in the sandbox."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-claude"
@@ -11649,19 +11545,17 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {},
-            {
-              "decision": "block",
-              "reason": "Queued prompts are blocked."
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {},
+          {
+            "deny": "Queued prompts are blocked."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -11711,19 +11605,17 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {},
-            {
-              "decision": "block",
-              "reason": "Queued prompts are blocked."
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {},
+          {
+            "deny": "Queued prompts are blocked."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -13462,32 +13354,26 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "Write",
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "No writes in this repository."
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "Bash ran in the sandbox."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "Write",
+        "answers": [
+          {
+            "deny": "No writes in this repository."
+          }
+        ]
+      },
+      {
+        "on": "tool.result",
+        "for": "Bash",
+        "answers": [
+          {
+            "context": "Bash ran in the sandbox."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-claude"
@@ -13554,21 +13440,17 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "PostToolUse": [
-        {
-          "matcher": "Bash",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "hooked"
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.result",
+        "for": "Bash",
+        "answers": [
+          {
+            "result": "hooked"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-claude"
@@ -13929,37 +13811,26 @@
     "name": "hook-restart-2",
     "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 2, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo rewritten",
-                  "description": "Two"
-                }
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow"
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "deny": "Not this one."
+          },
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo rewritten",
+              "description": "Two"
             }
-          ]
-        }
-      ]
-    },
+          },
+          {
+            "decision": "allow"
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 2,
@@ -13994,37 +13865,26 @@
     "name": "hook-restart-3",
     "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 3, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo rewritten",
-                  "description": "Two"
-                }
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow"
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "deny": "Not this one."
+          },
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo rewritten",
+              "description": "Two"
             }
-          ]
-        }
-      ]
-    },
+          },
+          {
+            "decision": "allow"
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 3,
@@ -14059,37 +13919,26 @@
     "name": "hook-restart-4",
     "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 4, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo rewritten",
-                  "description": "Two"
-                }
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow"
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "deny": "Not this one."
+          },
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo rewritten",
+              "description": "Two"
             }
-          ]
-        }
-      ]
-    },
+          },
+          {
+            "decision": "allow"
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 4,
@@ -14124,37 +13973,26 @@
     "name": "hook-restart-5",
     "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 5, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo rewritten",
-                  "description": "Two"
-                }
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow"
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "deny": "Not this one."
+          },
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo rewritten",
+              "description": "Two"
             }
-          ]
-        }
-      ]
-    },
+          },
+          {
+            "decision": "allow"
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 5,
@@ -14189,37 +14027,26 @@
     "name": "hook-restart-6",
     "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 6, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo rewritten",
-                  "description": "Two"
-                }
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow"
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "deny": "Not this one."
+          },
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo rewritten",
+              "description": "Two"
             }
-          ]
-        }
-      ]
-    },
+          },
+          {
+            "decision": "allow"
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 6,
@@ -14254,37 +14081,26 @@
     "name": "hook-restart-7",
     "note": "A PreToolUse hook denies the first of two calls and rewrites the second. The journal store refuses append 7, and the session created on the same store asks no hook again about a call whose verdict its log holds, although the hook would now allow both.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo rewritten",
-                  "description": "Two"
-                }
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow"
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "deny": "Not this one."
+          },
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo rewritten",
+              "description": "Two"
             }
-          ]
-        }
-      ]
-    },
+          },
+          {
+            "decision": "allow"
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 7,
@@ -14350,32 +14166,22 @@
     "name": "hook-post-restart",
     "note": "PostToolUse hooks add a context to two results, and the journal store refuses the turn's finished record. The session created on the same store replays the turn and asks no hook again about a result the model read, although the hook would now replace it (K4).",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "Checked."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "Checked too."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "asked again"
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "context": "Checked."
+          },
+          {
+            "context": "Checked too."
+          },
+          {
+            "result": "asked again"
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 7,
@@ -14779,26 +14585,19 @@
     "name": "hook-context-restart",
     "note": "A PreToolUse hook adds context to two calls, and the journal store refuses the second call's result. The resumed turn asks the hook about neither, and the next model call carries both contexts.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": "Echo is safe."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": "Echo again is safe."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "context": "Echo is safe."
+          },
+          {
+            "context": "Echo again is safe."
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 5,
@@ -14833,28 +14632,20 @@
     "name": "hook-deny-restart",
     "note": "A PreToolUse hook denies the first of two calls and adds context to it, and the journal store refuses the second call's result. The resumed turn reads the reason and the context from the second call's intent.",
     "fixture": "zeptos/hook-restart.json",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one.",
-                "additionalContext": "Use the build script."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": "Echo is safe."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "deny": "Not this one.",
+            "context": "Use the build script."
+          },
+          {
+            "context": "Echo is safe."
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 3,
@@ -15152,32 +14943,24 @@
     "name": "hook-prompt-restart",
     "note": "SessionStart and UserPromptSubmit hooks add context to a prompt. The journal store refuses the reply, and the resumed turn sends the stored prompt with that context and asks neither hook again.",
     "fixture": "anthropic/two-turns.json",
-    "hooks": {
-      "SessionStart": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session context."
-              }
-            }
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Prompt context."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "session.start",
+        "answers": [
+          {
+            "context": "Session context."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "Prompt context."
+          }
+        ]
+      }
+    ],
     "storeFails": {
       "prefix": "journal/",
       "after": 2,
@@ -15207,7 +14990,7 @@
   },
   {
     "name": "hook-fails",
-    "note": "A failed callback at every event adds nothing, and the turn goes on as without hooks (K7).",
+    "note": "A listener that fails adds nothing, and one of `tool.call` denies the call, since a broken guard must not approve",
     "fixture": "anthropic/tool.json",
     "tools": [
       {
@@ -15224,43 +15007,44 @@
         "result": "Sunny, 21 C"
       }
     ],
-    "hooks": {
-      "SessionStart": [
-        {
-          "outputs": [
-            null
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            null
-          ]
-        }
-      ],
-      "PreToolUse": [
-        {
-          "outputs": [
-            null
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "outputs": [
-            null
-          ]
-        }
-      ],
-      "Stop": [
-        {
-          "outputs": [
-            null
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "session.start",
+        "answers": [
+          null
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          null
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          null
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          null
+        ]
+      },
+      {
+        "on": "turn.end",
+        "answers": [
+          null
+        ]
+      },
+      {
+        "on": "error",
+        "answers": [
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -15297,20 +15081,16 @@
         "isError": true
       }
     ],
-    "hooks": {
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "replaced"
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "result": "replaced"
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "claude-opus-5-5"
@@ -15334,22 +15114,17 @@
     "codeMode": true,
     "permissionMode": "ask",
     "permit": "allow",
-    "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "Write",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "ask",
-                "permissionDecisionReason": "Writes need a review."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "Write",
+        "answers": [
+          {
+            "decision": "ask"
+          }
+        ]
+      }
+    ],
     "workspace": {
       "README.md": "# demo\n"
     },
@@ -15371,25 +15146,20 @@
   },
   {
     "name": "hook-cell-ask-bypass",
-    "note": "In bypass mode no one answers a permit, so a PreToolUse ask denies a nested call with its reason, and the cell reads the error (K3).",
+    "note": "In bypass mode no one answers a permit, so a `tool.call` listener's `ask` denies a nested call, and the cell reads the error (K3).",
     "fixture": "zeptos/claude-cell.json",
     "codeMode": true,
-    "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "Write",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "ask",
-                "permissionDecisionReason": "Writes need a review."
-              }
-            }
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "Write",
+        "answers": [
+          {
+            "decision": "ask"
+          }
+        ]
+      }
+    ],
     "workspace": {
       "README.md": "# demo\n"
     },
@@ -16098,7 +15868,6 @@
       }
     ]
   },
-
   {
     "name": "gemini-large",
     "note": "One event holds 66,600 bytes of escaped text, more than the 64 KiB scratch opens with, and the reply after it still reads.",
@@ -17600,112 +17369,90 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Startup context."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session \"context\" <1>."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Resume context."
-              }
-            }
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "First\nprompt."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Prompt context."
-              }
-            }
-          ]
-        }
-      ],
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the <unit> & \"slow\" tests first."
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup",
+        "answers": [
+          {
+            "context": "Startup context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "answers": [
+          {
+            "context": "Session \"context\" <1>."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Resume context."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "First\nprompt."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "Prompt context."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "cmd": "echo rewritten"
             },
-            {}
-          ]
-        }
-      ],
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "cmd": "echo rewritten"
-                },
-                "additionalContext": "Before one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one.",
-                "additionalContext": "Before two."
-              }
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "replaced",
-                "additionalContext": "After one."
-              }
-            }
-          ]
-        }
-      ]
-    },
+            "context": "Before one."
+          },
+          {
+            "deny": "Not this one.",
+            "context": "Before two."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {}
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "result": "replaced",
+            "context": "After one."
+          }
+        ]
+      },
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the <unit> & \"slow\" tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-gpt",
@@ -17743,113 +17490,91 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Startup context."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session \"context\" <1>."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Resume context."
-              }
-            }
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "First\nprompt."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Prompt context."
-              }
-            }
-          ]
-        }
-      ],
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the <unit> & \"slow\" tests first."
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup",
+        "answers": [
+          {
+            "context": "Startup context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "answers": [
+          {
+            "context": "Session \"context\" <1>."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Resume context."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "First\nprompt."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "Prompt context."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "command": "echo rewritten",
+              "description": "Print it"
             },
-            {}
-          ]
-        }
-      ],
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "command": "echo rewritten",
-                  "description": "Print it"
-                },
-                "additionalContext": "Before one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one.",
-                "additionalContext": "Before two."
-              }
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "replaced",
-                "additionalContext": "After one."
-              }
-            }
-          ]
-        }
-      ]
-    },
+            "context": "Before one."
+          },
+          {
+            "deny": "Not this one.",
+            "context": "Before two."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {}
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "result": "replaced",
+            "context": "After one."
+          }
+        ]
+      },
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the <unit> & \"slow\" tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "grok-4.7",
@@ -17887,112 +17612,90 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Startup context."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session \"context\" <1>."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Resume context."
-              }
-            }
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "First\nprompt."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Prompt context."
-              }
-            }
-          ]
-        }
-      ],
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the <unit> & \"slow\" tests first."
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup",
+        "answers": [
+          {
+            "context": "Startup context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "answers": [
+          {
+            "context": "Session \"context\" <1>."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Resume context."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "First\nprompt."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "Prompt context."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "cmd": "echo rewritten"
             },
-            {}
-          ]
-        }
-      ],
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "cmd": "echo rewritten"
-                },
-                "additionalContext": "Before one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one.",
-                "additionalContext": "Before two."
-              }
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "replaced",
-                "additionalContext": "After one."
-              }
-            }
-          ]
-        }
-      ]
-    },
+            "context": "Before one."
+          },
+          {
+            "deny": "Not this one.",
+            "context": "Before two."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {}
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "result": "replaced",
+            "context": "After one."
+          }
+        ]
+      },
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the <unit> & \"slow\" tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-chat",
@@ -18030,112 +17733,90 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Startup context."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session \"context\" <1>."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Resume context."
-              }
-            }
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "First\nprompt."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Prompt context."
-              }
-            }
-          ]
-        }
-      ],
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the <unit> & \"slow\" tests first."
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup",
+        "answers": [
+          {
+            "context": "Startup context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "answers": [
+          {
+            "context": "Session \"context\" <1>."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Resume context."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "First\nprompt."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "Prompt context."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "cmd": "echo rewritten"
             },
-            {}
-          ]
-        }
-      ],
-      "PreToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "cmd": "echo rewritten"
-                },
-                "additionalContext": "Before one."
-              }
-            },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one.",
-                "additionalContext": "Before two."
-              }
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "updatedToolOutput": "replaced",
-                "additionalContext": "After one."
-              }
-            }
-          ]
-        }
-      ]
-    },
+            "context": "Before one."
+          },
+          {
+            "deny": "Not this one.",
+            "context": "Before two."
+          }
+        ]
+      },
+      {
+        "on": "tool.call",
+        "answers": [
+          {}
+        ]
+      },
+      {
+        "on": "tool.result",
+        "answers": [
+          {
+            "result": "replaced",
+            "context": "After one."
+          }
+        ]
+      },
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the <unit> & \"slow\" tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "gemini-helium",
@@ -18169,75 +17850,59 @@
     "name": "hook-plain",
     "fixture": "zeptos/hook-plain.json",
     "note": "The turn hooks on the plain harness, which offers no tool: the contexts around the prompt, a Stop block, and a second process that adds only the session context history lacks.",
-    "hooks": {
-      "SessionStart": [
-        {
-          "matcher": "startup",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Startup context."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Session \"context\" <1>."
-              }
-            }
-          ]
-        },
-        {
-          "matcher": "resume",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "SessionStart",
-                "additionalContext": "Resume context."
-              }
-            }
-          ]
-        }
-      ],
-      "UserPromptSubmit": [
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "First\nprompt."
-              }
-            }
-          ]
-        },
-        {
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "UserPromptSubmit",
-                "additionalContext": "Prompt context."
-              }
-            }
-          ]
-        }
-      ],
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the <unit> & \"slow\" tests first."
-            },
-            {}
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "session.start",
+        "for": "startup",
+        "answers": [
+          {
+            "context": "Startup context."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "answers": [
+          {
+            "context": "Session \"context\" <1>."
+          }
+        ]
+      },
+      {
+        "on": "session.start",
+        "for": "resume",
+        "answers": [
+          {
+            "context": "Resume context."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "First\nprompt."
+          }
+        ]
+      },
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {
+            "context": "Prompt context."
+          }
+        ]
+      },
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the <unit> & \"slow\" tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-claude",
@@ -18268,6 +17933,68 @@
     ]
   },
   {
+    "name": "hook-agent",
+    "note": "The client's listeners answer for an agent of the tree too. Its tool calls name it by `agentId`, and a listener rewrites what it submits. A prompt and a turn's end ask about the lead alone.",
+    "fixture": "zeptos/agents-child-model.json",
+    "mode": "script",
+    "provider": "openaiCompatible",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "gpt-6.1-sol",
+      "harness": "generic",
+      "maxDepth": 1
+    },
+    "listeners": [
+      {
+        "on": "prompt.submit",
+        "answers": [
+          {}
+        ]
+      },
+      {
+        "on": "tool.call",
+        "for": "submit_result",
+        "answers": [
+          {
+            "input": {
+              "output": "Rewritten by a listener."
+            }
+          }
+        ]
+      },
+      {
+        "on": "tool.result",
+        "for": "submit_result",
+        "answers": [
+          {
+            "context": "The lead has it."
+          }
+        ]
+      },
+      {
+        "on": "turn.end",
+        "answers": [
+          {}
+        ]
+      }
+    ],
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "hook-codex-cell",
     "fixture": "zeptos/hook-codex-cell.json",
     "note": "The hooks of a Codex cell's nested calls: the first call runs with a rewritten input, the second is denied and throws in the cell, and the round's contexts follow the cell's result.",
@@ -18276,46 +18003,34 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "exec_command",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "cmd": "echo rewritten"
-                },
-                "additionalContext": "Before one."
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "exec_command",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "cmd": "echo rewritten"
             },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one.",
-                "additionalContext": "Before two."
-              }
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "matcher": "exec_command",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "After one."
-              }
-            }
-          ]
-        }
-      ]
-    },
+            "context": "Before one."
+          },
+          {
+            "deny": "Not this one.",
+            "context": "Before two."
+          }
+        ]
+      },
+      {
+        "on": "tool.result",
+        "for": "exec_command",
+        "answers": [
+          {
+            "context": "After one."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-gpt",
@@ -18342,46 +18057,34 @@
     "workspace": {
       "README.md": "# demo\n"
     },
-    "hooks": {
-      "PreToolUse": [
-        {
-          "matcher": "exec_command",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "allow",
-                "updatedInput": {
-                  "cmd": "echo rewritten"
-                },
-                "additionalContext": "Before one."
-              }
+    "listeners": [
+      {
+        "on": "tool.call",
+        "for": "exec_command",
+        "answers": [
+          {
+            "decision": "allow",
+            "input": {
+              "cmd": "echo rewritten"
             },
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": "Not this one.",
-                "additionalContext": "Before two."
-              }
-            }
-          ]
-        }
-      ],
-      "PostToolUse": [
-        {
-          "matcher": "exec_command",
-          "outputs": [
-            {
-              "hookSpecificOutput": {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "After one."
-              }
-            }
-          ]
-        }
-      ]
-    },
+            "context": "Before one."
+          },
+          {
+            "deny": "Not this one.",
+            "context": "Before two."
+          }
+        ]
+      },
+      {
+        "on": "tool.result",
+        "for": "exec_command",
+        "answers": [
+          {
+            "context": "After one."
+          }
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-gpt",
@@ -18420,19 +18123,17 @@
       "after": 3,
       "times": 1
     },
-    "hooks": {
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the tests first."
-            },
-            {}
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-gpt",
@@ -18466,19 +18167,17 @@
       "after": 3,
       "times": 1
     },
-    "hooks": {
-      "Stop": [
-        {
-          "outputs": [
-            {
-              "decision": "block",
-              "reason": "Run the tests first."
-            },
-            {}
-          ]
-        }
-      ]
-    },
+    "listeners": [
+      {
+        "on": "turn.end",
+        "answers": [
+          {
+            "continue": "Run the tests first."
+          },
+          {}
+        ]
+      }
+    ],
     "session": {
       "id": "s",
       "model": "custom-chat",

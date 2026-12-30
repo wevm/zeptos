@@ -161,6 +161,8 @@ import Foundation
   }
   private var streams: [UInt64: Stream] = [:]
   private var closed = false
+  /// Stops the client's hook listeners from telling a closed engine of their events.
+  var unwatch: (@ZeptosActor () -> Void)?
   private(set) var pumping: Future<Void>?
   private var receiving: Future<Void>?
   private var draining = false
@@ -228,6 +230,8 @@ import Foundation
   /// Closes the engine, aborting its tool calls and model requests.
   func close() {
     closed = true
+    unwatch?()
+    unwatch = nil
     receipts = [:]
     controller.abort()
     for calling in calls.values { calling.abort() }

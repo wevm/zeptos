@@ -188,20 +188,17 @@
    "costUsd": 0.00032
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "startup|resume",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "ping"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "again"
   }
  ],

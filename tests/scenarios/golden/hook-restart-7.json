@@ -505,26 +505,26 @@
    "costUsd": 0.00036
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_01Echo",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_01Echo",
+   "command": "echo one",
+   "input": {
     "command": "echo one",
     "description": "One"
-   }
+   },
+   "tool": "Bash"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_02Echo",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_02Echo",
+   "command": "echo two",
+   "input": {
     "command": "echo two",
     "description": "Two"
-   }
+   },
+   "tool": "Bash"
   }
  ],
  "store": {

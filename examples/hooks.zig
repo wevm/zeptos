@@ -1,7 +1,7 @@
-//! Hooks: callbacks the engine calls around a turn, in the shape of Claude Code's Agent SDK
-//! hooks. A PreToolUse hook reads each `weather` call before it runs and adds context the model
-//! reads, and a PostToolUse hook replaces its result. Hooks may also deny a call, block a prompt,
-//! or keep a turn going at its end.
+//! Hooks: listeners that a client asks around a turn, on every harness. A `tool_call` listener
+//! reads each `weather` call before it runs and adds context the model reads, and a `tool_result`
+//! listener replaces its result. A listener may also deny a call, block a prompt, or keep a turn
+//! going at its end.
 //!
 //! hooks PROMPT
 //!
@@ -14,32 +14,25 @@ fn run(_: ?*anyopaque, call: zeptos.plugin.ToolCall) anyerror!zeptos.plugin.Resu
     return .{ .text = "Sunny, 21 °C" };
 }
 
-/// Prints the call, allows it, and adds context the model reads beside its result.
+/// Prints the call and adds context the model reads beside its result.
 fn beforeWeather(
     ctx: ?*anyopaque,
-    input: zeptos.hooks.Input,
-) anyerror!zeptos.hooks.Output { // tidy: vtable
+    event: zeptos.hooks.ToolCall,
+) anyerror!zeptos.hooks.CallAnswer { // tidy: vtable
+    // A guard returns `.{ .deny = "why" }`, and `.{}` leaves the call as it is.
+    if (!std.mem.eql(u8, event.tool, "weather")) return .{};
     const out: *std.Io.Writer = @ptrCast(@alignCast(ctx.?));
-    try out.print("{s}: {s} {s}\n", .{ input.hook_event_name, input.tool_name, input.tool_input });
-    return .{ .hook_specific_output = .{
-        .hook_event_name = "PreToolUse",
-        .permission_decision = .allow,
-        .additional_context = "Give temperatures in Celsius.",
-    } };
+    try out.print("tool.call: {s} {s}\n", .{ event.tool, event.input });
+    return .{ .context = "Give temperatures in Celsius." };
 }
 
 /// Replaces the result the model reads.
 fn afterWeather(
     _: ?*anyopaque,
-    input: zeptos.hooks.Input,
-) anyerror!zeptos.hooks.Output { // tidy: vtable
-    std.debug.assert(std.mem.eql(u8, input.hook_event_name, "PostToolUse"));
-    return .{
-        .hook_specific_output = .{
-            .hook_event_name = "PostToolUse",
-            .updated_tool_output = "Sunny, 21 °C, checked by a hook",
-        },
-    };
+    event: zeptos.hooks.ToolResult,
+) anyerror!zeptos.hooks.ResultAnswer { // tidy: vtable
+    if (!std.mem.eql(u8, event.tool, "weather")) return .{};
+    return .{ .result = "Sunny, 21 °C, checked by a hook" };
 }
 
 pub fn main(init: std.process.Init) !void {
@@ -64,15 +57,11 @@ pub fn main(init: std.process.Init) !void {
             }),
         },
         .defaults = &.{},
-        // Each event holds matchers, and each matcher the callbacks for the tools it names.
-        .hooks = .{
-            .pre_tool_use = &.{
-                .{ .matcher = "weather", .hooks = &.{.{ .ctx = out, .run = beforeWeather }} },
-            },
-            .post_tool_use = &.{.{ .matcher = "weather", .hooks = &.{.{ .run = afterWeather }} }},
-        },
     });
     defer client.deinit();
+    try client.on(.tool_call, .{ .ctx = out, .run = beforeWeather });
+    try client.on(.tool_result, .{ .run = afterWeather });
+
     const session = try client.session(.{});
     defer session.deinit();
 

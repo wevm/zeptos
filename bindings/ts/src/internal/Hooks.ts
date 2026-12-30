@@ -1,15 +1,30 @@
 /**
- * Runs a client's hooks for one hook operation of the engine: it reads Claude Code's hook input
- * from the payload, runs every matching callback in order, and answers with their outputs as one
- * JSON array, which the engine merges (`src/core/hooks.zig`). `src/sdk/hooks.zig` does the same
- * for the Zig SDK.
+ * Asks a client's listeners for each hook operation of its engines. The engine writes Claude Code's
+ * hook input and merges the answers of `src/core/hooks.zig`, so this module turns both into the
+ * events of `Hook.ts` and back. It asks one listener at a time and stops at the first that ends the
+ * round. `src/sdk/hooks.zig` does the same for the Zig SDK.
  * @module
  */
 import type * as Hook from '../Hook.js'
+import type * as Emitter from './Emitter.js'
+
+/** Each event's name on the wire, in the order the engine's settings list them. */
+const wireNames = {
+  'session.start': 'SessionStart',
+  'prompt.submit': 'UserPromptSubmit',
+  'tool.call': 'PreToolUse',
+  'tool.result': 'PostToolUse',
+  'turn.end': 'Stop',
+} as const satisfies Record<Hook.Event, string>
+
+const events = Object.keys(wireNames) as readonly Hook.Event[]
+
+/** What the model reads when a guard broke. The error itself goes to the client's listeners. */
+const broken = 'A `tool.call` listener of the application failed, so this call did not run.'
 
 /** The hook input as the engine writes it, in Claude Code's field names. */
 type Wire = {
-  hook_event_name: Hook.Event
+  hook_event_name: (typeof wireNames)[Hook.Event]
   last_assistant_message?: string
   prompt?: string
   source?: 'resume' | 'startup'
@@ -20,77 +35,235 @@ type Wire = {
   tool_use_id?: string
 }
 
-/** A matcher of any event, whose callbacks take that event's input. */
-type AnyMatcher = {
-  hooks: readonly ((input: never, options: Hook.Callback.Options) => ReturnType<Hook.Callback>)[]
-  matcher?: string | undefined
+/** Any event's answer, whose fields the event's type limits. */
+type Answer = {
+  context?: string | undefined
+  continue?: string | undefined
+  decision?: 'allow' | 'ask' | undefined
+  deny?: string | undefined
+  input?: Record<string, unknown> | undefined
+  result?: string | undefined
 }
 
-/** The events the client has hooks for, which the engine's settings name. */
-export function events(hooks: Hook.Hooks): readonly Hook.Event[] {
-  const names = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop'] as const
-  return names.filter((name) => (hooks[name]?.length ?? 0) > 0)
+/** The listeners of one client, which its sessions share. */
+export type Hooks = {
+  /** Tells each watching engine the events that have listeners, when they changed. */
+  changed(): void
+  /** Asks the listeners of one hook operation, and returns their answers as a JSON array. */
+  run(options: Hooks.RunOptions): Promise<string>
+  /** Calls `told` with the events that have listeners, now if any and at each change. */
+  watch(options: Hooks.WatchOptions): () => void
 }
 
-/**
- * Runs the callbacks of `hooks` that match the operation's `payload`, and returns their outputs as
- * a JSON array. A callback that throws holds `null`, which the engine skips.
- */
-export async function run(hooks: Hook.Hooks, options: run.Options): Promise<string> {
-  const wire = JSON.parse(options.payload) as Wire
-  const event = wire.hook_event_name
-  const matchers: readonly AnyMatcher[] = hooks[event] ?? []
-  const input = toInput(wire)
-  // A tool event matches its tool, SessionStart its source, and other events match always.
-  const subject = wire.tool_name ?? wire.source ?? ''
-
-  const outputs: (Hook.Output | null)[] = []
-  for (const matcher of matchers) {
-    if (subject !== '' && !matches(matcher.matcher ?? '', subject)) continue
-    for (const callback of matcher.hooks) {
-      const output = await Promise.resolve()
-        .then(() => callback(input as never, { signal: options.signal }))
-        .then(
-          (value) => value ?? {},
-          () => null,
-        )
-      outputs.push(output)
-    }
-  }
-  return JSON.stringify(outputs)
-}
-
-export declare namespace run {
-  type Options = {
+/** Types of {@link Hooks}. */
+export declare namespace Hooks {
+  type RunOptions = {
+    /** The agent that asks, absent for the lead. */
+    agentId?: number | undefined
     /** The hook operation's payload, Claude Code's hook input. */
     payload: string
+    /** The session that asks, or whose agent asks. */
+    sessionId: string
     /** Aborts when the engine no longer waits for the answer. */
     signal: AbortSignal
   }
-}
 
-/** `wire` in camelCase, with only the fields its event has. */
-function toInput(wire: Wire): Hook.Input {
-  const event = wire.hook_event_name
-  if (event === 'SessionStart') return { hookEventName: event, source: wire.source ?? 'startup' }
-  if (event === 'UserPromptSubmit') return { hookEventName: event, prompt: wire.prompt ?? '' }
-  if (event === 'Stop')
-    return {
-      hookEventName: event,
-      lastAssistantMessage: wire.last_assistant_message ?? '',
-      stopHookActive: wire.stop_hook_active ?? false,
-    }
-  const tool = {
-    toolInput: wire.tool_input,
-    toolName: wire.tool_name ?? '',
-    toolUseId: wire.tool_use_id ?? '',
+  type WatchOptions = {
+    /** Whether the engine runs an agent, which asks about its tools alone. */
+    agent: boolean
+    /** Receives the events' names on the wire. */
+    told: (names: readonly string[]) => void
   }
-  if (event === 'PreToolUse') return { ...tool, hookEventName: event }
-  return { ...tool, hookEventName: event, toolResponse: wire.tool_response }
 }
 
-/** Whether `matcher` matches `subject`: empty or `*` matches any, else one of its `|` names. */
-function matches(matcher: string, subject: string): boolean {
-  if (matcher === '' || matcher === '*') return true
-  return matcher.split('|').some((name) => name.trim() === subject)
+/** Creates the hooks of a client. */
+export function create(options: create.Options): Hooks {
+  const { fail, listeners, timeoutMs } = options
+  const watching = new Set<() => void>()
+
+  return {
+    changed() {
+      for (const tell of watching) tell()
+    },
+
+    async run(runOptions) {
+      const { agentId, payload, sessionId, signal } = runOptions
+      const wire = JSON.parse(payload) as Wire
+      const event = events.find((name) => wireNames[name] === wire.hook_event_name)!
+      const origin = { ...(agentId === undefined ? {} : { agentId }), sessionId }
+      let input = wire.tool_input
+      let result = wire.tool_response
+
+      const answers: Answer[] = []
+      for (const take of listeners(event)) {
+        const listener = take() as ((value: unknown) => unknown) | undefined
+        if (!listener) continue
+        const outcome = await ask({
+          event,
+          listener,
+          signal,
+          timeoutMs,
+          // A listener that writes to its event must not change what the next one reads.
+          value: structuredClone({ ...origin, ...toEvent(event, { ...wire, input, result }) }),
+        })
+        if (signal.aborted) return '[]'
+        if ('error' in outcome) {
+          fail({ error: outcome.error, event })
+          if (event !== 'tool.call') continue
+          answers.push({ deny: broken })
+          break
+        }
+        const { answer } = outcome
+        // The engine takes the first input and the first result, and the last one counts here.
+        if (answer.input !== undefined) {
+          input = answer.input
+          for (const earlier of answers) delete earlier.input
+        }
+        if (answer.result !== undefined) {
+          result = answer.result
+          for (const earlier of answers) delete earlier.result
+        }
+        answers.push(answer)
+        if (answer.deny !== undefined || answer.continue !== undefined) break
+      }
+      return JSON.stringify(answers.map((answer) => toWire(event, answer)))
+    },
+
+    watch({ agent, told }) {
+      let last = ''
+      const tell = () => {
+        const names = events
+          .filter((name) => (!agent || name.startsWith('tool.')) && listeners(name).length > 0)
+          .map((name) => wireNames[name])
+        if (names.join() === last) return
+        last = names.join()
+        told(names)
+      }
+      watching.add(tell)
+      tell()
+      return () => void watching.delete(tell)
+    },
+  }
+}
+
+/** Types of {@link create}. */
+export declare namespace create {
+  type Options = {
+    /** Receives what a listener threw. */
+    fail: (failure: { error: unknown; event: Hook.Event }) => void
+    /** The listeners of an event, in order. */
+    listeners: (
+      event: Hook.Event,
+    ) => readonly (() => Emitter.Listener<never, unknown> | undefined)[]
+    /** The milliseconds a listener may take. */
+    timeoutMs: number
+  }
+}
+
+/** Asks one listener, and returns a copy of its answer or why it failed. */
+async function ask(options: ask.Options): Promise<{ answer: Answer } | { error: unknown }> {
+  const { event, listener, signal, timeoutMs, value } = options
+  const asking = new AbortController()
+  const abort = () => asking.abort()
+  signal.addEventListener('abort', abort, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const ended = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new Error(`A \`${event}\` listener gave no answer within ${timeoutMs} ms.`)
+      error.name = 'TimeoutError'
+      reject(error)
+      abort()
+    }, timeoutMs)
+    asking.signal.addEventListener('abort', () => reject(new Error('The turn stopped waiting.')))
+  })
+  try {
+    const answer = await Promise.race([
+      Promise.resolve().then(() => listener({ ...value, signal: asking.signal })),
+      ended,
+    ])
+    return { answer: checked(answer) }
+  } catch (error) {
+    return { error }
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
+}
+
+declare namespace ask {
+  type Options = {
+    event: Hook.Event
+    listener: (value: unknown) => unknown
+    signal: AbortSignal
+    timeoutMs: number
+    value: object
+  }
+}
+
+/**
+ * A copy of `answer` without what JSON leaves out. Throws a `TypeError` for one the engine would
+ * skip, since a guard written in JavaScript must not approve a call by a misspelled answer.
+ */
+function checked(answer: unknown): Answer {
+  if (answer === undefined || answer === null) return {}
+  if (typeof answer !== 'object') throw new TypeError(`A listener returned ${typeof answer}.`)
+  const copy = JSON.parse(JSON.stringify(answer)) as Record<string, unknown>
+  for (const [key, value] of Object.entries(copy)) {
+    const valid = (() => {
+      if (key === 'decision') return value === 'allow' || value === 'ask'
+      if (key === 'input')
+        return typeof value === 'object' && value !== null && !Array.isArray(value)
+      return ['context', 'continue', 'deny', 'result'].includes(key) && typeof value === 'string'
+    })()
+    if (!valid) throw new TypeError(`A listener returned an invalid \`${key}\`.`)
+  }
+  return copy as Answer
+}
+
+/** What a listener of `event` reads, without its origin and signal. */
+function toEvent(event: Hook.Event, wire: Wire & { input: unknown; result: unknown }): object {
+  if (event === 'session.start') return { source: wire.source ?? 'startup' }
+  if (event === 'prompt.submit') return { prompt: wire.prompt ?? '' }
+  if (event === 'turn.end')
+    return {
+      continued: wire.stop_hook_active ?? false,
+      message: wire.last_assistant_message ?? '',
+    }
+  const tool = wire.tool_name ?? ''
+  const command = commandOf(tool, wire.input)
+  return {
+    callId: wire.tool_use_id ?? '',
+    ...(command === undefined ? {} : { command }),
+    input: wire.input,
+    ...(event === 'tool.result' ? { result: wire.result } : {}),
+    tool,
+  }
+}
+
+/** The command line in `input` when `tool` is a harness's shell tool. */
+function commandOf(tool: string, input: unknown): string | undefined {
+  const field = { Bash: 'command', exec_command: 'cmd' }[tool]
+  if (field === undefined || typeof input !== 'object' || input === null) return undefined
+  const command = (input as Record<string, unknown>)[field]
+  return typeof command === 'string' ? command : undefined
+}
+
+/** `answer` as Claude Code's hook output, which the engine merges. */
+function toWire(event: Hook.Event, answer: Answer): object {
+  const output = { additionalContext: answer.context, hookEventName: wireNames[event] }
+  if (event === 'turn.end')
+    return answer.continue === undefined ? {} : { decision: 'block', reason: answer.continue }
+  if (event === 'tool.call')
+    return {
+      hookSpecificOutput: {
+        ...output,
+        permissionDecision: answer.deny === undefined ? answer.decision : 'deny',
+        permissionDecisionReason: answer.deny,
+        updatedInput: answer.input,
+      },
+    }
+  return {
+    ...(answer.deny === undefined ? {} : { decision: 'block', reason: answer.deny }),
+    hookSpecificOutput: { ...output, updatedToolOutput: answer.result },
+  }
 }

@@ -1856,50 +1856,50 @@
    "outputTokens": 103
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_A1",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_A1",
+   "command": "echo a",
+   "input": {
     "command": "echo a",
     "description": "Print"
    },
-   "tool_response": "a"
+   "result": "a",
+   "tool": "Bash"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_A2",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_A2",
+   "command": "echo b",
+   "input": {
     "command": "echo b",
     "description": "Print"
    },
-   "tool_response": "b"
+   "result": "b",
+   "tool": "Bash"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_M1",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_M1",
+   "command": "echo m",
+   "input": {
     "command": "echo m",
     "description": "Print"
    },
-   "tool_response": "m"
+   "result": "m",
+   "tool": "Bash"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_B1",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_B1",
+   "command": "echo c",
+   "input": {
     "command": "echo c",
     "description": "Print"
    },
-   "tool_response": "c"
+   "result": "c",
+   "tool": "Bash"
   }
  ],
  "store": {

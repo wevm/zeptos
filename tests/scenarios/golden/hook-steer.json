@@ -505,15 +505,13 @@
    "steered": true
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "sleep"
   },
   {
-   "matcher": "",
-   "hook_event_name": "UserPromptSubmit",
+   "on": "prompt.submit",
    "prompt": "also this"
   }
  ],

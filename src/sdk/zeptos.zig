@@ -47,7 +47,6 @@ pub const plugins = @import("plugins.zig");
 /// `images.build` runs setup scripts once and returns the bytes `plugins.sandbox` takes. They
 /// come from the Zembed build the sandbox links, so the sandbox accepts them.
 pub const images = @import("sandbox").images;
-pub const Hooks = hooks.Hooks;
 pub const hooks = @import("hooks.zig");
 pub const providers = @import("providers.zig");
 const provider = @import("provider.zig");
