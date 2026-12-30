@@ -91,7 +91,7 @@ The session's permission mode decides which calls are gated. `bypass`, the defau
 `ask` gates every tool whose effect class is `external` or `idempotent`, and leaves `none` alone. A
 tool that the harness does not define counts as `external`.
 
-On the Claude harness, PreToolUse hooks gate every call that the host runs. The hook then answers in
+PreToolUse hooks gate every call that the host runs. The hook then answers in
 the permit's place. It may deny the call, allow it, or pass it to the host as an ordinary permit. A
 hook that asks for a permit in `bypass` mode denies the call.
 

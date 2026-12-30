@@ -2,7 +2,7 @@
  * Hooks: callbacks the engine calls at points of a turn, which may block an action, rewrite a tool
  * call's input or output, or add context the model reads. The shape is Claude Code's Agent SDK
  * `hooks` option: each event holds matchers, and each matcher holds callbacks that return Claude
- * Code's hook output. The claude harness serves them. `src/sdk/hooks.zig` mirrors this module, and
+ * Code's hook output. Every harness serves them. `src/sdk/hooks.zig` mirrors this module, and
  * its callbacks return at once with no `signal`, since the Zig session performs one operation at a
  * time.
  *

@@ -553,7 +553,14 @@ test "a google session sends its key as x-goog-api-key, and its steps cross a ha
         "https://generativelanguage.googleapis.com/v1beta",
         zeptos.providers.google(.{}).route("gemini-3.8-flash", .gemini).?.base_url,
     );
+    // A transcript leaves out what a SessionStart hook added, so the hook answers after each switch.
+    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
+        .hook_event_name = "SessionStart",
+        .additional_context = "Team rules.",
+    } } };
+    var callbacks: [1]zeptos.hooks.Callback = undefined;
     var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .hooks = .{ .session_start = &hook.matchers(&callbacks) },
         .providers = &.{
             provider,
             zeptos.providers.anthropic(.{ .api_key = "test-key", .base_url = anthropic.url() }),
@@ -590,6 +597,12 @@ test "a google session sends its key as x-goog-api-key, and its steps cross a ha
         "\\nOutput:\\nhi\\n\\nAssistant: Done.\\n",
     }) |text| try testing.expect(std.mem.indexOf(u8, crossed.body, text) != null);
     try testing.expectEqual(null, std.mem.indexOf(u8, crossed.body, "c2lnLUE="));
+    try testing.expectEqual(1, std.mem.count(u8, crossed.body, "Team rules."));
+    try testing.expect(std.mem.indexOf(
+        u8,
+        crossed.body,
+        "SessionStart hook additional context: Team rules.",
+    ) != null);
 
     try session.settings(.{
         .model = "gemini-3.8-flash",
@@ -602,6 +615,8 @@ test "a google session sends its key as x-goog-api-key, and its steps cross a ha
     try testing.expectEqualStrings("<redacted>", back.headers.get("x-goog-api-key").?.string);
     const returned = try tmp.dir.readFileAlloc(io, "google/req-2.json", arena, .limited(1 << 22));
     try testing.expect(std.mem.indexOf(u8, returned, "Assistant: Hello from zeptos.") != null);
+    try testing.expectEqual(1, std.mem.count(u8, returned, "Team rules."));
+    try testing.expectEqual(3, hook.asked);
 }
 
 /// The path and headers of the `index`th request the mock recorded in `dir`.

@@ -25,8 +25,8 @@
     {
       "id": "session_context_again",
       "breaks": "K10",
-      "find": "            if (claude.holdsSessionText(self.history.items, list.items[from..]))\n",
-      "replace": "            if (false and claude.holdsSessionText(self.history.items, list.items[from..]))\n",
+      "find": "            if (self.holdsSessionText(list.items[from..])) list.items.len = before;\n",
+      "replace": "            if (false and self.holdsSessionText(list.items[from..])) list.items.len = before;\n",
       "check": [
         "scenarios",
         "-Dscenario=hook-prompt-reopen"
@@ -75,8 +75,8 @@
     {
       "id": "steer_context_lost",
       "breaks": "K2",
-      "find": "            if (request.context.len > 0) try claude.writeSteerContext(&out, request.context);\n",
-      "replace": "",
+      "find": "            if (request.context.len > 0) {\n",
+      "replace": "            if (false) {\n",
       "check": [
         "scenarios",
         "-Dscenario=hook-steer"
@@ -237,6 +237,16 @@
       "check": [
         "scenarios",
         "-Dscenario=hook-context-restart"
+      ]
+    },
+    {
+      "id": "nested_texts_not_stored",
+      "breaks": "K4",
+      "find": "        try self.store_buf.appendSlice(self.gpa, self.nest_parts.items);",
+      "replace": "        try self.store_buf.appendSlice(self.gpa, \"\");",
+      "check": [
+        "scenarios",
+        "-Dscenario=journal-fails-hook-codex-cell"
       ]
     },
     {

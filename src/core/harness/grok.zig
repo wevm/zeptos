@@ -160,13 +160,15 @@ pub fn writeSummaryRequest(out: *json.Out) json.Error!void {
     return writeUser(out, compact_prompt, &.{});
 }
 
-/// Whether `item` is a user prompt a summary keeps: neither the environment nor an earlier
-/// summary.
+/// Whether `item` is a user prompt a summary keeps: neither the environment, a hook's text, nor an
+/// earlier summary.
 pub fn keptPrompt(item: []const u8) bool {
     if (!std.mem.startsWith(u8, item, user_head)) return false;
     const text = item[user_head.len..];
     std.debug.assert(text.len > 0);
     if (std.mem.startsWith(u8, text, environment_tag)) return false;
+    // What a hook added (`generic.writeHookText`).
+    if (std.mem.startsWith(u8, text, "<system-reminder>")) return false;
     return !std.mem.startsWith(u8, text, summary_lead);
 }
 
@@ -297,7 +299,7 @@ fn writeHostTools(out: *json.Out, tools: []const u8) json.Error!void {
     }
 }
 
-const user_head = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"";
+pub const user_head = "{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"";
 const environment_tag = "<environment_context>";
 const system_prompt = @embedFile("grok/system-prompt.md");
 const compact_prompt = @embedFile("grok/compact-prompt.md");

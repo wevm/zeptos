@@ -159,7 +159,7 @@
 //!   and a `resume` whose `settings` name another harness returns `Conflict`. A crash before the
 //!   checkpoint is stored leaves the old history, which the old harness resumes. Without a
 //!   checkpoint, `grok` refuses the messages of a Chat Completions or Messages session the same way.
-//! - Agents, hooks, structured output, and Code Mode switch only to a harness that serves them.
+//! - Agents, structured output, and Code Mode switch only to a harness that serves them.
 const std = @import("std");
 const core = @import("core");
 const json = core.json;
@@ -1702,8 +1702,6 @@ pub const Engine = struct {
                     }
                     self.hook_set = set;
                 }
-                // Only the claude harness has Claude Code's hook texts.
-                if (self.hook_set.bits != 0 and !self.on(.claude)) return error.InvalidCommand;
             },
             .send => {
                 const text = (cmd.text orelse return error.InvalidCommand).value;
@@ -2200,7 +2198,8 @@ pub const Engine = struct {
             self.segment.clearRetainingCapacity();
             try self.segment.ensureTotalCapacity(
                 self.gpa,
-                request.text.len * 6 + request.context.len + 128 + attachments.overhead(files),
+                request.text.len * 6 + self.hookBytes(request.context) + 128 +
+                    attachments.overhead(files),
             );
             var out: json.Out = .init(self.segment.allocatedSlice());
             if (self.on(.codex))
@@ -2219,7 +2218,15 @@ pub const Engine = struct {
                 try interactions.writeUserInput(&out, request.text, files)
             else
                 try messages.writeUserMessage(&out, request.text, files);
-            if (request.context.len > 0) try claude.writeSteerContext(&out, request.context);
+            if (request.context.len > 0) {
+                if (self.on(.claude))
+                    try claude.writeSteerContext(&out, request.context)
+                else {
+                    // The steer's own message is the segment's item 0.
+                    try out.byte(',');
+                    try self.writeHookMessages(&out, .context, request.context, 1);
+                }
+            }
             try self.appendSegment(out.written());
             self.gpa.free(request.context);
             request.context = &.{};
@@ -3196,8 +3203,15 @@ pub const Engine = struct {
         for (self.notices.items) |notice| capacity += notice.len * 6 + 1024;
         self.segment.clearRetainingCapacity();
         try self.segment.ensureTotalCapacity(self.gpa, capacity);
+        if (hook_parts.len > 0 and !self.on(.claude)) {
+            try self.segment.ensureTotalCapacity(self.gpa, self.hookBytes(hook_parts));
+            var out: json.Out = .init(self.segment.allocatedSlice());
+            try self.writeHookMessages(&out, .context, hook_parts, 0);
+            try self.appendSegment(out.written());
+            self.appended(1, estimateTokens(out.written()));
+            if (self.notices.items.len == 0) return;
+        }
         if (self.on(.gemini)) {
-            std.debug.assert(hook_parts.len == 0);
             for (self.notices.items) |notice| {
                 var out: json.Out = .init(self.segment.allocatedSlice());
                 try gemini.writeNotice(&out, notice);
@@ -3209,7 +3223,8 @@ pub const Engine = struct {
         switch (at) {
             .round => {
                 var out: json.Out = .init(self.segment.allocatedSlice());
-                try claude.writeRoundNotices(&out, hook_parts, self.notices.items);
+                const parts = if (self.on(.claude)) hook_parts else "";
+                try claude.writeRoundNotices(&out, parts, self.notices.items);
                 try self.appendSegment(out.written());
                 self.appended(1, estimateTokens(out.written()));
             },
@@ -3281,7 +3296,9 @@ pub const Engine = struct {
         ) != null) return error.UnknownOperation;
         // A cell lives across the model calls of its turn, so its answers come in any phase.
         if (comptime serves(.codex) or serves(.claude)) {
-            if (comptime serves(.claude)) if (self.onNestHook(id, status, bytes)) return;
+            if (comptime serves(.claude) or serves(.codex)) {
+                if (self.onNestHook(id, status, bytes)) return;
+            }
             if (self.onCellOp(id, status, bytes)) return;
         }
         switch (self.phase) {
@@ -4228,9 +4245,8 @@ pub const Engine = struct {
         if (self.phase != .idle) return error.Busy;
         // Agents run the root's settings, and a refused journal takes no more records.
         if (self.agents or (self.journal_on and self.broken != null)) return error.InvalidCommand;
-        // Hooks are Claude Code's. Only the claude and codex harnesses offer Code Mode, and they
-        // and the grok harness offer structured output.
-        if (self.hook_set.bits != 0 and harness != .claude) return error.InvalidCommand;
+        // Only the claude and codex harnesses offer Code Mode, and they and the grok harness offer
+        // structured output.
         const direct = harness != .claude and harness != .codex;
         if (self.code_mode and direct) return error.InvalidCommand;
         if (self.output_schema.len > 0 and direct and harness != .grok) return error.InvalidCommand;
@@ -4247,6 +4263,11 @@ pub const Engine = struct {
         const old_rules = [2][]u8{ self.instructions, self.skills };
         self.harness = harness;
         self.model = model_copy;
+        // A transcript leaves out what the SessionStart hooks added, and a text that waits for the
+        // next prompt has the old harness's shape. The hooks answer again, and history says which of
+        // their texts it holds already (K10).
+        self.session_started = false;
+        self.session_context.clearRetainingCapacity();
         // The transcript below must fit the new model's window.
         const old_window = self.window_tokens;
         if (known.window orelse self.next_window) |n| self.window_tokens = if (n == 0) null else n;
@@ -4455,6 +4476,8 @@ pub const Engine = struct {
             .instructions = self.instructions,
             .skills = self.skills,
             .hand_switched = self.hand_switched,
+            .session_context = self.session_context.items,
+            .prompt_context = self.prompt_context.items,
             .interrupted = self.interrupted,
             .code_mode = self.code_mode,
             .output_schema = self.output_schema,
@@ -4831,7 +4854,7 @@ pub const Engine = struct {
     /// Appends `part`, escaped hook texts, to `list` after a blank line when both hold some.
     fn joinPart(self: *Engine, list: *std.ArrayList(u8), part: []const u8) error{OutOfMemory}!void {
         if (part.len == 0) return;
-        if (list.items.len > 0) try list.appendSlice(self.gpa, claude.hook_texts.separator);
+        if (list.items.len > 0) try list.appendSlice(self.gpa, self.hookSeparator());
         try list.appendSlice(self.gpa, part);
     }
 
@@ -4857,9 +4880,8 @@ pub const Engine = struct {
         for (contexts) |context| {
             const before = list.items.len;
             try self.writeHookPart(list, .context, "SessionStart", "", context);
-            const from = before + if (before > 0) claude.hook_texts.separator.len else 0;
-            if (claude.holdsSessionText(self.history.items, list.items[from..]))
-                list.items.len = before;
+            const from = before + if (before > 0) self.hookSeparator().len else 0;
+            if (self.holdsSessionText(list.items[from..])) list.items.len = before;
         }
     }
 
@@ -4875,17 +4897,132 @@ pub const Engine = struct {
         // Escaping grows a byte to at most 6, and the captured text adds under 512 bytes.
         try list.ensureUnusedCapacity(self.gpa, (event.len + tool.len + value.len) * 6 + 512);
         var out: json.Out = .{ .buffer = list.allocatedSlice(), .len = @intCast(list.items.len) };
-        if (list.items.len > 0) out.raw(claude.hook_texts.separator) catch unreachable;
-        claude.writeHookText(&out, text, event, tool, value) catch unreachable;
+        if (list.items.len > 0) out.raw(self.hookSeparator()) catch unreachable;
+        // Only Claude Code labels a text with its event. The others add a block's reason as they add
+        // a context.
+        const written = if (self.on(.claude))
+            claude.writeHookText(&out, text, event, tool, value)
+        else if (self.on(.codex))
+            codex.writeHookText(&out, .context, value)
+        else
+            generic.writeHookText(&out, .context, value);
+        written catch unreachable;
         list.items.len = out.len;
     }
 
-    /// A blocked stop's feedback, Claude Code's user message and system message, into history.
+    /// What stands between two texts of a list. Claude Code joins them in one message. Elsewhere each
+    /// is a message of its own, and no escaped text holds a line feed (`codex.hookParts`).
+    fn hookSeparator(self: *const Engine) []const u8 {
+        return if (self.on(.claude)) claude.hook_texts.separator else "\n";
+    }
+
+    /// The start and the end of a user message that holds one escaped text, in the shape of a harness
+    /// that sends zeptos's own hook texts.
+    fn hookFrame(self: *const Engine) [2][]const u8 {
+        std.debug.assert(!self.on(.claude));
+        std.debug.assert(!self.on(.codex));
+        if (self.on(.grok)) return .{ grok.user_head, "\"}]}" };
+        if (self.on(.generic)) return .{ "{\"role\":\"user\",\"content\":\"", "\"}" };
+        if (self.on(.gemini)) return .{
+            interactions.user_head ++ "{\"type\":\"text\",\"text\":\"",
+            "\"}]}",
+        };
+        return .{ "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"", "\"}]}" };
+    }
+
+    /// A bound on what `writeHookMessages` writes for `parts`.
+    fn hookBytes(self: *const Engine, parts: []const u8) usize {
+        const count = std.mem.count(u8, parts, "\n") + 1;
+        return parts.len + count * (128 + self.session_id.len * 6);
+    }
+
+    /// The hook texts of `parts`, escaped, as one message each, comma-joined. The first is item `first`
+    /// of its segment, which the codex harness writes into its id.
+    fn writeHookMessages(
+        self: *const Engine,
+        out: *json.Out,
+        text: codex.HookText,
+        parts: []const u8,
+        first: u32,
+    ) json.Error!void {
+        std.debug.assert(parts.len > 0);
+        std.debug.assert(!self.on(.claude));
+        var it = codex.hookParts(parts);
+        var n = first;
+        while (it.next()) |part| {
+            if (n > first) try out.byte(',');
+            if (self.on(.codex)) {
+                const segment = self.history.items.len + self.dropped;
+                try codex.writeHookMessage(out, self.codexOptions(), segment, &n, text, part);
+                continue;
+            }
+            const frame = self.hookFrame();
+            try out.raw(frame[0]);
+            try out.raw(part);
+            try out.raw(frame[1]);
+            n += 1;
+        }
+    }
+
+    /// Whether history holds the SessionStart text `part`, escaped, as a message. A quote inside a
+    /// text is escaped, so `":"` begins a message's own text.
+    fn holdsSessionText(self: *const Engine, part: []const u8) bool {
+        std.debug.assert(part.len > 0);
+        if (self.on(.claude)) return claude.holdsSessionText(self.history.items, part);
+        for (self.history.items) |segment| {
+            var from: usize = 0;
+            while (std.mem.indexOfPos(u8, segment, from, part)) |at| {
+                if (std.mem.endsWith(u8, segment[0..at], "\":\"") and
+                    std.mem.startsWith(u8, segment[at + part.len ..], "\"}")) return true;
+                from = at + 1;
+            }
+        }
+        return false;
+    }
+
+    /// Whether `segment` is the message that a Stop hook's block added.
+    fn isStopFeedback(self: *const Engine, segment: []const u8) bool {
+        if (self.on(.claude)) return claude.isStopFeedback(segment);
+        const marker = if (self.on(.codex)) codex.stop_marker else generic.stop_marker;
+        const at = std.mem.indexOf(u8, segment, marker) orelse return false;
+        // The message is the segment's only one, so its text is the first.
+        return std.mem.endsWith(u8, segment[0..at], "\":\"");
+    }
+
+    /// The result of a call to `tool` that a PreToolUse hook denied, as text.
+    fn deniedText(
+        self: *Engine,
+        tool: []const u8,
+        reason: []const u8,
+    ) error{OutOfMemory}![]u8 {
+        if (self.on(.claude)) {
+            const parts = claude.hook_texts.denied.parts;
+            return self.gpa.print(
+                "{s}PreToolUse:{s}{s}{s}{s}",
+                .{ parts[0], tool, parts[1], reason, parts[2] },
+            );
+        }
+        if (self.on(.codex)) return codex.deniedText(self.gpa, tool, reason);
+        return generic.deniedText(self.gpa, tool, reason);
+    }
+
+    /// A blocked stop's feedback into history: Claude Code's user message and system message, or one
+    /// user message on another harness.
     fn appendStopFeedback(self: *Engine, reason: []const u8) error{ OutOfMemory, Full }!void {
         self.segment.clearRetainingCapacity();
-        try self.segment.ensureTotalCapacity(self.gpa, reason.len * 12 + 2048);
+        const id_bytes = self.session_id.len * 6;
+        try self.segment.ensureTotalCapacity(self.gpa, reason.len * 12 + id_bytes + 2048);
         var out: json.Out = .init(self.segment.allocatedSlice());
-        try claude.writeStopFeedback(&out, reason);
+        if (self.on(.claude)) try claude.writeStopFeedback(&out, reason) else {
+            const part = try self.gpa.alloc(u8, reason.len * 6 + 256);
+            defer self.gpa.free(part);
+            var text: json.Out = .init(part);
+            if (self.on(.codex))
+                try codex.writeHookText(&text, .stop, reason)
+            else
+                try generic.writeHookText(&text, .stop, reason);
+            try self.writeHookMessages(&out, .stop, text.written(), 0);
+        }
         try self.appendSegment(out.written());
         self.appended(1, estimateTokens(out.written()));
     }
@@ -4926,17 +5063,19 @@ pub const Engine = struct {
     }
 
     fn appendPrompt(self: *Engine) error{ OutOfMemory, Full }!void {
-        const harness_bytes = if (self.onResponses())
+        const harness_bytes: usize = if (self.onResponses())
             16384 + self.workdir.len * 12 + self.timezone.len * 6 + self.contextBytes()
         else if (self.on(.claude))
-            8192 + self.session_context.items.len + self.prompt_context.items.len
+            8192
         else
             0;
         var file_buf: [attachments.max_count]attachments.Attachment = undefined;
         // The engine wrote the blob or checked it when the journal returned it.
         const files = attachments.decode(self.prompt_files, &file_buf) catch unreachable;
         const note_bytes: u32 = if (self.interrupted) 1024 else 0;
-        const capacity = self.prompt.len * 6 + 64 + harness_bytes + note_bytes +
+        const hook_bytes = self.hookBytes(self.session_context.items) +
+            self.hookBytes(self.prompt_context.items);
+        const capacity = self.prompt.len * 6 + 64 + harness_bytes + note_bytes + hook_bytes +
             attachments.overhead(files);
         // Reserved first, so the append below cannot fail after `shrink` moved the segment.
         try self.history.ensureUnusedCapacity(self.gpa, 1);
@@ -4953,6 +5092,12 @@ pub const Engine = struct {
                 try chat.writeTextMessage(&out, .user, note)
             else
                 try interactions.writeUserInput(&out, note, &.{});
+            try out.byte(',');
+        }
+        // Claude Code and Codex CLI place the hooks' texts themselves.
+        const places = self.on(.claude) or self.on(.codex);
+        if (!places and self.session_context.items.len > 0) {
+            try self.writeHookMessages(&out, .context, self.session_context.items, 0);
             try out.byte(',');
         }
         if (self.on(.codex)) {
@@ -4995,6 +5140,10 @@ pub const Engine = struct {
             )
         else
             try messages.writeUserMessage(&out, self.prompt, files);
+        if (!places and self.prompt_context.items.len > 0) {
+            try out.byte(',');
+            try self.writeHookMessages(&out, .context, self.prompt_context.items, 0);
+        }
         self.history.appendAssumeCapacity(try self.shrink(segment, out.written()));
         self.interrupted = false;
         self.model_switched = false;
@@ -5619,7 +5768,7 @@ pub const Engine = struct {
     fn replayHold(self: *Engine) error{Corrupt}!void {
         std.debug.assert(self.replaying());
         std.debug.assert(self.state.phase == .holding);
-        const how: enum { held, enforced, blocked } = if (comptime serves(.claude)) how: {
+        const how: enum { held, enforced, blocked } = how: {
             const lacks = self.state.schema and !self.state.output and !self.state.enforced;
             const s = &self.jstate;
             const at = for (s.log[s.cursor..], s.cursor..) |r, i| {
@@ -5629,12 +5778,14 @@ pub const Engine = struct {
             var reader: reply_mod.Reader = .{ .bytes = self.jpayloads[at] };
             while (reader.at < reader.bytes.len) {
                 const segment = try reader.field();
-                if (lacks and claude.isEnforcement(segment)) break :how .enforced;
+                if (comptime serves(.claude)) {
+                    if (lacks and claude.isEnforcement(segment)) break :how .enforced;
+                }
                 if (!lacks and self.state.stop and self.state.continues < self.state.max_continues and
-                    claude.isStopFeedback(segment)) break :how .blocked;
+                    self.isStopFeedback(segment)) break :how .blocked;
             }
             break :how .held;
-        } else .held;
+        };
         if (how == .held) return self.onHeld(true, &.{});
         // The turn stopped taking steers at this hold.
         if (self.inbox.pending == 0) _ = queue.step(&self.inbox, .hold);
@@ -5679,10 +5830,10 @@ pub const Engine = struct {
         ) catch return self.fail("out of memory for history", .{});
         if (plan.send) return self.nextCall(steers);
         // L9: a turn with Stop hooks asks them before it completes.
-        if (comptime serves(.claude)) if (plan.stop) {
+        if (plan.stop) {
             _ = self.sendTurnHook(.stop);
             return;
-        };
+        }
         std.debug.assert(plan.finished);
         std.debug.assert(self.state.phase == .completed);
         self.finish();
@@ -6101,7 +6252,6 @@ pub const Engine = struct {
         call: reply_mod.Call,
         out: *std.ArrayList(u8),
     ) error{OutOfMemory}!void {
-        if (comptime !serves(.claude)) return self.writeInput(call, out);
         for (self.reply.calls.items, self.call_hooks[0..self.reply.calls.items.len]) |c, hook| {
             if (c.id.start != call.id.start) continue;
             if (hook.input) |input| return out.appendSlice(self.gpa, input);
@@ -6337,14 +6487,13 @@ pub const Engine = struct {
         return null;
     }
 
-    /// Whether the host's PreToolUse hooks answer for `call`. The engine answers a
-    /// `StructuredOutput` call itself, so no hook sees it.
-    /// Whether the host has hooks for `event`. Only the claude harness serves hooks, so a build
-    /// without it links none of their code.
+    /// Whether the host has hooks for `event`.
     fn hooked(self: *const Engine, event: hooks.Event) bool {
-        return (comptime serves(.claude)) and self.hook_set.has(event);
+        return self.hook_set.has(event);
     }
 
+    /// Whether the host's PreToolUse hooks answer for `call`. The engine answers a
+    /// `StructuredOutput` call itself, so no hook sees it.
     fn preHooked(self: *const Engine, call: reply_mod.Call) bool {
         return self.hooked(.pre_tool_use) and !self.outputTool(self.reply.toolName(call));
     }
@@ -6454,15 +6603,10 @@ pub const Engine = struct {
         switch (outcome.decision) {
             .deny => {
                 const name = self.reply.toolName(self.reply.calls.items[index]);
-                const parts = claude.hook_texts.denied.parts;
-                var buffer: std.ArrayList(u8) = .empty;
-                defer buffer.deinit(self.gpa);
-                buffer.print(
-                    self.gpa,
-                    "{s}PreToolUse:{s}{s}{s}{s}",
-                    .{ parts[0], name, parts[1], outcome.reason, parts[2] },
-                ) catch return self.fail("out of memory for a hook answer", .{});
-                self.denyCall(index, buffer.items);
+                const text = self.deniedText(name, outcome.reason) catch
+                    return self.fail("out of memory for a hook answer", .{});
+                defer self.gpa.free(text);
+                self.denyCall(index, text);
             },
             .allow => self.carryOut(
                 tools.step(
@@ -6834,7 +6978,7 @@ pub const Engine = struct {
             self.storeFailed("the cell's pending call differs from its journal intent");
             return id;
         }) |at| {
-            if (comptime serves(.claude)) if (self.hooked(.post_tool_use)) {
+            if (self.hooked(.post_tool_use)) {
                 // The stored operation holds a PreToolUse hook's replacement input.
                 var fields: reply_mod.Reader = .{ .bytes = self.jpayloads[at] };
                 _ = fields.field() catch unreachable;
@@ -6857,7 +7001,7 @@ pub const Engine = struct {
                     self.fail("out of memory for a hook", .{});
                     return id;
                 };
-            };
+            }
             self.nest_replays.append(
                 self.gpa,
                 .{ .op = id, .at = at },
@@ -7124,11 +7268,8 @@ pub const Engine = struct {
         std.debug.assert(self.nest_hooks.items[index].stage == .pre);
         switch (outcome.decision) {
             .deny => {
-                const parts = claude.hook_texts.denied.parts;
-                const text = self.gpa.print(
-                    "{s}PreToolUse:{s}{s}{s}{s}",
-                    .{ parts[0], name, parts[1], outcome.reason, parts[2] },
-                ) catch return self.fail("out of memory for a hook answer", .{});
+                const text = self.deniedText(name, outcome.reason) catch
+                    return self.fail("out of memory for a hook answer", .{});
                 defer self.gpa.free(text);
                 self.endNest(index, 1, text);
             },
@@ -7201,7 +7342,6 @@ pub const Engine = struct {
     /// A nested call's answer reaches its cell, after the host's PostToolUse hooks for an ok
     /// result. Returns whether `id` was a cell's operation.
     fn answerNested(self: *Engine, id: u64, status: u32, bytes: []const u8) cells_mod.Error!bool {
-        if (comptime !serves(.claude)) return self.cell_loop.answer(id, status, bytes);
         const index = for (self.nest_hooks.items, 0..) |n, i| {
             if (n.op == id and n.stage == .running) break @as(u32, @intCast(i));
         } else return self.cell_loop.answer(id, status, bytes);
@@ -7220,7 +7360,6 @@ pub const Engine = struct {
     /// out, or already ran, so the host is told to drop the hook operation instead. Returns
     /// whether the cancel ends here.
     fn cancelNestHook(self: *Engine, stream: u64) bool {
-        if (comptime !serves(.claude)) return false;
         const index = for (self.nest_hooks.items, 0..) |n, i| {
             if (n.op == stream) break i;
         } else return false;
@@ -7246,7 +7385,6 @@ pub const Engine = struct {
 
     /// The turn's end drops every nested call its hooks held.
     fn dropNestHooks(self: *Engine) void {
-        if (comptime !serves(.claude)) return;
         for (self.nest_hooks.items) |n| {
             self.gpa.free(n.payload);
             self.gpa.free(n.result);
@@ -7388,9 +7526,32 @@ pub const Engine = struct {
                 ok,
                 out,
             ) catch return self.fail("out of memory for a journal record", .{});
+            self.writeNestTexts() catch
+                return self.fail("out of memory for a journal record", .{});
             self.storeResult(self.reply.calls.items[index].step.?);
         }
         self.finishCall(index, ok, out, .{ .raw = true });
+    }
+
+    /// Writes the hook texts of the round's nested calls after a cell call's result. No hook is
+    /// asked again about a nested call once its cell's result is stored, so a restart reads them
+    /// here. The result is JSON, which holds no NUL, so one ends it.
+    fn writeNestTexts(self: *Engine) error{OutOfMemory}!void {
+        if (self.nest_parts.items.len == 0) return;
+        std.debug.assert(self.store_buf.items.len > 16);
+        std.debug.assert(std.mem.indexOfScalar(u8, self.store_buf.items[17..], 0) == null);
+        try self.store_buf.append(self.gpa, 0);
+        try self.store_buf.appendSlice(self.gpa, self.nest_parts.items);
+    }
+
+    /// Takes the hook texts that `writeNestTexts` stored after a cell call's result. Each record
+    /// holds the texts of the round so far, so the longest holds them all.
+    fn takeNestTexts(self: *Engine, stored: []const u8) error{OutOfMemory}!void {
+        const texts = storedParts(stored);
+        if (texts.len <= self.nest_parts.items.len) return;
+        self.nest_parts.clearRetainingCapacity();
+        try self.nest_parts.appendSlice(self.gpa, texts);
+        std.debug.assert(self.nest_parts.items.len == texts.len);
     }
 
     /// Routes an answer to the cell loop. Returns false when no live cell sent operation `id`.
@@ -9038,7 +9199,14 @@ pub const Engine = struct {
                 self.tookReply(stored.reason, stored.raw, stored.usage);
             },
             .tool => |t| {
-                const payload = self.jpayloads[t.at];
+                const stored = self.jpayloads[t.at];
+                const raw = self.isCellCall(self.reply.calls.items[t.index]);
+                const payload = if (raw)
+                    stored[0 .. std.mem.indexOfScalarPos(u8, stored, 1, 0) orelse stored.len]
+                else
+                    stored;
+                if (raw) self.takeNestTexts(stored[1..]) catch
+                    return self.fail("out of memory for a hook answer", .{});
                 if (comptime serves(.codex) or serves(.claude)) self.dropTakenThaw(
                     t.index,
                     payload[1..],
@@ -9052,7 +9220,7 @@ pub const Engine = struct {
                 // An `exec` or `wait` call stored its output as the JSON value it sends. Its
                 // PostToolUse hooks run again, as its PreToolUse hooks and permits did.
                 self.finishCall(t.index, payload[0] == 0, payload[1..], .{
-                    .raw = self.isCellCall(self.reply.calls.items[t.index]),
+                    .raw = raw,
                     .emit = false,
                 });
             },
@@ -15209,14 +15377,6 @@ test "a switch to another harness keeps what only the old one offers, and refuse
     defer host.deinit();
     const engine = try Engine.open(testing.allocator, .{}, host.sink());
     defer engine.close();
-    try engine.command("{\"type\":\"settings\",\"hooks\":[\"Stop\"]}");
-    // Hooks are Claude Code's.
-    try testing.expectError(
-        error.InvalidCommand,
-        engine.command("{\"type\":\"switch\",\"harness\":\"codex\",\"model\":\"custom-gpt\"}"),
-    );
-    try testing.expectEqual(Harness.claude, engine.harness);
-    try engine.command("{\"type\":\"settings\",\"hooks\":[]}");
     // An empty history changes the harness at once.
     try engine.command("{\"type\":\"switch\",\"harness\":\"codex\",\"model\":\"custom-gpt\"}");
     try testing.expectEqual(Harness.codex, engine.harness);

@@ -1382,7 +1382,7 @@ Each call receives a `signal`, which aborts when the host cancels the request. E
 
 ### Hooks
 
-`hooks` takes Claude Code's hook callbacks for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SessionStart`, on the claude harness. Each returns Claude Code's hook output, and the strictest decision of the matching hooks wins. A `UserPromptSubmit` hook also answers for a prompt sent with `steer`. A prompt it blocks there reaches no model, and an `input.blocked` event names the request and the reason:
+`hooks` takes Claude Code's hook callbacks for `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, and `SessionStart`, on every harness. A matcher names the tool as the harness does, such as `Bash` on claude and grok, or `exec_command` on codex, generic, and gemini. Each returns Claude Code's hook output, and the strictest decision of the matching hooks wins. A `UserPromptSubmit` hook also answers for a prompt sent with `steer`. A prompt it blocks there reaches no model, and an `input.blocked` event names the request and the reason:
 
 ```ts
 // A PreToolUse hook that adds context, and a PostToolUse hook that replaces the result

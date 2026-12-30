@@ -17,8 +17,9 @@ several answers, and what a cancel or a restart does to an answer.
 
 ### The five events
 
-A session on the Claude harness has five events. The engine asks each as one operation, and the host
-runs every matching callback and returns their answers in one array.
+A session has five events, on every harness. The engine asks each as one operation, and the host runs
+every matching callback and returns their answers in one array. The plain harness offers no tool of
+its own, so its tool events come from agent tools alone.
 
 | Event | Asked | Accepts |
 | --- | --- | --- |
@@ -84,7 +85,23 @@ takes only the texts that history lacks, as in Claude Code 2.1.337. A text that 
 summarized away is added again.
 
 A `Stop` block adds one user message with its reason. The texts of `PreToolUse` and
-`PostToolUse` wait for the round to end, and one message after the results holds them in call order.
+`PostToolUse` wait for the round to end, and follow its results in call order.
+
+Each harness sends the texts in a shape of its own. The first two follow the client that the harness
+reproduces, and zeptos wrote the third.
+
+| Harness | An added context | A `Stop` reason | A denied call's result |
+| --- | --- | --- | --- |
+| claude | Part of one system message, labeled with its event | Claude Code's feedback message | `PreToolUse:Bash hook error: ...` |
+| codex | A developer message without a label | A user message in a `hook_prompt` element | `Command blocked by PreToolUse hook: ...` |
+| grok, generic, gemini, plain | A user message in a `system-reminder` element | The same, with a request to keep working | `The application blocked this Bash call: ...` |
+
+Codex CLI 0.178.0 records a call's contexts before the call's output. zeptos sends them after the
+round's results on every harness, so a result always follows its call. A summary keeps the user's
+prompts and drops these messages.
+
+A switch to another harness turns history into a transcript, which leaves the hooks' texts out. The
+`SessionStart` hooks therefore answer again before the next prompt.
 
 ### Failure
 
@@ -136,10 +153,18 @@ intent therefore holds the denials that no earlier record holds. The record of a
 rest, since nobody answers after a cancel. A result
 whose PostToolUse hooks had answered is asked about again only while no model call holds that answer.
 
+A [cell](../007-cells/README.md) does not run again once its result is stored, so no hook of its nested
+calls is asked again either. The stored result of an `exec` or `wait` call therefore holds the texts that
+the hooks of the round's nested calls added so far. A crash that cuts the cell off loses the texts of
+the nested calls before it.
+
 No record can rule out that a hook runs twice. The process can end after the callback ran and before
 the store holds what its answer caused, and the resumed turn then asks again. A callback must
 therefore be safe to repeat. The hooks that open a turn can run before the store holds its prompt. For the two
 tool events, `tool_use_id` names the call it already handled.
+
+A resumed turn counts its earlier `Stop` blocks from the stored history. It knows each by the start of
+the message that its harness writes.
 
 A stored prompt holds the contexts of both turn hooks, so a resumed turn asks neither. The next new
 prompt asks `SessionStart` with the source `resume`. If the process ended before the first prompt was
@@ -150,10 +175,10 @@ stored, the source is still `startup`.
 `K` names the laws of **hooks**. K9 promises progress, K12 is about one
 step, and the others are state invariants.
 
-- **K1. SessionStart hooks answer at most once in a process, before its first new prompt goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`.
+- **K1. SessionStart hooks answer at most once in a process on one harness, before the first new prompt there goes on, and a cancel before their answer leaves them due.** Inv `SessionOnce`. Mutation `spec:session_every_turn`, `code:session_every_turn`, `code:session_hook_lost`. Test `scenario:hook-prompt`, `zig:src/sdk/test.zig#a cancel before the SessionStart hook answers leaves it due for the next prompt`.
 - **K2. UserPromptSubmit hooks answer for each prompt before a model reads it, also for one sent during a turn, and a prompt they block reaches no model.** Inv `PromptPasses`. Mutation `spec:blocked_prompt_sent`, `spec:blocked_steer_sent`, `spec:steer_unasked`, `code:blocked_prompt_sent`, `code:prompt_hook_skipped`, `code:steer_hook_skipped`, `code:steer_block_silent`, `code:steer_context_lost`. Test `scenario:hook-prompt-block`, `scenario:hook-prompt`, `scenario:hook-steer`, `scenario:hook-steer-block`.
 - **K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that the mode does not ask for.** Inv `HookDecides`. Mutation `spec:allow_skips_permit`, `code:ask_runs_in_bypass`, `code:nested_ask_runs`, `code:nested_permit_ignored`. Test `scenario:hook-pre-ask-bypass`, `scenario:hook-cell-ask-bypass`, `scenario:hook-cell-ask`.
-- **K4. No hook and no permit is asked again about a call whose verdict the log holds.** Inv `AskedOnce`. Mutation `spec:verdict_asked_again`, `code:verdict_asked_again`, `code:resume_forgets_denial`, `code:post_asked_again`, `code:verdict_of_earlier_reply`, `code:context_not_stored`. Test `scenario:hook-restart-4`, `scenario:hook-post-restart`, `scenario:hook-context-restart`, `zig:src/sdk/test.zig#a resumed turn asks about a call that has the id and the input of an earlier one`.
+- **K4. No hook and no permit is asked again about a call whose verdict the log holds.** Inv `AskedOnce`. Mutation `spec:verdict_asked_again`, `code:verdict_asked_again`, `code:resume_forgets_denial`, `code:post_asked_again`, `code:verdict_of_earlier_reply`, `code:context_not_stored`, `code:nested_texts_not_stored`. Test `scenario:hook-restart-4`, `scenario:hook-post-restart`, `scenario:hook-context-restart`, `scenario:journal-fails-hook-codex-cell`, `zig:src/sdk/test.zig#a resumed turn asks about a call that has the id and the input of an earlier one`.
 - **K5. PostToolUse hooks run only on a call that succeeded.** Inv `PostAfterOk`. Mutation `spec:post_after_error`, `code:post_after_error`. Test `scenario:hook-post-failed-tool`.
 - **K6. Stop hooks keep a turn going at most 8 times, and as often as they block until then.** Inv `StopsCapped`. Mutation `spec:stop_uncapped`, `code:stop_blocks_once`. Test `scenario:hook-stop-cap`.
 - **K7. A failed hook denies nothing and adds nothing.** Inv `FailedIsSilent`. Mutation `spec:failed_hook_denies`, `code:failed_hook_denies`. Test `scenario:hook-fails`.
@@ -207,7 +232,7 @@ host does. It walks every edge of the four graphs, 342,395 in all. After each st
 operations that the engine waits for with the model's phases. Each request must hold the model's texts
 in the model's order, with the system messages between two replies after the user messages there.
 
-Thirty planted faults in the engine each fail the integration test that their check names. The lab
+Thirty-two planted faults in the engine each fail the integration test that their check names. The lab
 also fails for those that the model can show.
 
 [Hooks.lean](lean/Hooks.lean) proves the merge for every number of answers:
@@ -234,6 +259,8 @@ The model leaves out:
 
 - How answers merge, which the proof and its differential lab cover.
 - Matchers and deadlines, which the hosts own.
+- The shapes that harnesses other than claude send. `hook-codex`, `hook-grok`, `hook-generic`, `hook-gemini`, `hook-plain` and `hook-codex-cell` compare them, and the crash sweep ends each at every store append.
+- A switch to another harness. A test of the Zig SDK switches from gemini to claude and back, and reads the session's text once in each.
 - Hooks around the nested calls of a [cell](../007-cells/README.md), whose verdicts the journal stores with the cell. `hook-cell` and `nested-events-resume-hook` cover them.
 - More than one crash or two calls. The simulation crashes a session many times.
 
@@ -262,12 +289,14 @@ zig build sim -Dsim=engine
 - [Turns](../001-turn/README.md) own the Stop cap, and [tool calls](../002-tools/README.md) own the order of a batch
 - [Model verdicts](tla/check.tsv) and planted bugs [in the engine](tla/mutations.json), [in the proof](lean/mutations.json) and [in the merge](lean/core.mutations.json)
 
-jxom approved K1 to K12 on 2026-12-25. A change to a law reopens its model, its code and its planted
-bugs.
+jxom approved K1 to K12 on 2026-12-25. K1 now counts by harness.
+Status: pending jxom approval of that change. A change to a law reopens its model, its code and its
+planted bugs.
 
 ### Prior art
 
 - [Claude Code's hooks](https://code.claude.com/docs/en/hooks) define the events, the answer's fields, the order of decisions and the rule that a failed hook does not block.
+- [Codex CLI's hooks](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/core/src/hook_runtime.rs) give the codex harness its texts, which a run of the pinned client against zeptos-mock confirmed.
 - [Write-ahead logging in ARIES](https://doi.org/10.1145/128765.128770) repeats history from the log before new work, which is why a resumed call takes its stored verdict.
 
 ### Research

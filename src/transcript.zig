@@ -11,6 +11,8 @@
 //! - The harness's own context: system messages and `<system-reminder>` texts on Messages,
 //!   developer items, `<environment_context>`, and `<permissions instructions>` on Responses,
 //!   and system messages on Chat. The new harness writes its own before the text.
+//! - What the host's hooks added, as system messages, developer items, `<hook_prompt>`, or
+//!   `<system-reminder>` texts. The SessionStart hooks run again after a switch.
 //!
 //! Each tool result keeps its first and last `result_bytes`. The text keeps the newest entries
 //! within the caller's budget and names how many older ones it left out, so a long session
@@ -214,6 +216,8 @@ fn readResponses(
             // The next harness sends its own rules.
             if (user and (std.mem.startsWith(u8, body, "# AGENTS.md instructions") or
                 std.mem.startsWith(u8, body, "<environment_context>") or
+                std.mem.startsWith(u8, body, "<hook_prompt ") or
+                std.mem.startsWith(u8, body, "<system-reminder>") or
                 std.mem.startsWith(u8, body, "<permissions instructions>"))) continue;
             try add(arena, entries, if (user) "User" else "Assistant", body);
         } else if (std.mem.eql(u8, kind, "function_call")) {
@@ -259,6 +263,8 @@ fn readChat(
         const role = value(m.role);
         if (std.mem.eql(u8, role, "system")) continue;
         const body = try contentText(arena, m.content);
+        if (std.mem.eql(u8, role, "user") and
+            std.mem.startsWith(u8, body, "<system-reminder>")) continue;
         if (std.mem.eql(u8, role, "tool")) {
             try addResult(arena, entries, false, body);
             continue;

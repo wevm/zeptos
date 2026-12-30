@@ -17591,5 +17591,915 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "hook-codex",
+    "fixture": "zeptos/hook-codex.json",
+    "note": "Every hook on the codex harness: the contexts around the prompt, a call with a rewritten input and a replaced result, a denied call, a Stop block, and a second process that adds only the session context history lacks.",
+    "provider": "openai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Startup context."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Session \"context\" <1>."
+              }
+            }
+          ]
+        },
+        {
+          "matcher": "resume",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Resume context."
+              }
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "First\nprompt."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "Prompt context."
+              }
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the <unit> & \"slow\" tests first."
+            },
+            {}
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "cmd": "echo rewritten"
+                },
+                "additionalContext": "Before one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one.",
+                "additionalContext": "Before two."
+              }
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": "replaced",
+                "additionalContext": "After one."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hook-grok",
+    "fixture": "zeptos/hook-grok.json",
+    "note": "Every hook on the grok harness: the contexts around the prompt, a call with a rewritten input and a replaced result, a denied call, a Stop block, and a second process that adds only the session context history lacks.",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Startup context."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Session \"context\" <1>."
+              }
+            }
+          ]
+        },
+        {
+          "matcher": "resume",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Resume context."
+              }
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "First\nprompt."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "Prompt context."
+              }
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the <unit> & \"slow\" tests first."
+            },
+            {}
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "command": "echo rewritten",
+                  "description": "Print it"
+                },
+                "additionalContext": "Before one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one.",
+                "additionalContext": "Before two."
+              }
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": "replaced",
+                "additionalContext": "After one."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hook-generic",
+    "fixture": "zeptos/hook-generic.json",
+    "note": "Every hook on the generic harness: the contexts around the prompt, a call with a rewritten input and a replaced result, a denied call, a Stop block, and a second process that adds only the session context history lacks.",
+    "provider": "openaiCompatible",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Startup context."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Session \"context\" <1>."
+              }
+            }
+          ]
+        },
+        {
+          "matcher": "resume",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Resume context."
+              }
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "First\nprompt."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "Prompt context."
+              }
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the <unit> & \"slow\" tests first."
+            },
+            {}
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "cmd": "echo rewritten"
+                },
+                "additionalContext": "Before one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one.",
+                "additionalContext": "Before two."
+              }
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": "replaced",
+                "additionalContext": "After one."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hook-gemini",
+    "fixture": "zeptos/hook-gemini.json",
+    "note": "Every hook on the gemini harness: the contexts around the prompt, a call with a rewritten input and a replaced result, a denied call, a Stop block, and a second process that adds only the session context history lacks.",
+    "provider": "google",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Startup context."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Session \"context\" <1>."
+              }
+            }
+          ]
+        },
+        {
+          "matcher": "resume",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Resume context."
+              }
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "First\nprompt."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "Prompt context."
+              }
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the <unit> & \"slow\" tests first."
+            },
+            {}
+          ]
+        }
+      ],
+      "PreToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "cmd": "echo rewritten"
+                },
+                "additionalContext": "Before one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one.",
+                "additionalContext": "Before two."
+              }
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "updatedToolOutput": "replaced",
+                "additionalContext": "After one."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hook-plain",
+    "fixture": "zeptos/hook-plain.json",
+    "note": "The turn hooks on the plain harness, which offers no tool: the contexts around the prompt, a Stop block, and a second process that adds only the session context history lacks.",
+    "hooks": {
+      "SessionStart": [
+        {
+          "matcher": "startup",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Startup context."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Session \"context\" <1>."
+              }
+            }
+          ]
+        },
+        {
+          "matcher": "resume",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": "Resume context."
+              }
+            }
+          ]
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "First\nprompt."
+              }
+            }
+          ]
+        },
+        {
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "UserPromptSubmit",
+                "additionalContext": "Prompt context."
+              }
+            }
+          ]
+        }
+      ],
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the <unit> & \"slow\" tests first."
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "harness": "plain"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "again",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hook-codex-cell",
+    "fixture": "zeptos/hook-codex-cell.json",
+    "note": "The hooks of a Codex cell's nested calls: the first call runs with a rewritten input, the second is denied and throws in the cell, and the round's contexts follow the cell's result.",
+    "provider": "openai",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "PreToolUse": [
+        {
+          "matcher": "exec_command",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "cmd": "echo rewritten"
+                },
+                "additionalContext": "Before one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one.",
+                "additionalContext": "Before two."
+              }
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "matcher": "exec_command",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "After one."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-hook-codex-cell",
+    "fixture": "zeptos/hook-codex-cell.json",
+    "note": "`hook-codex-cell` whose store refuses the model call after the cell's result. The resumed turn asks no hook again and reads the round's contexts beside the stored result.",
+    "provider": "openai",
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hooks": {
+      "PreToolUse": [
+        {
+          "matcher": "exec_command",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "allow",
+                "updatedInput": {
+                  "cmd": "echo rewritten"
+                },
+                "additionalContext": "Before one."
+              }
+            },
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "Not this one.",
+                "additionalContext": "Before two."
+              }
+            }
+          ]
+        }
+      ],
+      "PostToolUse": [
+        {
+          "matcher": "exec_command",
+          "outputs": [
+            {
+              "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "After one."
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ],
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 6,
+      "times": 1
+    }
+  },
+  {
+    "name": "journal-fails-hook-stop-codex",
+    "fixture": "zeptos/spare/hook-stop-codex.json",
+    "note": "`journal-fails-hook-stop` on the codex harness, whose resumed turn finds the block by the start of its own message.",
+    "provider": "openai",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the tests first."
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "journal-fails-hook-stop-generic",
+    "fixture": "zeptos/spare/hook-stop-generic.json",
+    "note": "`journal-fails-hook-stop` on the generic harness, whose resumed turn finds the block by the start of its own message.",
+    "provider": "openaiCompatible",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 3,
+      "times": 1
+    },
+    "hooks": {
+      "Stop": [
+        {
+          "outputs": [
+            {
+              "decision": "block",
+              "reason": "Run the tests first."
+            },
+            {}
+          ]
+        }
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      }
+    ]
   }
 ]

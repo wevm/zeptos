@@ -5,8 +5,8 @@
     {
       "id": "round_notice_uncounted",
       "breaks": "C3",
-      "find": "                try claude.writeRoundNotices(&out, hook_parts, self.notices.items);\n                try self.appendSegment(out.written());\n                self.appended(1, estimateTokens(out.written()));\n",
-      "replace": "                try claude.writeRoundNotices(&out, hook_parts, self.notices.items);\n                try self.appendSegment(out.written());\n",
+      "find": "                try claude.writeRoundNotices(&out, parts, self.notices.items);\n                try self.appendSegment(out.written());\n                self.appended(1, estimateTokens(out.written()));\n",
+      "replace": "                try claude.writeRoundNotices(&out, parts, self.notices.items);\n                try self.appendSegment(out.written());\n",
       "check": [
         "traces",
         "-Dpackets=compaction"
@@ -15,8 +15,8 @@
     {
       "id": "stop_feedback_uncounted",
       "breaks": "C3",
-      "find": "        try claude.writeStopFeedback(&out, reason);\n        try self.appendSegment(out.written());\n        self.appended(1, estimateTokens(out.written()));\n",
-      "replace": "        try claude.writeStopFeedback(&out, reason);\n        try self.appendSegment(out.written());\n",
+      "find": "            try self.writeHookMessages(&out, .stop, text.written(), 0);\n        }\n        try self.appendSegment(out.written());\n        self.appended(1, estimateTokens(out.written()));\n",
+      "replace": "            try self.writeHookMessages(&out, .stop, text.written(), 0);\n        }\n        try self.appendSegment(out.written());\n",
       "check": [
         "traces",
         "-Dpackets=compaction"
