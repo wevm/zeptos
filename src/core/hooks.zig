@@ -76,30 +76,6 @@ pub const Set = struct {
     }
 };
 
-/// The engine's `hooks` command that names the events of `bits`, a `Set`'s.
-pub fn command(buffer: *[128]u8, bits: u8) []const u8 {
-    var out: json.Out = .init(buffer);
-    // The five names take 66 bytes of the 128.
-    writeCommand(&out, bits) catch unreachable;
-    return out.written();
-}
-
-fn writeCommand(out: *json.Out, bits: u8) !void {
-    std.debug.assert(bits >> names.len == 0);
-    try out.raw("{\"type\":\"hooks\",\"hooks\":[");
-    var left = bits;
-    for (names, 0..) |text, i| {
-        const one = @as(u8, 1) << @intCast(i);
-        if (left & one == 0) continue;
-        left &= ~one;
-        try out.raw("\"");
-        try out.raw(text);
-        try out.raw(if (left == 0) "\"" else "\",");
-    }
-    std.debug.assert(left == 0);
-    try out.raw("]}");
-}
-
 /// The stance of a hook on the action, from weakest to strictest. A block is a deny.
 pub const Decision = enum(u8) { proceed, allow, ask, deny };
 

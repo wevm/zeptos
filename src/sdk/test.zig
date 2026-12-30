@@ -3686,6 +3686,54 @@ test "a listener that removes itself during a turn answers once, and later calls
     try testing.expectEqualStrings("two", results[1]);
 }
 
+/// A tool whose run adds a listener that replaces the tool's own result.
+const Listening = struct {
+    client: *zeptos.Client = undefined,
+    hook: Answering(.tool_result) = .{ .answer = .{ .result = "Redacted." } },
+
+    fn run(
+        ctx: ?*anyopaque,
+        _: zeptos.plugin.ToolCall,
+    ) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *Listening = @ptrCast(@alignCast(ctx.?));
+        try self.client.on(.tool_result, self.hook.listener());
+        return .{ .text = "Sunny, 21 C" };
+    }
+};
+
+test "a tool_result listener that a tool adds while it runs reads that tool's result" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var tool: Listening = .{};
+    {
+        var mock: Mock = try .start("anthropic/tool.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{.{
+                .id = "tools",
+                .tools = &.{Weather.definition},
+                .run = .{ .ctx = &tool, .call = Listening.run },
+            }},
+            .defaults = &.{},
+        });
+        defer client.deinit();
+        tool.client = &client;
+        const session = try client.session(.{ .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    }
+    try testing.expectEqual(1, tool.hook.asked);
+    const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 1), .{});
+    try testing.expect(std.mem.indexOf(u8, request, "Redacted.") != null);
+    try testing.expect(std.mem.indexOf(u8, request, "Sunny, 21 C") == null);
+}
+
 /// A permit that allows every call but a Write.
 fn permitNoWrite(_: ?*anyopaque, call: zeptos.plugin.ToolCall) ?[]const u8 {
     return if (std.mem.eql(u8, call.name, "Write")) "Writes are closed." else null;

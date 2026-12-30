@@ -1281,7 +1281,13 @@ const ChildHost = struct {
     rows: u32 = 0,
 
     fn sink(self: *ChildHost) engine.Sink {
-        return .{ .ctx = self, .op = onOp, .emit = onEmit };
+        return .{ .ctx = self, .op = onOp, .emit = onEmit, .hooks = hookEvents };
+    }
+
+    fn hookEvents(ctx: ?*anyopaque) u8 {
+        const self: *const ChildHost = @ptrCast(@alignCast(ctx.?));
+        const h = self.queue.hooks orelse return 0;
+        return h.events(h.ctx);
     }
 
     fn onOp(ctx: ?*anyopaque, header: *const engine.OpHeader, payload: []const u8) void {

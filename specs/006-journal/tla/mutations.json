@@ -306,8 +306,8 @@
       "id": "thaw_skips_post_hook",
       "breaks": "J10",
       "file": "src/engine.zig",
-      "find": "            if (self.hooked(.post_tool_use)) {\n                // The stored operation",
-      "replace": "            if (!self.hooked(.post_tool_use)) {\n                // The stored operation",
+      "find": "        if (status != 0 or !self.hooked(.post_tool_use)) {\n            self.endNest(index",
+      "replace": "        if (status != 0 or !self.hooked(.post_tool_use) or self.nest_hooks.items[index].logged) {\n            self.endNest(index",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-claude-cell-resume-4"
@@ -339,8 +339,8 @@
       "id": "thaw_hook_stale_input",
       "breaks": "J10",
       "file": "src/engine.zig",
-      "find": "                const owned = self.gpa.dupe(u8, stored) catch {",
-      "replace": "                const owned = self.gpa.dupe(u8, if (stored.len > 0) payload else stored) catch {",
+      "find": "            const owned = self.gpa.dupe(u8, stored) catch {",
+      "replace": "            const owned = self.gpa.dupe(u8, if (stored.len > 0) payload else stored) catch {",
       "check": [
         "scenarios",
         "-Dscenario=journal-fails-claude-cell-input-5"

@@ -84,8 +84,6 @@ pub const Queue = struct {
     permit: ?Permit = null,
     /// Asks the host's listeners about an agent's tool calls. zeptos has none.
     hooks: ?Hooks = null,
-    /// The events that the engine was told have listeners.
-    hook_events: u8 = 0,
     /// A flag a signal handler sets. Once it reads true while a run is open, the loop asks the
     /// engine to yield.
     yield_signal: ?*const std.atomic.Value(bool) = null,
@@ -210,7 +208,6 @@ pub const Queue = struct {
         };
         while (true) {
             try self.checkYield(e, net.io);
-            try self.tellHooks(e);
             _ = e.poll();
             if (self.inbox) |inbox| _ = try serve(inbox, e, true);
             // A command takes effect at the next poll.
@@ -258,12 +255,10 @@ pub const Queue = struct {
                 .hook => {
                     var arena: std.heap.ArenaAllocator = .init(self.gpa);
                     defer arena.deinit();
-                    // The engine asks only about events that `tellHooks` named.
+                    // The engine asks only about the events that these hooks name.
                     const h = self.hooks.?;
                     const agent = self.agent.?.id;
                     const answers = try h.ask(h.ctx, arena.allocator(), agent, op.payload);
-                    // The answer can start the next call, which meets a listener that this one added.
-                    try self.tellHooks(e);
                     try e.complete(op.header.id, 0, answers);
                 },
                 // Only SDK sessions register named hands. Never route one to the CLI workspace.
@@ -446,16 +441,6 @@ pub const Queue = struct {
             @intFromBool(failure != null),
             failure orelse "",
         );
-    }
-
-    /// Names the events that have listeners to the engine, once they changed.
-    fn tellHooks(self: *Queue, e: *engine.Engine) engine.Error!void {
-        const h = self.hooks orelse return;
-        const set = h.events(h.ctx);
-        if (set == self.hook_events) return;
-        var buffer: [128]u8 = undefined;
-        try e.command(core.hooks.command(&buffer, set));
-        self.hook_events = set;
     }
 
     /// Answers permit operation `id` with what `permit` decides. It runs beside the loop, which

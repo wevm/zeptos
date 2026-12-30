@@ -326,6 +326,10 @@ pub const Sink = struct {
     ctx: ?*anyopaque,
     op: *const fn (ctx: ?*anyopaque, header: *const OpHeader, payload: []const u8) void,
     emit: *const fn (ctx: ?*anyopaque, event: []const u8) void,
+    /// The events the host has hooks for now, one bit for each of `core.hooks.Event`. The engine asks
+    /// at each command, answer and poll, so a change on any thread counts from the next one. Null
+    /// for a host that names them in `settings` or a `hooks` command.
+    hooks: ?*const fn (ctx: ?*anyopaque) u8 = null,
 };
 
 /// The model of a session whose host names none.
@@ -1487,6 +1491,7 @@ pub const Engine = struct {
     /// `settings`, lists the providers that `spawn_agent` may name, the session's own first.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
+        self.askHooks();
         // `json.String` and `json.Uint` read only a string and plain digits. std.json's own
         // `[]const u8` and integer fields also accept byte arrays and `1e3`, through an f128
         // parser that would otherwise be about 26 KB of the wasm build.
@@ -3238,6 +3243,7 @@ pub const Engine = struct {
     /// for the host.
     pub fn poll(self: *Engine) u32 {
         if (self.stopped) return 0;
+        self.askHooks();
         while (true) {
             // A begin that fails ends its run, and the next queued request may start in its place.
             if (self.phase == .queued) {
@@ -3281,6 +3287,7 @@ pub const Engine = struct {
     pub fn complete(self: *Engine, id: u64, status: u32, bytes: []const u8) Error!void {
         if (id == 0 or id >= self.next_op) return error.UnknownOperation;
         if (self.stopped) return;
+        self.askHooks();
         // J2: the host stores records in order, so it answers the oldest first.
         if (self.stores.items.len > 0 and id == self.stores.items[0]) return self.onStored(
             status,
@@ -4216,12 +4223,17 @@ pub const Engine = struct {
         return set;
     }
 
-    /// Asks the host about the events of `set` from now on. The cores read two of them ahead of time:
-    /// whether a call waits for a verdict, and whether a turn asks before it completes.
+    /// Takes the events that a host with `Sink.hooks` has hooks for now.
+    fn askHooks(self: *Engine) void {
+        const ask = self.sink.hooks orelse return;
+        const set: hooks.Set = .{ .bits = ask(self.sink.ctx) };
+        if (set.bits != self.hook_set.bits) self.takeHooks(set);
+    }
+
+    /// Asks the host about the events of `set` from now on. The tools core learned ahead of time
+    /// which calls wait for a verdict, so the ones that have not begun take it from `set`.
     fn takeHooks(self: *Engine, set: hooks.Set) void {
         self.hook_set = set;
-        // A turn that a Stop hook continued asks again at its next end, also once the hook is gone.
-        self.state.stop = self.state.stop or self.hooked(.stop);
         if (self.phase != .tools) return;
         const n = self.reply.calls.items.len;
         for (self.reply.calls.items, self.calls[0..n], self.call_hooks[0..n]) |call, *state, hook| {
@@ -4715,9 +4727,10 @@ pub const Engine = struct {
         _ = self.cstep(.{ .prompt = estimateTokens(self.prompt) });
         self.output.clearRetainingCapacity();
         // Only the claude harness takes the output through a tool call, which the turn awaits.
+        // `onHeld` looks for Stop hooks when the turn would end, since a host may add one by then.
         const plan = self.tstep(.{ .start = .{
             .schema = self.output_schema.len > 0 and self.on(.claude),
-            .stop = self.hooked(.stop),
+            .stop = true,
         } });
         std.debug.assert(plan.send);
         self.boundary(&.{});
@@ -5812,7 +5825,7 @@ pub const Engine = struct {
                 if (comptime serves(.claude)) {
                     if (lacks and claude.isEnforcement(segment)) break :how .enforced;
                 }
-                if (!lacks and self.state.stop and self.state.continues < self.state.max_continues and
+                if (!lacks and self.state.continues < self.state.max_continues and
                     self.isStopFeedback(segment)) break :how .blocked;
             }
             break :how .held;
@@ -5853,17 +5866,20 @@ pub const Engine = struct {
 
     /// The host answered the hold. A notice or a steer continues the turn.
     fn onHeld(self: *Engine, notices: bool, steers: []const queue.Id) void {
-        const plan = self.tstep(.{ .held = notices });
+        var plan = self.tstep(.{ .held = notices });
         if (self.state.reason == .model_calls) return self.capped();
         // L8: the one enforcement message goes into the next call as a user message.
         if (plan.enforce) self.appendText(
             claude.structured_output.enforce,
         ) catch return self.fail("out of memory for history", .{});
         if (plan.send) return self.nextCall(steers);
-        // L9: a turn with Stop hooks asks them before it completes.
+        // L9: a turn asks the Stop hooks that the host has now before it completes.
         if (plan.stop) {
-            _ = self.sendTurnHook(.stop);
-            return;
+            if (self.hooked(.stop)) {
+                _ = self.sendTurnHook(.stop);
+                return;
+            }
+            plan = self.tstep(.{ .stopped = false });
         }
         std.debug.assert(plan.finished);
         std.debug.assert(self.state.phase == .completed);

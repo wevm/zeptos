@@ -142,8 +142,6 @@ pub const Session = struct {
     attached: std.StringHashMapUnmanaged(*host.hand.Hand) = .empty,
     attach_mutex: std.Io.Mutex = .init,
     default_hand: ?[]const u8 = null,
-    /// The events that the engine was told have listeners (`hooks.Listeners.events`).
-    hook_events: u8 = 0,
     workdir: []const u8 = "",
     /// The agents' events since `next` last took them, from the agents' threads, each owned.
     child_mutex: std.Io.Mutex = .init,
@@ -1219,7 +1217,7 @@ pub const Session = struct {
         self.engine = try engine.Engine.open(
             gpa,
             .{ .model_calls = client.options.limits.model_calls },
-            .{ .ctx = self, .op = onOp, .emit = onEmit },
+            .{ .ctx = self, .op = onOp, .emit = onEmit, .hooks = hookEvents },
         );
         errdefer self.engine.close();
         // Before the settings, whose list of providers depends on the session's own.
@@ -2624,7 +2622,6 @@ pub const Session = struct {
             }
             // The root's mail: a completion starts a turn once the engine is idle.
             if (self.agents) |t| if (try t.root().serve(self.engine) > 0) continue;
-            try self.tellHooks();
             _ = self.engine.poll();
             if (self.events.items.len != 0) continue;
             if (self.engine.stopped and !self.engine.yielded) continue;
@@ -3012,17 +3009,7 @@ pub const Session = struct {
         defer bytes.deinit();
         writeOwn(&bytes.writer, self, prefix, known) catch return error.OutOfMemory;
         try self.engine.command(bytes.written());
-        try self.tellHooks();
         return prefix;
-    }
-
-    /// Names the events that have listeners to the engine, once they changed.
-    fn tellHooks(self: *Session) engine.Error!void {
-        const set = self.client.listeners.events(false);
-        if (set == self.hook_events or self.engine.stopped) return;
-        var buffer: [128]u8 = undefined;
-        try self.engine.command(@import("core").hooks.command(&buffer, set));
-        self.hook_events = set;
     }
 
     /// What a node's settings name of its provider.
@@ -3225,7 +3212,6 @@ pub const Session = struct {
     fn command(self: *Session, value: anytype) Error!void {
         // The engine stopped with its turn open, so the session is over once `next` runs.
         if (self.engine.stopped) return error.Closed;
-        try self.tellHooks();
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
         std.json.Stringify.value(value, .{}, &bytes.writer) catch return error.OutOfMemory;
@@ -3533,9 +3519,13 @@ pub const Session = struct {
             .{ .session_id = self.id },
             op.payload,
         );
-        // The answer can start the next call, which meets a listener that this one added.
-        try self.tellHooks();
         return self.engine.complete(op.header.id, 0, answer);
+    }
+
+    /// `Sink.hooks` for the lead's engine.
+    fn hookEvents(ctx: ?*anyopaque) u8 {
+        const self: *const Session = @ptrCast(@alignCast(ctx.?));
+        return self.client.listeners.events(false);
     }
 
     /// `host.drive.Hooks.events` for the session's agents.

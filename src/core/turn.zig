@@ -103,7 +103,8 @@ pub const Event = union(enum) {
 pub const Start = struct {
     /// The turn asks for structured output.
     schema: bool = false,
-    /// The host has Stop hooks.
+    /// The host may have Stop hooks when the turn would complete. The engine always passes true,
+    /// and answers `stopped` itself when there are none then.
     stop: bool = false,
 };
 

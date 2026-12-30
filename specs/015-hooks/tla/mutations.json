@@ -96,20 +96,20 @@
       "id": "waiting_call_unasked",
       "breaks": "K3",
       "find": "if (state.phase == .waiting) state.gated = hook.permit or self.preHooked(call);",
-      "replace": "if (state.phase == .waiting) state.gated = hook.permit or state.gated;",
+      "replace": "if (state.phase == .waiting) state.gated = hook.permit or (state.gated and self.preHooked(call));",
       "check": [
         "scenarios",
         "-Dscenario=hook-added"
       ]
     },
     {
-      "id": "continued_stop_forgotten",
+      "id": "stop_fixed_at_start",
       "breaks": "K6",
-      "find": "self.state.stop = self.state.stop or self.hooked(.stop);",
-      "replace": "self.state.stop = self.hooked(.stop);",
+      "find": "            .stop = true,\n        } });",
+      "replace": "            .stop = self.hooked(.stop),\n        } });",
       "check": [
-        "sdk",
-        "-Dsdk-filter=a listener that removes itself"
+        "scenarios",
+        "-Dscenario=hook-added"
       ]
     },
     {

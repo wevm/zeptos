@@ -49,9 +49,10 @@ stateDiagram-v2
 ```
 
 An event without listeners costs nothing, since the engine asks only for the events that the host
-names. A `hooks` command replaces those names at once, also during a turn. A call that has not begun
-follows the change, so a guard added during a turn answers for the calls still to come. No stored
-verdict depends on the names, since a restart may open the session with others.
+names. A `hooks` command replaces those names at once, also during a turn. The Zig hosts send none,
+since the engine reads their events at each answer. A call that has not begun follows the change, so a
+guard added during a turn answers for the calls still to come. No stored verdict depends on the names,
+since a restart may open the session with others.
 
 ### Listeners
 
@@ -209,7 +210,7 @@ step, and the others are state invariants.
 - **K3. A call runs only when its hooks allowed it, or left it to a permit that allowed it or that the mode does not ask for.** Inv `HookDecides`. Mutation `spec:allow_skips_permit`, `code:ask_runs_in_bypass`, `code:nested_ask_runs`, `code:nested_permit_ignored`, `code:waiting_call_unasked`. Test `scenario:hook-pre-ask-bypass`, `scenario:hook-added`, `scenario:hook-cell-ask-bypass`, `scenario:hook-cell-ask`.
 - **K4. No hook and no permit is asked again about a call whose verdict the log holds.** Inv `AskedOnce`. Mutation `spec:verdict_asked_again`, `code:verdict_asked_again`, `code:resume_forgets_denial`, `code:post_asked_again`, `code:verdict_of_earlier_reply`, `code:context_not_stored`, `code:nested_texts_not_stored`. Test `scenario:hook-restart-4`, `scenario:hook-post-restart`, `scenario:hook-context-restart`, `scenario:journal-fails-hook-codex-cell`, `zig:src/sdk/test.zig#a resumed turn asks about a call that has the id and the input of an earlier one`.
 - **K5. PostToolUse hooks run only on a call that succeeded.** Inv `PostAfterOk`. Mutation `spec:post_after_error`, `code:post_after_error`. Test `scenario:hook-post-failed-tool`.
-- **K6. Stop hooks keep a turn going at most 8 times, and as often as they block until then.** Inv `StopsCapped`. Mutation `spec:stop_uncapped`, `code:stop_blocks_once`, `code:continued_stop_forgotten`. Test `scenario:hook-stop-cap`, `zig:src/sdk/test.zig#a listener that removes itself during a turn answers once, and later calls need no permit`.
+- **K6. Stop hooks keep a turn going at most 8 times, and as often as they block until then.** Inv `StopsCapped`. Mutation `spec:stop_uncapped`, `code:stop_blocks_once`, `code:stop_fixed_at_start`. Test `scenario:hook-stop-cap`, `scenario:hook-added`.
 - **K7. An answer that the engine cannot read denies nothing and adds nothing.** Inv `FailedIsSilent`. Mutation `spec:failed_hook_denies`, `code:failed_hook_denies`. Test `scenario:hook-fails`.
 - **K8. A cancel ends the turn whichever hook it waits for, and a call whose tool answered keeps its result.** Inv `CancelEnds`. Mutation `spec:cancel_waits_for_hook`, `code:cancel_waits_for_hook`, `code:hook_cancel_unsent`, `code:held_result_lost`, `code:cancelled_replay_ends`. Test `zig:src/sdk/test.zig#a cancel before the session_start listener answers leaves it due for the next prompt`, `zig:src/sdk/test.zig#a cancel while a tool_result listener answers keeps the result the tool gave`, `zig:src/sdk/test.zig#a turn cancelled while it takes its results from its log keeps them for the next prompt`.
 - **K9. Every turn ends.** Property `TurnEnds` under weak fairness of the host's answers. Mutation `spec:lost_stop_answer`, `code:lost_stop_answer`. Test `scenario:hook-fails`.
