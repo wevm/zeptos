@@ -211,8 +211,8 @@ declare namespace ask {
 }
 
 /**
- * A copy of `answer` without its undefined fields. Throws a `TypeError` for one that `event` does not
- * take, since a guard written in JavaScript must not approve a call by a misspelled answer.
+ * A copy of `answer` without its undefined fields. Throws a `TypeError` for one that `event` does
+ * not take, since a guard written in JavaScript must not approve a call by a misspelled answer.
  */
 function checked(event: Hook.Event, answer: unknown): Answer {
   if (answer === undefined || answer === null) return {}
