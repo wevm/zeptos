@@ -1,0 +1,209 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa1\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_01Spawn\", \"name\": \"spawn_agent\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"prompt\\\": \\\"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"Say hello.\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "unless": "Delegated task:"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa2\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Waiting.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_01Spawn",
+  "unless": "agent_id=\\\"1\\\" status="
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa3\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_01Bash\", \"name\": \"Bash\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"command\\\": \"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"\\\"touch ran\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "Delegated task:",
+  "unless": "toolu_01Bash",
+  "delay_ms": 500
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa4\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_01Submit\", \"name\": \"submit_result\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"output\\\"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \": \\\"hello\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_01Bash",
+  "unless": "toolu_01Submit"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa5\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Submitted.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_01Submit",
+  "unless": "Message body:"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa6\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Done.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "agent_id=\\\"1\\\" status=",
+  "unless": "Then say bye."
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa7\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_02Send\", \"name\": \"send_agent_message\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"agent_id\\\": 1, \\\"mess\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"age\\\": \\\"Also say bye.\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "Then say bye.",
+  "unless": "toolu_02Send"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa8\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Sent.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_02Send",
+  "unless": "Sent."
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa9\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_02Submit\", \"name\": \"submit_result\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"output\\\": \\\"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"hello, bye\\\"}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "Message body:",
+  "unless": "toolu_02Submit",
+  "delay_ms": 1000
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa10\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Resubmitted.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_02Submit"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa11\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_03List\", \"name\": \"list_agents\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"include_com\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"pleted\\\": true}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "Sent.",
+  "unless": "toolu_03List"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa12\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"tool_use\", \"id\": \"toolu_03Close\", \"name\": \"close_agent\", \"input\": {}}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"{\\\"agent\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"input_json_delta\", \"partial_json\": \"_id\\\": 1}\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"tool_use\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_03List",
+  "unless": "toolu_03Close"
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_pa13\", \"type\": \"message\", \"role\": \"assistant\", \"model\": \"custom-claude\", \"content\": [], \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 30, \"output_tokens\": 1}}}\n\nevent: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\nevent: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Closed.\"}}\n\nevent: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\nevent: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}, \"usage\": {\"output_tokens\": 5}}\n\nevent: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
+  },
+  "when": "toolu_03Close"
+ }
+]

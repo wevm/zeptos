@@ -1,0 +1,3753 @@
+{
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "Which agents run?"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "Which agents run?"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_01List",
+        "name": "list_agents",
+        "input": {}
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_01Weather",
+        "name": "weather",
+        "input": {
+         "city": "Paris"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01List",
+        "content": "{\"agents\":[]}"
+       },
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01Weather",
+        "content": "No tool named weather is available.",
+        "is_error": true
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "Which agents run?"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_01List",
+        "name": "list_agents",
+        "input": {}
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_01Weather",
+        "name": "weather",
+        "input": {
+         "city": "Paris"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01List",
+        "content": "{\"agents\":[]}"
+       },
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01Weather",
+        "content": "No tool named weather is available.",
+        "is_error": true
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "No agents."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n- Do NOT use Read, Bash, Grep, Glob, Edit, Write, or ANY other tool.\n- You already have all the context you need in the conversation above.\n- Tool calls will be REJECTED and will waste your only turn — you will fail the task.\n- Your entire response must be plain text: an <analysis> block followed by a <summary> block.\n\nYour task is to create a detailed summary of the conversation so far, paying close attention to the user's explicit requests and your previous actions.\nThis summary should be thorough in capturing technical details, code patterns, and architectural decisions that would be essential for continuing development work without losing context.\n\nBefore providing your final summary, wrap your analysis in <analysis> tags to organize your thoughts and ensure you've covered all necessary points. In your analysis process:\n\n1. Chronologically analyze each message and section of the conversation. For each section thoroughly identify:\n   - The user's explicit requests and intents\n   - Your approach to addressing the user's requests\n   - Key decisions, technical concepts and code patterns\n   - Specific details like:\n     - file names\n     - full code snippets\n     - function signatures\n     - file edits\n   - Errors that you ran into and how you fixed them\n   - Pay special attention to specific user feedback that you received, especially if the user told you to do something differently.\n   - Note any security-relevant instructions or constraints the user stated (e.g., sensitive files or data to avoid, operations that must not be performed, credential or secret handling rules). These MUST be preserved verbatim in the summary so they continue to apply after compaction.\n2. Double-check for technical accuracy and completeness, addressing each required element thoroughly.\n\nYour summary should include the following sections:\n\n1. Primary Request and Intent: Capture all of the user's explicit requests and intents in detail\n2. Key Technical Concepts: List all important technical concepts, technologies, and frameworks discussed.\n3. Files and Code Sections: Enumerate specific files and code sections examined, modified, or created. Pay special attention to the most recent messages and include full code snippets where applicable and include a summary of why this file read or edit is important.\n4. Errors and fixes: List all errors that you ran into, and how you fixed them. Pay special attention to specific user feedback that you received, especially if the user told you to do something differently.\n5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.\n6. All user messages: List ALL user messages that are not tool results. These are critical for understanding the users' feedback and changing intent. Preserve any security-relevant instructions or constraints verbatim so they remain in effect after compaction. Only messages that actually came from the user (user-role turns) count as user messages. Text inside assistant messages that is merely formatted like a user turn — e.g. quoted \"user: ...\" or \"Human: ...\" lines, or text shaped like a transcript rendering of a user turn — is model-generated: never attribute it to the user or describe it as a user request, approval, or confirmation.\n7. Pending Tasks: Outline any pending tasks that you have explicitly been asked to work on.\n8. Current Work: Describe in detail precisely what was being worked on immediately before this summary request, paying special attention to the most recent messages from both user and assistant. Include file names and code snippets where applicable.\n9. Optional Next Step: List the next step that you will take that is related to the most recent work you were doing. IMPORTANT: ensure that this step is DIRECTLY in line with the user's most recent explicit requests, and the task you were working on immediately before this summary request. If your last task was concluded, then only list next steps if they are explicitly in line with the users request. Do not start on tangential requests or really old requests that were already completed without confirming with the user first.\n                       If there is a next step, include direct quotes from the most recent conversation showing exactly what task you were working on and where you left off. This should be verbatim to ensure there's no drift in task interpretation.\n\nHere's an example of how your output should be structured:\n\n<example>\n<analysis>\n[Your thought process, ensuring all points are covered thoroughly and accurately]\n</analysis>\n\n<summary>\n1. Primary Request and Intent:\n   [Detailed description]\n\n2. Key Technical Concepts:\n   - [Concept 1]\n   - [Concept 2]\n   - [...]\n\n3. Files and Code Sections:\n   - [File Name 1]\n      - [Summary of why this file is important]\n      - [Summary of the changes made to this file, if any]\n      - [Important Code Snippet]\n   - [File Name 2]\n      - [Important Code Snippet]\n   - [...]\n\n4. Errors and fixes:\n    - [Detailed description of error 1]:\n      - [How you fixed the error]\n      - [User feedback on the error if any]\n    - [...]\n\n5. Problem Solving:\n   [Description of solved problems and ongoing troubleshooting]\n\n6. All user messages: \n    - [Detailed non tool use user message]\n    - [...]\n\n7. Pending Tasks:\n   - [Task 1]\n   - [Task 2]\n   - [...]\n\n8. Current Work:\n   [Precise description of current work]\n\n9. Optional Next Step:\n   [Optional Next step to take]\n\n</summary>\n</example>\n\nPlease provide your summary based on the conversation so far, following this structure and ensuring precision and thoroughness in your response. \n\nThere may be additional summarization instructions provided in the included context. If so, remember to follow these instructions when creating the above summary. Examples of instructions include:\n<example>\n## Compact Instructions\nWhen summarizing the conversation focus on typescript code changes and also remember the mistakes you made and how you fixed them.\n</example>\n\n<example>\n# Summary instructions\nWhen you are using compact - please focus on test output and code changes. Include file reads verbatim.\n</example>\n\n\nREMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task."
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "Which agents run?"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_01List",
+        "name": "list_agents",
+        "input": {}
+       },
+       {
+        "type": "tool_use",
+        "id": "toolu_01Weather",
+        "name": "weather",
+        "input": {
+         "city": "Paris"
+        }
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01List",
+        "content": "{\"agents\":[]}"
+       },
+       {
+        "type": "tool_result",
+        "tool_use_id": "toolu_01Weather",
+        "content": "No tool named weather is available.",
+        "is_error": true
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "No agents."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\n- Do NOT use Read, Bash, Grep, Glob, Edit, Write, or ANY other tool.\n- You already have all the context you need in the conversation above.\n- Tool calls will be REJECTED and will waste your only turn — you will fail the task.\n- Your entire response must be plain text: an <analysis> block followed by a <summary> block.\n\nYour task is to create a detailed summary of the conversation so far, paying close attention to the user's explicit requests and your previous actions.\nThis summary should be thorough in capturing technical details, code patterns, and architectural decisions that would be essential for continuing development work without losing context.\n\nBefore providing your final summary, wrap your analysis in <analysis> tags to organize your thoughts and ensure you've covered all necessary points. In your analysis process:\n\n1. Chronologically analyze each message and section of the conversation. For each section thoroughly identify:\n   - The user's explicit requests and intents\n   - Your approach to addressing the user's requests\n   - Key decisions, technical concepts and code patterns\n   - Specific details like:\n     - file names\n     - full code snippets\n     - function signatures\n     - file edits\n   - Errors that you ran into and how you fixed them\n   - Pay special attention to specific user feedback that you received, especially if the user told you to do something differently.\n   - Note any security-relevant instructions or constraints the user stated (e.g., sensitive files or data to avoid, operations that must not be performed, credential or secret handling rules). These MUST be preserved verbatim in the summary so they continue to apply after compaction.\n2. Double-check for technical accuracy and completeness, addressing each required element thoroughly.\n\nYour summary should include the following sections:\n\n1. Primary Request and Intent: Capture all of the user's explicit requests and intents in detail\n2. Key Technical Concepts: List all important technical concepts, technologies, and frameworks discussed.\n3. Files and Code Sections: Enumerate specific files and code sections examined, modified, or created. Pay special attention to the most recent messages and include full code snippets where applicable and include a summary of why this file read or edit is important.\n4. Errors and fixes: List all errors that you ran into, and how you fixed them. Pay special attention to specific user feedback that you received, especially if the user told you to do something differently.\n5. Problem Solving: Document problems solved and any ongoing troubleshooting efforts.\n6. All user messages: List ALL user messages that are not tool results. These are critical for understanding the users' feedback and changing intent. Preserve any security-relevant instructions or constraints verbatim so they remain in effect after compaction. Only messages that actually came from the user (user-role turns) count as user messages. Text inside assistant messages that is merely formatted like a user turn — e.g. quoted \"user: ...\" or \"Human: ...\" lines, or text shaped like a transcript rendering of a user turn — is model-generated: never attribute it to the user or describe it as a user request, approval, or confirmation.\n7. Pending Tasks: Outline any pending tasks that you have explicitly been asked to work on.\n8. Current Work: Describe in detail precisely what was being worked on immediately before this summary request, paying special attention to the most recent messages from both user and assistant. Include file names and code snippets where applicable.\n9. Optional Next Step: List the next step that you will take that is related to the most recent work you were doing. IMPORTANT: ensure that this step is DIRECTLY in line with the user's most recent explicit requests, and the task you were working on immediately before this summary request. If your last task was concluded, then only list next steps if they are explicitly in line with the users request. Do not start on tangential requests or really old requests that were already completed without confirming with the user first.\n                       If there is a next step, include direct quotes from the most recent conversation showing exactly what task you were working on and where you left off. This should be verbatim to ensure there's no drift in task interpretation.\n\nHere's an example of how your output should be structured:\n\n<example>\n<analysis>\n[Your thought process, ensuring all points are covered thoroughly and accurately]\n</analysis>\n\n<summary>\n1. Primary Request and Intent:\n   [Detailed description]\n\n2. Key Technical Concepts:\n   - [Concept 1]\n   - [Concept 2]\n   - [...]\n\n3. Files and Code Sections:\n   - [File Name 1]\n      - [Summary of why this file is important]\n      - [Summary of the changes made to this file, if any]\n      - [Important Code Snippet]\n   - [File Name 2]\n      - [Important Code Snippet]\n   - [...]\n\n4. Errors and fixes:\n    - [Detailed description of error 1]:\n      - [How you fixed the error]\n      - [User feedback on the error if any]\n    - [...]\n\n5. Problem Solving:\n   [Description of solved problems and ongoing troubleshooting]\n\n6. All user messages: \n    - [Detailed non tool use user message]\n    - [...]\n\n7. Pending Tasks:\n   - [Task 1]\n   - [Task 2]\n   - [...]\n\n8. Current Work:\n   [Precise description of current work]\n\n9. Optional Next Step:\n   [Optional Next step to take]\n\n</summary>\n</example>\n\nPlease provide your summary based on the conversation so far, following this structure and ensuring precision and thoroughness in your response. \n\nThere may be additional summarization instructions provided in the included context. If so, remember to follow these instructions when creating the above summary. Examples of instructions include:\n<example>\n## Compact Instructions\nWhen summarizing the conversation focus on typescript code changes and also remember the mistakes you made and how you fixed them.\n</example>\n\n<example>\n# Summary instructions\nWhen you are using compact - please focus on test output and code changes. Include file reads verbatim.\n</example>\n\n\nREMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task."
+       }
+      ]
+     }
+    ],
+    "tool_choice": {
+     "type": "none"
+    },
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<tools-used-before-summary>list_agents, weather</tools-used-before-summary>\nSummary:\nThe user asked for the agents. There were none."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "And now?"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<tools-used-before-summary>list_agents, weather</tools-used-before-summary>\nSummary:\nThe user asked for the agents. There were none."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "And now?"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<tools-used-before-summary>list_agents, weather</tools-used-before-summary>\nSummary:\nThe user asked for the agents. There were none."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "And now?"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.\n\n<tools-used-before-summary>list_agents, weather</tools-used-before-summary>\nSummary:\nThe user asked for the agents. There were none."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "And now?"
+       }
+      ]
+     }
+    ],
+    "tools": [
+     {
+      "name": "submit_result",
+      "description": "Submits this subagent turn's final JSON output, which must match the task's output schema. After the receipt accepts it, end the turn with a short assistant message and no more tool calls, not an empty reply. If the receipt says the result was superseded, apply the pending instructions and submit again. An invalid value can be corrected and submitted again.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "output": {
+         "anyOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {}
+          },
+          {
+           "type": "string"
+          }
+         ],
+         "description": "The JSON value the output schema asks for. Pass objects and arrays as JSON values, not as encoded strings, and a string only when the schema allows one. An encoded object or array is decoded once, only when the decoded value matches the schema, and the receipt then reports decoded_json_text."
+        }
+       },
+       "required": [
+        "output"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "spawn_agent",
+      "description": "Creates a child with none of this conversation and returns agent_id, session_id, mode and status immediately. Delegate independent work together, keep concurrent edits in separate files and verify each result before combining them. Results arrive automatically at the selected recipients. Do not poll for them. Use send_agent_message for another turn with the same child.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "prompt": {
+         "type": "string",
+         "description": "The child's initial instructions and context. Background requires a nonempty prompt. Without one, a foreground child waits for a prompt and accepts only host completion."
+        },
+        "mode": {
+         "type": "string",
+         "enum": [
+          "foreground",
+          "background"
+         ],
+         "default": "background",
+         "description": "Use background (default) for a delegated task or foreground for an interactive session."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the initial result goes: parent (default with a prompt), host, an agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "model": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Defaults to the parent's model."
+        },
+        "thinking": {
+         "type": "string",
+         "enum": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+         ],
+         "description": "Defaults to the parent's reasoning level."
+        },
+        "output_contract": {
+         "$ref": "#/$defs/node",
+         "description": "Background only. The shape of the value the child returns with submit_result. Defaults to a string."
+        }
+       },
+       "additionalProperties": false,
+       "$defs": {
+        "node": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/object"
+          },
+          {
+           "$ref": "#/$defs/array"
+          },
+          {
+           "$ref": "#/$defs/string_enum"
+          },
+          {
+           "$ref": "#/$defs/scalar"
+          }
+         ]
+        },
+        "object": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "object"
+          },
+          "fields": {
+           "type": "array",
+           "items": {
+            "$ref": "#/$defs/field"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "fields"
+         ],
+         "additionalProperties": false
+        },
+        "array": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "array"
+          },
+          "items": {
+           "$ref": "#/$defs/node"
+          }
+         },
+         "required": [
+          "kind",
+          "items"
+         ],
+         "additionalProperties": false
+        },
+        "string_enum": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "const": "string_enum"
+          },
+          "values": {
+           "type": "array",
+           "minItems": 1,
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "kind",
+          "values"
+         ],
+         "additionalProperties": false
+        },
+        "scalar": {
+         "type": "object",
+         "properties": {
+          "kind": {
+           "type": "string",
+           "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "null",
+            "any"
+           ]
+          }
+         },
+         "required": [
+          "kind"
+         ],
+         "additionalProperties": false
+        },
+        "field": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "schema": {
+           "$ref": "#/$defs/node"
+          },
+          "required": {
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "name",
+          "schema",
+          "required"
+         ],
+         "additionalProperties": false
+        }
+       }
+      }
+     },
+     {
+      "name": "send_agent_message",
+      "description": "Use prompt for a private turn with an existing child, or message to coordinate with another agent in this tree. Supply exactly one. Only prompt takes completion. Only message takes priority, purpose and in_reply_to. A deferred message starts an idle agent or waits behind its running turn. An urgent message steers a running agent at its next model call. A delegate message replaces the recipient's task but keeps its output schema.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The recipient from list_agents. Use a numeric child ID for prompt."
+        },
+        "prompt": {
+         "type": "string",
+         "minLength": 1,
+         "description": "Starts a private turn in the child's session instead of sending a coordination message."
+        },
+        "completion": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "parent",
+            "host"
+           ]
+          },
+          {
+           "type": "integer",
+           "minimum": 0
+          },
+          {
+           "type": "array",
+           "minItems": 1,
+           "maxItems": 16,
+           "items": {
+            "anyOf": [
+             {
+              "type": "string",
+              "enum": [
+               "parent",
+               "host"
+              ]
+             },
+             {
+              "type": "integer",
+              "minimum": 0
+             }
+            ]
+           }
+          }
+         ],
+         "description": "Where the private turn's result goes: host (default), parent (the child's parent), another agent_id in this tree, or a list of 1 to 16 such targets."
+        },
+        "message": {
+         "type": "string",
+         "minLength": 1,
+         "description": "The message body, at most 64 KiB of UTF-8.",
+         "maxLength": 65536
+        },
+        "priority": {
+         "type": "string",
+         "enum": [
+          "deferred",
+          "urgent"
+         ],
+         "default": "deferred",
+         "description": "urgent steers a running turn, and deferred waits for a turn boundary. A queued deferred message is delivered after the current turn ends."
+        },
+        "purpose": {
+         "type": "string",
+         "enum": [
+          "delegate",
+          "coordinate",
+          "finding",
+          "question",
+          "reply"
+         ],
+         "default": "coordinate",
+         "description": "What the message is for. reply needs in_reply_to and answers the referenced message in the other direction. delegate goes only to an agent the sender manages."
+        },
+        "in_reply_to": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The message this one continues, in the same two-party thread and with the same purpose. A message that is not a reply may continue a thread in either direction, including your own earlier messages. With purpose reply, it answers a message you received."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "list_agents",
+      "description": "Lists agents in this tree by agent_id with their mode, prompt and status. By default it returns pending, running and recoverable interrupted agents. include_completed adds finished agents with results in status.output. last_output keeps the latest completed result after reuse or closure. To page through a large tree, pass next_after_agent_id as after_agent_id on the next call.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "include_completed": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists completed, failed, closed, and unrecoverable interrupted agents."
+        },
+        "include_self": {
+         "type": "boolean",
+         "default": false,
+         "description": "Also lists the calling agent, to show the tree's shape. An agent still cannot message itself."
+        },
+        "after_agent_id": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "Lists only agents with a greater agent_id."
+        },
+        "limit": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "Lists at most this many agents."
+        }
+       },
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "interrupt_agent",
+      "description": "Stops the running turn of an agent and of each of its running descendants, waits for their model calls and tools to stop, and keeps their sessions for later use while the parent runs.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to stop."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     },
+     {
+      "name": "close_agent",
+      "description": "Closes an agent and every descendant, after their model calls and tools stop. A closed agent can still be listed while the parent runs, but it takes no more work.",
+      "input_schema": {
+       "type": "object",
+       "properties": {
+        "agent_id": {
+         "type": "integer",
+         "minimum": 1,
+         "description": "The agent at the root of the subtree to close."
+        }
+       },
+       "required": [
+        "agent_id"
+       ],
+       "additionalProperties": false
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "completed",
+   "message": "No agents.",
+   "model": "custom-claude",
+   "inputTokens": 60,
+   "outputTokens": 10
+  },
+  {
+   "requestId": "r2",
+   "status": "completed",
+   "message": "Still none.",
+   "model": "custom-claude",
+   "inputTokens": 30,
+   "outputTokens": 5
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "\"\"\"\"\"\"4038444ef95cbf1f",
+     "r1",
+     "Which agents run?",
+     "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Which agents run?\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "tool_use",
+     "{\"type\":\"tool_use\",\"id\":\"toolu_01List\",\"name\":\"list_agents\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"toolu_01Weather\",\"name\":\"weather\",\"input\":{\"city\":\"Paris\"}"
+    ]
+   },
+   {
+    "record": "0100000000010000",
+    "fields": []
+   },
+   {
+    "record": "0100000001010000",
+    "fields": []
+   },
+   {
+    "record": "0200000000010000",
+    "fields": []
+   },
+   {
+    "record": "0200000001010000",
+    "fields": []
+   },
+   {
+    "record": "0300000000000000",
+    "fields": [
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01List\",\"content\":\"{\\\"agents\\\":[]}\"},{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Weather\",\"content\":\"No tool named weather is available.\",\"is_error\":true}]}"
+    ]
+   },
+   {
+    "record": "0300000001000000",
+    "fields": [
+     "end_turn",
+     " "
+    ]
+   },
+   {
+    "record": "0400000003000000",
+    "fields": []
+   },
+   {
+    "record": "0000000000030000",
+    "fields": [
+     "<uuid>"
+    ]
+   },
+   {
+    "record": "0000000001030000",
+    "fields": []
+   },
+   {
+    "record": "0100000003000000",
+    "fields": []
+   },
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "\"\"\"\"\"\"4038444ef95cbf1f",
+     "r2",
+     "And now?",
+     "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"And now?\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "end_turn",
+     " "
+    ]
+   },
+   {
+    "record": "0100000003000000",
+    "fields": []
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "Which agents run?"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "custom-claude"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "tool.call",
+    "payload": {
+     "call_id": "toolu_01List",
+     "tool": "list_agents",
+     "arguments": {},
+     "model_call_index": 0
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 3,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "toolu_01List",
+     "tool": "list_agents",
+     "status": "completed",
+     "result": "{\"agents\":[]}"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 4,
+    "type": "tool.call",
+    "payload": {
+     "call_id": "toolu_01Weather",
+     "tool": "weather",
+     "arguments": {
+      "city": "Paris"
+     },
+     "model_call_index": 0
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 5,
+    "type": "tool.result",
+    "payload": {
+     "call_id": "toolu_01Weather",
+     "tool": "weather",
+     "status": "failed",
+     "result": "No tool named weather is available."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 6,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 1,
+     "item_id": null,
+     "phase": null,
+     "text": "No agents."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 7,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 1,
+     "item_id": null,
+     "phase": null,
+     "text": "No agents."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 8,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "custom-claude",
+     "usage": {
+      "input_tokens": 60,
+      "output_tokens": 10
+     }
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "<uuid>",
+    "seq": 9,
+    "type": "model.compaction.started",
+    "payload": {
+     "after_model_call_index": 0,
+     "active_context_tokens": 35,
+     "auto_compact_token_limit": 67000
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "<uuid>",
+    "seq": 10,
+    "type": "model.compaction.completed",
+    "payload": {
+     "after_model_call_index": 0,
+     "attempt": 1,
+     "connection_generation": 0,
+     "status": "completed",
+     "usage": {
+      "input_tokens": 60,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "output_tokens": 10
+     }
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 11,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "And now?"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 12,
+    "type": "run.started",
+    "payload": {
+     "model": "custom-claude"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 13,
+    "type": "model.attempt.retrying",
+    "payload": {
+     "model_call_index": 0,
+     "error_class": "http_server",
+     "attempt": 1,
+     "next_attempt": 2,
+     "max_attempts": 11,
+     "delay_ns": 585000000,
+     "server_requested_delay": false,
+     "throttled": false,
+     "error": "Messages HTTP 500: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"},\"request_id\":\"req_zc\"}"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 14,
+    "type": "model.attempt.retrying",
+    "payload": {
+     "model_call_index": 0,
+     "error_class": "http_server",
+     "attempt": 2,
+     "next_attempt": 3,
+     "max_attempts": 11,
+     "delay_ns": 1080000000,
+     "server_requested_delay": false,
+     "throttled": false,
+     "error": "Messages HTTP 500: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"},\"request_id\":\"req_zc\"}"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 15,
+    "type": "model.attempt.retrying",
+    "payload": {
+     "model_call_index": 0,
+     "error_class": "http_server",
+     "attempt": 3,
+     "next_attempt": 4,
+     "max_attempts": 11,
+     "delay_ns": 2500000000,
+     "server_requested_delay": false,
+     "throttled": false,
+     "error": "Messages HTTP 500: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Internal server error\"},\"request_id\":\"req_zc\"}"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 16,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "Still none."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 17,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "Still none."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 18,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "custom-claude",
+     "usage": {
+      "input_tokens": 30,
+      "output_tokens": 5
+     }
+    }
+   }
+  ]
+ }
+}

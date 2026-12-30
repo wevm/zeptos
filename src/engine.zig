@@ -2593,7 +2593,7 @@ pub const Engine = struct {
         // The summary call is a step of kind `compact`, which acts once its records are stored.
         self.closeStream();
         self.attempt = .{
-            .tools_off = self.on(.plain),
+            .tools_off = self.on(.plain) and !self.agents,
             .index = self.call_index,
             .seed = self.retry_seed,
         };
@@ -2609,7 +2609,7 @@ pub const Engine = struct {
     fn summaryAttempt(self: *Engine) void {
         self.closeStream();
         self.attempt = .{
-            .tools_off = self.on(.plain),
+            .tools_off = self.on(.plain) and !self.agents,
             .index = self.call_index,
             .seed = self.retry_seed,
         };
@@ -4084,6 +4084,12 @@ pub const Engine = struct {
             return info;
         if (self.harness_tools and self.on(.gemini)) if (gemini.toolInfo(name)) |info|
             return info;
+        // A plain request offers the agent tools alone, so no host tool may answer a call.
+        if (self.agents and self.on(.plain)) {
+            for (claude.agent_names) |known| if (std.mem.eql(u8, known, name))
+                return claude.toolInfo(name, false);
+            return null;
+        }
         for (self.host_effects.items) |t| if (std.mem.eql(u8, t.name, name))
             return .{ .name = t.name, .effect = t.effect, .gated = false };
         return null;
@@ -4400,8 +4406,8 @@ pub const Engine = struct {
     /// API, whose default depends on the model and which may refuse a level it does not know.
     pub fn childEffort(self: *const Engine) []const u8 {
         std.debug.assert(self.agents);
-        const own = self.on(.grok) or self.on(.generic) or self.on(.gemini);
-        return if (own and !self.effort_set) "" else self.effort;
+        const named = self.on(.claude) or self.on(.codex);
+        return if (named or self.effort_set) self.effort else "";
     }
 
     fn grokOptions(self: *const Engine) grok.Options {
@@ -4800,9 +4806,9 @@ pub const Engine = struct {
     /// of the call sends the same request, and only the call counts as a turn step. With
     /// `journal` set the call's step begins first, and it acts once its records are stored.
     fn startCall(self: *Engine) void {
-        // The plain harness sends no tools.
+        // The plain harness sends no tools but the agent tools.
         self.attempt = .{
-            .tools_off = self.on(.plain),
+            .tools_off = self.on(.plain) and !self.agents,
             .index = self.call_index,
             .seed = self.retry_seed,
         };
@@ -5069,6 +5075,8 @@ pub const Engine = struct {
                             .messages = history,
                         },
                     ) catch break :write;
+                    self.writePlainTools(&out) catch break :write;
+                    out.byte('}') catch break :write;
                 }
                 self.request.items.len = out.len;
                 if (self.summarizing == null) {
@@ -5083,6 +5091,19 @@ pub const Engine = struct {
                 @min(capacity * 2, self.limits.request_bytes),
             );
         }
+    }
+
+    /// The agent tools of a plain request, with their leading comma. The Messages API needs them on
+    /// a summary call too, whose history holds calls to them.
+    fn writePlainTools(self: *const Engine, out: *json.Out) json.Error!void {
+        std.debug.assert(self.on(.plain));
+        std.debug.assert(out.len > 0);
+        if (!self.agents) return;
+        if (self.summarizing) |s| if (s.force_text)
+            try out.raw(",\"tool_choice\":{\"type\":\"none\"}");
+        try out.raw(",\"tools\":[");
+        try claude.writeAgentTools(out, self.relative_addressing, .plain);
+        try out.byte(']');
     }
 
     /// The request line and the Claude Code headers of a subscription request. It sends no
@@ -6043,9 +6064,11 @@ pub const Engine = struct {
             call.local = true;
             return;
         }
-        // The engine answers a `StructuredOutput` call on the next `poll`, so this plan's other
-        // calls still start.
-        if (kind == .tool and self.outputTool(self.reply.toolName(call.*))) {
+        // The engine answers a `StructuredOutput` call and a call to a tool the plain harness never
+        // offered on the next `poll`, so this plan's other calls still start.
+        if (kind == .tool and
+            (self.outputTool(self.reply.toolName(call.*)) or self.unoffered(call.*)))
+        {
             call.local = true;
             return;
         }
@@ -8022,11 +8045,33 @@ pub const Engine = struct {
         return null;
     }
 
-    /// Answers a call that no host gets: malformed arguments, or a `StructuredOutput` call.
+    /// Whether a plain session with agent tools never offered the tool `call` names. The host would
+    /// run a `Bash` call the model made up, or a call to a plugin's tool.
+    fn unoffered(self: *const Engine, call: reply_mod.Call) bool {
+        if (!self.agents or !self.on(.plain)) return false;
+        return self.toolInfo(self.reply.toolName(call)) == null;
+    }
+
+    /// The result of a call to a tool the session never offered.
+    fn unofferedText(self: *Engine, index: u16) error{OutOfMemory}![]u8 {
+        const name = self.reply.toolName(self.reply.calls.items[index]);
+        std.debug.assert(self.unoffered(self.reply.calls.items[index]));
+        return self.gpa.print("No tool named {s} is available.", .{name});
+    }
+
+    /// Answers a call that no host gets: malformed arguments, a tool the session never offered, or
+    /// a `StructuredOutput` call.
     fn answerLocal(self: *Engine, index: u16) void {
         std.debug.assert(self.phase == .tools);
         std.debug.assert(self.reply.calls.items[index].local);
         const call = &self.reply.calls.items[index];
+        if (!call.malformed and self.unoffered(call.*)) {
+            const text = self.unofferedText(index) catch
+                return self.fail("out of memory for a tool result", .{});
+            defer self.gpa.free(text);
+            call.local = false;
+            return self.onToolAnswer(index, 1, text);
+        }
         if (comptime serves(.claude)) if (!call.malformed) return self.answerOutput(index);
         std.debug.assert(call.malformed);
         call.local = false;
@@ -8909,6 +8954,13 @@ pub const Engine = struct {
                 if (comptime serves(.claude)) if (self.outputTool(
                     self.reply.toolName(self.reply.calls.items[index]),
                 )) return self.answerCutOutput(index);
+                // The engine answers this call itself, so a crash cut nothing off.
+                if (self.unoffered(self.reply.calls.items[index])) {
+                    const answer = self.unofferedText(index) catch
+                        return self.fail("out of memory for a tool result", .{});
+                    defer self.gpa.free(answer);
+                    return self.takeResult(index, false, answer, .{});
+                }
                 // J10: a cell call's text names the nested calls its lost cell made.
                 var text: std.ArrayList(u8) = .empty;
                 defer text.deinit(self.gpa);

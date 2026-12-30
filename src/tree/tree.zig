@@ -95,9 +95,9 @@ pub const Config = struct {
     harness: Harness = .claude,
 };
 
-/// The harnesses that offer the agent tools. `zt_open` takes the value as an index, so a new one
-/// goes last.
-pub const Harness = enum(u8) { claude, codex, grok, generic, gemini };
+/// The harnesses, which all offer the agent tools. `zt_open` takes the value as an index, so a new
+/// one goes last.
+pub const Harness = enum(u8) { claude, codex, grok, generic, gemini, plain };
 
 pub const Usage = struct { turns: u32 = 0, input: u64 = 0, output: u64 = 0 };
 

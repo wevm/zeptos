@@ -742,11 +742,9 @@ export async function create<
       ? configured.workspace?.environment
       : state.hands.get(defaultHand)?.environment
   const harness = chosenHarness ?? 'claude'
-  const agentHarness = AgentTree.harnesses.find((name) => name === harness)
   // The effort a child inherits when the session sets none, as `childEffort` in `src/engine.zig`.
   const childEffort =
-    options.effort ??
-    (harness === 'gemini' || harness === 'generic' || harness === 'grok' ? '' : 'medium')
+    options.effort ?? (harness === 'claude' || harness === 'codex' ? 'medium' : '')
   // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
   // with the workspace that runs the cells' calls, or the default `codeMode()` of `zeptos`. Its
   // cells call the host's tools as nested tools. In an agent tree every agent runs it. A client's
@@ -764,12 +762,8 @@ export async function create<
       return { option: 'hand', reason: 'names no hand of the client' }
     if (named && options.deadline !== undefined)
       return { option: 'deadline', reason: 'cannot accompany named hands' }
-    if (maxDepth > 0 && (!agentHarness || !environment))
-      return {
-        option: 'maxDepth',
-        reason:
-          'needs the claude, codex, grok, generic, or gemini harness and the workspace plugin',
-      }
+    if (maxDepth > 0 && !environment)
+      return { option: 'maxDepth', reason: 'needs the workspace plugin' }
     // A hand's catalog holds the codex and claude harnesses' tools, as in `zeptos`.
     if (
       (hand || configured.workspace?.selectHand || named) &&
@@ -1138,7 +1132,7 @@ export async function create<
         })
         for (const wake of child.waiters) wake()
       },
-      harness: agentHarness,
+      harness,
       relativeAddressing: options.relativeAddressing,
       restore: rows.length > 0 ? { journals, rows, seq, unended } : undefined,
       root: () => state.engine,
@@ -2199,8 +2193,7 @@ export declare namespace create {
      * Completions requests, for `openaiCompatible()` and any other model. `gemini` sends zeptos's
      * own prompt and shell tool as Interactions requests, for `google()`.
      * `grok` sends zeptos's own prompt and tools as xAI Responses requests, and is the default of
-     * `xai()`. It calls its tools directly and offers no agent tools,
-     * hand, or background task. Throws {@link InvalidOptionError} for a harness the provider does
+     * `xai()`. It calls its tools directly and offers no hand or background task. Throws {@link InvalidOptionError} for a harness the provider does
      * not serve. @default the harness the provider names for the model, such as `generic` on
      * `groq()`, else 'claude'
      */
@@ -2276,8 +2269,7 @@ export declare namespace create {
     /**
      * How many levels deep the model may start agents with the agent tools. Each agent is an
      * engine of its own running the workspace's tools in the same root, on the session's harness
-     * and provider. Needs the claude, codex, grok, generic, or gemini harness and the workspace
-     * plugin.
+     * and provider. A plain agent gets only the agent tools. Needs the workspace plugin.
      * @default 0, no agent tools
      */
     maxDepth?: number | undefined

@@ -544,7 +544,7 @@ import Testing
     }
     await #expect {
       _ = try await client.session.create(.init(hand: "local", harness: "plain", maxDepth: 1))
-    } throws: { message($0).contains("maxDepth") }
+    } throws: { message($0).contains("with the hand plugin") }
     await #expect {
       _ = try await client.session.create(
         .init(deadline: Date(timeIntervalSince1970: 1), hand: "local"))

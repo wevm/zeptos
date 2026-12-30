@@ -395,9 +395,10 @@ pub const Request = struct {
     messages: []const []const u8,
 };
 
-/// Writes a streaming Messages request body. The field set is the one the Messages API
-/// requires plus `system`. The Claude harness, not this writer, adds its extra fields
-/// (metadata, thinking, context management), so a generic Anthropic-compatible server accepts it.
+/// Writes a streaming Messages request body up to its closing brace, so the caller may add members.
+/// The field set is the one the Messages API requires plus `system`. The Claude harness, not this
+/// writer, adds its extra fields (metadata, thinking, context management), so a generic
+/// Anthropic-compatible server accepts it.
 pub fn writeRequest(out: *json.Out, request: Request) json.Error!void {
     try out.byte('{');
     try out.key("model");
@@ -418,7 +419,7 @@ pub fn writeRequest(out: *json.Out, request: Request) json.Error!void {
         if (i > 0) try out.byte(',');
         try out.raw(message);
     }
-    try out.raw("]}");
+    try out.byte(']');
 }
 
 pub const Role = enum { user, assistant };
@@ -476,6 +477,7 @@ test "a two-turn request lists history in order and parses back to the same valu
             .messages = &segments,
         },
     );
+    try out.byte('}');
 
     // Parse with std.json, an independent reader, and compare values, not bytes.
     const Parsed = struct {
@@ -506,7 +508,7 @@ test "an empty system prompt is omitted and a full buffer is a typed error" {
     var out: json.Out = .init(&buffer);
     try writeRequest(&out, .{ .model = "m", .max_tokens = 1, .messages = &.{} });
     try testing.expectEqualStrings(
-        "{\"model\":\"m\",\"max_tokens\":1,\"stream\":true,\"messages\":[]}",
+        "{\"model\":\"m\",\"max_tokens\":1,\"stream\":true,\"messages\":[]",
         out.written(),
     );
     var tiny: [8]u8 = undefined;

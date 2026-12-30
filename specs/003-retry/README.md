@@ -41,8 +41,9 @@ core decides from the kind.
 longer wait is likely to help. `throttled` and `stream_throttled` are the throttled kinds.
 
 The attempt limit $A$ belongs to the failure at hand. A tenth attempt that fails with a 429 ends the
-call, and one that fails with a 500 leads to an eleventh. The `plain` harness sends no tools. It
-allows 3 attempts, and none of its failures is patient or throttled.
+call, and one that fails with a 500 leads to an eleventh. The `plain` harness sends no tools unless
+its session has agent tools. Without them it allows 3 attempts, and none of its failures is patient
+or throttled.
 
 ### Classification
 

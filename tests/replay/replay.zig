@@ -1497,11 +1497,12 @@ const AgentCase = struct {
     sends: ?struct { text: []const u8, expect: bool } = null,
     /// The codex harness runs on `custom-gpt`, the grok harness on `grok-4.7`, the generic harness
     /// on `custom-chat`, and the gemini harness on `gemini-3.8-flash`, in place of the claude
-    /// harness on `custom-claude`, for a case without `again`. The first two name the session in `prompt_cache_key`.
+    /// harness on `custom-claude`, for a case without `again`. The plain harness keeps that model.
+    /// The first two name the session in `prompt_cache_key`.
     harness: AgentHarness = .claude,
 };
 
-const AgentHarness = enum { claude, codex, grok, generic, gemini };
+const AgentHarness = enum { claude, codex, grok, generic, gemini, plain };
 
 /// The `agent_id` form that only relative addressing offers (`src/core/harness/claude.zig`).
 const parent_schema = "{\"type\":\"string\",\"enum\":[\"parent\"]}";
@@ -1616,6 +1617,13 @@ const agent_cases = [_]AgentCase{
         .stdout = "Done.\n",
         .harness = .gemini,
     },
+    // The plain harness's root interrupts its child's reply (`plain-agents-interrupt`).
+    .{
+        .golden = null,
+        .fixture = "zeptos/plain-agents-interrupt.json",
+        .stdout = "Done.\n",
+        .harness = .plain,
+    },
     // A close of the child stops its own child first, and both list as closed.
     .{
         .golden = "claude-direct-agents-subtree",
@@ -1717,6 +1725,7 @@ fn matchesAgents(
             .grok => "grok-4.7",
             .generic => "custom-chat",
             .gemini => "gemini-3.8-flash",
+            .plain => "custom-claude",
         },
         "--max-depth",
         "2",
@@ -1883,7 +1892,7 @@ fn agentRun(
     var env = try environ.clone(arena);
     const url = try arena.print("http://127.0.0.1:{d}", .{mock.port});
     const names: [2][]const u8 = switch (harness) {
-        .claude => .{ "ZEPTOS_ANTHROPIC_BASE_URL", "ZEPTOS_ANTHROPIC_API_KEY" },
+        .claude, .plain => .{ "ZEPTOS_ANTHROPIC_BASE_URL", "ZEPTOS_ANTHROPIC_API_KEY" },
         .codex => .{ "ZEPTOS_OPENAI_BASE_URL", "ZEPTOS_OPENAI_API_KEY" },
         .grok => .{ "ZEPTOS_XAI_BASE_URL", "ZEPTOS_XAI_API_KEY" },
         .generic => .{ "ZEPTOS_CHAT_BASE_URL", "ZEPTOS_CHAT_API_KEY" },
@@ -8069,10 +8078,6 @@ const hand_without_runtime = "printf '%s\\n' '{\"type\":\"catalog\",\"definition
 
 /// The texts are the ones `src/cli/main.zig` prints.
 const refusals = [_]Refusal{
-    .{
-        .argv = &.{ "exec", "--max-depth", "1", "--harness", "plain", "hi" },
-        .stderr = "zeptos: --max-depth needs the claude, codex, grok, generic, or gemini harness\n",
-    },
     .{
         .argv = &.{ "exec", "--relative-addressing", "hi" },
         .stderr = "zeptos: --relative-addressing needs --max-depth\n",

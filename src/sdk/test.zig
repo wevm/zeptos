@@ -4308,11 +4308,6 @@ test "a session's model starts an agent whose completion starts the next turn, a
     );
     defer bare.deinit();
     try testing.expectError(error.AgentsUnavailable, bare.session(.{ .max_depth = 1 }));
-    // The plain harness offers no agent tools. The codex harness does (`codex-cell-agents`).
-    try testing.expectError(
-        error.AgentsUnavailable,
-        client.session(.{ .harness = .plain, .max_depth = 1 }),
-    );
 
     const session = try client.session(.{
         .orchestration = .direct,

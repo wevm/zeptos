@@ -691,14 +691,15 @@ enum Scenario {
     let users: [JSON] = messages.filter { (message: JSON) -> Bool in
       message["role"]?.string == "user"
     }
+    if let first = users.first?["content"]?.array?.first { return first["text"]?.string ?? "" }
     guard users.count > 1 else { return "" }
     return users[1]["content"]?.string ?? ""
   }
 
   /// The requests by session, as `bySession` in `tests/scenarios/scenarios.zig` sorts them: by
   /// `metadata.user_id` on the claude harness, `prompt_cache_key` on the codex harness, the first
-  /// message after the environment over Chat Completions, and the first step's text over
-  /// Interactions, whose requests name no session.
+  /// message after the environment over Chat Completions, and the first message over Interactions
+  /// and on the plain harness, whose requests name no session.
   static func bySession(_ requests: [JSON], _ fix: (JSON) -> JSON) -> JSON {
     var order: [String] = []
     var groups: [String: [JSON]] = [:]
