@@ -327,9 +327,8 @@ zig build sim -Dsim=engine
 - [Turns](../001-turn/README.md) own the Stop cap, and [tool calls](../002-tools/README.md) own the order of a batch
 - [Model verdicts](tla/check.tsv) and planted bugs [in the engine](tla/mutations.json), [in the proof](lean/mutations.json) and [in the merge](lean/core.mutations.json)
 
-jxom approved K1 to K12 on 2026-12-25. K1 now counts by harness, and K7 names unreadable answers.
-Status: pending jxom approval of those changes. A change to a law reopens its model, its code and its
-planted bugs.
+jxom approved K1 to K12 on 2026-12-25, and on 2026-12-30 that K1 counts by harness and K7 names
+unreadable answers. A change to a law reopens its model, its code and its planted bugs.
 
 ### Prior art
 
