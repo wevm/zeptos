@@ -398,6 +398,9 @@ describe('sqlite', () => {
   test('a store opens once another process ends its write, as an append does', async () => {
     await withFile(async (file) => {
       const other = new DatabaseSync(file)
+      // The child reads the file while it waits, and a commit fails at once during such a read
+      // unless its connection waits too.
+      other.exec('PRAGMA busy_timeout = 5000')
       other.exec('BEGIN IMMEDIATE')
       const child = ChildProcess.spawn(process.execPath, [
         '--import',
