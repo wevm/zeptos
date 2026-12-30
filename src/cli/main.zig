@@ -1051,6 +1051,9 @@ fn exec(
     if (options.trajectory != null) host.trajectory = &trajectory;
     var net: Net = .init(gpa, init.io, provider);
     defer net.deinit();
+    // A throttled answer to one agent holds the others' requests too.
+    var limiter: host_mod.net.Limiter = .{};
+    if (options.max_depth > 0) net.limiter = &limiter;
     // Without an API key, a saved login authorizes the requests. The engine shapes a Claude login's
     // as Claude Code's, and
     // a ChatGPT login's go to ChatGPT's Codex endpoint with the body an API key sends.
@@ -1453,20 +1456,23 @@ fn exec(
     } else null;
     defer if (tree_log) |*l| l.deinit();
     const agents: ?*host_mod.tree.Tree = if (options.max_depth > 0) try host_mod.tree.Tree.create(gpa, init.io, .{
-        // The root's provider after a ChatGPT login moved it to the ChatGPT backend.
-        .provider = net.provider,
-        .login = login_source,
+        .profile = .{
+            // The root's provider after a ChatGPT login moved it to the ChatGPT backend.
+            .provider = net.provider,
+            .login = login_source,
+            .limiter = &limiter,
+            .harness = if (codex) .codex else if (grok) .grok else if (generic) .generic else if (gemini) .gemini else if (plain) .plain else .claude,
+            .settings = shared.written(),
+            .models = .{ .ctx = &models, .of = providers.Models.of },
+        },
         .deadlines = net.deadlines,
         .workdir = facts.workdir,
         .environ = init.environ_map,
         .counted_task_ids = build_options.counted_task_ids,
-        .settings = shared.written(),
-        .models = .{ .ctx = &models, .of = providers.Models.of },
         .max_depth = options.max_depth,
         .max_nodes = options.max_agents + 1,
         .max_drives = options.max_drives,
         .relative_addressing = options.relative_addressing,
-        .harness = if (codex) .codex else if (grok) .grok else if (generic) .generic else if (gemini) .gemini else if (plain) .plain else .claude,
         // Each child runs cells of its own, in a sandbox of its own, as the root does. A build
         // without Code Mode leaves the sandbox out, 12.6 MB of the binary.
         .cells = if (comptime !engine.serves(.codex) and !engine.serves(.claude))

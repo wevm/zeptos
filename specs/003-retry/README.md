@@ -227,8 +227,8 @@ $\min(r, 60 \text{ s})$.
 
 Each held request adds a random share of up to a quarter of its wait, so a hold lasts at most 75 s.
 
-A client keeps one limiter per provider, and an application may share one across clients. Processes
-share none. A request reads the hold once, so a later refusal does not extend it. In TypeScript
+A client keeps one limiter per provider, and an application may share one across clients. A session
+and the agents of its tree share it, in `zeptos exec` too. Processes share none. A request reads the hold once, so a later refusal does not extend it. In TypeScript
 and Swift the hold counts toward the attempt deadline.
 
 ### Restart

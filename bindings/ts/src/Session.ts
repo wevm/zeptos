@@ -532,14 +532,16 @@ export async function create<
   )
   state.hands = configured.hands
   // Each child can outlive the root turn that spawned it. Never share a mutable selection.
-  function route(sessionId: string, agent?: string) {
-    const own = agent === undefined ? undefined : configured.workspace?.forAgent?.(agent)
+  function route(sessionId: string, child?: AgentTree.Child) {
+    const own = child && configured.workspace?.forAgent?.(child.agent)
     const target = {
       /** Ends the hand that only this agent uses. */
       close: own?.close,
       /** Lets the hand that only this agent uses rest. */
       endTurn: own?.endTurn,
       hand: undefined as string | undefined,
+      /** The child's model. The root's can change between requests. */
+      model: child?.model,
       /** The session's journal held records when it opened. */
       resumed: false,
       sessionId,
@@ -656,7 +658,7 @@ export async function create<
             return chosenHarness
           })(),
           input: call.raw,
-          model: state.model,
+          model: target.model ?? state.model,
           name: call.name,
           resumed: target.resumed,
           sessionId,
@@ -972,6 +974,15 @@ export async function create<
       }
     }
     let saved = snapshot?.count ?? rows.length
+    const profile: AgentTree.Profile = {
+      effort: childEffort,
+      harness,
+      limiter,
+      priceOf: state.priceOf,
+      provider,
+      settings: JSON.stringify(opening).slice(0, -1),
+      windowOf: state.windowOf,
+    }
     state.tree = trees.open({
       async committed() {
         await state.saving
@@ -979,7 +990,6 @@ export async function create<
       },
       crashes: owner?.crashes ?? 0,
       defaultHand,
-      effort: childEffort,
       idle: (node) => state.children.get(node)?.idle ?? false,
       async load(node) {
         const child = await childOf(session, node)
@@ -1000,7 +1010,7 @@ export async function create<
       maxNodes: (options.maxAgents ?? 255) + 1,
       model,
       open(child) {
-        const childRoute = route(child.session, child.agent)
+        const childRoute = route(child.session, child)
         const record = state.children.get(child.id)!
         const pending: string[] = []
         const outcomes: Request[] = []
@@ -1023,7 +1033,7 @@ export async function create<
           // Each agent runs its own cells on the shared module, with the root's limits.
           cells: openCells(),
           deadlines,
-          limiter,
+          limiter: profile.limiter,
           limits,
           emit(json) {
             const event = Pages.childEvent(json)
@@ -1076,7 +1086,7 @@ export async function create<
               sessionId: child.session,
               signal: call.signal,
             }),
-          provider,
+          provider: profile.provider,
           selectHand: childRoute.selectHand,
           session: child.session,
           async store(records) {
@@ -1121,6 +1131,7 @@ export async function create<
         }
       },
       policy: options.policy,
+      profile,
       rejected(input) {
         if (!input.request.startsWith(childPrefix)) return
         const child = state.children.get(input.node)!
@@ -1132,7 +1143,6 @@ export async function create<
         })
         for (const wake of child.waiters) wake()
       },
-      harness,
       relativeAddressing: options.relativeAddressing,
       restore: rows.length > 0 ? { journals, rows, seq, unended } : undefined,
       root: () => state.engine,
@@ -1166,8 +1176,6 @@ export async function create<
           }
         })
       },
-      priceOf: state.priceOf,
-      settings: JSON.stringify(opening).slice(0, -1),
       stopped(node) {
         // A close drops unserved mail. Wait for the last cancellation result before waking waits.
         state.writing = state.writing.then(() => {
@@ -1175,7 +1183,6 @@ export async function create<
           if (child && !logFailed) finishUnconfirmed(child)
         })
       },
-      windowOf: state.windowOf,
     })
   }
 

@@ -12596,6 +12596,55 @@
     ]
   },
   {
+    "name": "agents-child-model",
+    "note": "A child on a model that Codex CLI does not know runs a command with 14,000 bytes of output, which its own model cuts at 10,000. The root's known model leaves the output whole.",
+    "fixture": "zeptos/agents-child-model.json",
+    "mode": "script",
+    "provider": "openaiCompatible",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "gpt-6.1-sol", "harness": "generic", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
+    "name": "hand-agents-child-model",
+    "note": "The calls of agents-child-model with the tools on a hand, which cuts each call's output at the budget its context names. A child's calls name its own model and budget, not the root's.",
+    "fixture": "zeptos/hand-agents-child-model.json",
+    "mode": "script",
+    "provider": "openai",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": { "transport": "stdio" },
+    "session": { "id": "s", "model": "gpt-6.1-sol", "harness": "codex", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
+    "name": "agents-throttled",
+    "note": "The root's 429 names a 4 s wait while its child runs a command. The child's next request waits as well, so the root's retry goes out before the child's next command runs.",
+    "fixture": "zeptos/agents-throttled.json",
+    "mode": "script",
+    "provider": "openaiCompatible",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": { "id": "s", "model": "custom-chat", "harness": "generic", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "gemini-agents",
     "note": "A gemini session starts a child, which sends no effort since the session sets none, and reads its result in the same turn. After a reopen the child goes on from its journal with its own signed thought, takes a message, and submits again, and the root lists and closes it. Neither session's requests hold the other's thoughts.",
     "fixture": "zeptos/gemini-agents.json",

@@ -507,7 +507,8 @@ import Foundation
 
     // Runs a `run_on_hand` call: each step is an `sh.command` on the turn's hand or the other.
     func offload(
-      _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String, _ own: String
+      _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String, _ own: String,
+      model: String?
     ) async -> (error: Bool, text: String) {
       func reach(_ hand: String) async -> String? {
         guard let target = configured.hands[hand],
@@ -524,17 +525,18 @@ import Foundation
             return await run(
               Engine.Call(
                 cell: false, id: "\(call.id)-\(count)", input: .null, name: "sh.command", raw: input),
-              signal, sessionId, configured.hands[hand])
+              signal, sessionId, configured.hands[hand], model: model)
           })
       } catch {
         return (true, describe(error))
       }
     }
 
-    // Runs one call of a plugin tool or the workspace for session `sessionId`.
+    // Runs one call of a plugin tool or the workspace for session `sessionId`. `model` is the
+    // child's, or nil for the root, whose model can change between requests.
     func run(
       _ call: Engine.Call, _ signal: AbortSignal, _ sessionId: String,
-      _ workspace: Plugin.Workspace?, hand: String = "", resumed: Bool = false
+      _ workspace: Plugin.Workspace?, model: String?, hand: String = "", resumed: Bool = false
     ) async -> (
       error: Bool, text: String
     ) {
@@ -545,7 +547,7 @@ import Foundation
         return session.status != .closed && !signal.aborted && monotonicMs() < expires
       }
       if call.name == configured.offload {
-        return await offload(call, signal, sessionId, hand)
+        return await offload(call, signal, sessionId, hand, model: model)
       }
       guard let plugin = configured.tools[call.name], let tool = plugin.ops.tool else {
         // The workspace answers every other name, with its own text for one it lacks.
@@ -558,7 +560,8 @@ import Foundation
               dispatch: dispatch,
               // The gemini harness's one tool is the codex catalog's `exec_command`.
               harness: harness == "gemini" ? "codex" : harness == "plain" ? "claude" : harness,
-              input: call.raw, model: session.model, name: call.name, receipt: call.receipt,
+              input: call.raw, model: model ?? session.model, name: call.name,
+              receipt: call.receipt,
               resumed: resumed, sessionId: sessionId,
               signal: signal,
               // A cell on a hand calls the plugin tools back through the brain.
@@ -570,7 +573,7 @@ import Foundation
                       Engine.Call(
                         cell: false, id: callId, input: (try? JSON.parse(input)) ?? .null,
                         name: name, raw: input), signal, sessionId, workspace,
-                      resumed: resumed)
+                      model: model, resumed: resumed)
                   }) : nil))
         } catch {
           return (true, describe(error))
@@ -779,7 +782,8 @@ import Foundation
     if let hooks {
       hookHost = { payload, signal in await Hook.run(hooks, payload: payload, signal: signal) }
     }
-    let open: @ZeptosActor (UInt32, String, Int) throws -> Engine = { node, sessionId, journaled in
+    let open: @ZeptosActor (UInt32, String, String?, Int) throws -> Engine = {
+      node, sessionId, model, journaled in
       let root = node == 0
       let log = session.agents?.logs[node]
       let current = root ? state : OpenState(journaled: journaled, written: log?.written ?? 0)
@@ -793,7 +797,7 @@ import Foundation
             return await tree.call(node, call, hand: root ? current.hand : "")
           }
           return await run(
-            call, signal, sessionId, current.workspace, hand: current.hand,
+            call, signal, sessionId, current.workspace, model: model, hand: current.hand,
             resumed: journaled > 0)
         },
         cells: try {
@@ -906,11 +910,17 @@ import Foundation
           await owner?.release(false)
           return open
         }
+        let profile = AgentTree.Profile(
+          // As `childEffort` in `src/engine.zig`: these APIs apply the model's own effort when none
+          // is set.
+          effort: options.effort ?? (harness == "claude" || harness == "codex" ? "medium" : ""),
+          harness: harness, priceOf: session.priceOf,
+          settings: Array(JSON.object(opening).text.dropLast().utf8), windowOf: session.windowOf)
         session.agents = try AgentTree(
-          session, options: options, harness: harness, defaultHand: defaultHand,
-          settings: JSON.object(opening).text, saved: saved, crashes: owner?.crashes ?? 0, open: open)
+          session, options: options, profile: profile, defaultHand: defaultHand, saved: saved,
+          crashes: owner?.crashes ?? 0, open: open)
       }
-      session.engine = try open(0, id, journal.count)
+      session.engine = try open(0, id, nil, journal.count)
     } catch {
       session.agents?.close()
       session.agents = nil

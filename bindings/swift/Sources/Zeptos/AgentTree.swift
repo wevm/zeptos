@@ -21,9 +21,26 @@ import Foundation
   private let maxDrives: Int
   private let defaultHand: String
   private let hands: Set<String>
-  private let effort: String
-  private let settings: [UInt8]
-  private let open: @ZeptosActor (UInt32, String, Int) throws -> Engine
+  /// What an agent takes from the provider it runs on, `Profile` of `src/host/tree.zig`. The
+  /// session's `open` holds the provider itself and its limiter.
+  struct Profile {
+    /// The effort an agent inherits when the session sets none.
+    let effort: String
+    /// The harness that writes the agent's requests and whose tools its workspace serves.
+    let harness: String
+    /// The list price of an agent's own model, or nil when it is unknown.
+    let priceOf: ((String) -> String?)?
+    /// The root's `settings` command without its session id, its journal flag, or its `}`.
+    let settings: [UInt8]
+    /// The context window of an agent's own model, which `settings` leaves out, or 0 when it is
+    /// unknown.
+    let windowOf: ((String) -> Int)?
+  }
+
+  /// The root's provider, which every node runs on.
+  private let profile: Profile
+  /// Opens a child's engine from its node id, session id, model, and journal length.
+  private let open: @ZeptosActor (UInt32, String, String?, Int) throws -> Engine
   /// How many holders of the session's lease stopped in a row, for a child's open turn.
   private let crashes: UInt32
   private var savedCount: Int
@@ -135,18 +152,15 @@ import Foundation
   }
 
   init(
-    _ session: Session, options: Session.CreateOptions, harness: String, defaultHand: String?,
-    settings: String, saved: Saved, crashes: UInt32,
-    open: @escaping @ZeptosActor (UInt32, String, Int) throws -> Engine
+    _ session: Session, options: Session.CreateOptions, profile: Profile, defaultHand: String?,
+    saved: Saved, crashes: UInt32,
+    open: @escaping @ZeptosActor (UInt32, String, String?, Int) throws -> Engine
   ) throws {
     self.session = session
     self.open = open
     self.defaultHand = defaultHand ?? ""
-    self.settings = Array(settings.dropLast().utf8)
+    self.profile = profile
     maxDrives = options.maxDrives ?? 64
-    // As `childEffort` in `src/engine.zig`: these APIs apply the model's own effort when none is
-    // set.
-    effort = options.effort ?? (harness == "claude" || harness == "codex" ? "medium" : "")
     self.crashes = crashes
     savedCount = saved.count
     logs = saved.logs
@@ -166,7 +180,7 @@ import Foundation
         policy += [up, down]
       }
     }
-    guard let index = Self.harnesses.firstIndex(of: harness) else {
+    guard let index = Self.harnesses.firstIndex(of: profile.harness) else {
       throw BaseError("The agent tree could not open.")
     }
     // Bit 0 asks for the relative forms, and the bits above it hold the harness.
@@ -413,7 +427,8 @@ import Foundation
   private func engine(_ node: UInt32) throws -> Engine {
     if node == 0 { return session.engine }
     if let child = children[node] { return child.engine }
-    guard let result = Reply(zt_settings(handle, node, settings, UInt32(settings.count)))
+    let shared = profile.settings
+    guard let result = Reply(zt_settings(handle, node, shared, UInt32(shared.count)))
     else { throw BaseError("The agent tree ran out of memory.") }
     let commands = try result.commands()
     guard commands.count == 2, let id = commands[0]["session_id"]?.string,
@@ -422,11 +437,11 @@ import Foundation
       throw BaseError("The agent tree returned invalid settings.")
     }
     let entries = restored.removeValue(forKey: node)
-    let child = try open(node, id, entries?.count ?? 0)
-    let named = commands[1]
-    children[node] = (child, named["model"]?.string ?? "", named["effort"]?.string ?? "")
-    let window = session.windowOf?(named["model"]?.string ?? "") ?? 0
-    let price = session.priceOf?(named["model"]?.string ?? "")
+    let model = commands[1]["model"]?.string ?? ""
+    let child = try open(node, id, model, entries?.count ?? 0)
+    children[node] = (child, model, commands[1]["effort"]?.string ?? "")
+    let window = profile.windowOf?(model) ?? 0
+    let price = profile.priceOf?(model)
     // The settings leave out the root's window and price, since a child may run another model.
     let sized: [JSON] =
       window > 0
@@ -514,7 +529,7 @@ import Foundation
   func call(_ node: UInt32, _ call: Engine.Call, hand: String) async -> (Bool, String) {
     guard !closed, !stopped.contains(node) else { return (true, "") }
     let model = children[node]?.model ?? session.model
-    let thinking = children[node]?.effort ?? effort
+    let thinking = children[node]?.effort ?? profile.effort
     let random = (0..<16).map { _ in UInt8.random(in: .min ... .max) }
     let raw = zt_call(
       handle, node, Array(call.name.utf8), UInt32(call.name.utf8.count),
@@ -603,7 +618,7 @@ import Foundation
     let code = zt_create_child(
       handle, parent, Array(input.utf8), length,
       Array(rootModel.utf8), UInt32(rootModel.utf8.count),
-      Array(effort.utf8), UInt32(effort.utf8.count), random,
+      Array(profile.effort.utf8), UInt32(profile.effort.utf8.count), random,
       Array(defaultHand.utf8), UInt32(defaultHand.utf8.count))
     switch code {
     case -1: throw Session.CommandError(code: "conflict")
