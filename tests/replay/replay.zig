@@ -6228,6 +6228,8 @@ const hand_probes = [_]struct {
     .{ .dir = "tests/golden/hand-cells/", .name = "cancel", .own_dir = true },
     .{ .dir = "tests/golden/hand-cells/", .name = "callback", .own_dir = true },
     .{ .dir = "tests/golden/hand-cells/", .name = "cap", .own_dir = true },
+    // A call whose selected tools rule out background commands, then a cell that starts one.
+    .{ .dir = "tests/golden/hand-cells/", .name = "background", .own_dir = true },
 };
 
 /// Plays each of `hand_probes` against its own `zeptos hand --listen`, and compares each reply, charge

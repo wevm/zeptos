@@ -629,6 +629,7 @@ fn toolRun(
     const workspace = if (codex) c.codex else c.workspace;
     if (!codex) try c.serial.lock(c.io);
     defer if (!codex) c.serial.unlock(c.io);
+    if (!codex) workspace.background = call.background;
     if (!codex) workspace.tools.resumed = !call.flags.fresh;
     if (!codex) workspace.tools.read_room = if (call.budget == std.math.maxInt(
         u64,

@@ -427,7 +427,7 @@ describe('create', () => {
       // The cells write files, so they run in a directory of their own.
       const dir = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-cells-')))
       try {
-        for (const name of ['run', 'cancel', 'callback', 'cap'])
+        for (const name of ['run', 'cancel', 'callback', 'cap', 'background'])
           await probe({ dir: 'hand-cells', name, workspace: dir })
       } finally {
         await Fs.rm(dir, { force: true, recursive: true })
