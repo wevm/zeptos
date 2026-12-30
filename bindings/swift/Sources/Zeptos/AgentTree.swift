@@ -40,6 +40,12 @@ import Foundation
     let windowOf: ((String) -> Int)?
   }
 
+  /// Places the child of a `spawn_agent` call with this input, of an agent on provider `own`: what
+  /// `placeOf` of `src/tree/wasm.zig` reads, or nil for the parent's provider, and the provider to
+  /// ready first when no agent used it yet.
+  typealias PlacingChild = @ZeptosActor (_ own: String, _ input: JSON) -> (JSON, Place?)?
+  /// Readies a place for the agents on it.
+  typealias Readying = @ZeptosActor (Place) async throws -> Void
   /// Prepares provider `id` for an agent on `model`, and returns the harness it runs. Throws
   /// `Session.InvalidOptionError` when the agent cannot run there.
   typealias Placing = @ZeptosActor (_ id: String, _ model: String) async throws -> String
@@ -51,6 +57,10 @@ import Foundation
   /// The profile of a node on another provider than the root's.
   private let profileOf: @ZeptosActor (_ place: Place, _ model: String) -> Profile
   private let place: Placing
+  private let placeChild: PlacingChild
+  private let readyPlace: Readying
+  /// Settles once a call that readies a provider placed its child.
+  private var placing: Future<Void>?
   private let open: Opening
   /// How many holders of the session's lease stopped in a row, for a child's open turn.
   private let crashes: UInt32
@@ -63,7 +73,7 @@ import Foundation
   private var virgin: Set<UInt32>
   private var loading: [UInt32: Future<Void>] = [:]
   private var restored: [UInt32: [String]] = [:]
-  private var children: [UInt32: (engine: Engine, model: String)] = [:]
+  private var children: [UInt32: (engine: Engine, model: String, provider: String)] = [:]
   private var busy: Set<UInt32> = []
   private var starting: Set<UInt32> = []
   private var stopped: Set<UInt32> = []
@@ -184,11 +194,14 @@ import Foundation
   init(
     _ session: Session, options: Session.CreateOptions, profile: Profile, defaultHand: String?,
     saved: Saved, crashes: UInt32, profileOf: @escaping @ZeptosActor (Place, String) -> Profile,
-    place: @escaping Placing, open: @escaping Opening
+    place: @escaping Placing, placeChild: @escaping PlacingChild, ready: @escaping Readying,
+    open: @escaping Opening
   ) throws {
     self.session = session
     self.open = open
     self.place = place
+    self.placeChild = placeChild
+    readyPlace = ready
     self.profileOf = profileOf
     self.defaultHand = defaultHand ?? ""
     self.profile = profile
@@ -488,7 +501,7 @@ import Foundation
     let entries = restored.removeValue(forKey: node)
     let model = row.model
     let child = try open(node, id, model, entries?.count ?? 0, profile)
-    children[node] = (child, model)
+    children[node] = (child, model, profile.provider.id)
     let window = profile.windowOf?(model) ?? 0
     let price = profile.priceOf?(model)
     // The settings leave out the root's window and price, since a child may run another model.
@@ -575,7 +588,28 @@ import Foundation
     wake()
   }
 
+  /// Where the child of a `spawn_agent` call goes, empty for the parent's provider. A later call
+  /// waits while an earlier one readies a provider, so each child's id follows its call.
+  private func placed(_ node: UInt32, _ call: Engine.Call) async throws -> String {
+    while let placing { await placing.value }
+    guard call.name == "spawn_agent",
+      let (found, new) = placeChild(children[node]?.provider ?? profile.provider.id, call.input)
+    else { return "" }
+    if let new {
+      let gate = Future<Void>()
+      placing = gate
+      defer {
+        placing = nil
+        gate.resolve(())
+      }
+      try await readyPlace(new)
+    }
+    return found.text
+  }
+
   func call(_ node: UInt32, _ call: Engine.Call, hand: String) async -> (Bool, String) {
+    let place: String
+    do { place = try await placed(node, call) } catch { return (true, describe(error)) }
     guard !closed, !stopped.contains(node) else { return (true, "") }
     let model = children[node]?.model ?? session.model
     // The table inherits a child's own effort.
@@ -586,7 +620,7 @@ import Foundation
       Array(call.raw.utf8), UInt32(call.raw.utf8.count),
       Array(model.utf8), UInt32(model.utf8.count),
       Array(thinking.utf8), UInt32(thinking.utf8.count), random,
-      Array(hand.utf8), UInt32(hand.utf8.count))
+      Array(hand.utf8), UInt32(hand.utf8.count), Array(place.utf8), UInt32(place.utf8.count))
     wake()
     guard let reply = Reply(raw) else { return (true, "The agent tree ran out of memory.") }
     if reply.kind == 0 { return (reply.error, reply.text) }

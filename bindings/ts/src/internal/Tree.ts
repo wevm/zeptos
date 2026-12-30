@@ -224,6 +224,8 @@ type Exports = {
     randomPtr: number,
     handPtr: number,
     handLen: number,
+    placePtr: number,
+    placeLen: number,
   ): number
   zt_close(tree: number): void
   zt_close_node(tree: number, node: number): number
@@ -332,6 +334,12 @@ export declare namespace open {
      * to `emit`, with the child's id.
      */
     open(child: Child): Engine.Engine
+    /**
+     * Places the child of a `spawn_agent` call with input `raw`, of an agent on provider `own`:
+     * the JSON that `placeOf` of `src/tree/wasm.zig` reads, or empty for the parent's provider. A
+     * promise first readies the profile of a provider that no agent used yet.
+     */
+    place(call: { own: string; raw: string }): Promise<string> | string
     policy?: Tree.Policy | undefined
     /** The root's provider, which a node runs on unless its creation names another. */
     profile: Profile
@@ -487,7 +495,7 @@ function take(exports: Exports, result: number) {
 
 function open(exports: Exports, handle: number, options: open.Options, release: () => void) {
   /** Each child's engine from its first mail until it stops, and whether its turn runs. */
-  const children = new Map<number, { engine: Engine.Engine; model: string }>()
+  const children = new Map<number, { engine: Engine.Engine; model: string; provider: string }>()
   const stopped = new Set<number>()
   /** Running children told to close, which stop once their canceled turn ends. */
   const closing = new Set<number>()
@@ -596,7 +604,7 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
       profile,
       session: snapshot.session,
     })
-    children.set(node, { engine, model })
+    children.set(node, { engine, model, provider: profile.provider.id })
     const window = profile.windowOf?.(model) ?? 0
     if (window > 0)
       commands.push(JSON.stringify({ type: 'settings', context_window_tokens: window }))
@@ -784,20 +792,45 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
     }
   }
 
+  /** A call that readies a provider. Later calls wait, so each child's id follows its call. */
+  let placing: Promise<unknown> | undefined
+  /** Where the child of `call` goes, or undefined when the caller stopped meanwhile. */
+  const placeOf = async (call: { name: string; node: number; raw: string }) => {
+    const gone = () => closed || stopped.has(call.node)
+    while (placing) await placing
+    if (gone()) return undefined
+    if (call.name !== 'spawn_agent') return ''
+    const own = children.get(call.node)?.provider ?? options.profile.provider.id
+    const place = options.place({ own, raw: call.raw })
+    if (typeof place === 'string') return place
+    const settled = place.then(
+      () => {},
+      () => {},
+    )
+    placing = settled
+    try {
+      return await place.then((value) => (gone() ? undefined : value))
+    } finally {
+      if (placing === settled) placing = undefined
+    }
+  }
+
   const tree: Host = {
     async call(call) {
+      const place = await placeOf(call)
+      if (place === undefined) return { error: true, text: '' }
       // The root names its model on each call, since its host may switch it between requests.
       const model = call.node === 0 ? call.model : (children.get(call.node)?.model ?? options.model)
       // The table inherits a child's own effort.
       const { effort } = options.profile
       const random = crypto.getRandomValues(new Uint8Array(16))
-      const inputs = [call.name, call.raw, model, effort, call.hand ?? ''].map((text) =>
+      const inputs = [call.name, call.raw, model, effort, call.hand ?? '', place].map((text) =>
         encoder.encode(text),
       )
       const result = take(
         exports,
         withBytes(exports, [...inputs, random], (pointers) => {
-          const [name, input, m, e, hand, r] = pointers
+          const [name, input, m, e, hand, p, r] = pointers
           return exports.zt_call(
             handle,
             call.node,
@@ -812,6 +845,8 @@ function open(exports: Exports, handle: number, options: open.Options, release: 
             r!,
             hand!,
             inputs[4]!.length,
+            p!,
+            inputs[5]!.length,
           )
         }),
       )

@@ -61,6 +61,38 @@ for (const { harness, id, model, provider } of session.child.list())
 
 Agents exchange only prompts and results, never private reasoning. A restart brings each agent back on its own provider. If the client no longer has that provider, only that agent fails.
 
+## Let the model pick the provider
+
+With two or more providers on the client, `spawn_agent` lists each one with its models, and the model may name one in `provider`. Such an agent spends on that provider's key, and the provider receives the prompt and the files the agent reads. To keep a provider from agents, leave it out of the client.
+
+```ts
+// Claude may start agents on each provider of the client, here GPT.
+import { Client } from 'zeptos'
+import { anthropic, openai } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [
+    anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }),
+    openai({ apiKey: process.env.OPENAI_API_KEY }),
+  ],
+})
+
+const session = await client.session.create({ maxDepth: 1 })
+
+session.on('request', (request) => {
+  if (request.result?.ok) process.stdout.write(`${request.result.ok.message}\n`)
+})
+
+// The model reads the providers and their models from its `spawn_agent` tool.
+await session.send({ prompt: 'Have GPT say hello' })
+await session.settle()
+
+for (const { harness, id, model, provider } of session.child.list())
+  process.stdout.write(`agent ${id}: ${model} from ${provider} on ${harness}\n`)
+```
+
+A call that names another provider needs a `model` of it. `spawn_agent` refuses an unknown provider, and a model that belongs to a provider the call does not name.
+
 ## Keep the same identity
 
 `retain` keeps the child’s ID, parent, transcript and [completion route](/docs/agents/completion-routing). Numeric IDs belong to one tree. Use `sessionId` for [history](/docs/sessions/history) and check both session IDs before relaying text across trees.

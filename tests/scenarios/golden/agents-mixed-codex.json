@@ -313,6 +313,14 @@
           "minLength": 1,
           "description": "Defaults to the parent's model."
          },
+         "provider": {
+          "type": "string",
+          "enum": [
+           "acme",
+           "openai"
+          ],
+          "description": "The provider that runs the child and bills its use. Defaults to acme. Another one needs a model of its own. Models by provider: acme: acme-claude, acme-claude-long, acme-claude-small; openai: gpt-5.2, gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-pro, gpt-5.5, gpt-5.5-pro, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-astra-healthcare, gpt-6-luna, gpt-6-luna-healthcare, gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-healthcare, gpt-6.1-terra, gpt-6.1-terra-healthcare, gpt-6.2-astra, gpt-6.2-astra-healthcare, gpt-6.2-sol, gpt-6.2-sol-healthcare, gpt-6.3-astra, gpt-6.3-astra-healthcare."
+         },
          "thinking": {
           "type": "string",
           "enum": [
@@ -1027,6 +1035,14 @@
           "type": "string",
           "minLength": 1,
           "description": "Defaults to the parent's model."
+         },
+         "provider": {
+          "type": "string",
+          "enum": [
+           "acme",
+           "openai"
+          ],
+          "description": "The provider that runs the child and bills its use. Defaults to acme. Another one needs a model of its own. Models by provider: acme: acme-claude, acme-claude-long, acme-claude-small; openai: gpt-5.2, gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-pro, gpt-5.5, gpt-5.5-pro, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-astra-healthcare, gpt-6-luna, gpt-6-luna-healthcare, gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-healthcare, gpt-6.1-terra, gpt-6.1-terra-healthcare, gpt-6.2-astra, gpt-6.2-astra-healthcare, gpt-6.2-sol, gpt-6.2-sol-healthcare, gpt-6.3-astra, gpt-6.3-astra-healthcare."
          },
          "thinking": {
           "type": "string",
@@ -1776,6 +1792,14 @@
           "type": "string",
           "minLength": 1,
           "description": "Defaults to the parent's model."
+         },
+         "provider": {
+          "type": "string",
+          "enum": [
+           "acme",
+           "openai"
+          ],
+          "description": "The provider that runs the child and bills its use. Defaults to acme. Another one needs a model of its own. Models by provider: acme: acme-claude, acme-claude-long, acme-claude-small; openai: gpt-5.2, gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-pro, gpt-5.5, gpt-5.5-pro, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-astra-healthcare, gpt-6-luna, gpt-6-luna-healthcare, gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-healthcare, gpt-6.1-terra, gpt-6.1-terra-healthcare, gpt-6.2-astra, gpt-6.2-astra-healthcare, gpt-6.2-sol, gpt-6.2-sol-healthcare, gpt-6.3-astra, gpt-6.3-astra-healthcare."
          },
          "thinking": {
           "type": "string",
@@ -2549,6 +2573,14 @@
           "minLength": 1,
           "description": "Defaults to the parent's model."
          },
+         "provider": {
+          "type": "string",
+          "enum": [
+           "acme",
+           "openai"
+          ],
+          "description": "The provider that runs the child and bills its use. Defaults to acme. Another one needs a model of its own. Models by provider: acme: acme-claude, acme-claude-long, acme-claude-small; openai: gpt-5.2, gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-pro, gpt-5.5, gpt-5.5-pro, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-astra-healthcare, gpt-6-luna, gpt-6-luna-healthcare, gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-healthcare, gpt-6.1-terra, gpt-6.1-terra-healthcare, gpt-6.2-astra, gpt-6.2-astra-healthcare, gpt-6.2-sol, gpt-6.2-sol-healthcare, gpt-6.3-astra, gpt-6.3-astra-healthcare."
+         },
          "thinking": {
           "type": "string",
           "enum": [
@@ -3237,6 +3269,14 @@
           "type": "string",
           "minLength": 1,
           "description": "Defaults to the parent's model."
+         },
+         "provider": {
+          "type": "string",
+          "enum": [
+           "acme",
+           "openai"
+          ],
+          "description": "The provider that runs the child and bills its use. Defaults to acme. Another one needs a model of its own. Models by provider: acme: acme-claude, acme-claude-long, acme-claude-small; openai: gpt-5.2, gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-pro, gpt-5.5, gpt-5.5-pro, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-astra-healthcare, gpt-6-luna, gpt-6-luna-healthcare, gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-healthcare, gpt-6.1-terra, gpt-6.1-terra-healthcare, gpt-6.2-astra, gpt-6.2-astra-healthcare, gpt-6.2-sol, gpt-6.2-sol-healthcare, gpt-6.3-astra, gpt-6.3-astra-healthcare."
          },
          "thinking": {
           "type": "string",
@@ -3948,6 +3988,14 @@
           "minLength": 1,
           "description": "Defaults to the parent's model."
          },
+         "provider": {
+          "type": "string",
+          "enum": [
+           "acme",
+           "openai"
+          ],
+          "description": "The provider that runs the child and bills its use. Defaults to acme. Another one needs a model of its own. Models by provider: acme: acme-claude, acme-claude-long, acme-claude-small; openai: gpt-5.2, gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-pro, gpt-5.5, gpt-5.5-pro, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-astra-healthcare, gpt-6-luna, gpt-6-luna-healthcare, gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-healthcare, gpt-6.1-terra, gpt-6.1-terra-healthcare, gpt-6.2-astra, gpt-6.2-astra-healthcare, gpt-6.2-sol, gpt-6.2-sol-healthcare, gpt-6.3-astra, gpt-6.3-astra-healthcare."
+         },
          "thinking": {
           "type": "string",
           "enum": [
@@ -4486,6 +4534,14 @@
               "type": "string",
               "minLength": 1,
               "description": "Defaults to the parent's model."
+             },
+             "provider": {
+              "type": "string",
+              "enum": [
+               "openai",
+               "acme"
+              ],
+              "description": "The provider that runs the child and bills its use. Defaults to openai. Another one needs a model of its own. Models by provider: openai: gpt-5.2, gpt-5.2-pro, gpt-5.4, gpt-5.4-mini, gpt-5.4-pro, gpt-5.5, gpt-5.5-pro, gpt-5.6, gpt-5.6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-6-astra, gpt-6-astra-healthcare, gpt-6-luna, gpt-6-luna-healthcare, gpt-6-sol, gpt-6.1-sol, gpt-6.1-sol-healthcare, gpt-6.1-terra, gpt-6.1-terra-healthcare, gpt-6.2-astra, gpt-6.2-astra-healthcare, gpt-6.2-sol, gpt-6.2-sol-healthcare, gpt-6.3-astra, gpt-6.3-astra-healthcare; acme: acme-chat, acme-claude, acme-claude-long, acme-claude-small, acme-gpt, acme-long, acme-priced, gemini-helium."
              },
              "thinking": {
               "type": "string",

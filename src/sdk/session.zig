@@ -720,8 +720,8 @@ pub const Session = struct {
         }
     };
 
-    /// What agents on other providers than the session's take from them. The session's caller adds
-    /// a place before an agent needs it, and drive threads read them.
+    /// What agents on other providers than the session's take from them. The session's caller, or
+    /// the drive thread of the agent that starts one, adds a place before an agent needs it.
     const Places = struct {
         mutex: std.Io.Mutex = .init,
         list: std.ArrayList(*Place) = .empty,
@@ -750,7 +750,19 @@ pub const Session = struct {
         if (provider == self.opened.provider) return .{ .id = "", .harness = treeHarness(root) };
         // Without a model the child has to stay on its parent's provider, which the tree checks.
         const named = model orelse return .{ .id = id, .harness = treeHarness(root) };
-        const target = Target.of(provider, named, null) catch return error.HarnessUnavailable;
+        const harness = try self.agentHarness(provider, named);
+        try self.addPlace(id, named, harness);
+        return .{ .id = id, .harness = treeHarness(harness) };
+    }
+
+    /// The harness that runs an agent on `model` of a provider other than the session's, or why
+    /// none does.
+    fn agentHarness(
+        self: *const Session,
+        provider: *const Provider,
+        model: []const u8,
+    ) error{ HandUnavailable, HarnessUnavailable, InvalidCommand }!Harness {
+        const target = Target.of(provider, model, null) catch return error.HarnessUnavailable;
         const served = switch (target.harness) {
             inline else => |harness| comptime engine.serves(harness),
         };
@@ -761,8 +773,93 @@ pub const Session = struct {
         // A Claude subscription expects Claude Code's prompt.
         if (provider.plan != null and target.harness == .claude and
             self.places.options.system != null) return error.InvalidCommand;
-        try self.addPlace(id, named, target.harness);
-        return .{ .id = id, .harness = treeHarness(target.harness) };
+        return target.harness;
+    }
+
+    /// A provider that `spawn_agent` lists, as `agent_providers` in the engine's settings.
+    const AgentProvider = struct { id: []const u8, models: []const []const u8 };
+
+    /// The providers that agents on `own`, which runs `harness`, may start agents on, `own` first,
+    /// in `arena`. Empty without another one, so a session on one provider sends what it always
+    /// did.
+    fn agentProviders(
+        self: *const Session,
+        arena: std.mem.Allocator,
+        own: *const Provider,
+        harness: Harness,
+    ) error{OutOfMemory}![]const AgentProvider {
+        var list: std.ArrayList(AgentProvider) = .empty;
+        try list.append(arena, .{ .id = own.id, .models = try self.agentModels(arena, own, harness) });
+        for (self.client.options.providers) |*p| {
+            if (std.mem.eql(u8, p.id, own.id)) continue;
+            // The session's provider keeps its harness for every agent that comes back to it.
+            const on: ?Harness = if (p == self.opened.provider) self.opened.harness else null;
+            const models = try self.agentModels(arena, p, on);
+            // A provider that lists no models is there when its default harness runs agents.
+            const unlisted = models.len == 0 and (try p.models(arena)).len == 0;
+            if (on == null and models.len == 0 and
+                (!unlisted or std.meta.isError(self.agentHarness(p, "")))) continue;
+            try list.append(arena, .{ .id = p.id, .models = models });
+        }
+        return if (list.items.len > 1) list.items else &.{};
+    }
+
+    /// The models that `provider` lists and agents can run, on `harness` when it is given.
+    fn agentModels(
+        self: *const Session,
+        arena: std.mem.Allocator,
+        provider: *const Provider,
+        harness: ?Harness,
+    ) error{OutOfMemory}![]const []const u8 {
+        var kept: std.ArrayList([]const u8) = .empty;
+        for (try provider.models(arena)) |model| {
+            const runs = if (harness) |h| same: {
+                const target = Target.of(provider, model, null) catch break :same false;
+                // Without a definition the provider serves every model on the caller's harness.
+                break :same provider.definition == null or
+                    protocolOf(target.harness) == protocolOf(h);
+            } else !std.meta.isError(self.agentHarness(provider, model));
+            if (runs) try kept.append(arena, model);
+        }
+        return kept.items;
+    }
+
+    fn protocolOf(harness: Harness) catalog.Protocol {
+        return switch (harness) {
+            inline else => |named| @field(catalog.Harness, @tagName(named)).protocol(),
+        };
+    }
+
+    /// Places the child of a `spawn_agent` call of an agent on provider `own`, empty for the
+    /// session's. Runs on the caller's drive thread.
+    fn placeChild(
+        ctx: *anyopaque,
+        own: []const u8,
+        named: host.tree.Tree.Named,
+    ) error{OutOfMemory}!host.tree.Tree.Place {
+        const self: *Session = @ptrCast(@alignCast(ctx));
+        const from = if (own.len == 0) self.opened.provider.id else own;
+        const providers = self.client.options.providers;
+        const id = named.provider orelse {
+            const model = named.model orelse return .parent;
+            for (providers) |*p| if (std.mem.eql(u8, p.id, from) and p.lists(model)) return .parent;
+            for (providers) |*p| if (!std.mem.eql(u8, p.id, from) and p.lists(model)) {
+                const runs = p == self.opened.provider or
+                    !std.meta.isError(self.agentHarness(p, model));
+                if (runs) return .{ .elsewhere = p.id };
+            };
+            return .parent;
+        };
+        if (std.mem.eql(u8, id, from)) return .parent;
+        const provider = for (providers) |*p| {
+            if (std.mem.eql(u8, p.id, id)) break p;
+        } else return .unknown;
+        const model = named.model orelse return .no_model;
+        const place = self.placementOf(provider.id, model) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => .unserved,
+        };
+        return .{ .other = place };
     }
 
     fn treeHarness(harness: Harness) @FieldType(host.tree.Profile, "harness") {
@@ -784,6 +881,9 @@ pub const Session = struct {
         harness: Harness,
     ) error{OutOfMemory}!void {
         std.debug.assert(id.len > 0);
+        // An agent's drive thread adds the place of the agent it starts.
+        self.places.mutex.lockUncancelable(self.io);
+        defer self.places.mutex.unlock(self.io);
         for (self.places.list.items) |place|
             if (place.opened.harness == harness and std.mem.eql(u8, place.id, id)) return;
         const data = self.data.allocator();
@@ -837,12 +937,11 @@ pub const Session = struct {
                     .provider = try identityOf(data, provider.*),
                     .plan = provider.plan != null,
                     .code_mode = self.cells != null and code,
+                    .agents = try self.agentProviders(data, provider, harness),
                 }),
                 .models = .{ .ctx = &place.opened, .of = Opened.known },
             },
         };
-        self.places.mutex.lockUncancelable(self.io);
-        defer self.places.mutex.unlock(self.io);
         try self.places.list.append(data, place);
     }
 
@@ -857,7 +956,7 @@ pub const Session = struct {
         for (self.places.list.items) |place|
             if (place.profile.harness == harness and std.mem.eql(u8, place.id, id))
                 return &place.profile;
-        // `Children.create` and the restore add every place before an agent runs on it.
+        // `placementOf` and the restore add every place before an agent runs on it.
         unreachable;
     }
 
@@ -1124,6 +1223,21 @@ pub const Session = struct {
             .{ .ctx = self, .op = onOp, .emit = onEmit },
         );
         errdefer self.engine.close();
+        // Before the settings, whose list of providers depends on the session's own.
+        if (options.max_depth > 0) {
+            self.places.facts = facts;
+            self.places.options = options;
+            // `given`'s slices are the caller's. What the lead's model and result alone take stays
+            // with it.
+            self.places.options.system = if (options.system) |s| try data.dupe(u8, s) else null;
+            self.places.options.resource_id =
+                if (options.resource_id) |r| try data.dupe(u8, r) else null;
+            self.places.options.model = null;
+            self.places.options.effort = null;
+            self.places.options.max_tokens = null;
+            self.places.options.output_schema = null;
+            self.places.options.compaction = .{};
+        }
         const shared = try self.openSettings(
             options,
             facts,
@@ -1189,20 +1303,6 @@ pub const Session = struct {
             };
         errdefer if (self.tree_log) |*l| l.deinit();
         if (self.tree_log) |*log| log.count = self.locked.tree_count orelse log.count;
-        if (options.max_depth > 0) {
-            self.places.facts = facts;
-            self.places.options = options;
-            // `given`'s slices are the caller's. What the lead's model and result alone take stays
-            // with it.
-            self.places.options.system = if (options.system) |s| try data.dupe(u8, s) else null;
-            self.places.options.resource_id =
-                if (options.resource_id) |r| try data.dupe(u8, r) else null;
-            self.places.options.model = null;
-            self.places.options.effort = null;
-            self.places.options.max_tokens = null;
-            self.places.options.output_schema = null;
-            self.places.options.compaction = .{};
-        }
         if (options.max_depth > 0) self.agents = try host.tree.Tree.create(gpa, io, .{
             .crashes = if (self.owner) |*o| o.log.crashes() else 0,
             .root_id = self.id,
@@ -1222,7 +1322,7 @@ pub const Session = struct {
                 .settings = shared,
                 .models = .{ .ctx = &self.opened, .of = Opened.known },
             },
-            .profiles = .{ .ctx = self, .of = profileOf },
+            .profiles = .{ .ctx = self, .of = profileOf, .place = placeChild },
             .deadlines = client.options.deadlines,
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
@@ -2896,6 +2996,11 @@ pub const Session = struct {
             .provider = self.provider,
             .plan = self.plan,
             .code_mode = self.cells != null,
+            .agents = if (options.max_depth == 0) &.{} else try self.agentProviders(
+                self.data.allocator(),
+                self.opened.provider,
+                self.opened.harness,
+            ),
         });
         var bytes: std.Io.Writer.Allocating = .init(self.gpa);
         defer bytes.deinit();
@@ -2910,6 +3015,8 @@ pub const Session = struct {
         provider: []const u8,
         plan: bool,
         code_mode: bool,
+        /// What `spawn_agent` lists. Empty leaves its `provider` out.
+        agents: []const AgentProvider = &.{},
     };
 
     /// The settings that the nodes on one provider and `options.harness` share.
@@ -3055,6 +3162,7 @@ pub const Session = struct {
         try put(&json, "timezone", facts.timezone);
         if (options.max_depth > 0) try put(&json, "max_depth", options.max_depth);
         if (options.relative_addressing) try put(&json, "relative_addressing", true);
+        if (on.agents.len > 0) try put(&json, "agent_providers", on.agents);
         if (options.resource_id) |id| try put(&json, "resource_id", id);
         if (on.code_mode) try put(&json, "orchestration", "code-mode");
         if (self.client.stream) |s| {

@@ -64,6 +64,8 @@ pub const Options = struct {
     agents: bool = false,
     /// The agent tools take their relative forms (`claude.relative_splices`).
     relative_addressing: bool = false,
+    /// With `agents`, the `provider` field of `spawn_agent`. Empty leaves it out.
+    agent_providers: claude.AgentProviders = .{},
     /// The reasoning effort the caller asked for, sent as `reasoning_effort`, the field of OpenAI's
     /// Chat Completions that other providers read too. Empty sends none, zeptos's own.
     effort: []const u8 = "",
@@ -116,7 +118,12 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     if (options.tools or options.host_tools.len > 0) {
         try out.raw(",\"tools\":[");
         if (options.tools) try chat.writeTool(out, catalog);
-        if (options.agents) try claude.writeAgentTools(out, options.relative_addressing, .chat);
+        if (options.agents) try claude.writeAgentTools(
+            out,
+            options.relative_addressing,
+            options.agent_providers,
+            .chat,
+        );
         if (options.tools and options.host_tools.len > 0) try out.byte(',');
         try out.raw(options.host_tools);
         try out.byte(']');

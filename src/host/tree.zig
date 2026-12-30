@@ -63,15 +63,22 @@ pub const Profile = struct {
     models: ?Models = null,
 };
 
-/// Makes the profile of an agent on another provider than the root's. Called from drive threads
-/// without the tree's lock. The profile outlives the tree.
+/// The other providers that agents may run on. Called from drive threads without the tree's lock.
 pub const Profiles = struct {
     ctx: *anyopaque,
+    /// Makes the profile of an agent on another provider than the root's, which outlives the tree.
     of: *const fn (
         *anyopaque,
         provider: []const u8,
         harness: semantics.Harness,
     ) error{OutOfMemory}!*const Profile,
+    /// Places the child of a `spawn_agent` call of an agent on provider `own`, empty for the
+    /// root's, and readies the profile that `of` then returns.
+    place: *const fn (
+        *anyopaque,
+        own: []const u8,
+        named: Table.Named,
+    ) error{OutOfMemory}!Table.Place,
 };
 
 /// What every child shares with the root.
@@ -766,6 +773,8 @@ pub const Tree = struct {
 
     pub const ChildOptions = Table.ChildOptions;
     pub const Placement = Table.Placement;
+    pub const Place = Table.Place;
+    pub const Named = Table.Named;
     pub const Completion = Table.Completion;
     pub const Target = Table.Target;
 
@@ -1386,19 +1395,38 @@ pub const Handle = struct {
         ) catch |err| return .{ .err = true, .text = try drive.callText(err) };
         var random: [16]u8 = undefined;
         t.io.random(&random);
+        const place = try h.placeOf(arena, parsed.name, parsed.input);
         // The engine emits events while it takes the answer, and `onEmit` takes the mutex, so
         // the answer goes to the engine after the mutex is released.
         const reply: semantics.Answer = reply: {
             t.mutex.lockUncancelable(t.io);
             defer t.mutex.unlock(t.io);
             defer t.broadcast();
-            break :reply try h.answer(arena, e, random, parsed);
+            break :reply try h.answer(arena, e, random, parsed, place);
         };
         // Mail that arrived while the call blocked, such as an urgent steer sent during an
         // `interrupt_agent`, reaches the engine before the answer ends the round, as the wasm host
         // serves mail when it arrives.
         _ = try h.serve(e);
         return reply;
+    }
+
+    /// Where a call of agent tool `name` puts its child, asked without the mutex, since the host
+    /// may read files for a provider that no agent used yet.
+    fn placeOf(
+        h: Handle,
+        arena: std.mem.Allocator,
+        name: []const u8,
+        input: []const u8,
+    ) error{OutOfMemory}!Table.Place {
+        const t = h.tree;
+        const profiles = t.config.profiles orelse return .parent;
+        if (!std.mem.eql(u8, name, "spawn_agent")) return .parent;
+        t.mutex.lockUncancelable(t.io);
+        // Set once at spawn and freed with the table.
+        const own = if (h.id == 0) "" else t.table.agents[h.id].provider;
+        t.mutex.unlock(t.io);
+        return profiles.place(profiles.ctx, own, Table.named(arena, input));
     }
 
     /// The answer to an agent tool call, with the mutex held, after any wait it blocks on.
@@ -1408,6 +1436,7 @@ pub const Handle = struct {
         e: *engine.Engine,
         random: [16]u8,
         parsed: anytype,
+        place: Table.Place,
     ) engine.Error!semantics.Answer {
         const t = h.tree;
         return switch (try t.table.call(
@@ -1415,7 +1444,13 @@ pub const Handle = struct {
             h.id,
             parsed.name,
             parsed.input,
-            .{ .model = e.model, .effort = e.childEffort(), .random = random, .hand = e.active_hand },
+            .{
+                .model = e.model,
+                .effort = e.childEffort(),
+                .random = random,
+                .hand = e.active_hand,
+                .place = place,
+            },
         )) {
             .answer => |done| done,
             .interrupt => |id| answer: {

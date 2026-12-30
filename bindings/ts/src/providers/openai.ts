@@ -47,6 +47,7 @@ export function openai(options: openai.Options = {}): Provider.Provider<'openai'
       return key ? { authorization: `Bearer ${key}` } : {}
     },
     id: 'openai',
+    models: () => Models.list(models),
     plan: plan !== undefined,
     // A subscription charges nothing for each token.
     price: (model) => (plan ? undefined : Models.find(models, model)?.price),

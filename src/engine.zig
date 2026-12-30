@@ -958,6 +958,9 @@ pub const Engine = struct {
     /// `relative_addressing` in `settings`: the agent tools take `"parent"` and a `relation`
     /// filter (`specs/010-tree/README.md`, D-7).
     relative_addressing: bool = false,
+    /// `agent_providers` in `settings`, as `claude.AgentProviders` takes it.
+    providers_schema: []u8 = &.{},
+    providers_types: []u8 = &.{},
     /// `orchestration` in `settings`: `code-mode` gives the codex harness the Code Mode
     /// catalog, `exec` and `wait`, and `direct` the direct catalog.
     code_mode: bool = false,
@@ -1421,6 +1424,8 @@ pub const Engine = struct {
             "active_hand",
             "resource_id",
             "output_schema",
+            "providers_schema",
+            "providers_types",
         }) |name| gpa.free(@field(self, name));
         self.cell_scope.deinit(gpa);
         self.output.deinit(gpa);
@@ -1477,7 +1482,8 @@ pub const Engine = struct {
     /// is the host's id of the provider that serves the model. A `switch` without one stays on the
     /// provider. A `switch` may name the new model's `context_window_tokens`, 0 when it is unknown.
     /// `price`, in `settings` or `switch`, is the model's list price (`core/price.zig`), empty when
-    /// it is unknown, and each `run.completed` then holds the turn's cost.
+    /// it is unknown, and each `run.completed` then holds the turn's cost. `agent_providers`, in
+    /// `settings`, lists the providers that `spawn_agent` may name, the session's own first.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
         // `json.String` and `json.Uint` read only a string and plain digits. std.json's own
@@ -1514,6 +1520,7 @@ pub const Engine = struct {
             parallel_tools: ?bool = null,
             max_depth: ?json.Uint(u8) = null,
             relative_addressing: ?bool = null,
+            agent_providers: ?[]const struct { id: S, models: []const S = &.{} } = null,
             orchestration: ?S = null,
             harness_tools: ?bool = null,
             instructions: ?S = null,
@@ -1623,6 +1630,7 @@ pub const Engine = struct {
                 if (cmd.parallel_tools) |b| self.parallel_tools = b;
                 if (cmd.max_depth) |d| self.agents = d.value > 0;
                 if (cmd.relative_addressing) |b| self.relative_addressing = b;
+                if (cmd.agent_providers) |list| try self.setAgentProviders(list);
                 if (cmd.orchestration) |o| self.code_mode = switch (std.meta.stringToEnum(
                     enum { @"code-mode", direct },
                     o.value,
@@ -3807,6 +3815,70 @@ pub const Engine = struct {
         self.host_servers = servers;
     }
 
+    /// The most models that `spawn_agent` lists of one provider. OpenAI's 26 and Anthropic's 16 fit,
+    /// and a router's hundreds would fill every request.
+    const listed_models = 32;
+
+    /// Renders the `provider` field of `spawn_agent`, whose text is zeptos's own. The first provider
+    /// is the one this session runs on. A list of one leaves the field out, since there is no
+    /// other to name.
+    fn setAgentProviders(self: *Engine, list: anytype) Error!void {
+        if (list.len < 2) {
+            try self.replace(&self.providers_schema, "");
+            return self.replace(&self.providers_types, "");
+        }
+        var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var ids: std.ArrayList(u8) = .empty;
+        var union_: std.ArrayList(u8) = .empty;
+        var text: std.ArrayList(u8) = .empty;
+        try text.appendSlice(arena, "The provider that runs the child and bills its use. Defaults to ");
+        try text.appendSlice(arena, list[0].id.value);
+        try text.appendSlice(arena, ". Another one needs a model of its own. Models by provider:");
+        for (list, 0..) |entry, i| {
+            if (entry.id.value.len == 0) return error.InvalidCommand;
+            const id = try jsonText(arena, entry.id.value);
+            if (i > 0) try ids.append(arena, ',');
+            if (i > 0) try union_.appendSlice(arena, " | ");
+            try ids.appendSlice(arena, id);
+            try union_.appendSlice(arena, id);
+            try text.appendSlice(arena, if (i > 0) "; " else " ");
+            try text.appendSlice(arena, entry.id.value);
+            const listed = entry.models.len > 0 and entry.models.len <= listed_models;
+            if (!listed) try text.appendSlice(arena, ": any model it serves");
+            if (listed) for (entry.models, 0..) |model, at| {
+                try text.appendSlice(arena, if (at > 0) ", " else ": ");
+                try text.appendSlice(arena, model.value);
+            };
+        }
+        try text.append(arena, '.');
+        const schema = try std.mem.concat(arena, u8, &.{
+            "\"provider\":{\"type\":\"string\",\"enum\":[", ids.items,
+            "],\"description\":",                           try jsonText(arena, text.items),
+            "},",
+        });
+        const types = try jsonText(arena, try std.mem.concat(arena, u8, &.{
+            "  // ", text.items, "\n  provider?: ", union_.items, ";\n",
+        }));
+        std.debug.assert(types.len > 2);
+        try self.replace(&self.providers_schema, schema);
+        try self.replace(&self.providers_types, types[1 .. types.len - 1]);
+    }
+
+    /// `text` as a JSON string, in `arena`.
+    fn jsonText(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+        // JSON escapes take at most six bytes for each byte.
+        var out: json.Out = .init(try arena.alloc(u8, text.len * 6 + 2));
+        out.string(text) catch unreachable;
+        return out.written();
+    }
+
+    fn agentProviders(self: *const Engine) claude.AgentProviders {
+        std.debug.assert((self.providers_schema.len == 0) == (self.providers_types.len == 0));
+        return .{ .schema = self.providers_schema, .types = self.providers_types };
+    }
+
     /// Takes the MCP servers of `settings`, in name order. A name repeats at most once.
     fn setMcpServers(self: *Engine, list: anytype) Error!void {
         const servers = try self.gpa.alloc(claude.McpServer, list.len);
@@ -4317,6 +4389,7 @@ pub const Engine = struct {
             .session_id = self.session_id,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
+            .agent_providers = self.agentProviders(),
             .host_tools = self.host_tools,
             .host_nested = self.code_nested,
             .mcp_servers = self.mcp_servers,
@@ -4383,6 +4456,7 @@ pub const Engine = struct {
             .output_schema = self.output_schema,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
+            .agent_providers = self.agentProviders(),
             .system = self.system,
             .tools = self.harness_tools,
         };
@@ -4437,6 +4511,7 @@ pub const Engine = struct {
             .system = self.system,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
+            .agent_providers = self.agentProviders(),
             .tools = self.harness_tools,
         };
     }
@@ -4458,6 +4533,7 @@ pub const Engine = struct {
             .system = self.system,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
+            .agent_providers = self.agentProviders(),
             .tools = self.harness_tools,
             .effort = if (self.effort_set) self.effort else "",
             .max_tokens = if (self.max_tokens_set) self.max_tokens else null,
@@ -4482,6 +4558,7 @@ pub const Engine = struct {
             .system = self.system,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
+            .agent_providers = self.agentProviders(),
             .tools = self.harness_tools,
             // The provider keeps its own default unless the caller set one.
             .effort = if (self.effort_set) self.effort else "",
@@ -5124,7 +5201,12 @@ pub const Engine = struct {
         if (self.summarizing) |s| if (s.force_text)
             try out.raw(",\"tool_choice\":{\"type\":\"none\"}");
         try out.raw(",\"tools\":[");
-        try claude.writeAgentTools(out, self.relative_addressing, .plain);
+        try claude.writeAgentTools(
+            out,
+            self.relative_addressing,
+            self.agentProviders(),
+            .plain,
+        );
         try out.byte(']');
     }
 

@@ -118,6 +118,9 @@ const Scenario = struct {
     permit: ?[]const u8 = null,
     /// Sessions send at once, as agents do: the requests go by session (`bySession`).
     concurrent: bool = false,
+    /// The client of an agent tree has `acme` too, which `spawn_agent` then lists. A client without
+    /// a tree always has it.
+    mixed: bool = false,
     /// The `eager_calls` option: a model call goes out beside its journal record.
     eagerCalls: bool = false,
     parallelTools: bool = false,
@@ -1030,7 +1033,8 @@ fn run(
         probe,
     ) else .{};
     var client: zeptos.Client = try .init(gpa, Network.over(io, scenario.refused), .{
-        .providers = if (std.mem.eql(u8, provider.id, second.id))
+        .providers = if (std.mem.eql(u8, provider.id, second.id) or
+            (scenario.session.maxDepth > 0 and !scenario.mixed))
             &.{provider}
         else
             &.{ provider, second },

@@ -719,6 +719,57 @@ import Foundation
       throw error
     }
     func text(_ value: String?) -> JSON? { (value ?? "").isEmpty ? nil : .string(value!) }
+    // The harness that runs an agent on `model` of a provider other than the session's.
+    func agentHarness(_ chosen: Provider, _ model: String) throws -> String {
+      let target = chosen.route?(model, nil)
+      if chosen.route != nil && target == nil {
+        throw InvalidOptionError(
+          option: "harness",
+          reason: "names a harness that the `\(chosen.id)` provider does not serve")
+      }
+      let harness = target?.harness ?? chosen.harness ?? "claude"
+      if hands && harness != "codex" && harness != "claude" {
+        throw InvalidOptionError(
+          option: "provider",
+          reason: "needs to run the model on `codex` or `claude` with the hand plugin")
+      }
+      // A Claude subscription expects Claude Code's prompt.
+      if chosen.plan && harness == "claude" && options.system != nil {
+        throw InvalidOptionError(
+          option: "provider", reason: "takes no `system` on a Claude subscription")
+      }
+      return harness
+    }
+    // The models that `chosen` lists and agents can run, on `fixed` when it is given.
+    func agentModels(_ chosen: Provider, _ fixed: String?) -> [String] {
+      (chosen.models?() ?? []).filter { model in
+        guard let fixed else { return (try? agentHarness(chosen, model)) != nil }
+        // Without a route the provider serves every model on the session's harness.
+        guard let route = chosen.route else { return true }
+        guard let natural = route(model, nil)?.harness else { return false }
+        return Provider.WireProtocol(harness: natural) == Provider.WireProtocol(harness: fixed)
+      }
+    }
+    // The providers that agents on `own`, which runs `on`, may start agents on, `own` first. Nil
+    // without another one, so a session on one provider sends what it always did.
+    func agentProviders(_ own: Provider, _ on: String) -> JSON? {
+      if maxDepth == 0 { return nil }
+      var list = [(own.id, agentModels(own, on))]
+      for entry in client.providers where entry.id != own.id {
+        // The session's provider keeps its harness for every agent that comes back to it.
+        let fixed = entry.id == provider.id ? harness : nil
+        let models = agentModels(entry, fixed)
+        // A provider that lists no models is there when its default harness runs agents.
+        let unlisted =
+          (entry.models?() ?? []).isEmpty && (try? agentHarness(entry, "")) != nil
+        if fixed != nil || !models.isEmpty || unlisted { list.append((entry.id, models)) }
+      }
+      if list.count == 1 { return nil }
+      return .array(
+        list.map { id, models in
+          .object([("id", .string(id)), ("models", .array(models.map { .string($0) }))])
+        })
+    }
     let opening: [(String, JSON?)] =
       [
         ("type", "settings"),
@@ -742,6 +793,7 @@ import Foundation
         ("context_window_tokens", compaction?.windowTokens.map { .number(Double($0)) }),
         ("max_depth", maxDepth > 0 ? .number(Double(maxDepth)) : nil),
         ("relative_addressing", options.relativeAddressing == true ? .bool(true) : nil),
+        ("agent_providers", agentProviders(provider, harness)),
         ("resource_id", options.resourceId.map { .string($0) }),
         ("orchestration", codeMode ? "code-mode" : nil),
         ("live_deltas", configured.stream != nil ? .bool(true) : nil),
@@ -938,6 +990,7 @@ import Foundation
       let cells = codeMode && (harness == "claude" || harness == "codex")
       // The effort, the token limit, and the window that the caller chose are for the lead's model.
       let own: [String: JSON?] = [
+        "agent_providers": agentProviders(chosen, harness),
         "context_window_tokens": nil, "effort": nil, "harness": .string(harness),
         "instructions": text(rules?.instructions), "max_tokens": nil, "model": nil,
         "orchestration": cells ? .string("code-mode") : nil,
@@ -966,25 +1019,40 @@ import Foundation
       guard let chosen = client.providers.first(where: { $0.id == id }) else {
         throw InvalidOptionError(option: "provider", reason: "names no provider of the client")
       }
-      let target = chosen.route?(model, nil)
-      if chosen.route != nil && target == nil {
-        throw InvalidOptionError(
-          option: "harness",
-          reason: "names a harness that the `\(id)` provider does not serve")
-      }
-      let harness = target?.harness ?? chosen.harness ?? "claude"
-      if hands && harness != "codex" && harness != "claude" {
-        throw InvalidOptionError(
-          option: "provider",
-          reason: "needs to run the model on `codex` or `claude` with the hand plugin")
-      }
-      // A Claude subscription expects Claude Code's prompt.
-      if chosen.plan && harness == "claude" && options.system != nil {
-        throw InvalidOptionError(
-          option: "provider", reason: "takes no `system` on a Claude subscription")
-      }
+      let harness = try agentHarness(chosen, model)
       try await addProfile(AgentTree.Place(harness: harness, provider: id))
       return harness
+    }
+    // As `placeChild` of `src/sdk/session.zig`.
+    let placeChild: AgentTree.PlacingChild = { own, input in
+      let model = input["model"]?.string
+      guard let id = input["provider"]?.string else {
+        guard let model else { return nil }
+        let listing = client.providers.filter { $0.models?().contains(model) == true }
+        if listing.contains(where: { $0.id == own }) { return nil }
+        let other = listing.first {
+          $0.id == provider.id || (try? agentHarness($0, model)) != nil
+        }
+        return other.map {
+          (.object([("kind", "elsewhere"), ("provider", .string($0.id))]), nil)
+        }
+      }
+      if id == own { return nil }
+      guard let chosen = client.providers.first(where: { $0.id == id }) else {
+        return (.object([("kind", "unknown")]), nil)
+      }
+      guard let model else { return (.object([("kind", "no_model")]), nil) }
+      func other(_ harness: String, _ provider: String) -> JSON {
+        .object([
+          ("kind", "other"), ("harness", .string(harness)), ("provider", .string(provider)),
+        ])
+      }
+      if id == provider.id { return (other(harness, ""), nil) }
+      guard let runs = try? agentHarness(chosen, model) else {
+        return (.object([("kind", "unserved")]), nil)
+      }
+      let place = AgentTree.Place(harness: runs, provider: id)
+      return (other(runs, id), profiles[place] == nil ? place : nil)
     }
     do {
       if maxDepth > 0 {
@@ -1000,7 +1068,8 @@ import Foundation
           session, options: options, profile: profile, defaultHand: defaultHand, saved: saved,
           crashes: owner?.crashes ?? 0,
           // `createChild` and the restore add each entry before its agent runs.
-          profileOf: { place, model in profiles[place]!(model) }, place: place, open: open)
+          profileOf: { place, model in profiles[place]!(model) }, place: place,
+          placeChild: placeChild, ready: { place in try await addProfile(place) }, open: open)
       }
       session.engine = try open(0, id, nil, journal.count, profile)
     } catch {

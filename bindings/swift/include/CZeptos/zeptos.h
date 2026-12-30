@@ -214,7 +214,7 @@ uintptr_t zt_open(uint32_t, uint32_t, const uint8_t *, uint32_t, uint32_t);
 void zt_close(uintptr_t);
 zt_result *zt_call(uintptr_t, uint32_t, const uint8_t *, uint32_t, const uint8_t *, uint32_t,
                    const uint8_t *, uint32_t, const uint8_t *, uint32_t, const uint8_t *,
-                   const uint8_t *, uint32_t);
+                   const uint8_t *, uint32_t, const uint8_t *, uint32_t);
 int32_t zt_create_child(uintptr_t, uint32_t, const uint8_t *, uint32_t, const uint8_t *, uint32_t,
                         const uint8_t *, uint32_t, const uint8_t *, const uint8_t *, uint32_t);
 uint32_t zt_retain(uintptr_t, uint32_t);

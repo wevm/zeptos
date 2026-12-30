@@ -50,7 +50,7 @@ pub const Provider = struct {
     definition: ?*const Definition = null,
     /// `base_url` is the caller's, which serves every protocol of `definition`.
     base_url_set: bool = false,
-    /// Where `anthropic` and `openai`, which have no `definition`, read a model's price.
+    /// Where `anthropic` and `openai`, which have no `definition`, list their models and prices.
     prices: ?*const Definition = null,
 
     /// A provider as data: its base URL, the protocols it serves, and its models.
@@ -94,6 +94,21 @@ pub const Provider = struct {
         if (self.plan != null) return "";
         const definition = self.definition orelse self.prices orelse return "";
         return if (definition.model(model)) |known| known.price else "";
+    }
+
+    /// Whether the provider lists `model`.
+    pub fn lists(self: *const Provider, model: []const u8) bool {
+        const definition = self.definition orelse self.prices orelse return false;
+        return definition.model(model) != null;
+    }
+
+    /// The ids of the models the provider lists, sorted, in `arena`. Empty when it lists none.
+    pub fn models(
+        self: *const Provider,
+        arena: std.mem.Allocator,
+    ) error{OutOfMemory}![]const []const u8 {
+        const definition = self.definition orelse self.prices orelse return &.{};
+        return definition.list(arena);
     }
 
     /// Where a session sends `model`, on `harness` when the caller names one. Null when the

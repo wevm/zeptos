@@ -129,6 +129,9 @@ import Testing
       stdout: "Hello from zeptos.\nfirst request: agent-task\nagent 1: Private goodbye.\n"
         + "denied: no request\nreceiver: Notice received.\n"),
     Row(
+      name: "LeadProviders", fixture: "zeptos/lead-providers.json", mode: "script", openai: true,
+      stdout: "GPT says hello.\nagent 1: gpt-6.1-sol from openai on codex\n"),
+    Row(
       name: "MixedAgents", fixture: "zeptos/mixed-agents.json", mode: "script", openai: true,
       stdout: "The GPT agent says hello.\nagent 1: gpt-6.1-sol from openai on codex\n"),
     Row(

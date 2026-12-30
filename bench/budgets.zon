@@ -459,7 +459,9 @@
     // (2026-12-29, plain agent trees).
     // The note of an interrupted turn: 750,618 bytes on an orb, plus 256
     // (2026-12-29, interrupted note).
-    .wasm_bytes = 750_874,
+    // The provider field of `spawn_agent` and the list that `settings` takes: 754,680 bytes on an
+    // orb, plus 256 (2026-12-30, lead providers).
+    .wasm_bytes = 754_936,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.
@@ -504,7 +506,9 @@
     // The provider and harness of each agent, in its row, its creation and the snapshot:
     // 145,723 bytes on an orb, plus 100, from 143,806 at 510f1ed5 (2026-12-30, agents on other
     // providers).
-    .tree_wasm_bytes = 145_823,
+    // The place of a child that `spawn_agent` puts on another provider, and its refusals:
+    // 147,995 bytes on an orb, plus 100 (2026-12-30, lead providers).
+    .tree_wasm_bytes = 148_095,
     // 34,681 bytes measured for zeptos-hand.wasm, the brain's hand frames for JavaScript hosts,
     // after `wasm-opt -Oz` (2026-11-21, TypeScript hand client). +3.8%.
     // 37,208 bytes, +1,266 against a6050d7, with `zh_callback_result` and the host tool names `zh_cell` writes (2026-11-23, host tools from cells on the hand).

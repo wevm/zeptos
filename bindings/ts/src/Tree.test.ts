@@ -527,6 +527,68 @@ describe('createChild', () => {
     await gpt.close()
   })
 
+  test('runs an agent that the lead starts on another provider with its own key', async () => {
+    const fixture = { fixture: 'zeptos/agents-lead-mixed.json', mode: 'script' } as const
+    // `spawn_agent` lists the models of a provider with at most 32.
+    for (const [count, listed] of [
+      [32, true],
+      [33, false],
+    ] as const) {
+      const claude = await Replay.start(fixture)
+      const gpt = await Replay.start(fixture)
+      const keys = new Set<string>()
+      const bodies: string[] = []
+      const transport = http({
+        async fetch(url, init) {
+          const headers = new Headers(init?.headers)
+          const key = headers.get('x-api-key') ?? headers.get('authorization')
+          keys.add(`${new URL(String(url)).origin} ${key}`)
+          bodies.push(await new Response(init?.body).text())
+          return fetch(url, init)
+        },
+      })
+      const names = Array.from({ length: count - 1 }, (_, i) => `acme-other-${i}`)
+      const acme = Provider.define({
+        baseUrl: 'https://api.acme.example/v1',
+        id: 'acme',
+        models: Object.fromEntries(['acme-gpt', ...names].map((name) => [name, {}])),
+        protocol: 'openai-responses',
+      })
+      const store = Store.memory()
+      const config = {
+        plugins: [workspace({ root: '.' })],
+        providers: [
+          anthropic({ apiKey: 'key-claude', baseUrl: claude.url, transport }),
+          acme({ apiKey: 'key-gpt', baseUrl: gpt.url, transport }),
+        ],
+        store,
+      }
+      const options = { id: 'lead', maxDepth: 1, orchestration: 'direct' } as const
+      const client = Client.create(config)
+      const session = await client.session.create(options)
+      await session.send({ prompt: 'ping' })
+      await session.settle()
+      // The three refused calls started no agent.
+      const place = { harness: 'codex', id: 1, model: 'acme-gpt', provider: 'acme' }
+      expect(session.child.list()).toMatchObject([place])
+      await client.dispose()
+
+      const again = Client.create(config)
+      const resumed = await again.session.create(options)
+      const more = { id: 1, prompt: 'Again.', requestId: 'again' }
+      await resumed.child.send(more)
+      expect((await resumed.child.wait(more)).result?.ok?.message).toBe('Again, hello.')
+      expect(resumed.child.list()).toMatchObject([place])
+      await again.dispose()
+
+      expect(bodies[0]?.includes('; acme: any model it serves.')).toBe(!listed)
+      expect(bodies[0]?.includes('; acme: acme-gpt, acme-other-0, ')).toBe(listed)
+      expect(keys).toStrictEqual(new Set([`${claude.url} key-claude`, `${gpt.url} Bearer key-gpt`]))
+      await claude.close()
+      await gpt.close()
+    }
+  })
+
   test('sends each agent to the URL that its provider routes its model to', async () => {
     const lead = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
     const first = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
