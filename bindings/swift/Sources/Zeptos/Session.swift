@@ -923,18 +923,18 @@ import Foundation
       harness: harness, limiter: limiter, priceOf: session.priceOf, provider: provider,
       settings: Array(JSON.object(opening).text.dropLast().utf8), windowOf: session.windowOf)
     // What agents on other providers than the session's take from them.
-    var profiles: [AgentTree.Place: AgentTree.Profile] = [:]
+    var profiles: [AgentTree.Place: @ZeptosActor (_ model: String) -> AgentTree.Profile] = [:]
 
-    // Adds the profile of an agent at `place`, once.
-    func addProfile(_ place: AgentTree.Place, _ model: String) async throws {
+    // Adds the profiles of the agents at `place`, once.
+    func addProfile(_ place: AgentTree.Place) async throws {
       if profiles[place] != nil { return }
       // An agent restored on a provider the client no longer has ends its turn with that error, and
       // goes on once a client has the provider again.
       let chosen =
         client.providers.first { $0.id == place.provider } ?? missingProvider(place.provider)
       let harness = place.harness
-      let provider = chosen.route?(model, harness).map { chosen.at($0.baseUrl) } ?? chosen
       let rules = try await rulesOf(harness)
+      let limiter = limiterOf(chosen)
       let cells = codeMode && (harness == "claude" || harness == "codex")
       // The effort, the token limit, and the window that the caller chose are for the lead's model.
       let own: [String: JSON?] = [
@@ -942,23 +942,34 @@ import Foundation
         "instructions": .some(text(rules?.instructions)), "max_tokens": .some(nil),
         "model": .some(nil), "orchestration": .some(cells ? "code-mode" : nil),
         "plan": .some(chosen.plan ? .bool(true) : nil),
-        "provider": .string("\(provider.id) \(provider.baseUrl)"),
         "skills": .some(text(rules?.skills)),
         "timezone": .some(
           Session.readsTimezone(harness) ? .string(Session.timezone()) : nil),
       ]
-      let settings = opening.map { field in (field.0, own[field.0] ?? field.1) }
-      profiles[place] = AgentTree.Profile(
-        effort: "", harness: harness, limiter: limiterOf(chosen), priceOf: chosen.price,
-        provider: provider, settings: Array(JSON.object(settings).text.dropLast().utf8),
-        windowOf: chosen.route.map { route in { route($0, harness)?.contextWindow ?? 0 } })
+      let shared = opening.map { field in (field.0, own[field.0] ?? field.1) }
+      profiles[place] = { model in
+        // A `route` may serve each model at a URL of its own.
+        let provider = chosen.route?(model, harness).map { chosen.at($0.baseUrl) } ?? chosen
+        let identity: JSON? = .string("\(provider.id) \(provider.baseUrl)")
+        let settings = shared.map { field in field.0 == "provider" ? (field.0, identity) : field }
+        return AgentTree.Profile(
+          effort: "", harness: harness, limiter: limiter, priceOf: chosen.price,
+          provider: provider, settings: Array(JSON.object(settings).text.dropLast().utf8),
+          windowOf: chosen.route.map { route in { route($0, harness)?.contextWindow ?? 0 } })
+      }
     }
 
     let place: AgentTree.Placing = { id, model in
       guard let chosen = client.providers.first(where: { $0.id == id }) else {
         throw InvalidOptionError(option: "provider", reason: "names no provider of the client")
       }
-      let harness = chosen.route?(model, nil)?.harness ?? chosen.harness ?? "claude"
+      let target = chosen.route?(model, nil)
+      if chosen.route != nil && target == nil {
+        throw InvalidOptionError(
+          option: "harness",
+          reason: "names a harness that the `\(id)` provider does not serve")
+      }
+      let harness = target?.harness ?? chosen.harness ?? "claude"
       if hands && harness != "codex" && harness != "claude" {
         throw InvalidOptionError(
           option: "provider",
@@ -969,7 +980,7 @@ import Foundation
         throw InvalidOptionError(
           option: "provider", reason: "takes no `system` on a Claude subscription")
       }
-      try await addProfile(AgentTree.Place(harness: harness, provider: id), model)
+      try await addProfile(AgentTree.Place(harness: harness, provider: id))
       return harness
     }
     do {
@@ -981,12 +992,12 @@ import Foundation
           await owner?.release(false)
           return open
         }
-        for (place, model) in saved.places { try await addProfile(place, model) }
+        for place in saved.places { try await addProfile(place) }
         session.agents = try AgentTree(
           session, options: options, profile: profile, defaultHand: defaultHand, saved: saved,
           crashes: owner?.crashes ?? 0,
-          // `createChild` and the restore add each profile before its agent runs.
-          profileOf: { profiles[$0]! }, place: place, open: open)
+          // `createChild` and the restore add each entry before its agent runs.
+          profileOf: { place, model in profiles[place]!(model) }, place: place, open: open)
       }
       session.engine = try open(0, id, nil, journal.count, profile)
     } catch {

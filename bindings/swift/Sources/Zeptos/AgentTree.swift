@@ -49,7 +49,7 @@ import Foundation
   /// The root's provider, which a node runs on unless its creation names another.
   private let profile: Profile
   /// The profile of a node on another provider than the root's.
-  private let profileOf: @ZeptosActor (Place) -> Profile
+  private let profileOf: @ZeptosActor (_ place: Place, _ model: String) -> Profile
   private let place: Placing
   private let open: Opening
   /// How many holders of the session's lease stopped in a row, for a child's open turn.
@@ -89,8 +89,8 @@ import Foundation
     let rows: [String]
     var journals: [UInt32: [String]]
     var logs: [UInt32: ChildLog] = [:]
-    /// The places of the agents on other providers than the root's, each with one of its models.
-    var places: [Place: String] = [:]
+    /// The places of the agents on other providers than the root's.
+    var places: Set<Place> = []
     var idle: Set<UInt32> = []
     var virgin: Set<UInt32> = []
   }
@@ -124,7 +124,7 @@ import Foundation
       if let agent = record["agent"] {
         guard let harness = agent["harness"]?.string, let provider = agent["provider"]?.string
         else { throw BaseError("The saved agent tree is corrupt.") }
-        saved.places[Place(harness: harness, provider: provider)] = record["model"]?.string ?? ""
+        saved.places.insert(Place(harness: harness, provider: provider))
       }
       let matches = record["hand"]?.string.map { hands.contains($0) } ?? hands.isEmpty
       if node != 0 && !matches {
@@ -183,7 +183,7 @@ import Foundation
 
   init(
     _ session: Session, options: Session.CreateOptions, profile: Profile, defaultHand: String?,
-    saved: Saved, crashes: UInt32, profileOf: @escaping @ZeptosActor (Place) -> Profile,
+    saved: Saved, crashes: UInt32, profileOf: @escaping @ZeptosActor (Place, String) -> Profile,
     place: @escaping Placing, open: @escaping Opening
   ) throws {
     self.session = session
@@ -475,7 +475,7 @@ import Foundation
     }
     let profile =
       row.provider.isEmpty
-      ? self.profile : profileOf(Place(harness: row.harness, provider: row.provider))
+      ? self.profile : profileOf(Place(harness: row.harness, provider: row.provider), row.model)
     let shared = profile.settings
     guard let result = Reply(zt_settings(handle, node, shared, UInt32(shared.count)))
     else { throw BaseError("The agent tree ran out of memory.") }

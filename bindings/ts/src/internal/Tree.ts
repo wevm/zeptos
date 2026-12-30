@@ -336,7 +336,7 @@ export declare namespace open {
     /** The root's provider, which a node runs on unless its creation names another. */
     profile: Profile
     /** The profile of a node on another provider than the root's. */
-    profileOf(node: Pick<Node, 'harness' | 'provider'>): Profile
+    profileOf(node: Pick<Node, 'harness' | 'model' | 'provider'>): Profile
     /** The agent tools' relative forms: `"parent"` and `relation` (D-7). */
     relativeAddressing?: boolean | undefined
     /** Reports mail the engine rejected after the tree admitted it. */

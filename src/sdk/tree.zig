@@ -89,11 +89,19 @@ pub const Tree = struct {
     }
 
     /// What the tree's records leave to the root's session.
-    pub const Root = struct { provider: []const u8, model: []const u8 };
+    pub const Root = struct {
+        /// What the root runs on now, which a switch changes.
+        provider: []const u8,
+        model: []const u8,
+        /// The provider the root opened on, which its agents keep through a switch.
+        opened: []const u8,
+    };
 
     /// The node that `info` describes. Its slices are `info`'s and `root`'s.
     pub fn nodeOf(info: host.tree.Tree.Info, root: Root) Node {
         std.debug.assert(root.provider.len > 0);
+        std.debug.assert(root.opened.len > 0);
+        const inherited = if (info.id == 0) root.provider else root.opened;
         return .{
             .id = info.id,
             .session_id = info.session,
@@ -102,7 +110,7 @@ pub const Tree = struct {
             .status = info.node.status,
             .mode = info.mode,
             .prompt = info.prompt,
-            .provider = if (info.provider.len == 0) root.provider else info.provider,
+            .provider = if (info.provider.len == 0) inherited else info.provider,
             .model = if (info.id == 0) root.model else info.model,
             .harness = switch (info.harness) {
                 inline else => |named| @field(Node.Harness, @tagName(named)),
@@ -128,6 +136,7 @@ pub const Tree = struct {
         const held: Root = .{
             .provider = try a.dupe(u8, root.provider),
             .model = try a.dupe(u8, root.model),
+            .opened = try a.dupe(u8, root.opened),
         };
         for (infos, nodes, records) |info, *n, *r| {
             r.* = info.node;

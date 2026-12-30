@@ -122,4 +122,38 @@ import Testing
       try? FileManager.default.removeItem(atPath: dir)
     }
   }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func sendsEachAgentToTheUrlThatItsProviderRoutesItsModelTo() async throws {
+    let lead = try Scenario.Mock(fixture: "anthropic/hello.json", mode: "script", record: nil)
+    let records = try (0..<2).map { _ in try HandServers.temporary("zeptos-tree-rec-") }
+    let mocks = try records.map {
+      try Scenario.Mock(fixture: "anthropic/hello.json", mode: "script", record: $0)
+    }
+    let urls = ["custom-first": mocks[0].url, "custom-second": mocks[1].url]
+    let split = Provider.from(
+      baseUrl: "http://unrouted.test", id: "split", transport: http(),
+      route: { model, _ in urls[model].map { Provider.Route(baseUrl: $0, harness: "claude") } })
+    let client = try Client.create(
+      .init(providers: [anthropic(.init(apiKey: "sk-replay", baseUrl: lead.url)), split]))
+    let session = try await client.session.create(
+      .init(maxDepth: 1, model: "custom-claude", orchestration: "direct"))
+    for model in ["custom-first", "custom-second"] {
+      let child = try await session.child.create(
+        prompt: "Say hello.", completion: .host, model: model, provider: "split")
+      let task = try await session.child.wait(id: child.id, requestId: "agent-task")
+      #expect(task.result?.ok?.message == "Hello from zeptos.")
+    }
+    await #expect(throws: Session.InvalidOptionError.self) {
+      _ = try await session.child.create(prompt: "Say hello.", model: "other", provider: "split")
+    }
+    await client.dispose()
+    for (record, model) in zip(records, ["custom-first", "custom-second"]) {
+      let data = try Data(contentsOf: URL(fileURLWithPath: "\(record)/req-0.json"))
+      let body = try JSON.parse([UInt8](data))["body"]?.string ?? ""
+      #expect(try JSON.parse(Array(body.utf8))["model"]?.string == model)
+      try? FileManager.default.removeItem(atPath: record)
+    }
+    for mock in mocks + [lead] { mock.close() }
+  }
 }

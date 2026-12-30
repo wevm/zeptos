@@ -1743,6 +1743,7 @@ pub const Session = struct {
         return .{
             .provider = self.client.options.providers[self.provider_at].id,
             .model = self.engine.model,
+            .opened = self.opened.provider.id,
         };
     }
 

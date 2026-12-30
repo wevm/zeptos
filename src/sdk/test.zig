@@ -5819,6 +5819,8 @@ test "an agent keeps its own provider and key across restarts" {
     defer gpt.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
     const lead = zeptos.providers.anthropic(.{ .api_key = "key-claude", .base_url = claude.url() });
     const other = zeptos.providers.openai(.{ .api_key = "key-gpt", .base_url = gpt.url() });
+    var gateway = lead;
+    gateway.id = "gateway";
     const config: zeptos.Session.Options = .{
         .id = "mixed",
         .max_depth = 1,
@@ -5826,7 +5828,10 @@ test "an agent keeps its own provider and key across restarts" {
     };
 
     // The second client has lost the agent's provider, and the third has it again.
-    for ([_][]const zeptos.Provider{ &.{ lead, other }, &.{lead}, &.{ lead, other } }, 0..) |list, i| {
+    const lists = [_][]const zeptos.Provider{
+        &.{ lead, other }, &.{lead}, &.{ lead, other, gateway },
+    };
+    for (lists, 0..) |list, i| {
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = list,
             .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
@@ -5854,6 +5859,23 @@ test "an agent keeps its own provider and key across restarts" {
         const answer = try child.wait(.{ .id = 1, .request_id = name });
         if (i == 2) {
             try testing.expectEqualStrings("Bye.", answer.result.?.ok.message);
+            // An agent without a provider of its own stays where the session opened.
+            _ = try child.create(arena, .{ .prompt = "Say hello.", .completion = .host });
+            while (try session.next()) |_| {}
+            try session.settings(.{
+                .harness = .claude,
+                .model = "custom-claude",
+                .provider = "gateway",
+            });
+            var tree = try session.tree(testing.allocator);
+            defer tree.deinit();
+            try testing.expectEqualStrings("gateway", tree.nodes[0].provider);
+            const listed = try child.list(arena, .{});
+            for ([_][]const zeptos.Tree.Node{ tree.nodes[1..], listed }) |nodes| {
+                try testing.expectEqual(2, nodes.len);
+                try testing.expectEqualStrings("openai", nodes[0].provider);
+                try testing.expectEqualStrings("anthropic", nodes[1].provider);
+            }
             continue;
         }
         // Only that agent fails, and no other provider reads its history.

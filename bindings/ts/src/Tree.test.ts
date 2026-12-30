@@ -10,7 +10,7 @@ import * as Fs from 'node:fs/promises'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
 import * as Util from 'node:util'
-import { Client, Session, Store, Tree } from 'zeptos'
+import { Client, Provider, Session, Store, Tree } from 'zeptos'
 import { hand, stream, workspace } from 'zeptos/plugins'
 import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
@@ -521,6 +521,53 @@ describe('createChild', () => {
     )
     await claude.close()
     await gpt.close()
+  })
+
+  test('sends each agent to the URL that its provider routes its model to', async () => {
+    const lead = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const first = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const second = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
+    const urls = new Map([
+      ['custom-first', first.url],
+      ['custom-second', second.url],
+    ])
+    const sent: string[] = []
+    const transport = http({
+      async fetch(url, init) {
+        const { model } = (await new Response(init?.body).json()) as { model: string }
+        sent.push(`${model} ${new URL(String(url)).origin}`)
+        return fetch(url, init)
+      },
+    })
+    const split = Provider.from({
+      baseUrl: 'http://unrouted.test',
+      id: 'split',
+      route(options) {
+        const baseUrl = urls.get(options.model)
+        return baseUrl ? { baseUrl, contextWindow: undefined, harness: 'claude' } : undefined
+      },
+      transport,
+    })
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay', baseUrl: lead.url }), split],
+    })
+    const session = await client.session.create(settings)
+    const start = { completion: 'host', prompt: 'Say hello.', provider: 'split' } as const
+    for (const model of urls.keys()) {
+      const child = await session.child.create({ ...start, model })
+      const task = await session.child.wait({ id: child.id, requestId: 'agent-task' })
+      expect(task.result?.ok).toMatchObject({ message: 'Hello from zeptos.', model })
+    }
+    await expect(session.child.create({ ...start, model: 'other' })).rejects.toThrow(
+      Session.InvalidOptionError,
+    )
+    expect(sent).toStrictEqual([
+      `custom-first ${first.url}`,
+      `custom-second ${second.url}`,
+    ])
+    await client.dispose()
+    await Promise.all([lead.close(), first.close(), second.close()])
   })
 
   test('refuses creation at depth zero without a tree', async () => {

@@ -919,42 +919,47 @@ export async function create<
   }
 
   /** What agents on other providers than the session's take from them, by {@link placeKey}. */
-  const profiles = new Map<string, AgentTree.Profile>()
-  /** Adds the profile of an agent on provider `id` and `harness`, once. */
-  const addProfile = async (place: { harness: Provider.Harness; id: string; model: string }) => {
-    const { harness, id, model } = place
+  const profiles = new Map<string, (model: string) => AgentTree.Profile>()
+  /** Adds the profiles of the agents on provider `id` and `harness`, once. */
+  const addProfile = async (place: { harness: Provider.Harness; id: string }) => {
+    const { harness, id } = place
     const key = placeKey({ harness, provider: id })
     if (profiles.has(key)) return
     // An agent restored on a provider the client no longer has ends its turn with that error, and
     // goes on once a client has the provider again.
     const chosen = client.providers.find((entry) => entry.id === id) ?? missingProvider(id)
-    const baseUrl = chosen.route?.({ harness, model })?.baseUrl ?? chosen.baseUrl
     const rules = await rulesOf(harness)
     const cells = codeMode && (harness === 'claude' || harness === 'codex')
-    profiles.set(key, {
-      effort: '',
-      harness,
-      limiter: limiterOf(chosen),
-      priceOf: chosen.price,
-      provider: { ...chosen, baseUrl },
-      // The effort, the token limit, and the window that the caller chose are for the lead's model.
-      settings: JSON.stringify({
-        ...opening,
-        context_window_tokens: undefined,
-        effort: undefined,
+    const limiter = limiterOf(chosen)
+    profiles.set(key, (model) => {
+      // A `route` may serve each model at a URL of its own.
+      const baseUrl = chosen.route?.({ harness, model })?.baseUrl ?? chosen.baseUrl
+      return {
+        effort: '',
         harness,
-        instructions: rules?.instructions || undefined,
-        max_tokens: undefined,
-        model: undefined,
-        orchestration: cells ? 'code-mode' : undefined,
-        plan: chosen.plan ? true : undefined,
-        provider: `${id} ${baseUrl}`,
-        skills: rules?.skills || undefined,
-        timezone: readsTimezone(harness) ? Environment.timezone() : undefined,
-      }).slice(0, -1),
-      windowOf: chosen.route
-        ? (model) => chosen.route!({ harness, model })?.contextWindow ?? 0
-        : undefined,
+        limiter,
+        priceOf: chosen.price,
+        provider: { ...chosen, baseUrl },
+        // The effort, the token limit, and the window that the caller chose are for the lead's
+        // model.
+        settings: JSON.stringify({
+          ...opening,
+          context_window_tokens: undefined,
+          effort: undefined,
+          harness,
+          instructions: rules?.instructions || undefined,
+          max_tokens: undefined,
+          model: undefined,
+          orchestration: cells ? 'code-mode' : undefined,
+          plan: chosen.plan ? true : undefined,
+          provider: `${id} ${baseUrl}`,
+          skills: rules?.skills || undefined,
+          timezone: readsTimezone(harness) ? Environment.timezone() : undefined,
+        }).slice(0, -1),
+        windowOf: chosen.route
+          ? (model) => chosen.route!({ harness, model })?.contextWindow ?? 0
+          : undefined,
+      }
     })
   }
   state.place = async (place) => {
@@ -978,7 +983,7 @@ export async function create<
         option: 'provider',
         reason: 'takes no `system` on a Claude subscription',
       })
-    await addProfile({ harness, id, model })
+    await addProfile({ harness, id })
     return harness
   }
 
@@ -1013,10 +1018,10 @@ export async function create<
     if (recipients.has(0) && opened.recovery?.journalFrom)
       journals.set(0, await readAll(store, `journal/${id}`))
     for (const row of latest.values()) {
-      const { agent, create_id, idle, model, node, virgin } = row
+      const { agent, create_id, idle, node, virgin } = row
       if (node === 0) continue
       if (agent)
-        await addProfile({ harness: agent.harness, id: agent.provider, model }).catch(
+        await addProfile({ harness: agent.harness, id: agent.provider }).catch(
           async (error: unknown) => {
             await owner?.release({ cut: true })
             emit('status', 'closed')
@@ -1222,8 +1227,8 @@ export async function create<
       },
       policy: options.policy,
       profile,
-      // `createChild` and the restore add each profile before its agent runs.
-      profileOf: (node) => profiles.get(placeKey(node))!,
+      // `createChild` and the restore add each entry before its agent runs.
+      profileOf: (node) => profiles.get(placeKey(node))!(node.model),
       rejected(input) {
         if (!input.request.startsWith(childPrefix)) return
         const child = state.children.get(input.node)!
