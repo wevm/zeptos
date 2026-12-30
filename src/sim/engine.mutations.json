@@ -155,8 +155,14 @@
     {
       "id": "shortened_result_fails",
       "breaks": "J6: a resumed turn goes on past a result that its hook shortened and whose full text passes the limit",
-      "find": "if (err == error.OutOfMemory or !self.settled()) return self.resultFailed(err);",
-      "replace": "if (true) return self.resultFailed(err);"
+      "find": "            if (!self.dropResult(index, err)) return;\n            break :blk",
+      "replace": "            if (true) return self.resultFailed(err);\n            break :blk"
+    },
+    {
+      "id": "denial_past_limit_fails",
+      "breaks": "J6: a resumed turn goes on past a denial that finds no room after a result that its hook shortened",
+      "find": "self.reply.setResult(index, denial.text) catch |err|\n                    if (!self.dropResult(index, err)) return;",
+      "replace": "self.reply.setResult(index, denial.text) catch |err| return self.resultFailed(err);"
     },
     {
       "id": "yield_drops_send",
