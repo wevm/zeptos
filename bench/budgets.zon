@@ -1428,7 +1428,9 @@
     // 213,969 bytes on an orb, plus 256 each (2026-12-29, gemini agent trees).
     // The note of an interrupted turn: 2,621,136 and 214,453 bytes on an orb, plus 256 each
     // (2026-12-29, interrupted note).
-    .zeptos_gemini_bytes = 2_621_392,
+    // The other native builds' margin: 2,621,136 bytes on an orb at c66b530a, plus 16 KiB. Agents that
+    // share the wait after a 429 take 1,152 of it (2026-12-30, provider profiles).
+    .zeptos_gemini_bytes = 2_637_520,
     .wasm_gemini_bytes = 214_709,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
