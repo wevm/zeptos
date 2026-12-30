@@ -550,8 +550,8 @@ enum Scenario {
         ]))
     }
 
-    let date = Session.today()
-    let fix = { (value: JSON) in normalize(value, workdir: workdir, date: date) }
+    let dates = Scenario.dates()
+    let fix = { (value: JSON) in normalize(value, workdir: workdir, dates: dates) }
     // Each scope under its normalized name, sorted, and a name that normalizes alike ordered by
     // its rows and numbered. Lease rows hold wall-clock deadlines, so the inbox is compared by the
     // answers.
@@ -813,13 +813,30 @@ enum Scenario {
       with: "$1<hex>", options: .regularExpression)
   }
 
-  /// `value` with `workdir` read as `<root>`, `date` as `<date>`, the temporary directory as
+  /// The UTC dates that a run just ended can hold: of ten minutes ago and of now, as
+  /// `YYYY-MM-DD`. A session tells the model today's date, so a run that passes midnight holds
+  /// both.
+  static func dates() -> [String] {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = .withFullDate
+    let now = Date()
+    return [now.addingTimeInterval(-600), now].map { formatter.string(from: $0) }
+  }
+
+  /// `text` with `dates` read as `<date>`, so two runs of a session on either side of midnight
+  /// compare equal. Any other date stays, so a comparison still finds a wrong one.
+  /// `tests/midnight.zig` does the same.
+  static func undated(_ text: String, dates: [String] = Scenario.dates()) -> String {
+    dates.reduce(text) { $0.replacingOccurrences(of: $1, with: "<date>") }
+  }
+
+  /// `value` with `workdir` read as `<root>`, `dates` as `<date>`, the temporary directory as
   /// `/tmp`, and `times` applied.
-  static func normalize(_ value: JSON, workdir: String, date: String) -> JSON {
+  static func normalize(_ value: JSON, workdir: String, dates: [String]) -> JSON {
     switch value {
     case let .string(text):
       var out = text.replacingOccurrences(of: workdir, with: "<root>")
-      out = out.replacingOccurrences(of: date, with: "<date>")
+      out = undated(out, dates: dates)
       let tmp = NSTemporaryDirectory().hasSuffix("/")
         ? String(NSTemporaryDirectory().dropLast()) : NSTemporaryDirectory()
       out = out.replacingOccurrences(of: tmp, with: "/tmp")
@@ -830,7 +847,8 @@ enum Scenario {
         out = spawnSessions(out)
       }
       return .string(times(out))
-    case let .array(items): return .array(items.map { normalize($0, workdir: workdir, date: date) })
+    case let .array(items):
+      return .array(items.map { normalize($0, workdir: workdir, dates: dates) })
     case let .object(entries):
       return .object(entries.map { key, item in
         let child = (key == "session" && value["node"] != nil)
@@ -839,7 +857,7 @@ enum Scenario {
         if child, item.string?.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil {
           return (key, .string("<hex>"))
         }
-        return (key, normalize(item, workdir: workdir, date: date))
+        return (key, normalize(item, workdir: workdir, dates: dates))
       })
     default: return value
     }

@@ -14,8 +14,8 @@ import Testing
   static let zeptos = "\(HandServers.repository)/zig-out/bin/zeptos"
 
   /// Each session's request bodies in `record`, in the order it sent them, with the working
-  /// directory named and `metadata`, which names the session, removed. Sessions run at once, so
-  /// the list is sorted, not in arrival order.
+  /// directory and the date named and `metadata`, which names the session, removed. Sessions run
+  /// at once, so the list is sorted, not in arrival order.
   static func sessions(_ record: String, _ work: String) throws -> [String] {
     let names = try FileManager.default.contentsOfDirectory(atPath: record).sorted {
       Int($0.dropFirst(4).dropLast(5)) ?? 0 < Int($1.dropFirst(4).dropLast(5)) ?? 0
@@ -24,7 +24,7 @@ import Testing
     var bySession: [String: [JSON]] = [:]
     for name in names {
       let data = try Data(contentsOf: URL(fileURLWithPath: "\(record)/\(name)"))
-      let text = try JSON.parse([UInt8](data))["body"]?.string ?? ""
+      let text = Scenario.undated(try JSON.parse([UInt8](data))["body"]?.string ?? "")
       let body = try JSON.parse(Array(text.replacingOccurrences(of: work, with: "<workdir>").utf8))
       let user = body["metadata"]?["user_id"]?.string ?? ""
       let session = (try? JSON.parse(Array(user.utf8)))?["session_id"]?.string ?? ""
