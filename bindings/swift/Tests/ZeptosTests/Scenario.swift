@@ -812,7 +812,8 @@ enum Scenario {
     case let error as Session.CommandError where error.code == "invalid-command":
       return "InvalidCommand"
     case let error as Session.CommandError where error.code == "conflict": return "Conflict"
-    case let error as Session.InvalidOptionError where error.option == "provider":
+    case let error as Session.InvalidOptionError
+    where error.shortMessage.hasPrefix("The option `provider` "):
       return "UnknownProvider"
     case is Session.CompactionError: return "CompactionFailed"
     case is Session.RequestNotFoundError: return "RequestNotFound"

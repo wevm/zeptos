@@ -401,14 +401,14 @@ describe('createChild', () => {
     const store = Store.memory()
     const server = await Replay.start({ fixture: 'anthropic/hello.json', mode: 'script' })
     const zeptos = new URL('../../../zig-out/bin/zeptos', import.meta.url).pathname
+    const command = `${zeptos} hand --stdio -C .`
+    const providers = [
+      anthropic({ apiKey: 'sk-replay', baseUrl: server.url }),
+      openaiCompatible({ baseUrl: server.url }),
+    ] as const
     const client = Client.create({
-      plugins: ['local', 'remote'].map((id) =>
-        hand({ command: `${zeptos} hand --stdio -C .`, id }),
-      ),
-      providers: [
-        anthropic({ apiKey: 'sk-replay', baseUrl: server.url }),
-        openaiCompatible({ baseUrl: server.url }),
-      ],
+      plugins: ['local', 'remote'].map((id) => hand({ command, id })),
+      providers,
       store,
     })
     const options = { ...settings, hand: 'local', id: 'private' }
@@ -417,10 +417,14 @@ describe('createChild', () => {
     await expect(session.child.create({ ...start, hand: 'missing' })).rejects.toThrow(
       Session.InvalidOptionError,
     )
-    // The generic harness reaches no hand.
-    await expect(session.child.create({ ...start, provider: 'openaiCompatible' })).rejects.toThrow(
-      'The option `provider` needs to run the model on `codex` or `claude`',
-    )
+    // The generic harness reaches no hand, attached or not.
+    const generic = { ...input, model: 'other', provider: 'openaiCompatible' } as const
+    const reason = 'The option `provider` needs to run the model on `codex` or `claude`'
+    await expect(session.child.create(generic)).rejects.toThrow(reason)
+    const lazy = Client.create({ plugins: [hand({ command, workspace: '/' })], providers })
+    const unattached = await lazy.session.create(settings)
+    await expect(unattached.child.create(generic)).rejects.toThrow(reason)
+    await lazy.dispose()
     const child = await session.child.create(start)
     await session.settle()
     const rows = await store.read(`tree/${session.id}`, 0, 100)

@@ -751,6 +751,8 @@ export async function create<
   const maxDrives = options.maxDrives ?? 64
   const hand = configured.workspace?.hand
   const named = state.hands.size > 0
+  // A hand with a `workspace` attaches with the first tool call, so it has no catalog yet.
+  const hands = named || hand !== undefined || configured.workspace?.selectHand !== undefined
   const defaultHand =
     options.hand === undefined && state.hands.size === 1
       ? state.hands.keys().next().value
@@ -783,11 +785,7 @@ export async function create<
     if (maxDepth > 0 && !environment)
       return { option: 'maxDepth', reason: 'needs the workspace plugin' }
     // A hand's catalog holds the codex and claude harnesses' tools, as in `zeptos`.
-    if (
-      (hand || configured.workspace?.selectHand || named) &&
-      harness !== 'codex' &&
-      harness !== 'claude'
-    )
+    if (hands && harness !== 'codex' && harness !== 'claude')
       return { option: 'harness', reason: 'needs to be `codex` or `claude` with the hand plugin' }
     // Code Mode runs on the codex and claude harnesses, as in `zeptos`.
     if (orchestration === 'code-mode' && harness !== 'codex' && harness !== 'claude')
@@ -972,7 +970,7 @@ export async function create<
       })
     const harness =
       routeModel(chosen, { harness: undefined, model })?.harness ?? chosen.harness ?? 'claude'
-    if ((hand || named) && harness !== 'codex' && harness !== 'claude')
+    if (hands && harness !== 'codex' && harness !== 'claude')
       throw new InvalidOptionError({
         option: 'provider',
         reason: 'needs to run the model on `codex` or `claude` with the hand plugin',
