@@ -215,6 +215,10 @@ A **resident** node is open and not parked. The host **parks** an idle child tha
 and the child then frees its place. A spawn and a prompt to a parked child compete for the same
 places.
 
+The resident limits refuse new work, not a completion, which must arrive (E3). A completion wakes
+its parked parent even when the tree or the depth is full, so a tree can hold more residents than
+its limit. At or past the limit, the tree refuses each spawn and each prompt to a parked child.
+
 No host exposes the limit per depth. A child that a background spawn created keeps its place under
 `max_agents` even after a close.
 
@@ -229,7 +233,8 @@ the scopes `tree/<id>` and `journal/<session>`.
 
 A restart rebuilds the table from the latest row of each node. It treats a node that was `closing`
 as closed. For every other finished revision it looks for the key in the parent's journal and
-delivers only what is missing.
+delivers only what is missing. It keeps every node when the log holds more residents than
+`max_agents`, after such a wake or when the host reopens the session with a lower limit.
 
 An unread message lives in memory. A crash loses it, and also a completion that a running turn had
 accepted and not read.
@@ -345,7 +350,8 @@ takes 2,000 seeds and the gate 300.
 
 One seed in five is wide: its agents favor spawns, so all 16 places at a depth fill. The simulation
 finds each caller's authority by walking the parents and compares it with every close, interrupt and
-delegate message. It catches [eleven planted bugs](dst/tree.mutations.json) in that code.
+delegate message. In one seed in three the host creates an agent, which completions wake past the
+limits. It catches [twelve planted bugs](dst/tree.mutations.json) in that code.
 
 Unit tests compare `relation` with explicit ancestor lists on all 874 trees of up to seven nodes.
 
