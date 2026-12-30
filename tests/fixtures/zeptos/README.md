@@ -95,9 +95,11 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 
   No script calls `wait_agent`, which zeptos does not offer (D-8). A parent ends its turn and reads a completion as its next turn. Or it keeps busy in Bash while the completion steers into its turn. `agents-wait.json`, `agents-list.json`, `agents-message.json`, `agents-siblings.json`, `agents-subtree.json`, `agents-restart.json`, `agents-crash.json`, `agents-crash-resume.json`, `agents-drives.json`, and `agents-relative.json` changed that way after the first recording of the goldens of the first six.
 
-  The first answer of the child in `agents-spawn.json`, `agents-fail.json`, and `agents-host-message.json` carries `delay_ms` 500, so the child finishes after the root's turn ends. Where a second completion must steer into a parent's turn, the parent's turn on the first runs Bash `sleep 2`. The child's next revision, two requests long, lands within it.
+  The first answer of the child in `agents-spawn.json`, `agents-fail.json`, and `agents-host-message.json` carries `delay_ms` 500, so the child finishes after the root's turn ends. Where a second completion must steer into a parent's turn, the parent's turn on the first runs Bash `sleep 2`, or `sleep 5` in `agents-message.json`. The child's next revision, two requests long, lands within it.
 
-  In `agents-siblings.json` agent 1 naps 2 s and agent 2 naps 5 s, and the root naps 6 s on agent 2's first completion. Agent 2's answer to its sibling's message carries `delay_ms` 3000, so each order holds through a stall of 3 s.
+  In `agents-list.json`, `agents-message.json`, and `agents-siblings.json`, `after` holds an agent's answer until the root has the answer it must read first. A fixed sleep held these orders before, and a root request 1.2 s slow reversed them in the first two. In `agents-list.json` the root's first list carries `delay_ms` 2500, 1 s more than the child's `sleep 1` and its own delay, so the script fails if the mock ignores `after`.
+
+  In `agents-siblings.json` agent 1 naps 2 s and agent 2 naps 5 s, and the root naps 6 s on agent 2's first completion. Agent 2 answers its sibling's message 0.5 s after the root starts that nap.
 
   Its first version naps 0.5 s and 1.5 s. Its root's reply raced agent 2's second revision by one request, which failed on loaded CI runners.
 

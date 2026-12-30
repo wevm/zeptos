@@ -1,11 +1,10 @@
 //! zeptos-mock's exchanges: loading a fixture and choosing the exchange that answers a request.
 //!
-//! zeptos-mock, zeptos-sim, and the simulations share this one fault model: a status with its headers, such
-//! as a 429 with `retry-after-ms`, `cut`, `stall`, `ping_ms`, `hold`, `delay_ms`, and the routing fields
-//! `when`,
-//! `unless`, and `repeat`. `Script.answer` is replay and script mode's choice for one request, by
-//! its number and its body. A simulation that draws its own faults builds `Exchange` values and
-//! picks among them with `pick`.
+//! zeptos-mock, zeptos-sim, and the simulations share this one fault model: a status with its
+//! headers, such as a 429 with `retry-after-ms`, `cut`, `stall`, `ping_ms`, `hold`, `delay_ms`,
+//! `after`, and the routing fields `when`, `unless`, and `repeat`. `Script.answer` is replay and
+//! script mode's choice for one request, by its number and its body. A simulation that draws its
+//! own faults builds `Exchange` values and picks among them with `pick`.
 //!
 //! `tools/mock/README.md` states the replay rules. The module is pure: no `std.Io`, no clock, no
 //! entropy, and
@@ -43,6 +42,9 @@ pub const Exchange = struct {
     /// Wait this many milliseconds before answering, so one session of an agent tree answers
     /// after another without changing any request it sends.
     delay_ms: ?usize,
+    /// Script mode: answer only once the exchange with this index has answered, and then wait
+    /// `delay_ms`. A slow request then moves both answers and keeps their order.
+    after: ?usize,
     /// A WebSocket exchange, which neither zeptos-mock nor zeptos-sim serves.
     socket: bool,
     /// Script mode: answer only a request whose body contains this.
@@ -104,6 +106,7 @@ pub fn load(arena: Allocator, bytes: []const u8, at: *u32) LoadError![]const Exc
             .hold = if (item.object.get("hold")) |h| h == .bool and h.bool else false,
             .unread = if (item.object.get("unread")) |u| u == .bool and u.bool else false,
             .delay_ms = try count(item, "delay_ms"),
+            .after = try count(item, "after"),
             .socket = item.object.get("socket") != null,
             .when = if (field(item, "when", .string)) |w| w.string else null,
             .unless = if (field(item, "unless", .string)) |u| u.string else null,
@@ -111,6 +114,8 @@ pub fn load(arena: Allocator, bytes: []const u8, at: *u32) LoadError![]const Exc
             .forward = if (item.object.get("forward")) |f| f == .bool and f.bool else false,
         };
 
+        if (exchange.after) |after| if (after >= exchanges.len or after == index)
+            return error.FixtureInvalid;
         if (exchange.socket or exchange.forward) continue;
         const response = field(item, "response", .object) orelse return error.FixtureInvalid;
         const status = field(response, "status", .integer) orelse return error.FixtureInvalid;
@@ -171,6 +176,8 @@ pub const Script = struct {
     next: usize = 0,
     /// A routed script's used flags, one per exchange. Empty for any other fixture.
     used: []bool = &.{},
+    /// Which exchanges of a routed script sent their whole answer, for `Exchange.after`.
+    answered: []bool = &.{},
 
     /// A script over `exchanges`, routed when any exchange has `when` or `unless`. The flags
     /// live in `arena`.
@@ -178,7 +185,9 @@ pub const Script = struct {
         for (exchanges) |e| if (e.when != null or e.unless != null) {
             const used = try arena.alloc(bool, exchanges.len);
             @memset(used, false);
-            return .{ .exchanges = exchanges, .used = used };
+            const answered = try arena.alloc(bool, exchanges.len);
+            @memset(answered, false);
+            return .{ .exchanges = exchanges, .used = used, .answered = answered };
         };
         return .{ .exchanges = exchanges };
     }

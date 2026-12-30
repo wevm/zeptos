@@ -94,6 +94,7 @@ With `--restarts`, `POST /zeptos-mock/restart` says that the client died and sta
 | `hold: true` | Sends nothing and holds the connection until the client closes it. |
 | `unread: true` | In replay mode, reads the request's head, leaves its body unread, and sends nothing. The record of the request appears at once, with an empty body. A body larger than the socket's buffers never leaves the client whole. |
 | `delay_ms: N` | Waits N ms before it answers, in any mode. An agent script uses it to order one session's answer after another's turn ends, since a fixture's bytes cannot. |
+| `after: N` | In a routed script, waits until exchange N has sent its whole answer, then `delay_ms`. A slow request then moves both answers and keeps their order. The wait ends after 10 s with a line on stderr, so a run that never asks for exchange N still ends. |
 | non-200 status (`rate-limit.json` 429, `server-error.json` 500) | Sent as recorded with its headers and JSON body. The next request takes the next exchange, which models the retry. |
 | `socket` exchanges (`openai/*.json`, including `drop.json`) | zeptos-mock serves no WebSockets. Such an exchange loads, but zeptos-mock answers a request that reaches it with 500 `exchange N recorded a socket, which zeptos-mock does not serve`. So `drop` has no implementation. |
 
