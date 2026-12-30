@@ -26,8 +26,9 @@
 //!   whose root is node 0. `policy` is empty for the default policy, or 8 bytes: `max_up` and
 //!   `max_down` for `delegate`, `interrupt`, `close`, and `budget`, in that order. `flags` has
 //!   bit 0 set for the agent tools' relative forms (D-7), and the bits above it hold the root's
-//!   harness, which every node runs: 0 claude, 1 codex, 2 grok, 3 generic. A JavaScript caller
-//!   that omits it passes 0, a claude tree without relative forms. `zt_close(tree)` frees it.
+//!   harness, which every node runs: 0 claude, 1 codex, 2 grok, 3 generic, 4 gemini. A
+//!   JavaScript caller that omits it passes 0, a claude tree without relative forms.
+//!   `zt_close(tree)` frees it.
 //! - `zt_call(tree, caller, name_ptr, name_len, input_ptr, input_len, model_ptr, model_len,
 //!   effort_ptr, effort_len, random_ptr, hand_ptr, hand_len) -> result`: one agent tool call.
 //!   `input` is the JSON the model sent, `model` and `effort` the caller's, and `random` 16

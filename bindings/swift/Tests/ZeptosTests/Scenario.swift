@@ -675,7 +675,7 @@ enum Scenario {
     return .array(last.keys.sorted().map { last[$0]! })
   }
 
-  /// What names a request's session in `bySession`. One expression over all three took the compiler
+  /// What names a request's session in `bySession`. One expression over them all took the compiler
   /// too long to type-check.
   static func sessionOf(_ request: JSON) -> String {
     guard let body = request["body"] else { return "" }
@@ -683,6 +683,9 @@ enum Scenario {
     if let user = body["metadata"]?["user_id"]?.string {
       let metadata = try? JSON.parse(user)
       return metadata?["session_id"]?.string ?? ""
+    }
+    if let steps = body["input"]?.array {
+      return steps.first?["content"]?.array?.first?["text"]?.string ?? ""
     }
     let messages: [JSON] = body["messages"]?.array ?? []
     let users: [JSON] = messages.filter { (message: JSON) -> Bool in
@@ -693,8 +696,9 @@ enum Scenario {
   }
 
   /// The requests by session, as `bySession` in `tests/scenarios/scenarios.zig` sorts them: by
-  /// `metadata.user_id` on the claude harness, `prompt_cache_key` on the codex harness, and the
-  /// first message after the environment over Chat Completions, whose requests name no session.
+  /// `metadata.user_id` on the claude harness, `prompt_cache_key` on the codex harness, the first
+  /// message after the environment over Chat Completions, and the first step's text over
+  /// Interactions, whose requests name no session.
   static func bySession(_ requests: [JSON], _ fix: (JSON) -> JSON) -> JSON {
     var order: [String] = []
     var groups: [String: [JSON]] = [:]

@@ -126,7 +126,7 @@ import Foundation
     /// The most active agents. Idle host-created threads keep their identities. @default 255
     public var maxAgents: Int?
     /// How many levels deep the model may start agents, on the session's harness: claude,
-    /// codex, grok, or generic. @default 0
+    /// codex, grok, generic, or gemini. @default 0
     public var maxDepth: Int?
     /// The most agents whose turns run at once. @default 64
     public var maxDrives: Int?
@@ -637,7 +637,8 @@ import Foundation
       if maxDepth > 0 && (!AgentTree.harnesses.contains(harness) || workspace == nil) {
         return InvalidOptionError(
           option: "maxDepth",
-          reason: "needs the claude, codex, grok, or generic harness and the workspace plugin")
+          reason: "needs the claude, codex, grok, generic, or gemini harness and the workspace "
+            + "plugin")
       }
       let hands = hand != nil || named || configured.workspace?.selectHand != nil
       if hands && harness != "codex" && harness != "claude" {

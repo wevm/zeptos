@@ -660,8 +660,9 @@ function lastByNode(rows: readonly { node: number }[]) {
 
 /**
  * The requests by session, as `bySession` in `tests/scenarios/scenarios.zig` sorts them: by
- * `metadata.user_id` on the claude harness, `prompt_cache_key` on the codex harness, and the first
- * message after the environment over Chat Completions, whose requests name no session.
+ * `metadata.user_id` on the claude harness, `prompt_cache_key` on the codex harness, the first
+ * message after the environment over Chat Completions, and the first step's text over Interactions,
+ * whose requests name no session.
  */
 function bySession(requests: readonly unknown[], fix: (value: unknown) => unknown) {
   const groups = new Map<string, readonly unknown[]>()
@@ -669,6 +670,7 @@ function bySession(requests: readonly unknown[], fix: (value: unknown) => unknow
     const body = (
       request as {
         body: {
+          input?: readonly { content: readonly { text: string }[] }[]
           messages?: readonly { content: string; role: string }[]
           metadata?: { user_id: string }
           prompt_cache_key?: string
@@ -679,6 +681,7 @@ function bySession(requests: readonly unknown[], fix: (value: unknown) => unknow
       if (body.prompt_cache_key !== undefined) return body.prompt_cache_key
       if (body.metadata)
         return (JSON.parse(body.metadata.user_id) as { session_id: string }).session_id
+      if (body.input) return body.input[0]!.content[0]!.text
 
       return body.messages!.filter((message) => message.role === 'user')[1]!.content
     })()
