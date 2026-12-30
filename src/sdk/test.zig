@@ -5413,6 +5413,53 @@ test "queued turns select named hands at dispatch and reuse each attachment" {
     try testing.expectEqual(.failed, (try session.wait(failed.id)).status);
 }
 
+test "a session on a hand that switches to the grok harness ends each command at its timeout" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "hand", "record" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const root = try tmp.dir.realPathFileAlloc(io, "hand", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    var first: Mock = try .start("zeptos/codex-ping.json", null);
+    defer first.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var second: Mock = try .start(
+        "zeptos/hand-grok-timeout.json",
+        try tmp.dir.realPathFileAlloc(io, "record", arena),
+    );
+    defer second.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{
+            zeptos.providers.openai(.{ .api_key = "k", .base_url = first.url() }),
+            zeptos.providers.xai(.{ .api_key = "k", .base_url = second.url() }),
+        },
+        .plugins = &.{zeptos.plugins.hand(.{
+            .command = try arena.print("{s} hand --stdio -C {s}", .{ zeptos_bin, root }),
+        })},
+    });
+    defer client.deinit();
+    const session = try client.session(.{
+        .harness = .codex,
+        .model = "custom-gpt",
+        .orchestration = .direct,
+    });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+    try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    try testing.expectError(
+        error.HandUnavailable,
+        session.settings(.{ .harness = .plain, .model = "custom-gpt" }),
+    );
+    try session.settings(.{ .harness = .grok, .model = "grok-4.7", .provider = "xai" });
+    _ = try session.send(.{ .prompt = "say hi", .request_id = "r2" });
+    try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    // The harness offers no tool that stops a background command, so the hand must start none.
+    const sent = try tmp.dir.readFileAlloc(io, "record/req-1.json", arena, .limited(1 << 20));
+    try testing.expect(std.mem.indexOf(u8, sent, "started") != null);
+    try testing.expect(std.mem.indexOf(u8, sent, "Command timed out after") != null);
+}
+
 test "the hand plugin runs a codex call on zeptos hand and sends what zeptos exec --hand sends" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -5440,10 +5487,10 @@ test "the hand plugin runs a codex call on zeptos hand and sends what zeptos exe
             .plugins = &.{zeptos.plugins.hand(.{ .command = command, .root = brain })},
         });
         defer client.deinit();
-        // A hand's catalog holds the codex and claude tools.
+        // The plain harness has no tools for a hand to run.
         try testing.expectError(
             error.HandUnavailable,
-            client.session(.{ .model = "custom-gpt", .harness = .generic }),
+            client.session(.{ .model = "custom-gpt", .harness = .plain }),
         );
         const session = try client.session(.{
             .orchestration = .direct,

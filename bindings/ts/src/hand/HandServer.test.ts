@@ -45,23 +45,28 @@ async function sent(record: string, dirs: Record<string, string>) {
 }
 
 /**
- * Runs native `zeptos exec` with `args` on the codex `exec_command` fixture, with a fresh hand
- * directory.
+ * Runs native `zeptos exec` with `args` on the codex `exec_command` fixture, or on the grok
+ * harness's timeout fixture, with a fresh hand directory.
  */
 async function brain(
   args: (handDir: string) => Promise<readonly string[]>,
-  stop: () => unknown = () => {},
+  options: brain.Options = {},
 ) {
   const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-brain-')))
   const handDir = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
   const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-rec-'))
   try {
-    const server = await Replay.start({ fixture: 'zeptos/codex-exec-echo.json', record })
+    const server = await Replay.start({
+      fixture: options.grok ? 'zeptos/hand-grok-timeout.json' : 'zeptos/codex-exec-echo.json',
+      record,
+    })
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ZEPTOS_OPENAI_API_KEY: 'sk-test',
       ZEPTOS_OPENAI_BASE_URL: server.url,
       ZEPTOS_RUNNER_TOKEN: 't',
+      ZEPTOS_XAI_API_KEY: 'xai-test',
+      ZEPTOS_XAI_BASE_URL: `${server.url}/v1`,
     }
     delete env.ZEPTOS_ANTHROPIC_BASE_URL
     // Not `spawnSync`, since a hand server in this process must keep serving meanwhile.
@@ -72,8 +77,7 @@ async function brain(
         '--orchestration',
         'direct',
         '--ephemeral',
-        '-m',
-        'custom-gpt',
+        ...(options.grok ? ['--harness', 'grok', '-m', 'grok-4.7'] : ['-m', 'custom-gpt']),
         ...(await args(handDir)),
         'say hi',
       ],
@@ -84,7 +88,7 @@ async function brain(
     child.stdout.on('data', (chunk: Buffer) => (stdout += chunk))
     child.stderr.on('data', (chunk: Buffer) => (stderr += chunk))
     const [code] = (await once(child, 'exit')) as [number | null]
-    await stop()
+    await options.stop?.()
     // The `stderr` text holds zeptos's tool lines, such as `· exec_command`.
     expect({ code, stdout }, stderr).toStrictEqual({ code: 0, stdout: 'Done.\n' })
     await server.close()
@@ -93,6 +97,15 @@ async function brain(
     await Promise.all(
       [work, handDir, record].map((dir) => Fs.rm(dir, { force: true, recursive: true })),
     )
+  }
+}
+
+declare namespace brain {
+  type Options = {
+    /** Runs the grok harness, whose first command outlives its timeout. */
+    grok?: boolean | undefined
+    /** Stops the hand once the brain ended. */
+    stop?: (() => unknown) | undefined
   }
 }
 
@@ -287,9 +300,11 @@ describe('create', () => {
         stalled = await idle(listener.url)
         return ['--runner-connect', listener.url]
       },
-      () => {
-        stalled?.destroy()
-        listener?.stop()
+      {
+        stop: () => {
+          stalled?.destroy()
+          listener?.stop()
+        },
       },
     )
     let server: HandServer.HandServer | undefined
@@ -305,9 +320,11 @@ describe('create', () => {
         stalled = await idle(url)
         return ['--runner-connect', url]
       },
-      () => {
-        stalled?.destroy()
-        return server?.close()
+      {
+        stop: () => {
+          stalled?.destroy()
+          return server?.close()
+        },
       },
     )
 
@@ -332,6 +349,30 @@ describe('create', () => {
 
     expect(tsSent).toStrictEqual(zeptosSent)
     expect(tsSent[0]).toContain('Hands ready for this session: zeptos (workspace')
+  })
+
+  test('ends a command of the grok harness at its timeout, as zeptos hand does', async () => {
+    let listener: Awaited<ReturnType<typeof nativeHand>> | undefined
+    const zeptosSent = await brain(
+      async (handDir) => {
+        listener = await nativeHand(handDir)
+        return ['--runner-connect', listener.url]
+      },
+      { grok: true, stop: () => listener?.stop() },
+    )
+    let server: HandServer.HandServer | undefined
+    const tsSent = await brain(
+      async (handDir) => {
+        const options = { listen: '127.0.0.1:0', name: 'h1', root: handDir, token: 't' }
+        server = await HandServer.create(options)
+        return ['--runner-connect', `ws://127.0.0.1:${server.address!.port}`]
+      },
+      { grok: true, stop: () => server?.close() },
+    )
+
+    expect(tsSent).toStrictEqual(zeptosSent)
+    // The harness offers no tool that stops a background command.
+    expect(tsSent[1]).toContain('Command timed out after')
   })
 
   test(
@@ -386,7 +427,7 @@ describe('create', () => {
       // The cells write files, so they run in a directory of their own.
       const dir = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-cells-')))
       try {
-        for (const name of ['run', 'cancel', 'callback', 'cap'])
+        for (const name of ['run', 'cancel', 'callback', 'cap', 'background'])
           await probe({ dir: 'hand-cells', name, workspace: dir })
       } finally {
         await Fs.rm(dir, { force: true, recursive: true })

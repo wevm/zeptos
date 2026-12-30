@@ -273,8 +273,10 @@ import Foundation
     // skip the lock's check, and `apply_patch` changes files before it returns.
     if signal.aborted { throw AbortError() }
     let budget = call["budget"]?.string.flatMap { UInt64($0) } ?? Self.noBudget
+    // The workspace runs the grok harness's Bash with no background command.
+    let direct = call["background"]?.bool == false ? "grok" : "claude"
     let workspaceCall = Plugin.Workspace.Call(
-      callId: call["call_id"]?.string ?? "", cell: false, harness: codex ? "codex" : "claude",
+      callId: call["call_id"]?.string ?? "", cell: false, harness: codex ? "codex" : direct,
       input: call["input"]?.string ?? "", model: call["model"]?.string ?? "", name: name,
       // Without the flag the session may have read files that this hand knows nothing of.
       resumed: call["fresh"]?.bool != true, sessionId: context.name, signal: signal, tools: nil)

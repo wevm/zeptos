@@ -1330,7 +1330,7 @@ describe('hand', () => {
     expect(requests[3]).toContain('visit\\nvisit\\n')
   })
 
-  test('refuses an idle time without a workspace, and the generic harness', async () => {
+  test('refuses an idle time without a workspace, and the plain harness', async () => {
     expect(() => hand({ command: 'true', idleMs: 1 })).toThrowErrorMatchingInlineSnapshot(
       `[TypeError: A hand needs \`workspace\` and at least 0 ms for \`idleMs\`.]`,
     )
@@ -1343,7 +1343,7 @@ describe('hand', () => {
       providers: [openai({ apiKey: 'sk-test' })],
     })
     await expect(
-      client.session.create({ harness: 'generic', model: 'custom-gpt' }),
+      client.session.create({ harness: 'plain', model: 'custom-gpt' }),
     ).rejects.toMatchObject({ name: 'Session.InvalidOptionError' })
     await client.dispose()
   })
@@ -1603,7 +1603,7 @@ describe('hand', () => {
   })
 
   test(
-    'refuses a harness other than codex and claude, a hand that refuses the bearer, and a ' +
+    'refuses the plain harness, a hand that refuses the bearer, and a ' +
       'catalog without runtime_id',
     async () => {
       const handDir = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
@@ -1614,9 +1614,9 @@ describe('hand', () => {
           providers: [openai({ apiKey: 'sk-test', baseUrl: 'http://127.0.0.1:9' })],
         })
         await expect(
-          client.session.create({ harness: 'generic', model: 'custom' }),
+          client.session.create({ harness: 'plain', model: 'custom' }),
         ).rejects.toThrowErrorMatchingInlineSnapshot(
-          `[Session.InvalidOptionError: The option \`harness\` needs to be \`codex\` or \`claude\` with the hand plugin.]`,
+          `[Session.InvalidOptionError: The option \`harness\` cannot be \`plain\` with the hand plugin.]`,
         )
         // The refused session closed its connection, so the hand serves the next brain.
         const session = await client.session.create({ harness: 'codex', model: 'custom-gpt' })

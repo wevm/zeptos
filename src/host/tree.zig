@@ -946,7 +946,7 @@ pub const Tree = struct {
             live.host.queue.hand_context.model = model;
             live.host.queue.hand_context.harness = @tagName(profile.harness);
             live.host.queue.hand_context.output_token_budget = core.remote.outputTokenBudget(
-                profile.harness == .claude,
+                @tagName(profile.harness),
                 model,
             );
         }
@@ -1342,7 +1342,7 @@ pub const Handle = struct {
             .host_context = named.context.host_context,
             .model = model,
             .output_token_budget = core.remote.outputTokenBudget(
-                harness == .claude,
+                @tagName(harness),
                 model,
             ),
             .session_id = q.hand_context.session_id,

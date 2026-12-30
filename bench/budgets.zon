@@ -519,7 +519,9 @@
     // script, 6 KB its steps, 2.5 KB its definition, and std's JSON scanner for strings and lists.
     // DeepSeek on codex: 69,328 bytes on CI at cecf35e,
     // plus 256 (2026-12-29, native harnesses).
-    .hand_wasm_bytes = 69_584,
+    // The tools of each harness on a hand: 69,609 bytes on an orb, +281, plus 256
+    // (2026-12-30, harness hands).
+    .hand_wasm_bytes = 69_865,
     // 113,522 bytes measured for zeptos-hand-server.wasm, a hand server's decisions for the
     // Node hand server, after `wasm-opt -Oz` (2026-11-21, TypeScript hand server).
     // +3.2%.

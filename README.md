@@ -1802,7 +1802,7 @@ const client = Client.create({
 const session = await client.session.create({ harness: 'codex', model: 'custom-gpt' })
 ```
 
-Agents inherit the session's hand. With `scope: 'isolate'` and `workspace`, each agent has a hand of its own, such as one container for each. The command reads the agent's session from `ZEPTOS_AGENT_SESSION`, which is unset for the root. Examples: [`hand-agents.ts`](./bindings/ts/examples/hand-agents.ts) and [`hand.zig`](./examples/hand.zig) `--agents`.
+Agents inherit the session's hand, also on another provider. With `scope: 'isolate'` and `workspace`, each agent has a hand of its own, such as one container for each. The command reads the agent's session from `ZEPTOS_AGENT_SESSION`, which is unset for the root. Examples: [`hand-agents.ts`](./bindings/ts/examples/hand-agents.ts) and [`hand.zig`](./examples/hand.zig) `--agents`.
 
 ```ts
 const client = Client.create({
@@ -2051,7 +2051,7 @@ zeptos send --steer SESSION 'Run the whole suite before you finish'
 ZEPTOS_SERVE_TOKEN=secret zeptos serve --listen 127.0.0.1:7979 -C project
 ```
 
-`zeptos hand` serves tool calls in a directory. On the codex and claude harnesses, `--runner-connect` runs a turn's tool calls on a hand that listens. `--hand` runs them on a hand a command starts, such as one over `ssh`.
+`zeptos hand` serves tool calls in a directory. On any harness but plain, `--runner-connect` runs a turn's tool calls on a hand that listens. `--hand` runs them on a hand a command starts, such as one over `ssh`.
 
 `zeptos` dials a dropped connection again for 30 s, and the call in flight runs at most once:
 

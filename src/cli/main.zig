@@ -139,7 +139,7 @@ const usage =
     \\      --ephemeral           keep the session in memory only, saving nothing
     \\      --home DIR            directory for saved sessions (default $HOME/.zeptos)
     \\      --runner-connect URL  run the tool calls on the hand listening at ws://HOST:PORT
-    \\                            or wss://HOST (codex or claude harness), with its token
+    \\                            or wss://HOST (any harness but plain), with its token
     \\                            from --runner-token or ZEPTOS_RUNNER_TOKEN
     \\      --runner-header 'NAME: VALUE'
     \\                            send this header to URL, up to 16 times. With an
@@ -952,7 +952,7 @@ fn exec(
         std.debug.print("zeptos: --relative-addressing needs --max-depth\n", .{});
         return false;
     }
-    // A hand's catalog holds the codex and claude harnesses' tools.
+    // The plain harness has no tools for a hand to run.
     if (options.runner_connect != null or options.hand != null) {
         const flag = if (options.hand != null) "--hand" else "--runner-connect";
         // The hand's frames live beside the codex family, so a build without it has no hand.
@@ -960,8 +960,8 @@ fn exec(
             std.debug.print("zeptos: this build does not link the hand for {s}\n", .{flag});
             return false;
         }
-        if (generic or grok or gemini or plain) {
-            std.debug.print("zeptos: {s} needs the codex or claude harness\n", .{flag});
+        if (plain) {
+            std.debug.print("zeptos: {s} needs a harness with tools, not plain\n", .{flag});
             return false;
         }
     }
@@ -1255,13 +1255,16 @@ fn exec(
             "{s}-{s}-{s}-{s}-{s}",
             .{ hex[0..8], hex[8..12], hex[12..16], hex[16..20], hex[20..32] },
         ) catch unreachable;
+        const hand_harness: []const u8 = if (codex) "codex" else if (generic) "generic" else if (gemini)
+            "gemini"
+        else if (grok) "grok" else "claude";
         host.queue.hand = h;
         host.queue.hand_context = .{
             .model = options.model.?,
             .session_id = session_id,
-            .output_token_budget = core.remote.outputTokenBudget(!codex, options.model.?),
+            .output_token_budget = core.remote.outputTokenBudget(hand_harness, options.model.?),
             .host_context = &host_context,
-            .harness = if (codex) "codex" else "claude",
+            .harness = hand_harness,
             .fresh = options.@"resume" == null,
         };
     }

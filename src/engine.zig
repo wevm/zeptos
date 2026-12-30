@@ -4967,7 +4967,13 @@ pub const Engine = struct {
                 self.prompts == 0,
             );
         } else if (self.on(.grok))
-            try grok.writePrompt(&out, self.grokOptions(), self.prompt, files, self.prompts == 0)
+            try grok.writePrompt(
+                &out,
+                self.grokOptions(),
+                self.prompt,
+                files,
+                self.prompts == 0 or self.hand_switched,
+            )
         else if (self.on(.generic))
             try chat.writeUserMessage(&out, self.prompt, files)
         else if (self.on(.gemini))

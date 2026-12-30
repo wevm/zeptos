@@ -12,7 +12,7 @@ import * as Path from 'node:path'
 import * as Util from 'node:util'
 import { Client, Plugin, Provider, Session, Store, Tree } from 'zeptos'
 import { hand, stream, workspace } from 'zeptos/plugins'
-import { anthropic, openai, openaiCompatible } from 'zeptos/providers'
+import { anthropic, openai } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 import * as Replay from '../test/Replay.js'
 
@@ -404,7 +404,7 @@ describe('createChild', () => {
     const command = `${zeptos} hand --stdio -C .`
     const providers = [
       anthropic({ apiKey: 'sk-replay', baseUrl: server.url }),
-      openaiCompatible({ baseUrl: server.url }),
+      { ...anthropic({ apiKey: 'sk-replay', baseUrl: server.url }), harness: 'plain', id: 'plain' },
     ] as const
     const client = Client.create({
       plugins: ['local', 'remote'].map((id) => hand({ command, id })),
@@ -417,13 +417,13 @@ describe('createChild', () => {
     await expect(session.child.create({ ...start, hand: 'missing' })).rejects.toThrow(
       Session.InvalidOptionError,
     )
-    // The generic harness reaches no hand, attached or not.
-    const generic = { ...input, model: 'other', provider: 'openaiCompatible' } as const
-    const reason = 'The option `provider` needs to run the model on `codex` or `claude`'
-    await expect(session.child.create(generic)).rejects.toThrow(reason)
+    // The plain harness has no tools for a hand to run, attached or not.
+    const plain = { ...input, model: 'other', provider: 'plain' } as const
+    const reason = 'The option `provider` cannot run the model on `plain` with the hand plugin'
+    await expect(session.child.create(plain)).rejects.toThrow(reason)
     const lazy = Client.create({ plugins: [hand({ command, workspace: '/' })], providers })
     const unattached = await lazy.session.create(settings)
-    await expect(unattached.child.create(generic)).rejects.toThrow(reason)
+    await expect(unattached.child.create(plain)).rejects.toThrow(reason)
     await lazy.dispose()
     const child = await session.child.create(start)
     await session.settle()

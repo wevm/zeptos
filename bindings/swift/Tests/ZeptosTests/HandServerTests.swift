@@ -360,7 +360,7 @@ import Testing
   func runsCellsAsTheGoldensRecord() async throws {
     let dir = try Self.temporary("zeptos-cells-")
     defer { try? FileManager.default.removeItem(atPath: dir) }
-    for name in ["run", "cancel", "callback", "cap"] {
+    for name in ["run", "cancel", "callback", "cap", "background"] {
       try await Self.probe("hand-cells", name, workspace: dir)
     }
   }

@@ -1,0 +1,2 @@
+{"type":"reply","id":1,"result":{"Ok":{"output":"Exit code 143\nCommand timed out after 0s\nstarted","success":false,"structured_result":null,"metadata":null,"process_trace":null}}}
+{"type":"reply","id":2,"result":{"Ok":{"output":[{"type":"text","text":"Script completed\nWall time 0.4 seconds\nOutput:\n"},{"type":"text","text":"background"}],"success":true}}}

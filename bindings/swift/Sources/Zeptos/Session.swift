@@ -569,8 +569,8 @@ import Foundation
             Plugin.Workspace.Call(
               callId: call.operationId.map { "zeptos/code-\($0)" } ?? call.id, cell: call.cell,
               dispatch: dispatch,
-              // The gemini harness's one tool is the codex catalog's `exec_command`.
-              harness: harness == "gemini" ? "codex" : harness == "plain" ? "claude" : harness,
+              // The gemini harness's one tool is the generic one's `exec_command`.
+              harness: harness == "gemini" ? "generic" : harness == "plain" ? "claude" : harness,
               input: call.raw, model: model ?? session.model, name: call.name,
               receipt: call.receipt,
               resumed: resumed, sessionId: sessionId,
@@ -653,9 +653,9 @@ import Foundation
       if maxDepth > 0 && workspace == nil {
         return InvalidOptionError(option: "maxDepth", reason: "needs the workspace plugin")
       }
-      if hands && harness != "codex" && harness != "claude" {
+      if hands && harness == "plain" {
         return InvalidOptionError(
-          option: "harness", reason: "needs to be `codex` or `claude` with the hand plugin")
+          option: "harness", reason: "cannot be `plain` with the hand plugin")
       }
       if orchestration == "code-mode" && harness != "codex" && harness != "claude" {
         return InvalidOptionError(
@@ -728,10 +728,10 @@ import Foundation
           reason: "names a harness that the `\(chosen.id)` provider does not serve")
       }
       let harness = target?.harness ?? chosen.harness ?? "claude"
-      if hands && harness != "codex" && harness != "claude" {
+      if hands && harness == "plain" {
         throw InvalidOptionError(
           option: "provider",
-          reason: "needs to run the model on `codex` or `claude` with the hand plugin")
+          reason: "cannot run the model on `plain` with the hand plugin")
       }
       // A Claude subscription expects Claude Code's prompt.
       if chosen.plan && harness == "claude" && options.system != nil {

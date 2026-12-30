@@ -22,7 +22,7 @@
 //! - `zs_server_receive(handle, text) -> result`: what to do with one frame from the brain, as
 //!   JSON: `send` (frames), `start` (a call or null), `stop` (request ids), and `after` (a frame or
 //!   null). Request ids and budgets are decimal strings, since a JavaScript number holds 53
-//!   bits. A call is `{"id","session","turn","call_id","name","input","notices_ms","budget",
+//!   bits. A call is `{"id","session","turn","call_id","name","input","notices_ms","budget","background",
 //!   "model","compact","output_prefix","resumable"}`, with `input` the raw JSON as a string and
 //!   `notices_ms` and `budget` null when unset.
 //! - `zs_server_finish(handle, call, ran) -> result`: the reply frame of `call`, the JSON
@@ -322,6 +322,7 @@ fn writeCall(out: *json.Out, c: server.Call) json.Error!void {
         }
         try out.raw(",\"model\":");
         try out.string(c.model);
+        try out.raw(if (c.background) ",\"background\":true" else ",\"background\":false");
         try out.raw(if (c.flags.compact) ",\"compact\":true" else ",\"compact\":false");
         try out.raw(
             if (c.flags.output_prefix) ",\"output_prefix\":true" else ",\"output_prefix\":false",
@@ -340,6 +341,7 @@ const CallWire = struct {
     input: json.String,
     notices_ms: ?json.Uint(u64) = null,
     budget: ?json.String = null,
+    background: bool = true,
     model: json.String,
     compact: bool = false,
     output_prefix: bool = false,

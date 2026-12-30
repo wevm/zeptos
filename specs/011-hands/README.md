@@ -159,6 +159,15 @@ knows only the reads that its own process served. The brain therefore sets the f
 Without the flag, the hand asks for a Read of any file that it never served. An older brain sends no
 flag, and an older hand ignores it.
 
+### Tools per harness
+
+A hand serves the claude and codex catalogs at once. A request from the generic, gemini or grok
+harness therefore names the tools of its harness in `selected_tools`, and the hand refuses any other.
+The grok harness calls `Bash`, `Read` and `Edit` under its own names.
+
+A selection without `TaskStop` belongs to a model that cannot stop a background command. The hand
+then ends each Bash command at its timeout. The plain harness has no tools and takes no hand.
+
 ### Request IDs
 
 Replies outlive a connection, so two brains that count from 1 would read each other's replies. Each
@@ -177,6 +186,9 @@ which is below $4.5 \times 10^{-10}$ for a million requests each.
 
 Calls to one hand go out side by side, at most 64 on a connection of the native brain. A session and
 a hand each run at most 16 at once. The hand runs the Claude tools and `sh.command` one at a time.
+`exec_command` and `apply_patch` wait for none of them, so an agent on another harness works while its
+lead's Bash runs.
+
 `CancelTurn` waits for the requests before it in TypeScript and Swift, whose sessions do not wait for
 its reply. The native session waits for the reply, so it sends `CancelTurn` beside the calls of other
 agents.

@@ -178,12 +178,10 @@ export fn zh_call(
                 .session_id = session,
                 .call_id = call_id,
                 .turn_id = turn_id,
-                .output_token_budget = remote.outputTokenBudget(
-                    std.mem.eql(u8, harness, "claude"),
-                    model,
-                ),
+                .output_token_budget = remote.outputTokenBudget(harness, model),
                 .host_context = host_context,
             },
+            .selected_tools = remote.selectedTools(harness),
         },
     }, std.math.cast(u32, size) orelse return null);
 }
@@ -233,7 +231,7 @@ export fn zh_cell(
         .session_id = session,
         .call_id = call_id,
         .turn_id = turn_id,
-        .output_token_budget = remote.outputTokenBudget(std.mem.eql(u8, harness, "claude"), model),
+        .output_token_budget = remote.outputTokenBudget(harness, model),
         .host_context = host_context,
     } };
     const operation: remote.Operation = if (std.mem.eql(u8, name, "wait")) .{
