@@ -103,16 +103,16 @@ pub fn toolInfo(name: []const u8) ?claude.ToolInfo {
     return null;
 }
 
-/// The input items for one user prompt, comma-joined. A session's first prompt follows the
-/// environment.
+/// The input items for one user prompt, comma-joined. With `moved`, the environment comes first: on
+/// a session's first prompt, and on the first one after the turn's hand changed.
 pub fn writePrompt(
     out: *json.Out,
     options: Options,
     text: []const u8,
     files: []const attachments.Attachment,
-    first: bool,
+    moved: bool,
 ) json.Error!void {
-    if (first and options.tools) {
+    if (moved and options.tools) {
         try writeEnvironment(out, options.env);
         try out.byte(',');
     }

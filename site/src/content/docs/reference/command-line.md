@@ -57,7 +57,7 @@ Use `zeptos send --agent 1 SESSION 'Summarize the failures'` to follow up with a
 
 ## Run tools remotely
 
-`zeptos hand` serves tool calls in a directory. On the codex and claude harnesses, `--runner-connect` runs a turn's tool calls on a hand that listens. `--hand` runs them on a hand a command starts, such as one over `ssh`.
+`zeptos hand` serves tool calls in a directory. On any harness but plain, `--runner-connect` runs a turn's tool calls on a hand that listens. `--hand` runs them on a hand a command starts, such as one over `ssh`.
 
 `zeptos` dials a dropped connection again for 30 s, and the call in flight runs at most once:
 

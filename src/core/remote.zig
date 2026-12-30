@@ -267,14 +267,33 @@ fn result(arena: std.mem.Allocator, r: json.Raw) Error!Result {
 }
 
 /// A call's `output_token_budget`. On the codex harness it is `Model::tool_output_token_budget`:
-/// unbounded for a model Codex knows and 2,500 tokens otherwise, as `zeptos exec` sets it. The claude
-/// harness's tools keep their own caps, as on a local workspace, so their budget is unbounded and
-/// a Read takes no room for `allow_large` (`src/host/hand_server.zig`).
-pub fn outputTokenBudget(claude: bool, model: []const u8) u64 {
-    const budget: u64 = if (claude or codex.known(model) != null) std.math.maxInt(u64) else 2500;
-    if (claude) std.debug.assert(budget == std.math.maxInt(u64));
+/// unbounded for a model the harness knows, and 2,500 for any other, which the generic and gemini
+/// harnesses share. The claude and grok harnesses' tools keep their own caps, as on a local
+/// workspace, so their budget is unbounded.
+pub fn outputTokenBudget(harness: []const u8, model: []const u8) u64 {
+    const own_caps = std.mem.eql(u8, harness, "claude") or std.mem.eql(u8, harness, "grok");
+    const budget: u64 = if (own_caps or codex.known(model) != null) std.math.maxInt(u64) else 2500;
+    if (own_caps) std.debug.assert(budget == std.math.maxInt(u64));
     std.debug.assert(budget > 0);
     return budget;
+}
+
+/// The tools a session on `harness` may run on a hand, or null for every tool. A hand serves the
+/// claude and codex catalogs at once, so a grok model could run `apply_patch`, which its harness
+/// never offers. `sh.command` carries `run_on_hand`. The claude and codex harnesses send none, as
+/// before.
+pub fn selectedTools(harness: []const u8) ?[]const []const u8 {
+    const Row = struct { harness: []const u8, tools: []const []const u8 };
+    const rows = [_]Row{
+        .{ .harness = "gemini", .tools = &.{ "exec_command", "apply_patch", "sh.command" } },
+        .{ .harness = "generic", .tools = &.{ "exec_command", "apply_patch", "sh.command" } },
+        .{ .harness = "grok", .tools = &.{ "Bash", "Read", "Edit", "sh.command" } },
+    };
+    for (rows) |row| {
+        std.debug.assert(row.tools.len > 0);
+        if (std.mem.eql(u8, row.harness, harness)) return row.tools;
+    }
+    return null;
 }
 
 /// A `RemoteContext` as serde writes it: `turn_id`, `instruction_revision`, and `host_context`

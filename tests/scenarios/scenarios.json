@@ -12660,6 +12660,125 @@
     ]
   },
   {
+    "name": "hand-generic-agents",
+    "note": "The agents of a generic session run their commands on the session's hand. Each request matches `generic-agents` but for the hand's lines.",
+    "fixture": "zeptos/generic-agents.json",
+    "mode": "script",
+    "provider": "openaiCompatible",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic",
+      "maxDepth": 1
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "Then say bye.",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hand-grok-agents",
+    "note": "The agents of a grok session run their commands on the session's hand. Each request matches `grok-agents` but for the hand's lines.",
+    "fixture": "zeptos/grok-agents.json",
+    "mode": "script",
+    "provider": "xai",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok",
+      "maxDepth": 1
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "Then say bye.",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hand-agents-lead-mixed",
+    "note": "A Claude lead on a hand starts a Chat Completions agent on another provider. The agent's commands and patches run on the lead's hand, and the lead reads the file that the agent wrote.",
+    "fixture": "zeptos/hand-agents-lead-mixed.json",
+    "mode": "script",
+    "concurrent": true,
+    "mixed": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5",
+      "harness": "claude",
+      "effort": "high",
+      "maxTokens": 4000,
+      "maxDepth": 1
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "hand-agents-child-model",
     "note": "The calls of agents-child-model with the tools on a hand, which cuts each call's output at the budget its context names. A child's calls name its own model and budget, not the root's.",
     "fixture": "zeptos/hand-agents-child-model.json",
@@ -17310,6 +17429,161 @@
       {
         "send": {
           "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hand-generic-tools",
+    "note": "The generic harness's commands run on the hand.",
+    "fixture": "zeptos/generic-tools.json",
+    "provider": "openaiCompatible",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-chat",
+      "harness": "generic"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "do it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hand-gemini-tools",
+    "note": "The gemini harness's commands run on the hand, and answer in call order.",
+    "fixture": "zeptos/gemini-tools.json",
+    "provider": "google",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "gemini-helium",
+      "harness": "gemini"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "do it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hand-grok-tools",
+    "note": "The grok harness's three tools run as the hand's Bash, Read, and Edit, and history keeps the names the model called.",
+    "fixture": "zeptos/grok-tools.json",
+    "provider": "xai",
+    "workspace": {
+      "notes.txt": "old line\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "fix it",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hand-grok-switch",
+    "note": "A grok session moves from one named hand to another between turns. The second prompt states the new hand's directory, and its command runs there.",
+    "fixture": "zeptos/hand-grok-switch.json",
+    "provider": "xai",
+    "workspace": {
+      "cloud/location": "cloud\n",
+      "local/location": "local\n"
+    },
+    "hand": {
+      "ids": [
+        "cloud",
+        "local"
+      ]
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok",
+      "hand": "cloud"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "where?",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "hand": "local",
+          "prompt": "and now?",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "hand-grok-timeout",
+    "note": "A command of the grok harness ends at its timeout on a hand, as in a local workspace, since the harness offers no tool that stops a background command. A read past the size limit is refused without naming `allow_large`, which the harness does not offer.",
+    "fixture": "zeptos/hand-grok-timeout.json",
+    "provider": "xai",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": {
+      "transport": "stdio"
+    },
+    "session": {
+      "id": "s",
+      "model": "grok-4.7",
+      "harness": "grok"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
           "requestId": "r1"
         }
       },

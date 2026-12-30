@@ -37,8 +37,8 @@ const decoder = new TextDecoder()
 /** Writes and reads the hand frames, as `zeptos-workspace.wasm` does. */
 export type Codec = {
   /**
-   * The `request` frame of a `Call`, with the brain's flags. `harness`, `codex` or `claude`, picks
-   * the output token budget.
+   * The `request` frame of a `Call`, with the brain's flags. `harness` picks the
+   * output token budget and the tools that the hand may run.
    */
   call(options: {
     callId: string

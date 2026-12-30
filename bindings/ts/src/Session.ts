@@ -667,9 +667,9 @@ export async function create<
           cell: call.cell,
           dispatch,
           harness: (() => {
-            // The gemini harness's one tool is the codex catalog's `exec_command`.
+            // The gemini harness's one tool is the generic one's `exec_command`.
             const { harness } = target
-            if (harness === 'gemini') return 'codex'
+            if (harness === 'gemini') return 'generic'
             if (harness === undefined || harness === 'plain') return 'claude'
             return harness
           })(),
@@ -785,9 +785,9 @@ export async function create<
       return { option: 'deadline', reason: 'cannot accompany named hands' }
     if (maxDepth > 0 && !environment)
       return { option: 'maxDepth', reason: 'needs the workspace plugin' }
-    // A hand's catalog holds the codex and claude harnesses' tools, as in `zeptos`.
-    if (hands && harness !== 'codex' && harness !== 'claude')
-      return { option: 'harness', reason: 'needs to be `codex` or `claude` with the hand plugin' }
+    // The plain harness has no tools for a hand to run.
+    if (hands && harness === 'plain')
+      return { option: 'harness', reason: 'cannot be `plain` with the hand plugin' }
     // Code Mode runs on the codex and claude harnesses, as in `zeptos`.
     if (orchestration === 'code-mode' && harness !== 'codex' && harness !== 'claude')
       return { option: 'harness', reason: 'needs to be `codex` or `claude` with Code Mode' }
@@ -846,10 +846,10 @@ export async function create<
   const agentHarness = (chosen: Provider.Provider, model: string): Provider.Harness => {
     const own =
       routeModel(chosen, { harness: undefined, model })?.harness ?? chosen.harness ?? 'claude'
-    if (hands && own !== 'codex' && own !== 'claude')
+    if (hands && own === 'plain')
       throw new InvalidOptionError({
         option: 'provider',
-        reason: 'needs to run the model on `codex` or `claude` with the hand plugin',
+        reason: 'cannot run the model on `plain` with the hand plugin',
       })
     // A Claude subscription expects Claude Code's prompt.
     if (chosen.plan && own === 'claude' && options.system)
@@ -2407,7 +2407,7 @@ export declare namespace create {
      * Completions requests, for `openaiCompatible()` and any other model. `gemini` sends zeptos's
      * own prompt and shell tool as Interactions requests, for `google()`.
      * `grok` sends zeptos's own prompt and tools as xAI Responses requests, and is the default of
-     * `xai()`. It calls its tools directly and offers no hand or background task. Throws {@link InvalidOptionError} for a harness the provider does
+     * `xai()`. It calls its tools directly and offers no background task. Throws {@link InvalidOptionError} for a harness the provider does
      * not serve. @default the harness the provider names for the model, such as `generic` on
      * `groq()`, else 'claude'
      */

@@ -559,7 +559,8 @@ pub const HandContext = struct {
     output_token_budget: u64 = 2500,
     /// The id drawn for the session's host, which the hand keys its state by.
     host_context: []const u8 = "",
-    /// The harness whose texts and yields the hand's cells take, `codex` or `claude`.
+    /// The harness of the session or the agent, whose tools the hand may run and whose texts and
+    /// yields its cells take.
     harness: []const u8 = "codex",
     /// The session has no past, so its model read no file before this process.
     fresh: bool = false,
@@ -940,6 +941,7 @@ fn handCall(
                 .output_token_budget = context.output_token_budget,
                 .host_context = context.host_context,
             },
+            .selected_tools = core.remote.selectedTools(context.harness),
         },
     }, asked) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,

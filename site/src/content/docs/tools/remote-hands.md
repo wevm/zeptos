@@ -1,6 +1,6 @@
 # Remote hands
 
-The `hand()` plugin runs the codex or claude harness's tool calls on a hand, over a command's stdio or a WebSocket. A cell on the hand calls the session's host tools back through the session.
+The `hand()` plugin runs the tool calls of any harness but `plain` on a hand, over a command's stdio or a WebSocket. A cell on the hand calls the session's host tools back through the session.
 
 A Claude session with `maxDepth` runs its cells beside the session, which serves the agent tools, and every agent's tool calls on the hand, as `zeptos exec --max-depth N --hand COMMAND` does:
 

@@ -822,6 +822,7 @@ fn callRun(c: *Connection, s: *Slot) error{OutOfMemory}!decide.Ran {
     if (!codex) c.serial.lock(c.io) catch return .cancelled;
     defer if (!codex) c.serial.unlock(c.io);
     // The hand gives Read the call's budget as its room.
+    if (!codex) workspace.background = s.call.background;
     if (!codex) workspace.tools.resumed = !s.call.flags.fresh;
     if (!codex) workspace.tools.read_room = if (s.call.budget == std.math.maxInt(
         u64,
@@ -833,11 +834,14 @@ fn callRun(c: *Connection, s: *Slot) error{OutOfMemory}!decide.Ran {
         s.call.budget,
     ) else try workspace.run(s.call.name, s.call.input, s.call.call_id);
     defer workspace.gpa.free(ran.text);
-    // Background tasks that ended join the call's output.
-    if (codex) c.serial.lockUncancelable(c.io);
-    const notices = drain(c, arena);
-    if (codex) c.serial.unlock(c.io);
-    const tail = try notices;
+    // Background tasks that ended join the call's output. A codex call leaves them to the Claude
+    // tool that holds `serial`, since an agent's command must not wait for its lead's Bash.
+    const tail: []const []const u8 = if (!codex)
+        try drain(c, arena)
+    else if (c.serial.tryLock()) tail: {
+        defer c.serial.unlock(c.io);
+        break :tail try drain(c, arena);
+    } else &.{};
     c.mutex.lockUncancelable(c.io);
     const cancelled = s.cancelled;
     c.mutex.unlock(c.io);

@@ -101,6 +101,9 @@ pub const Call = struct {
     /// The call's `output_token_budget`, which cuts an `exec_command` output and is Read's room.
     budget: u64 = std.math.maxInt(u64),
     model: []const u8 = "",
+    /// Whether a Bash command may run in the background. False for a session whose selected tools
+    /// leave out `TaskStop`, whose model could not stop one, so each command ends at its timeout.
+    background: bool = true,
     /// The request's `compact`, `output_prefix`, and `resumable`, which shape the reply.
     flags: core.hands.Flags = .{},
 };
@@ -689,6 +692,7 @@ pub const Server = struct {
             .input = if (call.input.bytes.len > 0) call.input.bytes else "{}",
             .budget = if (call.context.output_token_budget) |b| b.value else std.math.maxInt(u64),
             .model = if (call.context.model) |m| m.value else "",
+            .background = if (selection) |names| permits(names, "TaskStop") else true,
             .flags = flags,
         });
     }

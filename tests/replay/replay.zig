@@ -2580,6 +2580,19 @@ const codex_cases = [_]CodexCase{
         .model = "grok-4.7",
         .grok = true,
     },
+    // The same tools on a stdio hand, whose results the model reads as it reads a local workspace's.
+    .{
+        .golden = "grok-hand-tools",
+        .fixture = "zeptos/grok-tools.json",
+        .prompt = "fix it",
+        .requests = &.{ "req-0.json", "req-1.json", "req-2.json", "req-3.json" },
+        .file = .{ .name = "notes.txt", .bytes = "old line\n" },
+        .after = "new line\n",
+        .model = "grok-4.7",
+        .grok = true,
+        .hand = true,
+        .stdio = true,
+    },
     // The final message is the output, so stdout holds it once.
     .{
         .golden = "grok-structured-output",
@@ -2991,9 +3004,10 @@ fn matchesCodex(
     const hand_work = try std.fs.path.join(arena, &.{ base, "hand" });
     for ([_][]const u8{ work, record, home, hand_work }) |dir| try cwd.createDirPath(io, dir);
     defer cwd.deleteTree(io, base) catch {};
+    const tool_dir = if (case.hand) hand_work else work;
     if (case.file) |file| try cwd.writeFile(
         io,
-        .{ .sub_path = try std.fs.path.join(arena, &.{ work, file.name }), .data = file.bytes },
+        .{ .sub_path = try std.fs.path.join(arena, &.{ tool_dir, file.name }), .data = file.bytes },
     );
 
     const fixture = try std.fs.path.join(arena, &.{ fixtures, case.fixture });
@@ -3093,6 +3107,19 @@ fn matchesCodex(
                 try std.fs.path.join(arena, &.{ fixtures, schema }),
                 arena,
             ),
+            case.prompt,
+        }
+    else if (case.grok and case.hand)
+        &.{
+            zeptos_abs,
+            "exec",
+            "--harness",
+            "grok",
+            "--ephemeral",
+            "-m",
+            case.model,
+            if (case.stdio) "--hand" else "--runner-connect",
+            runner,
             case.prompt,
         }
     else if (case.grok)
@@ -3196,6 +3223,7 @@ fn matchesCodex(
         );
         for ([_][]const u8{
             "sk-replay",
+            "xai-replay",
             "authorization",
             "Bearer",
         }) |secret| if (frames.len == 0 or std.mem.indexOf(u8, frames, secret) != null) {
@@ -3241,14 +3269,14 @@ fn matchesCodex(
     var real_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const real = real_buffer[0..try cwd.realPathFile(
         io,
-        if (case.hand) hand_work else work,
+        tool_dir,
         &real_buffer,
     )];
     const golden = try goldenPath(arena, fixtures, case.golden);
     if (case.after) |want| {
         const got = try cwd.readFileAlloc(
             io,
-            try std.fs.path.join(arena, &.{ work, case.file.?.name }),
+            try std.fs.path.join(arena, &.{ tool_dir, case.file.?.name }),
             arena,
             .limited(1 << 20),
         );
@@ -3264,7 +3292,7 @@ fn matchesCodex(
         const ours = try canonicalCodex(
             arena,
             try bodyOf(arena, io, ours_path),
-            &.{ real, if (case.hand) hand_work else work },
+            &.{ real, tool_dir },
         );
         if (update) try writeGolden(arena, io, ours_path, golden_file, ours, null);
         const theirs = try canonicalCodex(arena, try bodyOf(arena, io, golden_file), &.{});
@@ -8092,7 +8120,7 @@ const refusals = [_]Refusal{
     },
     .{
         .argv = &.{ "exec", "--hand", "zeptos hand --stdio", "--harness", "plain", "hi" },
-        .stderr = "zeptos: --hand needs the codex or claude harness\n",
+        .stderr = "zeptos: --hand needs a harness with tools, not plain\n",
     },
     // H3: a hand whose catalog names no `runtime_id` could not show that it restarted.
     .{
@@ -8105,12 +8133,10 @@ const refusals = [_]Refusal{
             "--runner-connect",
             "ws://127.0.0.1:1",
             "--harness",
-            "generic",
-            "-m",
-            "m",
+            "plain",
             "hi",
         },
-        .stderr = "zeptos: --runner-connect needs the codex or claude harness\n",
+        .stderr = "zeptos: --runner-connect needs a harness with tools, not plain\n",
     },
     .{
         .argv = &.{ "exec", "--harness", "codex", "hi" },
@@ -8129,12 +8155,6 @@ const refusals = [_]Refusal{
         .env = &.{.{ "XAI_API_KEY", "k" }},
         .stderr = "zeptos: nobody has checked xai with zeptos yet\n" ++
             "zeptos: the grok harness has no code mode\n",
-    },
-    .{
-        .argv = &.{ "exec", "--harness", "grok", "-m", "m", "--hand", "true", "hi" },
-        .env = &.{.{ "XAI_API_KEY", "k" }},
-        .stderr = "zeptos: nobody has checked xai with zeptos yet\n" ++
-            "zeptos: --hand needs the codex or claude harness\n",
     },
     // Both harnesses speak Responses, and each vendor's endpoint takes one harness's requests.
     .{

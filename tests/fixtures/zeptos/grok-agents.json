@@ -44,7 +44,9 @@
    "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_ga3\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_ga3\", \"call_id\": \"call-child-submit\", \"name\": \"submit_result\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_ga3\", \"delta\": \"{\\\"output\\\"\"}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_ga3\", \"delta\": \": \\\"hello\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_ga3\", \"arguments\": \"{\\\"output\\\": \\\"hello\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_ga3\", \"call_id\": \"call-child-submit\", \"name\": \"submit_result\", \"arguments\": \"{\\\"output\\\": \\\"hello\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_ga3\", \"status\": \"completed\", \"model\": \"grok-4.7\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\ndata: [DONE]\n\n"
   },
   "when": "call-child-run",
-  "unless": "call-child-submit"
+  "unless": "call-child-submit",
+  "after": 4,
+  "delay_ms": 500
  },
  {
   "request": {
@@ -76,7 +78,9 @@
    "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_ga5\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_ga5\", \"call_id\": \"call-root-nap\", \"name\": \"run_terminal_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_ga5\", \"delta\": \"{\\\"command\\\": \\\"sleep 3\\\",\"}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 0, \"item_id\": \"fc_ga5\", \"delta\": \" \\\"description\\\": \\\"Nap\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 0, \"item_id\": \"fc_ga5\", \"arguments\": \"{\\\"command\\\": \\\"sleep 3\\\", \\\"description\\\": \\\"Nap\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"function_call\", \"id\": \"fc_ga5\", \"call_id\": \"call-root-nap\", \"name\": \"run_terminal_command\", \"arguments\": \"{\\\"command\\\": \\\"sleep 3\\\", \\\"description\\\": \\\"Nap\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_ga5\", \"status\": \"completed\", \"model\": \"grok-4.7\", \"output\": [], \"usage\": {\"input_tokens\": 30, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 5, \"output_tokens_details\": {\"reasoning_tokens\": 0}, \"total_tokens\": 35}}}\n\ndata: [DONE]\n\n"
   },
   "when": "call-root-spawn",
-  "unless": "call-root-nap"
+  "unless": "call-root-nap",
+  "after": 1,
+  "delay_ms": 1000
  },
  {
   "request": {

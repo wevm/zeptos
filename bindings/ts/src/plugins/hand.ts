@@ -1,5 +1,5 @@
 /**
- * The hand: runs the codex or claude harness's tool calls on a hand, a `zeptos hand`
+ * The hand: runs the harness's tool calls on a hand, a `zeptos hand`
  * process, in place of a local workspace, as `zeptos exec --runner-connect` and `zeptos exec --hand` do
  * (`src/host/hand.zig`, `src/host/drive.zig`). It runs in replace mode, the only one `zeptos` serves.
  * `connect` returns a WebSocket, a type that Zig lacks, so Zig has no `connect`.
@@ -15,7 +15,7 @@ import * as Plugin from '../Plugin.js'
  * `command` starts under `sh -c`, one JSON frame a line, such as `ssh HOST zeptos hand --stdio`. The
  * hand's catalog names it, and the harness tells the model the hand's workspace and tool count.
  * The permitted workspace calls of a reply go to the hand side by side. Each turn ends with
- * `CancelTurn`. Needs the codex or claude harness. The brain runs cells locally and checks
+ * `CancelTurn`. Needs any harness but `plain`, which has no tools. The brain runs cells locally and checks
  * `allowedTools` before each nested workspace call. A single unnamed hand attaches at session
  * open and throws `Hand.AttachError` after 40 s.
  * Named hands attach on first use and stay open until the session closes. A failed attachment

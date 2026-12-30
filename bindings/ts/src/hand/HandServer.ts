@@ -462,7 +462,8 @@ async function session(options: {
         return await workspace.run({
           budget: call.budget === null ? noBudget : BigInt(call.budget),
           callId: call.call_id,
-          harness: codex ? 'codex' : 'claude',
+          // The workspace runs the `grok` harness's Bash with no background command.
+          harness: codex ? 'codex' : call.background ? 'claude' : 'grok',
           input: call.input,
           model: call.model,
           name: call.name,

@@ -78,8 +78,8 @@ pub const HandOptions = struct {
     scope: plugin.Hand.Scope = .inherit,
 };
 
-/// Returns a plugin that attaches each session to a hand, which runs the codex or claude harness's
-/// tool calls side by side, as `zeptos exec --runner-connect` and `--hand` do. With `max_depth`,
+/// Returns a plugin that attaches each session to a hand, which runs the tool calls of any harness but
+/// plain side by side, as `zeptos exec --runner-connect` and `--hand` do. With `max_depth`,
 /// the cells run here, where the agent tools are, and every agent's calls go to the hand. Each
 /// turn ends on the hand with `CancelTurn`. The TypeScript package's `hand()`, without its
 /// `connect`: Zig has no WebSocket type for one to return, so a host whose hand dials in serves

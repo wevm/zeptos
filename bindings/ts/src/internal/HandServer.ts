@@ -34,6 +34,8 @@ export type Options = {
 
 /** One call the brain asked for, as `zh_server_receive` writes it. */
 export type Call = {
+  /** Whether a Bash command may run in the background, or ends at its timeout. */
+  background: boolean
   /** The call's `output_token_budget` as a decimal u64, or `null` when it names none. */
   budget: string | null
   /** The model's id for the call, empty when the request names none. */

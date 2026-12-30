@@ -768,8 +768,7 @@ pub const Session = struct {
         };
         if (!served) return error.HarnessUnavailable;
         const hands = self.hand != null or self.default_hand != null;
-        if (hands and target.harness != .claude and target.harness != .codex)
-            return error.HandUnavailable;
+        if (hands and target.harness == .plain) return error.HandUnavailable;
         // A Claude subscription expects Claude Code's prompt.
         if (provider.plan != null and target.harness == .claude and
             self.places.options.system != null) return error.InvalidCommand;
@@ -1080,12 +1079,10 @@ pub const Session = struct {
             if (try sandbox.refused(gpa, s.files) != null) return error.InvalidCommand;
         }
         const hand_target: ?plugin.Hand = if (workspace) |w| w.hand else null;
-        // A hand's catalog holds the codex and claude harnesses' tools, as in `zeptos`. The hand's
-        // frames live beside the codex family.
-        if (hand_target != null and (!engine.serves(
-            .codex,
-        ) or (options.harness != .codex and
-            options.harness != .claude))) return error.HandUnavailable;
+        // The plain harness has no tools for a hand to run. The hand's frames live beside the codex
+        // family.
+        if (hand_target != null and (!engine.serves(.codex) or options.harness == .plain))
+            return error.HandUnavailable;
         // Code Mode runs on the codex and claude harnesses, as in `zeptos`, and its cells call the
         // plugin tools as nested tools.
         const code_harness = (options.harness == .codex and engine.serves(
@@ -1193,9 +1190,9 @@ pub const Session = struct {
                 .session_id = self.id,
                 .output_token_budget = @import(
                     "core",
-                ).remote.outputTokenBudget(options.harness == .claude, model),
+                ).remote.outputTokenBudget(@tagName(options.harness.?), model),
                 .host_context = &self.host_context,
-                .harness = if (options.harness == .claude) "claude" else "codex",
+                .harness = @tagName(options.harness.?),
                 .fresh = true,
             };
             if (target.id == null) self.hand = if (target.scope == .isolate)
@@ -2866,7 +2863,7 @@ pub const Session = struct {
         };
         const model = options.model orelse return error.InvalidCommand;
         const hands = self.hand != null or self.default_hand != null;
-        if (hands and harness != .claude and harness != .codex) return error.HandUnavailable;
+        if (hands and harness == .plain) return error.HandUnavailable;
         var net: ?host.net.Net = null;
         var identity: ?[]const u8 = null;
         var plan = self.plan;
@@ -2920,7 +2917,12 @@ pub const Session = struct {
             w.background = harness != .grok;
             if (w.codex) w.model = try self.data.allocator().dupe(u8, model);
         }
-        if (hands) self.hand_context.harness = @tagName(harness);
+        if (hands) {
+            self.hand_context.harness = @tagName(harness);
+            self.hand_context.output_token_budget = @import(
+                "core",
+            ).remote.outputTokenBudget(@tagName(harness), model);
+        }
         self.harness = harness;
         self.provider_at = @intCast(at);
     }
@@ -3422,7 +3424,7 @@ pub const Session = struct {
             self.hand_context.model = try self.data.allocator().dupe(u8, model);
             self.hand_context.output_token_budget = @import(
                 "core",
-            ).remote.outputTokenBudget(std.mem.eql(u8, self.hand_context.harness, "claude"), model);
+            ).remote.outputTokenBudget(self.hand_context.harness, model);
         }
         if (self.workspace) |*w| if (w.codex and !std.mem.eql(u8, w.model, model)) {
             w.model = try self.data.allocator().dupe(u8, model);
