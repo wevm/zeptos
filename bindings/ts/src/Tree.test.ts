@@ -562,10 +562,7 @@ describe('createChild', () => {
     await expect(session.child.create({ ...start, model: 'other' })).rejects.toThrow(
       Session.InvalidOptionError,
     )
-    expect(sent).toStrictEqual([
-      `custom-first ${first.url}`,
-      `custom-second ${second.url}`,
-    ])
+    expect(sent).toStrictEqual([`custom-first ${first.url}`, `custom-second ${second.url}`])
     await client.dispose()
     await Promise.all([lead.close(), first.close(), second.close()])
   })
