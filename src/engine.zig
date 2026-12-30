@@ -3862,8 +3862,12 @@ pub const Engine = struct {
             "  // ", text.items, "\n  provider?: ", union_.items, ";\n",
         }));
         std.debug.assert(types.len > 2);
-        try self.replace(&self.providers_schema, schema);
+        // Both change or neither, so a failed allocation leaves the last list whole.
+        const kept = try self.gpa.dupe(u8, schema);
+        errdefer self.gpa.free(kept);
         try self.replace(&self.providers_types, types[1 .. types.len - 1]);
+        self.gpa.free(self.providers_schema);
+        self.providers_schema = kept;
     }
 
     /// `text` as a JSON string, in `arena`.

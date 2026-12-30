@@ -17286,12 +17286,6 @@
       },
       {
         "wait": "r1"
-      },
-      {
-        "childWait": {
-          "id": 1,
-          "requestId": "agent-task"
-        }
       }
     ]
   },
@@ -17321,18 +17315,6 @@
       },
       {
         "wait": "r1"
-      },
-      {
-        "childWait": {
-          "id": 1,
-          "requestId": "agent-task"
-        }
-      },
-      {
-        "childWait": {
-          "id": 2,
-          "requestId": "agent-task"
-        }
       }
     ]
   }
