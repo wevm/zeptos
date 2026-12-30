@@ -107,7 +107,7 @@
      {
       "id": "toolu_02Pause",
       "input": {
-       "command": "touch paused; sleep 2",
+       "command": "touch paused; sleep 5",
        "description": "Pause"
       },
       "name": "Bash",

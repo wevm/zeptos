@@ -268,7 +268,8 @@ fn tree(
         if ((try checked.getOrPut(arena, key)).found_existing) continue;
         const unpatched = try build(arena, io, environ, root, zig, m.check);
         if (unpatched.end != .pass) {
-            const tail = unpatched.stderr[unpatched.stderr.len -| (16 << 10)..];
+            // A check such as replay can print its failure first and its passing cases after.
+            const tail = unpatched.stderr[unpatched.stderr.len -| (1 << 20)..];
             std.debug.print(
                 "{s}\nFAIL zig build {s} does not pass on the unpatched {s}\n",
                 .{ tail, key, table.file },

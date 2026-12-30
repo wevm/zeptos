@@ -597,6 +597,7 @@ const Server = struct {
         );
         const e = exchange_found.?;
         if (e.hold) return c.waitForClose();
+        if (e.after) |index| try s.waitAnswered(index);
         if (e.delay_ms) |delay| try s.io.sleep(.fromMilliseconds(@intCast(delay)), .awake);
         if (options.sim and e.forward) return s.forward(
             c,
@@ -620,6 +621,7 @@ const Server = struct {
             if (e.stall != null) return c.waitForClose();
             return false;
         }
+        defer s.markAnswered(e);
         if (s.jitter) |seed| return s.jittered(c, request, e, seed, n);
         const first_us = monotonicUs(s.io);
         try request.respond(e.body, .{
@@ -628,6 +630,28 @@ const Server = struct {
         });
         if (s.timing) if (s.record) |dir| s.writeTiming(c, dir, n, first_us, monotonicUs(s.io));
         return true;
+    }
+
+    /// Waits until the routed script's exchange `index` has answered, at most 10 s, so a run that
+    /// never asks for it ends and shows what it did instead.
+    fn waitAnswered(s: *Server, index: usize) Io.Cancelable!void {
+        for (0..1000) |_| {
+            s.mutex.lockUncancelable(s.io);
+            const done = index >= s.script.answered.len or s.script.answered[index];
+            s.mutex.unlock(s.io);
+            if (done) return;
+            try s.io.sleep(.fromMilliseconds(10), .awake);
+        }
+        s.log("exchange {d} did not answer within 10 s", .{index});
+    }
+
+    /// Lets the exchanges after `e` answer. A queued exchange is a copy outside the script.
+    fn markAnswered(s: *Server, e: *const Exchange) void {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        for (s.script.exchanges, 0..) |*own, i| {
+            if (own == e and i < s.script.answered.len) s.script.answered[i] = true;
+        }
     }
 
     /// Sends an SSE `ping` event every `ms` milliseconds until a write fails, because the client

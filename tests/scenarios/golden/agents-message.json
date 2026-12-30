@@ -7491,7 +7491,7 @@
          "id": "toolu_02Pause",
          "name": "Bash",
          "input": {
-          "command": "touch paused; sleep 2",
+          "command": "touch paused; sleep 5",
           "description": "Pause"
          }
         }
@@ -8356,7 +8356,7 @@
     "fields": [
      "tool_use",
      " ",
-     "{\"type\":\"tool_use\",\"id\":\"toolu_02Pause\",\"name\":\"Bash\",\"input\":{\"command\":\"touch paused; sleep 2\",\"description\":\"Pause\"}"
+     "{\"type\":\"tool_use\",\"id\":\"toolu_02Pause\",\"name\":\"Bash\",\"input\":{\"command\":\"touch paused; sleep 5\",\"description\":\"Pause\"}"
     ]
    },
    {
@@ -8758,7 +8758,7 @@
      "call_id": "toolu_02Pause",
      "tool": "Bash",
      "arguments": {
-      "command": "touch paused; sleep 2",
+      "command": "touch paused; sleep 5",
       "description": "Pause"
      },
      "model_call_index": 0
