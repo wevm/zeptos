@@ -938,20 +938,23 @@ import Foundation
       let cells = codeMode && (harness == "claude" || harness == "codex")
       // The effort, the token limit, and the window that the caller chose are for the lead's model.
       let own: [String: JSON?] = [
-        "context_window_tokens": .some(nil), "effort": .some(nil), "harness": .string(harness),
-        "instructions": .some(text(rules?.instructions)), "max_tokens": .some(nil),
-        "model": .some(nil), "orchestration": .some(cells ? "code-mode" : nil),
-        "plan": .some(chosen.plan ? .bool(true) : nil),
-        "skills": .some(text(rules?.skills)),
-        "timezone": .some(
-          Session.readsTimezone(harness) ? .string(Session.timezone()) : nil),
+        "context_window_tokens": nil, "effort": nil, "harness": .string(harness),
+        "instructions": text(rules?.instructions), "max_tokens": nil, "model": nil,
+        "orchestration": cells ? .string("code-mode") : nil,
+        "plan": chosen.plan ? .bool(true) : nil, "skills": text(rules?.skills),
+        "timezone": Session.readsTimezone(harness) ? .string(Session.timezone()) : nil,
       ]
-      let shared = opening.map { field in (field.0, own[field.0] ?? field.1) }
+      let shared: [(String, JSON?)] = opening.map { field in
+        if let value = own[field.0] { return (field.0, value) }
+        return field
+      }
       profiles[place] = { model in
         // A `route` may serve each model at a URL of its own.
         let provider = chosen.route?(model, harness).map { chosen.at($0.baseUrl) } ?? chosen
         let identity: JSON? = .string("\(provider.id) \(provider.baseUrl)")
-        let settings = shared.map { field in field.0 == "provider" ? (field.0, identity) : field }
+        let settings: [(String, JSON?)] = shared.map { field in
+          field.0 == "provider" ? (field.0, identity) : field
+        }
         return AgentTree.Profile(
           effort: "", harness: harness, limiter: limiter, priceOf: chosen.price,
           provider: provider, settings: Array(JSON.object(settings).text.dropLast().utf8),
