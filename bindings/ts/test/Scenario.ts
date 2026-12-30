@@ -565,8 +565,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
     })
   }
 
-  const date = new Date().toISOString().slice(0, 10)
-  const fix = (value: unknown) => normalize(value, workdir, date)
+  const fix = (value: unknown) => normalize(value, workdir)
   const order = (a: string, b: string) => {
     if (a < b) return -1
     return a > b ? 1 : 0
@@ -818,21 +817,20 @@ const markers = [
 const facts = ['OS Version: ', 'operating_system: ', 'Platform: ', 'Time zone: ', '<timezone>']
 
 /**
- * `value` with `workdir` read as `<root>`, `date` as `<date>`, the temporary directory as `/tmp`,
+ * `value` with `workdir` read as `<root>`, the date as `<date>`, the temporary directory as `/tmp`,
  * and `times` applied. The Zig runner opens its client without an environment, so its workspace
  * keeps task files under `/tmp`, and `os.tmpdir()` reads `TMPDIR`, which macOS sets to a
  * directory under `/var/folders`.
  */
-function normalize(value: unknown, workdir: string, date: string): unknown {
+function normalize(value: unknown, workdir: string): unknown {
   if (typeof value === 'string')
     return times(
-      Replay.spawnSessions(value)
+      Replay.undated(Replay.spawnSessions(value))
         .replace(/^(\{"device_id":"","account_uuid":"","session_id":")[0-9a-f]{32}"}$/, '$1<hex>"}')
         .replaceAll(workdir, '<root>')
-        .replaceAll(date, '<date>')
         .replaceAll(Os.tmpdir().replace(/\/$/, ''), '/tmp'),
     )
-  if (Array.isArray(value)) return value.map((item) => normalize(item, workdir, date))
+  if (Array.isArray(value)) return value.map((item) => normalize(item, workdir))
   if (value && typeof value === 'object')
     return Object.fromEntries(
       Object.entries(value).map((entry) => {
@@ -843,7 +841,7 @@ function normalize(value: unknown, workdir: string, date: string): unknown {
             (key === 'session_id' && ('kind' in value || ('agent_id' in value && 'mode' in value)))
           if (child && /^[0-9a-f]{32}$/.test(item)) return [key, '<hex>']
         }
-        return [key, normalize(item, workdir, date)]
+        return [key, normalize(item, workdir)]
       }),
     )
   return value

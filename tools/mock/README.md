@@ -82,7 +82,7 @@ Failure fixtures (`stall`, `cut`, `ping_ms`, `hold`) and refusals are not jitter
 
 ## A restarted client reads the replies it had
 
-With `--restarts`, `POST /zeptos-mock/restart` says that the client died and starts again from its store. zeptos-mock then answers each request that the client sends again with the exchange that answered it before, and the script moves on with the first new request. It compares bodies without their UUIDs and Codex's `turn_id`, which name a process or count its turns. The crash sweep (`tests/scenarios/sweep.zig`) stops sessions this way at every append.
+With `--restarts`, `POST /zeptos-mock/restart` says that the client died and starts again from its store. zeptos-mock then answers each request that the client sends again with the exchange that answered it before, and the script moves on with the first new request. It compares bodies without their UUIDs, their dates, and Codex's `turn_id`, which name a process or its day, or count its turns. The crash sweep (`tests/scenarios/sweep.zig`) stops sessions this way at every append.
 
 ## Failure fixtures keep the meaning their fields have in Replay.ts
 

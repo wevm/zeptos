@@ -14,6 +14,9 @@
 //! scenario whose store never takes an append again is left out, and so is one whose turn a sixth
 //! crash in a row ends.
 //!
+//! Each run with a crash passes midnight once its first session is open (`tests/midnight.zig`), so
+//! it and the run without a crash name different dates to the model.
+//!
 //! The host then does what a client does after a restart: it sends each request again under its
 //! id, since a request whose record was lost ran nothing, and goes on with the step that failed.
 //!
@@ -29,6 +32,7 @@
 //!   run and sends no request.
 //!
 //! Named normalizations:
+//! - The date of the run reads `<date>`, whichever side of midnight a session opened on.
 //! - A result that says the call was interrupted equals any result. So does everything the host
 //!   says in a request that holds one, since a call that did not run changes what later calls see
 //!   and which hooks run. The prompts in it are still counted.

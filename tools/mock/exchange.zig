@@ -252,14 +252,16 @@ pub const Replies = struct {
         try self.served.append(self.arena, .{ .digest = digestOf(body), .exchange = e });
     }
 
-    /// The digest of `body` without its UUIDs and Codex's `turn_id`, which name a process or
-    /// count its turns, and not a request.
+    /// The digest of `body` without its UUIDs, its dates, and Codex's `turn_id`. They name a
+    /// process or its day, or count its turns, and do not name a request.
     fn digestOf(body: []const u8) u64 {
         var hash: std.hash.Fnv1a_64 = .init();
         var at: usize = 0;
         while (at < body.len) {
             if (isUuid(body[at..])) {
                 at += 36;
+            } else if (isDate(body[at..])) {
+                at += 10;
             } else if (std.mem.startsWith(u8, body[at..], "turn_id")) {
                 at = std.mem.indexOfScalarPos(u8, body, at, ',') orelse body.len;
             } else {
@@ -275,6 +277,16 @@ pub const Replies = struct {
         for (text[0..36], 0..) |c, i| switch (i) {
             8, 13, 18, 23 => if (c != '-') return false,
             else => if (!std.ascii.isHex(c)) return false,
+        };
+        return true;
+    }
+
+    /// Whether `text` starts with a date as `YYYY-MM-DD`.
+    fn isDate(text: []const u8) bool {
+        if (text.len < 10) return false;
+        for (text[0..10], 0..) |c, i| switch (i) {
+            4, 7 => if (c != '-') return false,
+            else => if (!std.ascii.isDigit(c)) return false,
         };
         return true;
     }

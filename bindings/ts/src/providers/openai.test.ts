@@ -27,8 +27,8 @@ const engineHeaders = [
 ] as const
 
 /**
- * Every request in `record` as text, with the working directory, the session, and the time zone
- * replaced, and the engine's headers. The session names item ids too, so ids need no other
+ * Every request in `record` as text, with the date, the working directory, the session, and the
+ * time zone replaced, and the engine's headers. The session names item ids too, so ids need no other
  * normalization between two zeptos hosts.
  */
 async function sent(
@@ -47,7 +47,7 @@ async function sent(
         headers: Record<string, string>
       }
       const session = (JSON.parse(entry.body) as { prompt_cache_key: string }).prompt_cache_key
-      const body = entry.body
+      const body = Replay.undated(entry.body)
         .replaceAll(work, '<workdir>')
         .replaceAll(session, '<session>')
         .replace(/<timezone>[^<]*<\/timezone>/, '<timezone><tz></timezone>')

@@ -40,9 +40,9 @@ async function directory(prefix: string): Promise<string> {
 }
 
 /**
- * Each session's request bodies in `record`, in the order it sent them, with the working
- * directory replaced and `metadata.user_id`, which names the session, removed. Sessions run at
- * once, so the list is sorted, not in arrival order.
+ * Each session's request bodies in `record`, in the order it sent them, with the date and the
+ * working directory replaced and `metadata.user_id`, which names the session, removed. Sessions run
+ * at once, so the list is sorted, not in arrival order.
  */
 async function sessions(record: string, work: string): Promise<readonly string[]> {
   const names = (await Fs.readdir(record)).sort(
@@ -51,7 +51,8 @@ async function sessions(record: string, work: string): Promise<readonly string[]
   const bySession = new Map<string, readonly unknown[]>()
   for (const name of names) {
     const entry = JSON.parse(await Fs.readFile(Path.join(record, name), 'utf8')) as { body: string }
-    const body = JSON.parse(Replay.spawnSessions(entry.body).replaceAll(work, '<workdir>')) as {
+    const text = Replay.undated(Replay.spawnSessions(entry.body))
+    const body = JSON.parse(text.replaceAll(work, '<workdir>')) as {
       metadata: { user_id: string }
     }
     const { session_id } = JSON.parse(body.metadata.user_id) as { session_id: string }

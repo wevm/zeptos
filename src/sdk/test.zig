@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const dialer = @import("host").dialer;
 const login = @import("host").login;
+const midnight = @import("midnight");
 const zeptos = @import("zeptos");
 const options = @import("options");
 const sqlite3 = @import("zeptos-sqlite3");
@@ -4790,7 +4791,7 @@ test "relative addressing lets an agent list its siblings and message its parent
     }
 }
 
-/// Every request `dir` recorded, with the session id of each named.
+/// Every request `dir` recorded, with the session id and the date of each named.
 fn bodiesNamed(arena: std.mem.Allocator, dir: []const u8) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var i: u32 = 0;
@@ -4847,7 +4848,7 @@ fn bodiesNamed(arena: std.mem.Allocator, dir: []const u8) ![]const []const u8 {
                 &.{ body[0 .. at + label.len], "<x>", body[end..] },
             );
         }
-        try out.append(arena, body);
+        try out.append(arena, try midnight.undated(arena, io, body));
     }
     return out.items;
 }
@@ -7419,13 +7420,15 @@ const FailsOnce = struct {
     }
 };
 
-/// Runs `turn` on a client that allocates from `gpa`, in a fresh repository under `dir` and against
-/// a fresh `zeptos-mock`. Returns the requests the mock took when the turn completed, and null when
-/// it failed with an out of memory text or closed the session, as a journal record that cannot be
-/// staged closes it. Returns `error.OutOfMemory` when a call reported it.
+/// Runs `turn` on a client that allocates from `gpa` and reads the time from `clock`, in a fresh
+/// repository under `dir` and against a fresh `zeptos-mock`. Returns the requests the mock took
+/// when the turn completed, and null when it failed with an out of memory text or closed the session, as
+/// a journal record that cannot be staged closes it. Returns `error.OutOfMemory` when a call
+/// reported it.
 fn sweepRun(
     gpa: std.mem.Allocator,
     arena: std.mem.Allocator,
+    clock: std.Io,
     turn: SweepTurn,
     dir: std.Io.Dir,
 ) !?[]const u8 {
@@ -7450,18 +7453,27 @@ fn sweepRun(
         var mock: Mock = try .startIn(turn.mode, turn.fixture, requests);
         defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
         if (turn.resumes != null) {
-            _ = try sweepProcess(testing.allocator, turn, mock.url(), disk.store(), work, .first);
+            _ = try sweepProcess(
+                testing.allocator,
+                clock,
+                turn,
+                mock.url(),
+                disk.store(),
+                work,
+                .first,
+            );
             try testing.expect(disk.appended > disk.after);
         }
         const process: SweepProcess = if (turn.resumes == null) .only else .resumes;
-        if (!try sweepProcess(gpa, turn, mock.url(), disk.store(), work, process)) return null;
+        if (!try sweepProcess(gpa, clock, turn, mock.url(), disk.store(), work, process))
+            return null;
     }
     var out: std.ArrayList(u8) = .empty;
     for (0..32) |index| {
         const request = recorded(arena, requests, @intCast(index)) catch break;
         const messages = request.object.get("messages") orelse request.object.get("input").?;
         const text = try std.json.Stringify.valueAlloc(arena, messages, .{});
-        try out.appendSlice(arena, try steady(arena, text));
+        try out.appendSlice(arena, try midnight.undated(arena, clock, try steady(arena, text)));
         try out.append(arena, '\n');
     }
     try testing.expect(out.items.len > 0);
@@ -7495,6 +7507,7 @@ const SweepProcess = enum { only, first, resumes };
 /// Returns whether the turn, and the compaction after it, completed.
 fn sweepProcess(
     gpa: std.mem.Allocator,
+    clock: std.Io,
     turn: SweepTurn,
     url: []const u8,
     store: zeptos.Store,
@@ -7521,7 +7534,7 @@ fn sweepProcess(
         if (turn.gated) &.{.{ .hooks = &.{.{ .run = sweepHook }} }} else &.{};
     var client: zeptos.Client = try .init(
         gpa,
-        io,
+        clock,
         .{
             .providers = &.{provider},
             .plugins = plugins.items,
@@ -7589,13 +7602,13 @@ fn sweepProcess(
 
 /// Fails each allocation of `turn` once, one a run, until a run makes no more. A turn that still
 /// completes must have sent the requests of a run with memory: no swallowed failure may tell the
-/// model something else.
-fn sweepTurn(turn: SweepTurn) !void {
+/// model something else. The run with memory reads today's date, and the others that of `next_day`.
+fn sweepTurn(turn: SweepTurn, next_day: std.Io) !void {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     var kept: std.heap.ArenaAllocator = .init(testing.allocator);
     defer kept.deinit();
-    const whole = (try sweepRun(testing.allocator, kept.allocator(), turn, tmp.dir)).?;
+    const whole = (try sweepRun(testing.allocator, kept.allocator(), io, turn, tmp.dir)).?;
     var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
     defer scratch.deinit();
     var index: u32 = 0;
@@ -7609,7 +7622,13 @@ fn sweepTurn(turn: SweepTurn) !void {
             .{ .stack_trace_frames = 0 },
         );
         var once: FailsOnce = .{ .inner = .init(safe.allocator(), .{ .fail_index = index }) };
-        const result = sweepRun(once.allocator(), scratch.allocator(), turn, tmp.dir);
+        const result = sweepRun(
+            once.allocator(),
+            scratch.allocator(),
+            next_day,
+            turn,
+            tmp.dir,
+        );
         const leaks = safe.deinit();
         const failure: ?anyerror = if (leaks > 0) error.Leaked else if (result) |sent| failed: {
             const text = sent orelse break :failed null;
@@ -7752,16 +7771,27 @@ test "a failed allocation at any point of a turn through the SDK is reported or 
             .prompt = "ping",
         },
     };
-    // The turns share nothing, so they run side by side.
+    // Midnight comes between the run with memory and the others, as it can on a slow machine.
+    const next_day = midnight.before(io);
+    midnight.pass(next_day);
+    // The turns share only the clock, so they run side by side.
     const Sweep = struct {
-        fn one(turn: SweepTurn, result: *anyerror!void) std.Io.Cancelable!void { // tidy: vtable
-            result.* = sweepTurn(turn);
+        fn one(
+            turn: SweepTurn,
+            clock: std.Io,
+            result: *anyerror!void, // tidy: vtable
+        ) std.Io.Cancelable!void {
+            result.* = sweepTurn(turn, clock);
         }
     };
     var results: [turns.len]anyerror!void = @splat({}); // tidy: vtable
     var group: std.Io.Group = .init;
     defer group.cancel(io);
-    for (turns, &results) |turn, *result| try group.concurrent(io, Sweep.one, .{ turn, result });
+    for (turns, &results) |turn, *result| try group.concurrent(
+        io,
+        Sweep.one,
+        .{ turn, next_day, result },
+    );
     try group.await(io);
     for (results) |result| try result;
 }

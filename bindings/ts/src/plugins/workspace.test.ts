@@ -59,8 +59,8 @@ async function directory(files: Record<string, string>): Promise<string> {
 }
 
 /**
- * Every request body in `record`, with the directory, the session ids, and the task file paths
- * replaced, and the paths of the task files they name.
+ * Every request body in `record`, with the date, the directory, the session ids, and the task file
+ * paths replaced, and the paths of the task files they name.
  */
 async function bodies(
   record: string,
@@ -80,7 +80,7 @@ async function bodies(
   return {
     bodies: texts.map((text) => {
       const body = JSON.parse(
-        text
+        Replay.undated(text)
           .replaceAll(work, '<workdir>')
           .replaceAll(taskFile, '<tasks>/<task>.output')
           .replaceAll(marker, '<marker>'),
@@ -251,8 +251,8 @@ const harnessCases: readonly HarnessCase[] = [
 ]
 
 /**
- * Every request body in `record` as text, with the directory, the session, and the measured
- * values replaced: a command result's chunk id and wall time.
+ * Every request body in `record` as text, with the date, the directory, the session, and the
+ * measured values replaced: a command result's chunk id and wall time.
  */
 async function harnessBodies(record: string, work: string): Promise<readonly string[]> {
   const names = (await Fs.readdir(record)).sort(
@@ -268,7 +268,7 @@ async function harnessBodies(record: string, work: string): Promise<readonly str
         prompt_cache_key?: string
       }
       // A known model's item ids name the session, and its cache key is another id.
-      let text = entry.body
+      let text = Replay.undated(entry.body)
       for (const id of [body.client_metadata?.session_id, body.prompt_cache_key])
         if (id) text = text.replaceAll(id, '<session>')
       return text

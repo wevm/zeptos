@@ -48,7 +48,7 @@ async function bodies(
           ? (JSON.parse(body.metadata.user_id) as { device_id: string; session_id: string })
           : undefined
         const session = body.client_metadata?.session_id ?? ids?.session_id ?? '<session>'
-        return Replay.spawnSessions(entry.body)
+        return Replay.undated(Replay.spawnSessions(entry.body))
           .replaceAll(session, '<session>')
           .replaceAll(ids?.device_id || '<device>', '<device>')
           .replaceAll(work, '<workdir>')

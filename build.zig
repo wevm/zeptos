@@ -1054,6 +1054,9 @@ pub fn build(b: *std.Build) void {
     container_run.has_side_effects = true;
     b.step("container", "Kill a hand in a container, then its brain, each mid-call (needs Docker)").dependOn(&container_run.step);
 
+    // What the tests know of the date, and the clock that puts midnight inside a run.
+    const midnight = b.createModule(.{ .root_source_file = b.path("tests/midnight.zig"), .target = target, .optimize = optimize });
+
     // The scenarios both bindings run against the same goldens (tests/scenarios), here through the
     // Zig SDK. `bindings/ts/test/Scenario.ts` runs them through the TypeScript package.
     const scenarios_exe = b.addExecutable(.{
@@ -1062,7 +1065,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tests/scenarios/scenarios.zig"),
             .target = target,
             .optimize = optimize,
-            .imports = &.{.{ .name = "zeptos", .module = sdk }},
+            .imports = &.{ .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk } },
         }),
     });
     const scenarios = b.step("scenarios", "Run the shared scenarios through the Zig SDK against their goldens");
@@ -1128,7 +1131,7 @@ pub fn build(b: *std.Build) void {
         const t_zembed = zembedSdk(b, target, t_optimize);
         const t_sandbox = b.createModule(.{ .root_source_file = b.path("src/sdk/sandbox.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "host", .module = t_host }, .{ .name = "zembed", .module = t_zembed } } });
         const t_sdk = b.createModule(.{ .root_source_file = b.path("src/sdk/zeptos.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "core", .module = core }, .{ .name = "engine", .module = t_engine }, .{ .name = "host", .module = t_host }, .{ .name = "inbox", .module = inbox }, .{ .name = "remote", .module = remote }, .{ .name = "voice", .module = voice }, .{ .name = "sandbox", .module = t_sandbox } } });
-        const t_scenarios = b.addExecutable(.{ .name = "scenarios-traced", .root_module = b.createModule(.{ .root_source_file = b.path("tests/scenarios/scenarios.zig"), .target = target, .optimize = t_optimize, .imports = &.{.{ .name = "zeptos", .module = t_sdk }} }) });
+        const t_scenarios = b.addExecutable(.{ .name = "scenarios-traced", .root_module = b.createModule(.{ .root_source_file = b.path("tests/scenarios/scenarios.zig"), .target = target, .optimize = t_optimize, .imports = &.{ .{ .name = "midnight", .module = b.createModule(.{ .root_source_file = b.path("tests/midnight.zig"), .target = target, .optimize = t_optimize }) }, .{ .name = "zeptos", .module = t_sdk } } }) });
         check.dependOn(&t_scenarios.step);
         const tracecheck = devTool(b, "tracecheck", "tools/tracecheck.zig", &.{});
         const clear = b.addRunArtifact(tracecheck);
@@ -1235,7 +1238,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/sdk/test.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
+        .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
     }), .filters = if (b.option([]const u8, "sdk-filter", "Run only the SDK tests whose names contain this")) |f| b.dupeStrings(&.{f}) else &.{} });
     const sdk_run = b.addRunArtifact(sdk_tests);
     test_step.dependOn(&sdk_run.step);
@@ -1493,7 +1496,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/sdk/test.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_cov_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
+        .imports = &.{ .{ .name = "host", .module = host }, .{ .name = "midnight", .module = midnight }, .{ .name = "zeptos", .module = sdk }, .{ .name = "options", .module = sdk_cov_options.createModule() }, .{ .name = "zeptos-sqlite3", .module = sqlite3 } },
     }) }));
     for ([_]bool{ false, true }) |spawned| {
         const r = if (spawned) cov.runAs("replay-spawned", false, replay_exe) else cov.run("replay", replay_exe);

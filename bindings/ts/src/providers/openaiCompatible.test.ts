@@ -16,7 +16,7 @@ import * as Replay from '../../test/Replay.js'
 
 const root = new URL('../../../../', import.meta.url)
 
-/** Every request in `record` with the working directory replaced, and its head. */
+/** Every request in `record` with the working directory and the date replaced, and its head. */
 async function sent(record: string, work: string) {
   const names = (await Fs.readdir(record)).sort(
     (a, b) => Number(a.slice(4, -5)) - Number(b.slice(4, -5)),
@@ -29,7 +29,7 @@ async function sent(record: string, work: string) {
         path: string
       }
       return {
-        body: entry.body.replaceAll(work, '<workdir>'),
+        body: Replay.undated(entry.body).replaceAll(work, '<workdir>'),
         headers: { accept: entry.headers.accept, 'content-type': entry.headers['content-type'] },
         path: entry.path,
       }
