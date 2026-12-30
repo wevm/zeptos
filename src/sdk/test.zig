@@ -2999,6 +2999,82 @@ test "a session runs the workspace's Bash calls of one batch together, with a st
     }
 }
 
+/// An `Io` that starts a command as Zig 0.17.1's std does on macOS, which opens a pipe and then
+/// marks it close-on-exec. Between the two it waits for `sleep` to start, and `sleep` for the pipe.
+const LatePipe = struct {
+    var opened: std.atomic.Value(bool) = .init(false);
+    var slept: std.atomic.Value(bool) = .init(false);
+
+    const vtable: std.Io.VTable = blk: {
+        var patched = std.Io.Threaded.io(undefined).vtable.*;
+        patched.processSpawn = spawn;
+        break :blk patched;
+    };
+
+    /// Waits at most 500 ms, since a host that starts one command at a time never sets `flag`.
+    fn until(flag: *const std.atomic.Value(bool)) void {
+        for (0..50) |_| {
+            if (flag.load(.acquire)) return;
+            io.sleep(.fromMilliseconds(10), .awake) catch return;
+        }
+    }
+
+    fn spawn(
+        _: ?*anyopaque,
+        command: std.process.SpawnOptions,
+    ) std.process.SpawnError!std.process.Child {
+        if (std.mem.indexOf(u8, command.argv[2], "sleep 20") != null) {
+            until(&opened);
+            defer slept.store(true, .release);
+            return std.process.spawn(io, command);
+        }
+        const pipe = try std.Io.Threaded.pipe2(.{});
+        defer std.Io.Threaded.closeFd(pipe[1]);
+        errdefer std.Io.Threaded.closeFd(pipe[0]);
+        opened.store(true, .release);
+        until(&slept);
+        const on: u32 = std.posix.FD_CLOEXEC;
+        for (pipe) |fd| _ = std.posix.system.fcntl(fd, std.posix.F.SETFD, on);
+        var late = command;
+        late.stdout = .{ .file = .{ .handle = pipe[1], .flags = .{ .nonblocking = false } } };
+        var child = try std.process.spawn(io, late);
+        child.stdout = .{ .handle = pipe[0], .flags = .{ .nonblocking = false } };
+        return child;
+    }
+};
+
+test "a command answers once it ends while a command that started beside it runs" {
+    // Linux opens a pipe close-on-exec in one call.
+    if (comptime !builtin.os.tag.isDarwin()) return error.SkipZigTest;
+    keepCancels();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(work);
+    var mock: Mock = try .start("zeptos/parallel-sleep.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    const late: std.Io = .{ .userdata = io.userdata, .vtable = &LatePipe.vtable };
+    var client: zeptos.Client = try .init(testing.allocator, late, .{
+        .providers = &.{zeptos.providers.openaiCompatible(.{ .base_url = mock.url() })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+        .parallel_tools = true,
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-chat", .harness = .generic });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+    const started: std.Io.Timestamp = .now(io, .awake);
+    while (try session.next()) |event| if (event.payload == .tool_result) {
+        try testing.expectEqualStrings("call-short", event.payload.tool_result.call_id);
+        break;
+    };
+    // An inherited pipe would hold this answer until `sleep 20` ends.
+    try testing.expect(started.untilNow(io, .awake).toMilliseconds() < 10_000);
+    _ = try session.cancel(.{});
+    while (try session.next()) |_| {}
+    try testing.expectEqual(.cancelled, session.get("r1").?.status);
+}
+
 test "cancel during a batch stops the workspace command still running" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -8156,12 +8232,15 @@ const Brain = struct {
         } };
     }
 
+    fn streams(b: *Brain) u32 {
+        b.server.mutex.lockUncancelable(io);
+        defer b.server.mutex.unlock(io);
+        return b.server.streams;
+    }
+
     fn untilStreams(b: *Brain, count: u32) !void {
         for (0..1000) |_| {
-            b.server.mutex.lockUncancelable(io);
-            const open = b.server.streams;
-            b.server.mutex.unlock(io);
-            if (open >= count) return;
+            if (b.streams() >= count) return;
             try io.sleep(.fromMilliseconds(10), .awake);
         }
         return error.TestTimeout;
@@ -8724,14 +8803,18 @@ test "a store server ends a stream that nobody reads" {
         defer remote.deinit();
         const store = remote.store();
         const channel = remote.channel();
-        // More than the sockets hold, so the server's writes wait for a reader.
-        for (0..48) |i| {
-            try store.append(store.ctx, "app/a", @intCast(i), &.{long});
+        // More than the sockets hold, so the server's write waits for a reader.
+        for (0..48) |i| try store.append(store.ctx, "app/a", @intCast(i), &.{long});
+        // An event may take its poll, a ping's wait, and five times `head_ms`, 16.25 s here. A
+        // topic drops what a slow stream has not taken, and a socket can take more late, so no
+        // count of messages makes a write wait. They go on until the server ends both streams.
+        for (0..600) |_| {
             channel.publish(channel.ctx, "app/typing", long);
-        }
+            if (brain.streams() == 0) break;
+            try io.sleep(.fromMilliseconds(100), .awake);
+        } else return error.TestTimeout;
     }
-    // An event may take its poll, a ping's wait, and five times `head_ms`, 16.25 s here.
-    brain.untilConnections(0) catch try brain.untilConnections(0);
+    try brain.untilConnections(0);
 }
 
 test "a store server keeps an open stream past the time of a request" {

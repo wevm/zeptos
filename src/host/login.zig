@@ -43,6 +43,7 @@
 //! saves the login record with the account.
 const std = @import("std");
 const dialer = @import("dialer.zig");
+const spawnPlain = @import("spawn.zig").plain;
 const core = @import("core");
 const engine = @import("engine");
 const json = core.json;
@@ -1623,7 +1624,7 @@ fn respond(w: *std.Io.Writer, status: []const u8, content_type: []const u8, body
 /// once the launcher ran. A cancel ends the launcher.
 fn openUrl(io: std.Io, url: []const u8) error{Canceled}!bool {
     const launcher = if (@import("builtin").os.tag == .macos) "open" else "xdg-open";
-    var child = std.process.spawn(
+    var child = spawnPlain(
         io,
         .{ .argv = &.{ launcher, url }, .stdin = .ignore, .stdout = .ignore, .stderr = .ignore },
     ) catch |err| return if (err == error.Canceled) error.Canceled else false;

@@ -39,6 +39,7 @@
 //! over HTTP takes the closed response as the cancel (Streamable HTTP, "Cancellation").
 const std = @import("std");
 const dialer = @import("dialer.zig");
+const spawnPlain = @import("spawn.zig").plain;
 const protocol = @import("mcp");
 const within = @import("login.zig").within;
 
@@ -433,7 +434,7 @@ const Connection = struct {
             while (it.next()) |entry| try env.put(entry.key_ptr.*, entry.value_ptr.*);
         }
         for (server.env) |v| try env.put(v.name, v.value);
-        const child = std.process.spawn(
+        const child = spawnPlain(
             mcp.io,
             .{
                 .argv = argv.items,

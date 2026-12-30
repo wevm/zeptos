@@ -65,6 +65,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `bash-meet.json`: `bash-parallel.json` with commands that each create a file and wait up to 10 s for the other's. Each prints its own name only when it found the other's file, and `alone` otherwise. So the results show whether the two calls overlapped without a bound on time.
 - `bash-parallel-order.json`: one reply with `sleep 1; echo slow` and then `echo fast`, then `Done.` twice. The second call ends first.
 - `bash-parallel-cwd.json`: one reply with `sleep 0.3; cd b` and then `cd a`, then a Bash `pwd`, then `Done.` twice. With parallel tools the first call ends last, so the shell's directory after the batch is `b`.
+- `parallel-sleep.json`: one hand-written Chat Completions reply with the `exec_command` calls `sleep 20` and `true`, in the shapes of `generic-agents-reprompt.json`. A test cancels the turn once `true` answers.
 - `bash-parallel-stop.json`: one reply with `sleep 30; echo one` and `sleep 30; echo two`, then `Done.` twice, for a cancel while both run.
 - `crash-pid.json`: `crash-sleep.json` with the command `echo $$ > pid; sleep 30; echo slept`, whose pid file shows whether the cut command outlived its killed host.
 - `crash-sleep.json`: a Bash `sleep 30; echo slept` with the description `Sleep`, then `Done.` four times. A run killed during the sleep and resumed reads the call interrupted. Its finish check, a next prompt, and that finish check take the replies.

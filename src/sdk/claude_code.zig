@@ -296,7 +296,7 @@ const Process = struct {
         try argv.append(arena, program);
         try argv.appendSlice(arena, owner.options.args);
         try argv.appendSlice(arena, args);
-        p.child = std.process.spawn(owner.io, .{
+        p.child = host.spawn.plain(owner.io, .{
             .argv = argv.items,
             .environ_map = &env,
             .cwd = if (owner.options.cwd) |c| .{ .path = c } else .inherit,
@@ -422,7 +422,7 @@ pub fn probe(arena: std.mem.Allocator, io: Io, options: Options) error{OutOfMemo
     try argv.append(arena, program);
     try argv.appendSlice(arena, options.args);
     try argv.appendSlice(arena, &bridge.probe_args);
-    var child = std.process.spawn(io, .{
+    var child = host.spawn.plain(io, .{
         .argv = argv.items,
         .environ_map = &env,
         .cwd = if (options.cwd) |c| .{ .path = c } else .inherit,
