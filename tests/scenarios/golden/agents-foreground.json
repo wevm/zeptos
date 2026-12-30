@@ -4421,7 +4421,7 @@
         {
          "type": "tool_result",
          "tool_use_id": "toolu_04Call",
-         "content": "{\"agent_id\":2,\"status\":\"queued\"}"
+         "content": "{\"agent_id\":2,\"status\":\"queued\",\"next\":\"The result starts a new turn of yours after this turn ends. End this turn to receive it. It cannot arrive while you wait or poll.\"}"
         }
        ]
       }
@@ -5205,7 +5205,7 @@
         {
          "type": "tool_result",
          "tool_use_id": "toolu_04Call",
-         "content": "{\"agent_id\":2,\"status\":\"queued\"}"
+         "content": "{\"agent_id\":2,\"status\":\"queued\",\"next\":\"The result starts a new turn of yours after this turn ends. End this turn to receive it. It cannot arrive while you wait or poll.\"}"
         }
        ]
       },
@@ -5997,7 +5997,7 @@
    {
     "record": "0800000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_04Call\",\"content\":\"{\\\"agent_id\\\":2,\\\"status\\\":\\\"queued\\\"}\"}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_04Call\",\"content\":\"{\\\"agent_id\\\":2,\\\"status\\\":\\\"queued\\\",\\\"next\\\":\\\"The result starts a new turn of yours after this turn ends. End this turn to receive it. It cannot arrive while you wait or poll.\\\"}\"}]}"
     ]
    },
    {
@@ -6277,7 +6277,7 @@
      "call_id": "toolu_04Call",
      "tool": "send_agent_message",
      "status": "completed",
-     "result": "{\"agent_id\":2,\"status\":\"queued\"}"
+     "result": "{\"agent_id\":2,\"status\":\"queued\",\"next\":\"The result starts a new turn of yours after this turn ends. End this turn to receive it. It cannot arrive while you wait or poll.\"}"
     }
    },
    {
