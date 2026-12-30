@@ -47,7 +47,7 @@ async function sent(record: string, dirs: Record<string, string>) {
         parsed.prompt_cache_key ??
         (JSON.parse(parsed.metadata!.user_id) as { session_id: string }).session_id
       // The directories go first, since the random end of one can hold a short id such as `s1`.
-      let body = entry.body
+      let body = Replay.undated(entry.body)
       for (const [label, dir] of Object.entries(dirs)) body = body.replaceAll(dir, label)
       body = body.replaceAll(session, '<session>')
       return (

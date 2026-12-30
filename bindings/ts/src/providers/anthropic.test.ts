@@ -29,8 +29,8 @@ const transportHeaders = [
 
 /**
  * Runs `fn` against `zeptos-mock` on the hello fixture, and returns each request it recorded, the
- * transport's headers left out. The working directory and the session id, which native `zeptos`
- * writes as 32 hex digits and the TypeScript host as a UUID, are replaced, and so are the device
+ * transport's headers left out. The date, the working directory, and the session id, which native
+ * `zeptos` writes as 32 hex digits and the TypeScript host as a UUID, are replaced, and so are the device
  * id derived from it, as `src/core/harness/claude.zig` derives it, and the body checksum `cch`,
  * which covers both. Native replay checks `cch` against the goldens.
  */
@@ -59,7 +59,7 @@ async function run(fn: (options: { baseUrl: string; work: string }) => Promise<v
         const device = Crypto.createHash('sha256')
           .update(`omp-claude-device-id-v1:${session}`)
           .digest('hex')
-        const body = entry.body
+        const body = Replay.undated(entry.body)
           .replaceAll(work, '<workdir>')
           .replaceAll(session, '<session>')
           .replaceAll(device, '<device>')

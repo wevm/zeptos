@@ -17,8 +17,8 @@
 //! has the same length on both sides. Both pin `SHELL`, `TMPDIR`, and `TZ` (see `main`). Six
 //! normalizations apply to
 //! every string, the same on both sides, since each names a machine fact: the workspace's root
-//! directory reads `<root>`, today's date reads `<date>`, a command's time, the time a landing gives
-//! a file, a chunk or task id and the size of a reply too long to send read `<n>` (`markers`), the
+//! directory reads `<root>`, the run's date reads `<date>`, a command's time, the time a landing
+//! gives a file, a chunk or task id and the size of a reply too long to send read `<n>` (`markers`), the
 //! kernel version, platform, and zone read `<fact>` (`facts`), a random UUID reads `<uuid>`, and an agent's random session id reads `<hex>` in its scopes,
 //! node, input, request metadata and spawn result, and on the codex harness everywhere in its own
 //! requests and scopes, whose item ids, cache key, and client metadata name it. A journal field that holds a cell's snapshot
@@ -46,6 +46,7 @@
 //! reviewed like code: it records zeptos's own behavior, and the TypeScript side checks it.
 const std = @import("std");
 const zeptos = @import("zeptos");
+const midnight = @import("midnight");
 const sweep = @import("sweep.zig");
 
 /// The provider every runner defines for the `defined-*` scenarios, with one model on each protocol
@@ -386,7 +387,10 @@ const World = struct {
 
     fn runWith(w: World, arena: std.mem.Allocator, s: Scenario, probe: *sweep.Probe) !void {
         _ = watched.started.fetchAdd(1, .release);
-        _ = try run(w.gpa, w.io, arena, w.environ, w.zeptos_mock, w.tests, w.zeptos, s, probe);
+        // Midnight comes in each run with a crash, and not in the one without, as it can in a sweep
+        // of minutes.
+        const io = if (probe.cut != null) midnight.before(w.io) else w.io;
+        _ = try run(w.gpa, io, arena, w.environ, w.zeptos_mock, w.tests, w.zeptos, s, probe);
     }
 };
 
@@ -1074,6 +1078,8 @@ fn run(
         .child_events = scenario.trajectory,
     };
     var session = try client.session(options);
+    // The date changes here in the runs that the sweep crashes.
+    midnight.pass(io);
 
     var results: std.json.Array = .init(arena);
     // How many events of each type `next` returned, for `until`.
@@ -1161,11 +1167,9 @@ fn run(
         );
         try requests.append(.{ .object = request });
     }
-    var date_buffer: [10]u8 = undefined;
-    const date = today(io, &date_buffer);
     if (probe) |p| {
-        p.requests = (try normalize(arena, .{ .array = requests }, root, date)).array.items;
-        p.results = (try normalize(arena, .{ .array = results }, root, date)).array.items;
+        p.requests = (try normalize(arena, io, .{ .array = requests }, root)).array.items;
+        p.results = (try normalize(arena, io, .{ .array = results }, root)).array.items;
         const log = cwd.readFileAlloc(io, command_log, arena, .limited(1 << 20)) catch "";
         var commands = std.mem.splitScalar(u8, log, 0);
         while (commands.next()) |command| {
@@ -1181,18 +1185,16 @@ fn run(
     try transcript.put(
         arena,
         "requests",
-        if (scenario.concurrent) try bySession(
-            arena,
-            requests,
-            root,
-            date,
-        ) else try normalize(arena, .{ .array = requests }, root, date),
+        if (scenario.concurrent)
+            try bySession(arena, io, requests, root)
+        else
+            try normalize(arena, io, .{ .array = requests }, root),
     );
-    try transcript.put(arena, "results", try normalize(arena, .{ .array = results }, root, date));
+    try transcript.put(arena, "results", try normalize(arena, io, .{ .array = results }, root));
     if (scenario.hooks != null) try transcript.put(
         arena,
         "hooks",
-        try normalize(arena, .{ .array = hook_log }, root, date),
+        try normalize(arena, io, .{ .array = hook_log }, root),
     );
 
     // Each scope under its normalized name, sorted, and a name that normalizes alike, such as
@@ -1226,12 +1228,12 @@ fn run(
             const text = try replace(arena, try compact(arena, .{ .array = rows }), scope[slash + 1 ..], "<hex>");
             rows = (try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{})).array;
         };
-        const normalized = try normalize(arena, .{ .array = rows }, root, date);
+        const normalized = try normalize(arena, io, .{ .array = rows }, root);
         const name = for ([_][]const u8{ "journal/", "log/", "owner/" }) |prefix| {
             if (std.mem.cutPrefix(u8, scope, prefix)) |id| {
                 if (isHexId(id)) break try arena.print("{s}<hex>", .{prefix});
             }
-        } else (try normalize(arena, .{ .string = scope }, root, date)).string;
+        } else (try normalize(arena, io, .{ .string = scope }, root)).string;
         try scopes.append(
             arena,
             .{
@@ -1262,9 +1264,9 @@ fn run(
     try transcript.put(arena, "store", .{ .object = store });
     if (folded) |text| try transcript.put(arena, "trajectory", try normalize(
         arena,
+        io,
         try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{}),
         root,
-        date,
     ));
     return stringify(arena, .{ .object = transcript });
 }
@@ -1321,9 +1323,9 @@ fn sessionOf(arena: std.mem.Allocator, body: std.json.ObjectMap) ![]const u8 {
 /// their first message does.
 fn bySession(
     arena: std.mem.Allocator,
+    io: std.Io,
     requests: std.json.Array,
     root: []const u8,
-    date: []const u8,
 ) !std.json.Value {
     var groups: std.StringArrayHashMapUnmanaged(std.json.Array) = .empty;
     for (requests.items) |request| {
@@ -1344,7 +1346,7 @@ fn bySession(
     const Group = struct { value: std.json.Value, text: []const u8 };
     var sorted: std.ArrayList(Group) = .empty;
     for (groups.values()) |group| {
-        const value = try normalize(arena, .{ .array = group }, root, date);
+        const value = try normalize(arena, io, .{ .array = group }, root);
         try sorted.append(arena, .{ .value = value, .text = try compact(arena, value) });
     }
     std.mem.sort(Group, sorted.items, {}, struct {
@@ -1716,20 +1718,6 @@ fn outcome(arena: std.mem.Allocator, request: zeptos.Session.Request) !std.json.
     return .{ .object = o };
 }
 
-/// Today's date in UTC as `YYYY-MM-DD`, the date the hosts tell the model.
-fn today(io: std.Io, buffer: *[10]u8) []const u8 {
-    const now = std.Io.Clock.real.now(io);
-    const seconds: u64 = @intCast(@divFloor(now.nanoseconds, std.time.ns_per_s));
-    const day = std.time.epoch.EpochSeconds{ .secs = seconds };
-    const year_day = day.getEpochDay().calculateYearDay();
-    const month_day = year_day.calculateMonthDay();
-    return std.fmt.bufPrint(
-        buffer,
-        "{d:0>4}-{d:0>2}-{d:0>2}",
-        .{ year_day.year, month_day.month.numeric(), month_day.day_index + 1 },
-    ) catch unreachable;
-}
-
 /// A log row without `at`, once that is a time of the last ten minutes.
 fn eventRow(arena: std.mem.Allocator, io: std.Io, row: []const u8) !std.json.Value {
     var event = try std.json.parseFromSliceLeaky(std.json.Value, arena, row, .{});
@@ -1848,24 +1836,24 @@ const facts = [_][]const u8{
     "<timezone>",
 };
 
-/// `value` with the machine facts replaced in every string: `root` by `<root>`, `date` by
-/// `<date>`, each run after a marker by `<n>`, and each UUID by `<uuid>`.
+/// `value` with the machine facts replaced in every string: `root` by `<root>`, the date by
+/// `<date>` (`midnight.undated`), each run after a marker by `<n>`, and each UUID by `<uuid>`.
 fn normalize(
     arena: std.mem.Allocator,
+    io: std.Io,
     value: std.json.Value,
     root: []const u8,
-    date: []const u8,
 ) !std.json.Value {
     return switch (value) {
         .string => |s| .{
             .string = try times(
                 arena,
-                try replace(arena, try replace(arena, s, root, "<root>"), date, "<date>"),
+                try midnight.undated(arena, io, try replace(arena, s, root, "<root>")),
             ),
         },
         .array => |a| array: {
             var out: std.json.Array = .init(arena);
-            for (a.items) |item| try out.append(try normalize(arena, item, root, date));
+            for (a.items) |item| try out.append(try normalize(arena, io, item, root));
             break :array .{ .array = out };
         },
         .object => |o| object: {
@@ -1876,7 +1864,7 @@ fn normalize(
                         (o.contains("agent_id") and o.contains("mode"))));
                 if (child and v == .string and isHexId(v.string)) {
                     try out.put(arena, k, .{ .string = "<hex>" });
-                } else try out.put(arena, k, try normalize(arena, v, root, date));
+                } else try out.put(arena, k, try normalize(arena, io, v, root));
             }
             break :object .{ .object = out };
         },

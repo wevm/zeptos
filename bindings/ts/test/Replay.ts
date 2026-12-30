@@ -105,6 +105,19 @@ export declare namespace start {
   }
 }
 
+/**
+ * `text` with the UTC date of now and of ten minutes ago read as `<date>`. A session tells the
+ * model today's date, so two runs of it on either side of midnight name different ones. Any other
+ * date stays, so a comparison still finds a wrong one. `tests/midnight.zig` does the same.
+ */
+export function undated(text: string): string {
+  const now = Date.now()
+  return [now - 600_000, now].reduce(
+    (value, at) => value.replaceAll(new Date(at).toISOString().slice(0, 10), '<date>'),
+    text,
+  )
+}
+
 /** Closes every server started since the last call. Throws when one refused a request. */
 export async function verify(): Promise<void> {
   const servers = [...started]
