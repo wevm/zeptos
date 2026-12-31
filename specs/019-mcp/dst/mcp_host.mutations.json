@@ -99,6 +99,12 @@
       "replace": ""
     },
     {
+      "id": "refusal_dropped_by_cancel",
+      "breaks": "M7: a request whose refusal a cancel stopped is refused by the next call",
+      "find": "                errdefer s.reader.interface.seek = got.ptr - s.reader.interface.buffer.ptr;\n",
+      "replace": ""
+    },
+    {
       "id": "server_left_running",
       "breaks": "M8: each server ends with its client",
       "find": "            .stdio => |*s| s.stop(io),",

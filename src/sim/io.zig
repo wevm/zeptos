@@ -330,6 +330,14 @@ pub const Sim = struct {
         };
     }
 
+    /// Waits until the holder of the pipe end `in` reads bytes from it, or `ms` pass. The caller then
+    /// runs beside the reader, before or after the reader's next call.
+    pub fn awaitRead(sim: *Sim, in: Io.File, ms: u32) void {
+        const c = sim.lookup(in.handle).?.read;
+        std.debug.assert(sim.current != &sim.main);
+        sim.block(&c.room, sim.clock + @as(i96, ms) * std.time.ns_per_ms);
+    }
+
     /// The bytes a pipe takes at its write end `out` before a write waits.
     pub fn roomOf(sim: *Sim, out: Io.File) u32 {
         const c = sim.lookup(out.handle).?.write;

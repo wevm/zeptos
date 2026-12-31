@@ -2692,11 +2692,7 @@ pub const Session = struct {
                 }
                 if (self.timers.len > 0) {
                     // A retry can wait for minutes, longer than a pulse may.
-                    if (self.pulse == null) try self.timers.sleep(self.io) else {
-                        const until = host.drive.callDeadline(self.io, &self.timers, true).?;
-                        self.io.sleep(until.durationFromNow(self.io).raw, .awake) catch
-                            self.io.recancel();
-                    }
+                    try self.timers.sleep(self.io, self.pulse != null);
                     continue;
                 }
                 // While an agent runs, its completion may start another turn, as `zeptos exec`

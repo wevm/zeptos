@@ -3112,6 +3112,76 @@ test "a prompt after a cancel does not wait for the cancelled reply without a st
     try testing.expect(cancelled.untilNow(io, .awake).toMilliseconds() < stall_ms);
 }
 
+test "every way to stop an agent ends its wait for a silent model" {
+    const Stop = enum { cancel, close, session };
+    // The reply sends no head, sends "Hello" and then nothing, comes after a 429 asks for 61 s, or
+    // holds for `sleep 30` in the background. Each would hold up an agent that only waited for it.
+    const Wait = struct { []const u8, std.meta.Tag(@FieldType(zeptos.Event, "payload")), bool };
+    const waits = [_]Wait{
+        .{ "anthropic/restart.json", .run_started, true },
+        .{ "zeptos/interrupted-claude.json", .assistant_delta, true },
+        .{ "zeptos/retry-long-wait.json", .model_attempt_retrying, false },
+        .{ "zeptos/bash-background-hold.json", .assistant_message, false },
+    };
+    for ([_]Stop{ .cancel, .close, .session }) |stop| for (waits) |wait| {
+        const fixture, const reached, const again = wait;
+        errdefer std.debug.print("{t} on {s}\n", .{ stop, fixture });
+        var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer scratch.deinit();
+        const arena = scratch.allocator();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        var mock: Mock = try .start(fixture, work);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .deadlines = .{ .first_byte_ms = 10_000, .stall_ms = 10_000 },
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .child_events = true,
+            .max_depth = 1,
+            .model = "claude-opus-5-5",
+            .orchestration = .direct,
+        });
+        defer session.deinit();
+        const child = session.child();
+        const id = (try child.create(arena, .{ .mode = .foreground })).id;
+        _ = try child.send(.{ .id = id, .prompt = "Count to ten.", .request_id = "c1" });
+        while (try session.next()) |event| if (event.payload == reached) break;
+        // `run_started` comes before the request leaves, which a stop would keep from the mock.
+        for (0..1000) |_| {
+            if (tmp.dir.access(io, "req-0.json", .{})) break else |_| {}
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.RequestNeverSent;
+        // Nothing shows when the agent starts to wait after the event. A stop that comes earlier
+        // tests less, and still passes.
+        try io.sleep(.fromMilliseconds(300), .awake);
+
+        const stopped: std.Io.Timestamp = .now(io, .awake);
+        switch (stop) {
+            .cancel => {
+                const target: @TypeOf(child).RequestOptions = .{ .id = id, .request_id = "c1" };
+                _ = try child.cancel(target);
+                try testing.expectEqual(.cancelled, (try child.wait(target)).status);
+                if (again) {
+                    _ = try child.send(.{ .id = id, .prompt = "Say kiwi.", .request_id = "c2" });
+                    const next = try child.wait(.{ .id = id, .request_id = "c2" });
+                    try testing.expectEqual(.completed, next.status);
+                }
+            },
+            .close => {
+                try child.close(id);
+                try testing.expectEqual(.closed, (try child.list(arena, .{}))[0].status);
+            },
+            .session => session.close(),
+        }
+        try testing.expect(stopped.untilNow(io, .awake).toMilliseconds() < 5_000);
+    };
+}
+
 test "cancel during a batch stops the workspace command still running" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
@@ -5886,6 +5956,43 @@ test "a hand that cannot run a script fails it, and the script never runs in thi
     const bodies = try bodiesNamed(arena, record);
     try testing.expectEqual(2, bodies.len);
     try testing.expect(std.mem.indexOf(u8, bodies[1], "Update zeptos on the hand.") != null);
+}
+
+test "a close stops an agent while its call runs on the hand" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    // Agent 1's Bash writes `busy`, waits for `release` for at most 10 s, then writes `ended`.
+    var mock: Mock = try .startIn("script", "zeptos/hand-steer-agents.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{ .root = work, .command = try arena.print(
+                "{s} hand --stdio -C {s} 2>/dev/null",
+                .{ zeptos_bin, work },
+            ) }),
+            zeptos.plugins.codeMode(),
+        },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-claude", .max_depth = 2 });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "start", .request_id = "r1" });
+    while (try session.next()) |event| if (event.payload == .run_completed) break;
+    for (0..500) |_| {
+        if (tmp.dir.access(io, "busy", .{})) break else |_| {}
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.AgentNeverRan;
+
+    const stopped: std.Io.Timestamp = .now(io, .awake);
+    try session.child().close(1);
+    try testing.expect(stopped.untilNow(io, .awake).toMilliseconds() < 5_000);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(io, "ended", .{}));
 }
 
 test "queued turns select named hands at dispatch and reuse each attachment" {

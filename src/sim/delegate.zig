@@ -216,7 +216,7 @@ fn drive(
             if (q.remote.busy()) {
                 try q.remote.finish(e, q.timers.earliest());
             } else if (q.timers.len > 0) {
-                try q.timers.sleep(w.io);
+                try q.timers.sleep(w.io, false);
             } else break;
             continue;
         }

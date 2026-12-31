@@ -364,7 +364,7 @@ export async function load(module: WebAssembly.Module): Promise<Module> {
 
 function open(exports: Exports, handle: number, host: Host, release: () => void) {
   const acks = new Map<bigint, () => void>()
-  /** Running tool calls by operation id, to abort on `cancel`. */
+  /** What runs by operation id, to abort on `cancel`, and a request without its head on `close`. */
   const calls = new Map<bigint, AbortController>()
   /** Tool calls that run now, at most `maxRunning`. */
   let running = 0
@@ -558,12 +558,26 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
 
     if (op.kind === opKind.fetch) {
       const deadline = now() + host.deadlines.attemptMs
+      // A close before the head ends the request, so the next one does not wait for a silent model.
+      const closing = new AbortController()
+      calls.set(op.id, closing)
+      const gone = new Promise<undefined>((resolve) =>
+        closing.signal.addEventListener('abort', () => resolve(undefined), { once: true }),
+      )
       const response = await Promise.race([
-        fetch(op.payload, deadline).catch((error: unknown) => error as Error),
+        fetch(op.payload, { deadline, signal: closing.signal }).catch(
+          (error: unknown) => error as Error,
+        ),
+        gone,
         waitsStopped,
       ])
-      // A drain leaves the request unanswered, and the close aborts it.
+      calls.delete(op.id)
+      // A drain or a close leaves the request unanswered, and the close aborts it.
       if (response === undefined) return
+      if (closing.signal.aborted) {
+        if (!(response instanceof Error)) await response.body?.cancel().catch(() => {})
+        return
+      }
       // A transport's timeout, or the head deadline, is a failure a retry may fix. Without a
       // network the request never left the machine, and its attempt does not count.
       if (response instanceof Error) {
@@ -660,6 +674,7 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
       // the operations behind it, such as a cancel's records, need not wait for a stall.
       const stream = streams.get(op.stream)
       streams.delete(op.stream)
+      calls.get(op.stream)?.abort()
       if (stream) await stream.reader.cancel().catch(() => {})
       return
     }
@@ -850,7 +865,11 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
    * Sends the engine's request: a request line, header lines, a blank line, then the body. Throws
    * a `TimeoutError` once the head deadline passes, and aborts the request.
    */
-  async function fetch(payload: Uint8Array<ArrayBuffer>, deadline: number): Promise<Response> {
+  async function fetch(
+    payload: Uint8Array<ArrayBuffer>,
+    options: { deadline: number; signal: AbortSignal },
+  ): Promise<Response> {
+    const { deadline, signal } = options
     const split = payload.findIndex((byte, i) => byte === 10 && payload[i + 1] === 10)
     const [line = '', ...lines] = decoder.decode(payload.subarray(0, split)).split('\n')
     const [method = 'POST', path = ''] = line.split(' ')
@@ -868,7 +887,7 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
       headers,
       method,
       session: host.session,
-      signal: AbortSignal.any([controller.signal, sending.signal]),
+      signal: AbortSignal.any([controller.signal, sending.signal, signal]),
       url: host.provider.baseUrl + path,
     }
     new Headers(await host.provider.headers?.(request)).forEach((value, name) =>

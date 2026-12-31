@@ -134,6 +134,12 @@ const Call = struct {
     /// The id of the request that carried the call.
     id: i64 = 0,
     started_ms: i64 = 0,
+    /// The server sends a request during the call, whatever fault it would pick.
+    asks: bool = false,
+    /// The server wrote that request.
+    asked: bool = false,
+    /// The requests that the server sent before its answer.
+    asked_before: u32 = 0,
     /// When the server had written the whole answer.
     answered_ms: ?i64 = null,
     returned: bool = false,
@@ -158,7 +164,7 @@ const Server = struct {
     broken: bool = false,
     /// Whether the process stays after its stdin ends.
     stubborn: bool = false,
-    /// Requests the server sent, those the host refused, and those of calls the host answered.
+    /// Requests the server sent, those the host refused, and those before an answer the host read.
     asked: u32 = 0,
     asks_refused: u32 = 0,
     asks_passed: u32 = 0,
@@ -397,8 +403,8 @@ fn onRefusal(w: *World, s: *Server, message: Value) void {
         w.fail("M7: {s} read an answer to request {d}", .{ s.name, id.integer });
 }
 
-/// M7: the host refuses a request before it reads the answer behind it, so a server that reads on
-/// has read the refusal.
+/// M7: the host refuses a request before it reads an answer behind it, so a server that reads on
+/// has read the refusal, also when a cancel ended the call that met the request.
 fn checkRefusals(w: *World, s: *const Server) void {
     if (s.asks_refused < s.asks_passed or s.asks_refused > s.asked) w.fail(
         "M7: {s} read {d} refusals of {d} requests",
@@ -455,7 +461,7 @@ fn arrive(w: *World, s: *Server, message: Value) ?*Call {
     if (call.server != s.index) w.fail("M1: {s} read a call for another server", .{s.name});
     if (!std.mem.startsWith(u8, params.get("name").?.string, "t/"))
         w.fail("M1: {s} read a tool name it does not have", .{s.name});
-    call.fault = w.pickFault();
+    call.fault = if (call.asks) .asks else w.pickFault();
     w.note("{s} takes call {d}, {t}", .{ s.name, token, call.fault.? });
     if (w.failure != null) return null;
     return call;
@@ -528,6 +534,7 @@ fn onCall(w: *World, s: *Server, message: Value, out: anytype) bool {
                 "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"roots/list\"}}\n",
                 .{asked_id + s.asked},
             ), true)) return false;
+            call.asked = true;
         },
         .exits_before => return false,
         .silent => return true,
@@ -535,6 +542,7 @@ fn onCall(w: *World, s: *Server, message: Value, out: anytype) bool {
         .garbled => return put(w, out, "{\"jsonrpc\":\"2.0\",\"result\":\n", false),
         else => {},
     }
+    call.asked_before = s.asked;
     const end: []const u8 = switch (fault) {
         .unended => "",
         .pieces => "\r\n",
@@ -868,8 +876,7 @@ fn session(w: *World, mcp: *host.Mcp) void {
             return w.fail("no task", .{});
         const cancels = w.rng.random().int(u8) < w.cancels;
         if (cancels) {
-            // Some cancels come before the call's first byte.
-            w.sleep(if (w.rng.random().boolean()) w.below(3) else w.below(w.call_ms));
+            awaitCancel(w, s, call);
             const begin = w.now();
             w.note("cancel call {d}", .{token});
             const answer = future.cancel(io) catch return w.fail("out of memory", .{});
@@ -880,6 +887,25 @@ fn session(w: *World, mcp: *host.Mcp) void {
             call.returned = true;
         } else checkAnswer(w, call, future.await(io) catch return w.fail("out of memory", .{}));
         if (w.failure != null) return;
+    }
+}
+
+/// Waits until the host cancels `call`: before its first byte, while the host refuses a request of
+/// the server, or at any time.
+fn awaitCancel(w: *World, s: *const Server, call: *Call) void {
+    assert(call.server == s.index);
+    switch (w.below(3)) {
+        0 => w.sleep(w.below(3)),
+        1 => w.sleep(w.below(w.call_ms)),
+        else => {
+            if (s.http) return;
+            call.asks = true;
+            const until = w.now() + @as(i64, @intCast(w.call_ms / 2));
+            while (!call.asked and w.now() < until) w.sleep(1);
+            // The host has read the request, and has yet to write its refusal.
+            const stdout = w.mcp.?.connections[s.index].transport.stdio.child.stdout.?;
+            w.sim.awaitRead(stdout, w.sim.latency_ms);
+        },
     }
 }
 
@@ -906,8 +932,8 @@ fn checkAnswer(w: *World, call: *Call, answer: host.Answer) void {
         return w.fail("M5: a call took {d} ms", .{now - call.started_ms});
     if (!answer.failed) {
         totals.answered += 1;
-        if (call.fault == .asks and !w.servers[call.server].http)
-            w.servers[call.server].asks_passed += 1;
+        const passed = &w.servers[call.server].asks_passed;
+        passed.* = @max(passed.*, call.asked_before);
         if (!std.mem.eql(u8, answer.text, call.expected) or call.arrived != 1)
             w.fail("M1: a call returned {s}, not {s}", .{ answer.text, call.expected });
         return;
