@@ -1087,7 +1087,8 @@
     // (2026-12-25, offline retries).
     // The `hooks` command, and the plain harness's hook texts: 448,645 bytes on an orb, plus 256
     // (2026-12-30, hook listeners).
-    .wasm_anthropic_bytes = 448_901,
+    // A cancel without the note: 449,038 bytes on CI, plus 256 (2026-12-31, cancel note).
+    .wasm_anthropic_bytes = 449_294,
     // 138,374 bytes with `replace` (2026-11-19, replace). +2.3%.
     // 160,284 bytes with the known codex models, from 139,063: +17,511 bytes of vendored text and
     // about 3,700 of code, the known body, the runtime identity, and custom tool calls
@@ -1209,7 +1210,8 @@
     // (2026-12-30, lead providers).
     // Hooks on the codex harness, which this build left out before: 541,605 bytes on an orb, from
     // 526,650 in the entry above, plus 256 (2026-12-30, hook listeners).
-    .wasm_openai_bytes = 541_861,
+    // A cancel without the note: 541,983 bytes on CI, plus 256 (2026-12-31, cancel note).
+    .wasm_openai_bytes = 542_239,
     // The chat family alone, Chat Completions with the generic harness (2026-11-18,
     // the generic harness): zeptos 1,387,856 and the engine wasm 121,009 bytes, each about +3%.
     // 1,432,016 bytes with the session inbox and `zeptos send` (2026-11-19, inbox).
@@ -1456,7 +1458,8 @@
     // (2026-12-30, lead providers).
     // Hooks on the generic harness, which this build left out before: 270,557 bytes on an orb,
     // from 265,616 in the entry above, plus 256 (2026-12-30, hook listeners).
-    .wasm_chat_bytes = 270_813,
+    // A cancel without the note: 271,070 bytes on CI, plus 256 (2026-12-31, cancel note).
+    .wasm_chat_bytes = 271_326,
     // The gemini family alone, Interactions with the gemini harness: 2,415,824 and 201,547 bytes,
     // plus 256 each (2026-12-29, gemini).
     // With DeepSeek, grok, and the writer's tag on each thought: 2,422,736 and 203,661 bytes on CI
@@ -1474,7 +1477,8 @@
     // (2026-12-30, lead providers).
     // Hooks on the gemini harness, which this build left out before: 222,768 bytes on an orb, from
     // 217,827 in the entry above, plus 256 (2026-12-30, hook listeners).
-    .wasm_gemini_bytes = 223_024,
+    // A cancel without the note: 223,280 bytes on CI, plus 256 (2026-12-31, cancel note).
+    .wasm_gemini_bytes = 223_536,
     // Median peak RSS for `zeptos --version`: 740 KB in this orb and 804 KB on CI at 41ee032. Most
     // of it is the kernel's fault-around mapping neighbouring file pages, which moves with the
     // binary's layout. With fault_around_bytes at 4096 every build from 6a19dcc to 41ee032

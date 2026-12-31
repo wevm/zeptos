@@ -344,6 +344,11 @@ const cases = [_]Case{
         .stdout = "claude-sonnet-5-5: Waiting.\nagent 1: Said bye.\n",
     },
     .{
+        .example = "stop",
+        .fixture = "zeptos/interrupted-claude.json",
+        .stdout = "first: cancelled\nsecond: Hello from zeptos.\n",
+    },
+    .{
         .example = "take_back",
         // Nothing listens on port 9, so the device stays offline.
         .args = &.{"http://127.0.0.1:9"},

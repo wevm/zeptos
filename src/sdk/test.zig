@@ -10308,6 +10308,47 @@ test "a shared session hears a reply's text while the model still writes it" {
     try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
 }
 
+test "a shared session cancels a turn without a note to the model" {
+    keepCancels();
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("zeptos/interrupted-claude.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var memory: zeptos.store.Memory = .init(testing.allocator);
+        defer memory.deinit();
+        const providers = [_]zeptos.providers.Provider{
+            zeptos.providers.anthropic(.{ .base_url = mock.url() }),
+        };
+        var brain: Brain = undefined;
+        try brain.start(memory.store(), &providers, .{});
+        defer brain.stop();
+        var local: zeptos.store.Memory = .init(testing.allocator);
+        defer local.deinit();
+        var phone: Device = undefined;
+        try phone.start(brain.url, local.store(), .{});
+        defer phone.stop();
+        const session = try phone.client.share(.{ .id = "s1" });
+        defer session.deinit();
+        // The log, the inbox, and the channel, since a channel keeps no message.
+        try brain.untilStreams(3);
+
+        _ = try session.send(.{ .prompt = "one", .request_id = "r1" });
+        while ((try session.listen()).payload != .assistant_delta) {}
+        _ = try session.cancelWith(.{ .note = false, .request_id = "r1" });
+        try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+        _ = try session.send(.{ .prompt = "two", .request_id = "r2" });
+        try testing.expectEqual(.completed, (try session.wait("r2")).status);
+    }
+    const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 1), .{});
+    try testing.expect(std.mem.indexOf(u8, request, "\"two\"") != null);
+    try testing.expect(std.mem.indexOf(u8, request, "Request interrupted") == null);
+}
+
 test "a shared session keeps a prompt over a restart without a network, and it runs once" {
     keepCancels();
     // `hello.json` holds one exchange, so a second run would fail.
