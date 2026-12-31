@@ -1,0 +1,65 @@
+name: Prove Swift login deadline
+on:
+  push:
+    branches: [diag/swift-login-proof]
+
+concurrency:
+  cancel-in-progress: true
+  group: diag-swift-proof
+
+jobs:
+  swift:
+    name: ${{ matrix.code }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [before, after]
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+
+      - name: Restore old code
+        if: matrix.code == 'before'
+        run: |
+          git checkout HEAD~2 -- bindings/swift/Sources/Zeptos/Login.swift
+          git diff --cached --stat
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: swift
+
+      - name: Build programs
+        run: |
+          "$ZIG" build -Dcpu=baseline --summary failures
+          "$ZIG" build swift --summary failures
+
+      - name: Start Postgres
+        id: postgres
+        uses: ikalnytskyi/action-setup-postgres@v8
+
+      - name: Build tests
+        working-directory: bindings/swift
+        run: swift build --build-tests
+
+      - name: Run login test
+        working-directory: bindings/swift
+        run: |
+          failed=0
+          for round in 1 2 3; do
+            swift test --skip-build --filter NeverAnswersEndsWithin20s || failed=$((failed+1))
+          done
+          echo "PROOF ${{ matrix.code }}: $failed of 3 rounds failed"
+
+      - name: Run suite
+        if: matrix.code == 'after'
+        env:
+          ZEPTOS_POSTGRES_URL: ${{ steps.postgres.outputs.connection-uri }}
+          ZEPTOS_SCENARIO_SHARD: 0/2
+        working-directory: bindings/swift
+        run: swift test --skip-build
