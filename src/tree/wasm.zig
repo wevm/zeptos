@@ -208,13 +208,7 @@ export fn zt_open(
     const labels = bytesOf(labels_ptr, labels_len) orelse return null;
     const h = gpa.create(Handle) catch return null;
     h.* = .{ .table = undefined, .labels = .init(gpa) };
-    const listed: []const []const u8 = if (labels.len == 0) &.{} else std.json.parseFromSliceLeaky(
-        []const []const u8,
-        h.labels.allocator(),
-        labels,
-        // The caller frees its bytes when this returns.
-        .{ .allocate = .alloc_always },
-    ) catch {
+    const listed = readLabels(h.labels.allocator(), labels) catch {
         h.labels.deinit();
         gpa.destroy(h);
         return null;
@@ -240,6 +234,26 @@ export fn zt_open(
     assert(h.table.nodes.len == max_nodes);
     assert(h.table.state.count <= max_nodes);
     return h;
+}
+
+/// The labels in `bytes`, a JSON array of strings, copied into `arena`. It reads a `Value`, as every
+/// other parse here does, since a parser of another type adds 15 KB to the module.
+fn readLabels(arena: std.mem.Allocator, bytes: []const u8) ![]const []const u8 {
+    if (bytes.len == 0) return &.{};
+    // The caller frees its bytes when `zt_open` returns.
+    const value = try std.json.parseFromSliceLeaky(
+        std.json.Value,
+        arena,
+        bytes,
+        .{ .allocate = .alloc_always },
+    );
+    if (value != .array) return error.InvalidLabels;
+    const labels = try arena.alloc([]const u8, value.array.items.len);
+    for (labels, value.array.items) |*label, item| {
+        if (item != .string) return error.InvalidLabels;
+        label.* = item.string;
+    }
+    return labels;
 }
 
 export fn zt_close(handle: ?*Handle) void {

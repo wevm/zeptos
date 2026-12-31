@@ -626,7 +626,9 @@ describe('createChild', () => {
     const many = Array.from({ length: 17 }, (_, i) => `label-${i}`)
     // 22 characters of 3 bytes are 66 bytes.
     for (const agentLabels of [[''], ['a\n'], ['a', 'a'], many, ['\u20ac'.repeat(22)]])
-      await expect(client.session.create({ agentLabels, maxDepth: 1 })).rejects.toThrow('agentLabels')
+      await expect(client.session.create({ agentLabels, maxDepth: 1 })).rejects.toThrow(
+        'agentLabels',
+      )
     await client.session.create({ agentLabels: many.slice(1), maxDepth: 1 })
     await client.dispose()
   })
