@@ -80,7 +80,7 @@ pub const HandOptions = struct {
     /// go to the hand. With `hand`, each script also runs in the hand's sandbox, and none falls
     /// back to this process: this process keeps the session's loop, journal, and snapshots, so a
     /// script still thaws after this process restarts. A message or a cancel does not wait for a
-    /// script. A hand that restarts ends the scripts it ran, and one older than 0.6.4 fails each
+    /// script. A hand that restarts ends the scripts it ran, and one older than 0.6.6 fails each
     /// script with a text that says so. A client's hands all name the same place, and `hand` takes
     /// no sandbox plugin with `files` or an `image`.
     cells: plugin.Hand.Cells = .brain,
