@@ -1,0 +1,85 @@
+// The filesystem that the tools run on. Each operation is one synchronous call on one path, so the
+// native host and a JavaScript host share the tools. Ported from src/workspace/fs.zig at 1ae7751b.
+//
+// A failure crosses as the text of Rust's `io::Error`, such as `Permission denied (os error 13)`,
+// since the results of the tools quote it. A missing path is its own variant, since the tools treat it
+// differently from every other failure.
+namespace workspace.fs
+
+@derive(Copy, Eq)
+pub enum Kind {
+    File
+    Directory
+    Link
+    Other
+}
+
+@derive(Copy)
+pub struct Stat {
+    pub kind: Kind
+    pub size: u64
+    /// Nanoseconds since 1970. The tools only compare it.
+    pub modified: i64
+}
+
+pub enum Problem {
+    NotFound
+    Other(Vec<u8>)
+}
+
+const NOT_FOUND: str = "No such file or directory (os error 2)"
+pub const LINK_LOOP: str = "Too many levels of symbolic links (os error 40)"
+
+/// The text of `p` as a tool shows it.
+pub fn Problem.text(p: Problem) -> Vec<u8> {
+    match p {
+        .NotFound => std.bytes.of_str(NOT_FOUND),
+        .Other(text) => text.clone(),
+    }
+}
+
+pub service Files {
+    /// The absolute path with every link resolved.
+    fn real_path(path: [u8]) -> Vec<u8> fails { Problem }
+    /// What stands at `path`, or at the end of its links with `follow`.
+    fn stat(path: [u8], follow: bool) -> Stat fails { Problem }
+    /// The target of a symbolic link as it is stored.
+    fn read_link(path: [u8]) -> Vec<u8> fails { Problem }
+    /// Reads up to `out.len()` bytes at `offset`, and returns their count. 0 is the end of the file.
+    fn read(path: [u8], offset: u64, mut out: [u8]) -> u64 fails { Problem }
+    /// The names in a directory, in its order.
+    fn list(path: [u8]) -> Vec<Vec<u8>> fails { Problem }
+    /// Makes a directory and those above it.
+    fn make_path(path: [u8]) fails { Problem }
+    /// Replaces a file at once. A failure's text starts with the step that failed.
+    fn write_atomic(path: [u8], bytes: [u8]) fails { Problem }
+    /// Removes a file.
+    fn remove(path: [u8]) fails { Problem }
+}
+
+/// The text of each POSIX code that a host may report, as glibc words it.
+const ERRNO: [(str, str); 15] = [
+    ("ENOENT", NOT_FOUND)
+    ("EACCES", "Permission denied (os error 13)")
+    ("EPERM", "Operation not permitted (os error 1)")
+    ("ENOTDIR", "Not a directory (os error 20)")
+    ("EISDIR", "Is a directory (os error 21)")
+    ("ELOOP", LINK_LOOP)
+    ("ENAMETOOLONG", "File name too long (os error 36)")
+    ("ENOSPC", "No space left on device (os error 28)")
+    ("EROFS", "Read-only file system (os error 30)")
+    ("EEXIST", "File exists (os error 17)")
+    ("ETXTBSY", "Text file busy (os error 26)")
+    ("EDQUOT", "Disk quota exceeded (os error 122)")
+    ("EIO", "Input/output error (os error 5)")
+    ("ENOMEM", "Cannot allocate memory (os error 12)")
+    ("EMFILE", "Too many open files (os error 24)")
+]
+
+/// A host's failure text with a known POSIX code replaced by its words. The code may follow a step, as
+/// in `rename: EACCES`.
+pub fn describe(text: [u8]) -> Vec<u8> {
+    let at = match std.bytes.rfind(text, ": ") { .Some(i) => i + 2, .None => 0 }
+    for entry in ERRNO { if std.bytes.eq(text[at..], entry.0) { return core.text.concat([text[..at], entry.1]) } }
+    text.to_vec()
+}

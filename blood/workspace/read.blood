@@ -1,0 +1,346 @@
+// Read of a text file: the selected lines with their numbers, within a cap of bytes and tokens.
+namespace workspace
+
+/// A Read without `limit` refuses a larger file.
+const MAX_READ_BYTES: u64 = 262_144
+const MAX_READ_TOKENS: u64 = 25_000
+const BYTES_PER_TOKEN: u64 = 4
+/// The most text that one Read collects without a larger room.
+const MAX_SELECTED: u64 = MAX_READ_TOKENS * 128
+const READ_CHUNK: u64 = 64 << 10
+
+/// The formats that Read refuses.
+const BINARY: [str; 88] = [
+    ".bmp", ".ico", ".tiff", ".tif", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg"
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".aiff", ".opus", ".zip", ".tar", ".gz", ".bz2", ".7z"
+    ".rar", ".xz", ".z", ".tgz", ".iso", ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a", ".obj", ".lib", ".app"
+    ".msi", ".deb", ".rpm", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".ttf", ".otf"
+    ".woff", ".woff2", ".eot", ".pyc", ".pyo", ".class", ".jar", ".war", ".ear", ".node", ".wasm", ".rlib", ".sqlite"
+    ".sqlite3", ".db", ".mdb", ".idx", ".psd", ".ai", ".eps", ".sketch", ".fig", ".xd", ".blend", ".3ds", ".max"
+    ".swf", ".fla", ".lockb", ".dat", ".data"
+]
+
+const TRUNCATED: str = "[Truncated: PARTIAL view \u{2014} "
+
+/// The extension of `path` in lower case when it names a binary format.
+fn binary_extension(path: [u8]) -> Option<Vec<u8>> {
+    let dot = std.bytes.rfind_byte(path, '.')?
+    let e = core.text.to_lower(path[dot..])
+    for known in BINARY { if std.bytes.eq(e, known) { return .Some(e) } }
+    .None
+}
+
+fn Workspace.read(mut w: Workspace, p: Input) -> Reply needs { fs.Files } fails { Failed } {
+    let .Some(file_path) = p.text("file_path") else { fail failed(["Read input must be an object"]) }
+    if binary_extension(file_path) is .Some(e) {
+        fail failed([
+            "This tool cannot read binary files. The file appears to be a binary ", e
+            " file. Use a skill for this file type if one is available, or a shell command or script that can read the format."
+        ])
+    }
+    let path = w.resolve(file_path)?
+    let found = real_of(path)
+    if found is .Missing { return refusal(w.missing(path)) }
+    if found is .At(real) && kind_of(real) == .Some(fs.Kind.Directory) {
+        return refusal(core.text.concat(["EISDIR: illegal operation on a directory, read '", path, "'"]))
+    }
+    let real = w.file(file_path)?
+    // From here on, an error is the whole answer.
+    match try w.read_text(p, file_path, real) { .Ok(reply) => reply.clone(), .Err(e) => refusal(e.text.clone()) }
+}
+
+/// The caps of a read, and what the answer says about a larger room.
+@derive(Copy)
+struct Limits { bytes: u64 = MAX_READ_BYTES, tokens: u64 = MAX_READ_TOKENS }
+
+@derive(Copy)
+struct Room {
+    /// The tokens left this turn, when the host counts them.
+    left: Option<u64>
+    /// The limits under `allow_large`, when the room is larger than the default.
+    raised: Option<Limits>
+    opted: bool
+}
+
+fn Room.new(left: Option<u64>, opted: bool) -> Room {
+    let raised: Option<Limits> = match left {
+        .Some(r) => if r > MAX_READ_TOKENS {
+            .Some(Limits { bytes: std.num.max(r.saturating_mul(BYTES_PER_TOKEN * 3), MAX_READ_BYTES), tokens: r })
+        } else { .None },
+        .None => .None,
+    }
+    Room { left, raised, opted }
+}
+
+fn Room.limits(r: Room) -> Limits { if r.opted { r.raised ?? Limits {} } else { Limits {} } }
+
+/// What an error says about `allow_large`, for a read of so many bytes and tokens.
+fn Room.hint(r: Room, bytes: u64, tokens: u64) -> str {
+    if r.left is .None {
+        return if r.opted { " allow_large is not available where this read runs; read it in parts with offset and limit." } else { "" }
+    }
+    if !r.opted && r.raised is .Some(most) && bytes <= most.bytes && tokens <= most.tokens {
+        return " To read it anyway, up to what still fits in your context, call Read again with allow_large: true \u{2014} only if you genuinely need all of it or the user asked for the whole file."
+    }
+    " Even with allow_large, this is more than fits in the context you have left this turn (other large reads in the same turn share that room)."
+}
+
+/// The lines of a file that a read selected, joined with newlines.
+struct Lines {
+    content: Vec<u8> = []
+    /// Where each line starts in `content`.
+    starts: Vec<u64> = []
+}
+
+/// The first `count` lines.
+fn Lines.prefix(l: Lines, count: u64) -> [u8] from { l } {
+    if count >= l.starts.len() { return l.content[..] }
+    if count == 0 { return l.content[..0] }
+    l.content[..l.starts[count] - 1]
+}
+
+/// Checks and trims the line that `content` ends with, which starts at `from`.
+fn Lines.end_line(mut l: Lines, delimited: bool, first: bool) fails { Failed } {
+    let from = l.starts[l.starts.len() - 1]
+    let end = l.content.len()
+    if delimited && end > from && l.content[end - 1] == '\r' {
+        end -= 1
+        l.content.truncate(end)
+    }
+    if first && std.bytes.starts_with(l.content[from..], b"\xef\xbb\xbf") {
+        l.content.copy_within(from, from + 3, end - from - 3)
+        end -= 3
+        l.content.truncate(end)
+    }
+    if !std.bytes.is_valid_utf8_range(l.content, from, end) { fail failed(["read: stream did not contain valid UTF-8"]) }
+}
+
+fn Lines.start_line(mut l: Lines) {
+    if !l.starts.is_empty() { l.content.push('\n') }
+    l.starts.push(l.content.len())
+}
+
+/// One chunk of a file.
+fn read_at(path: [u8], offset: u64, mut out: [u8]) -> u64 needs { fs.Files } fails { Failed } {
+    fs.Files.read(path, offset, mut out) catch { e => fail failed(["read: ", e.text()]) }
+}
+
+fn too_long(most: u64, hint: str) -> Failed {
+    failed([
+        "The requested line range contains over ", core.text.size(most)
+        " of text, more than a read can return. Use a smaller limit \u{2014} or, if a single line is this large, no limit will fit it: search for specific content instead."
+        hint
+    ])
+}
+
+/// The lines `start..end` of a file, and how many it has. A file that ends with a newline has one empty
+/// line after it. More than `most` bytes of them is a failure.
+fn select(path: [u8], start: u64, end: Option<u64>, most: u64, room: Room) -> (Lines, u64) needs { fs.Files } fails { Failed } {
+    let l = Lines {}
+    let stop = end ?? std.u64.MAX
+    let buffer: Vec<u8> = std.Vec.zeroed_u8(READ_CHUNK)
+    let offset: u64 = 0
+    let total: u64 = 0
+    // The bytes of the line so far, those before it, and whether the file so far ends with a newline.
+    let len: u64 = 0
+    let before: u64 = 0
+    let ended = false
+    while true {
+        let n = read_at(path, offset, mut buffer)?
+        if n == 0 { break }
+        offset += n
+        ended = buffer[n - 1] == '\n'
+        let at: u64 = 0
+        while at < n {
+            if total >= stop || total < start {
+                // Lines outside the range only count.
+                let newlines = std.bytes.count_byte(buffer[at..n], '\n')
+                if total >= stop || total + newlines < start {
+                    total += newlines
+                    len = match std.bytes.rfind_byte(buffer[at..n], '\n') { .Some(i) => n - at - i - 1, .None => len + n - at }
+                    break
+                }
+                while total < start {
+                    at = std.bytes.find_byte(buffer, at, n, '\n') + 1
+                    total += 1
+                }
+                len = 0
+                continue
+            }
+            if len == 0 {
+                before = l.content.len()
+                l.start_line()
+            }
+            let newline = std.bytes.find_byte(buffer, at, n, '\n')
+            let took = newline - at
+            // Room for the rest of `most`, the separator, a carriage return and a mark of the byte order.
+            if len + took >= most.saturating_sub(before) + 5 { fail too_long(most, room.hint(before + len, 0)) }
+            l.content.push_bytes(buffer[at..newline])
+            len += took
+            at = newline
+            if newline == n { break }
+            l.end_line(true, total == 0)?
+            if end is .Some(_) && l.content.len() > most { fail too_long(most, room.hint(l.content.len(), 0)) }
+            total += 1
+            at += 1
+            len = 0
+        }
+    }
+    if len > 0 {
+        if total >= start && total < stop {
+            l.end_line(false, total == 0)?
+            if end is .Some(_) && l.content.len() > most { fail too_long(most, room.hint(l.content.len(), 0)) }
+        }
+        total += 1
+    }
+    if ended {
+        if total >= start && total < stop { l.start_line() }
+        total += 1
+    }
+    (l, total)
+}
+
+/// The share of the tokens that a first page aims for, since its lines may be longer than the average.
+const PAGE_SHARE: f64 = 0.85
+/// What a page that is still too long keeps.
+const PAGE_CUT: f64 = 0.7
+const PAGE_CUTS: u64 = 6
+
+fn Workspace.read_text(mut w: Workspace, p: Input, file_path: [u8], real: [u8]) -> Reply needs { fs.Files } fails { Failed } {
+    if p.has("pages") { fail failed(["pages is only applicable to PDF files"]) }
+    let stat = (fs.Files.stat(real, true) catch { e => fail failed(["read: ", e.text()]) })
+    let offset = std.num.max(p.signed("offset", "invalid offset")? ?? 1, 0).to_u64()
+    let limit = p.unsigned("limit", "invalid limit")?
+    if limit is .Some(0) { limit = .None }
+    let room = Room.new(w.read_room, p.flag("allow_large"))
+    let limits = room.limits()
+    if limit is .None && stat.size > limits.bytes {
+        fail failed([
+            "File content (", core.text.size(stat.size), ") exceeds maximum allowed size (", core.text.size(limits.bytes)
+            "). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file."
+            room.hint(stat.size, 0)
+        ])
+    }
+    let most = std.num.max(MAX_SELECTED, if room.opted && room.raised is .Some(r) { r.bytes } else { 0 })
+    let start = offset.saturating_sub(1)
+    let end: Option<u64> = match limit { .Some(n) => .Some(start.saturating_add(n)), .None => .None }
+    let (lines, total) = select(real, start, end, most, room)?
+
+    let whole = start == 0 && (end ?? total) >= total
+    let size = lines.content.len()
+    let tokens = (size + BYTES_PER_TOKEN - 1) / BYTES_PER_TOKEN
+    let page = Page { len: size, shown: lines.starts.len() }
+    if tokens > limits.tokens {
+        if offset > 1 || limit is .Some(_) {
+            fail failed([
+                "File content (", core.text.decimal(tokens), " tokens) exceeds maximum allowed tokens (", core.text.decimal(limits.tokens)
+                "). Use offset and limit parameters to read specific portions of the file, or search for specific content instead of reading the whole file."
+                room.hint(0, tokens)
+            ])
+        }
+        let cap = if room.opted && limits.tokens > MAX_READ_TOKENS {
+            core.text.concat(["allow_large had room for ", core.text.decimal(limits.tokens), " tokens this turn"])
+        } else {
+            core.text.concat(["cap ", core.text.decimal(MAX_READ_TOKENS)])
+        }
+        page = first_page(lines, tokens, total, core.text.concat([TRUNCATED, file_path, ": showing "]), cap, room.hint(0, tokens))
+    }
+
+    let out: Vec<u8> = Vec.with_capacity(page.len + page.shown * 8)
+    if page.len != 0 || (page.shown >= 1 && total > 1) {
+        number_lines(mut out, lines.content[..page.len], std.num.max(offset, 1))
+    } else if page.shown >= 1 || total == 0 {
+        out.push_bytes("<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>")
+    } else {
+        out.push_bytes(core.text.concat([
+            "<system-reminder>Warning: the file exists but is shorter than the provided offset (", core.text.decimal(std.num.max(offset, 1))
+            "). The file has ", core.text.decimal(total), " lines.</system-reminder>"
+        ]))
+    }
+    if !page.banner.is_empty() {
+        out.push_bytes("\n<system-reminder>")
+        out.push_bytes(page.banner)
+        out.push_bytes("</system-reminder>")
+    }
+    let paged = limit is .Some(_) || offset > 1
+    let seen: Seen = if whole && page.banner.is_empty() {
+        .Current(digest_file(real)?)
+    } else if paged { .Part } else { .Truncated }
+    w.remember(real, stat.modified, seen)
+    Reply { text: out }
+}
+
+/// Appends each line of `text` after its number and a tab.
+fn number_lines(mut out: Vec<u8>, text: [u8], first: u64) {
+    let number = first
+    let at: u64 = 0
+    while true {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        core.json.push_uint(mut out, number)
+        out.push('\t')
+        if end == text.len() { break }
+        out.push_bytes(text[at..end + 1])
+        number += 1
+        at = end + 1
+    }
+    out.push_bytes(text[at..])
+}
+
+/// The part of the selected text that the answer shows, with the sentence that says so.
+struct Page { len: u64, shown: u64, banner: Vec<u8> = [] }
+
+/// `x` rounded down, and 0 for what is not positive.
+fn whole_part(x: f64) -> u64 { if x > 0.0 { x.floor().to_u64() } else { 0 } }
+
+/// The first page of a file of more tokens than a read returns: by lines, or by characters when its
+/// first line alone is too long.
+fn first_page(lines: Lines, tokens: u64, total: u64, move banner: Vec<u8>, reason: [u8], hint: str) -> Page {
+    let text: [u8] = lines.content[..]
+    let count_of = lines.starts.len()
+    let most = MAX_READ_TOKENS.to_f64()
+    let per_token = text.len().to_f64() / tokens.to_f64()
+    if per_token < 0.5 { per_token = 0.5 }
+    let count = std.num.clamp(whole_part(count_of.to_f64() * most / tokens.to_f64() * PAGE_SHARE), 1, std.num.max(count_of, 1))
+    let page: [u8] = lines.prefix(count)
+    for _ in 0..PAGE_CUTS {
+        if page.len().to_f64() / per_token <= most || count <= 1 { break }
+        count = std.num.max(whole_part(count.to_f64() * PAGE_CUT), 1)
+        page = lines.prefix(count)
+    }
+    if page.len().to_f64() / per_token <= most && !core.text.trim_space(page).is_empty() {
+        if count >= total { return Page { len: page.len(), shown: count } }
+        banner.push_bytes(core.text.concat([
+            "lines 1-", core.text.decimal(count), " of ", core.text.decimal(total), " total (", core.text.decimal(tokens), " tokens, ", reason
+            "). Call Read with offset=", core.text.decimal(count + 1), " limit=", core.text.decimal(count)
+            " for the next page, or Grep to find a specific section.", hint
+            " Do NOT answer from this page alone if the answer may be further in the file.]"
+        ]))
+        return Page { len: page.len(), shown: count, banner }
+    }
+    let chars = std.num.max(whole_part(most * per_token * PAGE_SHARE), 1)
+    for _ in 0..PAGE_CUTS {
+        page = core.text.floor_prefix(text, chars)
+        if page.len().to_f64() / per_token <= most { break }
+        chars = std.num.max(whole_part(chars.to_f64() * PAGE_CUT), 1)
+    }
+    banner.push_bytes(core.text.concat([
+        "the first ", core.text.decimal(core.text.count_scalars(page)), " of ", core.text.decimal(core.text.count_scalars(text)), " characters ("
+        core.text.decimal(tokens), " tokens, ", reason
+        "); this file has very long lines and cannot be paginated by line. Use Grep to find a specific section, or Read with offset/limit to page through it."
+        hint, " Do NOT answer from this excerpt alone if the answer may be elsewhere in the file.]"
+    ]))
+    Page { len: page.len(), shown: std.bytes.count_byte(page, '\n') + 1, banner }
+}
+
+fn digest_file(path: [u8]) -> u64 needs { fs.Files } fails { Failed } {
+    let buffer: Vec<u8> = std.Vec.zeroed_u8(READ_CHUNK)
+    let h = std.hash.Xxh64.new(0)
+    let offset: u64 = 0
+    while true {
+        let n = read_at(path, offset, mut buffer)?
+        if n == 0 { break }
+        h.update(buffer[..n])
+        offset += n
+    }
+    h.finish()
+}

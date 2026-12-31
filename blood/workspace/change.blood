@@ -1,0 +1,175 @@
+// The text of an Edit: finding the old text, with straight quotes for the curly ones of the file, and
+// keeping the file's line endings and quotes.
+namespace workspace
+
+@derive(Copy)
+struct Change { old: [u8], new: [u8], all: bool }
+
+/// `content` with the change made.
+fn Change.apply(c: Change, content: [u8]) -> Vec<u8> fails { Failed } {
+    if c.old.is_empty() {
+        if !core.text.trim_space(content).is_empty() { fail failed(["Cannot create new file - file already exists."]) }
+        return c.new.to_vec()
+    }
+    if c.old == c.new { fail failed(["No changes to make: old_string and new_string are exactly the same."]) }
+    let end = content.len()
+    let first = std.bytes.find(content, 0, end, c.old)
+    let old: [u8] = c.old
+    let curled: Vec<u8> = []
+    let new: [u8] = c.new
+    if first == end {
+        let .Some(span) = find_unquoted(content, c.old) else { fail failed(["String to replace not found in file.\nString: ", c.old]) }
+        first = span.0
+        old = content[span.0..span.1]
+        curled = curl_quotes(c.new, old)
+        new = curled[..]
+    }
+    let count: u64 = 0
+    let at = first
+    while at < end {
+        count += 1
+        at = std.bytes.find(content, at + old.len(), end, old)
+    }
+    if count > 1 && !c.all {
+        fail failed([
+            "Found ", core.text.decimal(count)
+            " matches of the string to replace, but replace_all is false. To replace all occurrences, set replace_all to true. To replace only one occurrence, please provide more context to uniquely identify the instance.\nString: "
+            c.old
+        ])
+    }
+    let out: Vec<u8> = Vec.with_capacity(end - count * old.len() + count * new.len())
+    let from: u64 = 0
+    at = first
+    for _ in 0..count {
+        out.push_bytes(content[from..at])
+        out.push_bytes(new)
+        from = at + old.len()
+        at = std.bytes.find(content, from, end, old)
+    }
+    out.push_bytes(content[from..])
+    out
+}
+
+/// Whether `\r\n` ends more lines of `content` than a bare `\n`.
+fn is_crlf_most(content: [u8]) -> bool {
+    count_crlf(content) * 2 > std.bytes.count_byte(content, '\n')
+}
+
+fn count_crlf(text: [u8]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find_byte(text, at, text.len(), '\r') + 1
+        if at >= text.len() { return n }
+        if text[at] == '\n' { n += 1 }
+    }
+    n
+}
+
+/// `text` with each `\r\n` as `\n`, or none when it holds none.
+fn to_lf(text: [u8]) -> Option<Vec<u8>> {
+    let pairs = count_crlf(text)
+    if pairs == 0 { return .None }
+    let out: Vec<u8> = Vec.with_capacity(text.len() - pairs)
+    let from: u64 = 0
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find_byte(text, at, text.len(), '\r')
+        if at + 1 >= text.len() { break }
+        if text[at + 1] == '\n' {
+            out.push_bytes(text[from..at])
+            from = at + 1
+        }
+        at += 1
+    }
+    out.push_bytes(text[from..])
+    .Some(out)
+}
+
+/// `text` with every line ending as `\r\n`.
+fn to_crlf(text: [u8]) -> Vec<u8> { match to_lf(text) { .Some(lf) => add_returns(lf), .None => add_returns(text) } }
+
+fn add_returns(lf: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(lf.len() + std.bytes.count_byte(lf, '\n'))
+    let from: u64 = 0
+    while true {
+        let at = std.bytes.find_byte(lf, from, lf.len(), '\n')
+        out.push_bytes(lf[from..at])
+        if at == lf.len() { break }
+        out.push_bytes("\r\n")
+        from = at + 1
+    }
+    out
+}
+
+/// The byte at `s[at]` and its length, with a curly quote read as its straight one.
+@inline
+fn straight_at(s: [u8], at: u64) -> (u8, u64) {
+    if s[at] == 0xE2 && s.len() - at >= 3 && s[at + 1] == 0x80 {
+        let c = s[at + 2]
+        if c == 0x98 || c == 0x99 { return ('\'', 3) }
+        if c == 0x9C || c == 0x9D { return ('"', 3) }
+    }
+    (s[at], 1)
+}
+
+/// Where `content` first reads as `old` with the curly quotes of both read as straight.
+fn find_unquoted(content: [u8], old: [u8]) -> Option<(u64, u64)> {
+    let first = straight_at(old, 0)
+    for start in 0..content.len() {
+        let at = start
+        let want: u64 = 0
+        while want < old.len() && at < content.len() {
+            let a = if want == 0 { first } else { straight_at(old, want) }
+            let b = straight_at(content, at)
+            if a.0 != b.0 { break }
+            want += a.1
+            at += b.1
+        }
+        if want == old.len() { return .Some((start, at)) }
+    }
+    .None
+}
+
+fn has_curly(text: [u8], open: u8, close: u8) -> bool {
+    let end = text.len()
+    std.bytes.find(text, 0, end, [0xE2, 0x80, open]) < end || std.bytes.find(text, 0, end, [0xE2, 0x80, close]) < end
+}
+
+/// `new` with curly quotes for the kinds that `found` holds. A quote opens at the start and after white
+/// space, a bracket or a dash, and closes elsewhere. A single quote between two letters is an apostrophe.
+fn curl_quotes(new: [u8], found: [u8]) -> Vec<u8> {
+    let single = has_curly(found, 0x98, 0x99)
+    let double = has_curly(found, 0x9C, 0x9D)
+    let out: Vec<u8> = Vec.with_capacity(new.len())
+    let before: Option<u32> = .None
+    let at: u64 = 0
+    while at < new.len() {
+        let to = at + core.text.width(new[at])
+        let c = core.text.scalar(new, at, to) ?? 0
+        let opens = match before { .None => true, .Some(b) => opens_after(b) }
+        if c == '"' && double {
+            out.push_bytes(if opens { "\u{201C}" } else { "\u{201D}" })
+        } else if c == '\'' && single {
+            let after = if to < new.len() { core.text.scalar(new, to, to + core.text.width(new[to])) } else { Option<u32>.None }
+            let apostrophe = before is .Some(b) && is_letter(b) && after is .Some(a) && is_letter(a)
+            out.push_bytes(if opens && !apostrophe { "\u{2018}" } else { "\u{2019}" })
+        } else {
+            out.push_bytes(new[at..to])
+        }
+        before = .Some(c)
+        at = to
+    }
+    out
+}
+
+fn opens_after(c: u32) -> bool {
+    match c { ' ' | '\t' | '\n' | '\r' | '(' | '[' | '{' | 0x2014 | 0x2013 => true, _ => false }
+}
+
+/// Whether `c` is an ASCII, Latin, Greek or Cyrillic letter.
+fn is_letter(c: u32) -> bool {
+    if c < 0x80 { return core.text.is_alphanumeric(c.to_u8()) && c >= 'A' }
+    c == 0xAA || c == 0xB5 || c == 0xBA || (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7)
+        || (c >= 0x370 && c <= 0x3FF && c != 0x37E && c != 0x387) || (c >= 0x400 && c <= 0x481) || (c >= 0x48A && c <= 0x52F)
+}

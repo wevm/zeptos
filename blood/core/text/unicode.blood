@@ -1,0 +1,148 @@
+// Text as Rust's `str` reads it: white space, character boundaries, and lengths in UTF-16 units.
+// Each function takes bytes, since a cut stream may end inside a character. The rules are those of
+// src/workspace/workspace.zig at 1ae7751b.
+namespace core.text
+
+/// `s` with its ASCII letters in lower case.
+pub fn to_lower(s: [u8]) -> Vec<u8> {
+    let out = s.to_vec()
+    for b in mut out { b = lower(b) }
+    out
+}
+
+/// The parts in order, as one text.
+pub fn concat(parts: [[u8]]) -> Vec<u8> {
+    let size: u64 = 0
+    for part in parts { size += part.len() }
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for part in parts { out.push_bytes(part) }
+    out
+}
+
+/// `n` in decimal.
+pub fn decimal(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u64(n)
+    out
+}
+
+/// Whether `b` is an ASCII letter or digit.
+pub fn is_alphanumeric(b: u8) -> bool { (b >= '0' && b <= '9') || (b | 0x20 >= 'a' && b | 0x20 <= 'z') }
+
+/// Whether Rust's `char::is_whitespace` holds for `c`.
+pub fn is_whitespace(c: u32) -> bool {
+    (c >= 0x09 && c <= 0x0D) || c == 0x20 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A)
+        || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+@inline
+fn is_continuation(b: u8) -> bool { b & 0xC0 == 0x80 }
+
+/// The number of bytes that a character starting with `b` takes.
+@inline
+pub fn width(b: u8) -> u64 { if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 } }
+
+/// The UTF-16 units of a character that starts with `b`.
+@inline
+pub fn units(b: u8) -> u64 { if b >= 0xF0 { 2 } else { 1 } }
+
+/// The character of `s[at..to]`, or none when those bytes are not exactly one.
+pub fn scalar(s: [u8], at: u64, to: u64) -> Option<u32> {
+    let one: [u8] = s[at..to]
+    match try std.bytes.decode_utf8_at(one, 0) {
+        .Ok(d) => if d.len == one.len() { .Some(d.c) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+/// `s` without the white space at its end.
+pub fn trim_end(s: [u8]) -> [u8] from { s } {
+    let end = s.len()
+    while end > 0 {
+        let at = start_before(s, end)
+        let .Some(c) = scalar(s, at, end) else { break }
+        if !is_whitespace(c) { break }
+        end = at
+    }
+    s[..end]
+}
+
+/// `s` without the white space at its start.
+pub fn trim_start(s: [u8]) -> [u8] from { s } {
+    let at: u64 = 0
+    while at < s.len() {
+        let to = at + width(s[at])
+        if to > s.len() { break }
+        let .Some(c) = scalar(s, at, to) else { break }
+        if !is_whitespace(c) { break }
+        at = to
+    }
+    s[at..]
+}
+
+/// `s` without the white space at both ends.
+pub fn trim_space(s: [u8]) -> [u8] from { s } {
+    let rest = trim_start(s)
+    trim_end(rest)
+}
+
+/// Where the character that ends at `end` starts.
+@inline
+pub fn start_before(s: [u8], end: u64) -> u64 {
+    let at = end - 1
+    while at > 0 && is_continuation(s[at]) { at -= 1 }
+    at
+}
+
+/// The longest prefix of `s` of at most `most` bytes that ends between two characters.
+pub fn floor_prefix(s: [u8], most: u64) -> [u8] from { s } {
+    if most >= s.len() { return s }
+    let end = most
+    while end > 0 && is_continuation(s[end]) { end -= 1 }
+    s[..end]
+}
+
+/// The characters of `s`, whose bytes are UTF-8.
+pub fn count_scalars(s: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in s { if !is_continuation(b) { n += 1 } }
+    n
+}
+
+/// The UTF-16 units of `s`, whose bytes are UTF-8.
+pub fn utf16_len(s: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in s { if !is_continuation(b) { n += units(b) } }
+    n
+}
+
+/// The longest prefix of `s`, whose bytes are UTF-8, of at most `most` UTF-16 units.
+pub fn utf16_prefix(s: [u8], most: u64) -> [u8] from { s } {
+    let at: u64 = 0
+    let left = most
+    while at < s.len() && units(s[at]) <= left {
+        left -= units(s[at])
+        at += width(s[at])
+    }
+    s[..at]
+}
+
+/// `s` with each longest invalid sequence as one U+FFFD, as Rust's `String::from_utf8_lossy` does.
+pub fn lossy(s: [u8]) -> Vec<u8> {
+    if std.bytes.is_valid_utf8(s) { return s.to_vec() }
+    std.bytes.of_str(std.text.from_utf8_lossy(s))
+}
+
+/// A size in bytes, KB, MB or GB, with one decimal where it is not whole. A tie rounds to the even
+/// digit, so 1,280 bytes are `1.2KB`.
+pub fn size(bytes: u64) -> Vec<u8> {
+    if bytes < 1 << 10 { return concat([decimal(bytes), " bytes"]) }
+    let shift: u64 = if bytes < 1 << 20 { 10 } else if bytes < 1 << 30 { 20 } else { 30 }
+    let unit: u64 = 1 << shift
+    let scaled = (bytes & (unit - 1)) * 10
+    let tenths = (bytes >> shift) * 10 + (scaled >> shift)
+    let rest = scaled & (unit - 1)
+    if rest * 2 > unit || (rest * 2 == unit && tenths % 2 == 1) { tenths += 1 }
+    let name = if shift == 10 { "KB" } else if shift == 20 { "MB" } else { "GB" }
+    if tenths % 10 == 0 { concat([decimal(tenths / 10), name]) } else { concat([decimal(tenths / 10), ".", decimal(tenths % 10), name]) }
+}

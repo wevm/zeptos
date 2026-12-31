@@ -1,0 +1,207 @@
+// The Claude harness's tools on a host's files: Read, Write and Edit here, and everything about Bash
+// and TaskStop but the processes. The texts are those that the goldens under tests/golden record.
+// Ported from src/workspace/workspace.zig at 1ae7751b.
+//
+// The texts keep the order of the calls that they make, so a host sees the same calls as from the Zig
+// module.
+namespace workspace
+
+/// The files whose read state is remembered. The oldest is forgotten first.
+const MAX_SEEN: u64 = 4096
+/// The links followed to resolve the target of a Write, Linux's `MAXSYMLINKS`.
+const MAX_LINK_HOPS: u64 = 40
+
+/// What the last Read, Write or Edit of a file left the model knowing, with the file's digest.
+@derive(Copy)
+enum Seen {
+    Part
+    Truncated
+    Whole(u64)
+    Current(u64)
+}
+
+@derive(Copy)
+struct Known { modified: i64, seen: Seen }
+
+struct Entry { path: Vec<u8>, known: Known }
+
+/// What one workspace carries between calls.
+pub struct Workspace {
+    /// The absolute directory that relative paths resolve against.
+    pub root: Vec<u8>
+    known: Vec<Entry>
+    /// The session may have read files before this workspace opened, so a Write over a file that it does
+    /// not know needs a Read first. The host sets it.
+    pub resumed: bool = false
+    /// The tokens that a Read may still return this turn, which `allow_large` raises its limits to.
+    pub read_room: Option<u64> = .None
+}
+
+/// Why a call failed.
+struct Failed { text: Vec<u8> }
+
+fn failed(parts: [[u8]]) -> Failed { Failed { text: core.text.concat(parts) } }
+
+pub fn Workspace.new(move root: Vec<u8>) -> Workspace { Workspace { root, known: [] } }
+
+/// Runs one Read, Write or Edit. The input is the JSON that the model sent. An unknown name gives an
+/// error.
+pub fn Workspace.run(mut w: Workspace, name: [u8], input: [u8]) -> Reply needs { fs.Files } {
+    let .Some(tool) = tool_of(name) else { return refusal(unavailable(name)) }
+    if tool == .Bash { return refusal(b"Bash needs the host's shell: call prepareBash, run the plan, then call finishBash.") }
+    match try admit(tool, input) {
+        .Err(reply) => reply.clone(),
+        .Ok(p) => {
+            let answer = match tool { .Read => try w.read(p), .Write => try w.write(p), _ => try w.edit(p) }
+            match answer {
+                .Ok(reply) => reply.clone(),
+                .Err(e) => refusal(core.text.concat(["<tool_use_error>", e.text, "</tool_use_error>"])),
+            }
+        },
+    }
+}
+
+/// The answer to a tool that the workspace lacks.
+fn unavailable(name: [u8]) -> Vec<u8> {
+    let hint: Vec<u8> = []
+    if name == b"Grep" {
+        hint.push_bytes(". Grep is not available in this session \u{2014} search file contents with `grep` via the Bash tool instead.")
+    } else if name == b"Glob" {
+        hint.push_bytes(". Glob is not available in this session \u{2014} find files with `find` via the Bash tool instead.")
+    } else {
+        for t in TOOLS {
+            if core.text.eq_ignore_case(name, t.1) {
+                hint = core.text.concat([". Tool names are case-sensitive: call ", t.1, " instead."])
+            }
+        }
+    }
+    core.text.concat(["<tool_use_error>Error: No such tool available: ", name, hint, "</tool_use_error>"])
+}
+
+// Paths on the host's disk.
+
+/// Where a path leads once every link is resolved.
+enum Real {
+    At(Vec<u8>)
+    Missing
+    Refused(Vec<u8>)
+}
+
+fn real_of(path: [u8]) -> Real needs { fs.Files } {
+    match try fs.Files.real_path(path) {
+        .Ok(real) => .At(real.clone()),
+        .Err(.NotFound) => .Missing,
+        .Err(.Other(text)) => .Refused(text.clone()),
+    }
+}
+
+/// The path that `r` found, or why it found none.
+fn Real.path(move r: Real) -> Vec<u8> fails { Failed } {
+    match r {
+        .At(real) => real.clone(),
+        .Missing => fail failed(["path: ", fs.Problem.NotFound.text()]),
+        .Refused(text) => fail failed(["path: ", text]),
+    }
+}
+
+fn stat_of(path: [u8]) -> Option<fs.Stat> needs { fs.Files } { (try fs.Files.stat(path, true)).ok() }
+
+fn kind_of(path: [u8]) -> Option<fs.Kind> needs { fs.Files } {
+    match stat_of(path) { .Some(s) => .Some(s.kind), .None => .None }
+}
+
+/// The root with its links resolved, which relative paths start from.
+fn Workspace.base(w: Workspace) -> Vec<u8> needs { fs.Files } {
+    match real_of(w.root) { .At(real) => real.clone(), _ => w.root.clone() }
+}
+
+fn Workspace.resolve(w: Workspace, text: [u8]) -> Vec<u8> needs { fs.Files } fails { Failed } {
+    if text.is_empty() { fail failed(["file path is empty"]) }
+    let base = w.base()
+    paths.join(base, text)
+}
+
+/// The path of an existing file with its links resolved.
+fn Workspace.file(w: Workspace, text: [u8]) -> Vec<u8> needs { fs.Files } fails { Failed } {
+    let path = w.resolve(text)?
+    let real = real_of(path).path()?
+    if kind_of(real) != .Some(fs.Kind.File) { fail failed(["path is not a regular file"]) }
+    real
+}
+
+/// The error for a file that does not exist, which names a file that the call may have meant.
+fn Workspace.missing(w: Workspace, path: [u8]) -> Vec<u8> needs { fs.Files } {
+    let base = w.base()
+    let out = core.text.concat(["File does not exist. Note: your current working directory is ", base, "."])
+    let meant = match w.beside(path) { .Some(p) => Option.Some(p.clone()), .None => similar(path) }
+    if meant is .Some(p) {
+        out.push_bytes(" Did you mean ")
+        out.push_bytes(p)
+        out.push('?')
+    }
+    out
+}
+
+/// The same relative path under the working directory, for one that starts beside it.
+fn Workspace.beside(w: Workspace, path: [u8]) -> Option<Vec<u8>> needs { fs.Files } {
+    let base = w.base()
+    let above = paths.parent(base)?
+    let full = path.to_vec()
+    if paths.parent(path) is .Some(folder) && paths.file_name(path) is .Some(name) {
+        if real_of(folder) is .At(real) { full = paths.join(real, name) }
+    }
+    let rest = paths.strip_prefix(full, above)?
+    if rest.is_empty() || paths.strip_prefix(full, base) is .Some(_) { return .None }
+    let candidate = paths.join(base, rest)
+    if stat_of(candidate) is .None { .None } else { .Some(candidate) }
+}
+
+/// The name of a sibling that differs only in its extension.
+fn similar(path: [u8]) -> Option<Vec<u8>> needs { fs.Files } {
+    let name = paths.file_name(path)?
+    let folder = paths.parent(path)?
+    let .Ok(names) = try fs.Files.list(folder) else { return .None }
+    for entry in names {
+        if entry[..] == name || paths.stem(entry) != paths.stem(name) { continue }
+        if paths.extension(entry) is .Some(e) && !is_plain_extension(e) { continue }
+        return .Some(entry.clone())
+    }
+    .None
+}
+
+/// Whether `e` has 1 to 32 characters, each a letter, a digit or one of `_+~#-`.
+fn is_plain_extension(e: [u8]) -> bool {
+    if !std.bytes.is_valid_utf8(e) { return false }
+    let count = core.text.count_scalars(e)
+    if count < 1 || count > 32 { return false }
+    for b in e { if !(b >= 0x80 || core.text.is_alphanumeric(b) || core.text.holds("_+~#-", b)) { return false } }
+    true
+}
+
+// Read state.
+
+fn digest(bytes: [u8]) -> u64 { std.hash.xxh64(bytes, 0) }
+
+fn Seen.holds(s: Seen, current: u64) -> bool {
+    match s { .Whole(d) | .Current(d) => d == current, .Part | .Truncated => false }
+}
+
+fn Workspace.known_of(w: Workspace, path: [u8]) -> Option<Known> {
+    for e in w.known { if e.path[..] == path { return .Some(e.known) } }
+    .None
+}
+
+fn Workspace.remember(mut w: Workspace, path: [u8], modified: i64, seen: Seen) {
+    let known = Known { modified, seen }
+    if w.known.find_index({ e => e.path[..] == path }) is .Some(i) {
+        w.known[i].known = known
+        return
+    }
+    if w.known.len() >= MAX_SEEN { w.known.drop_front(1) }
+    w.known.push(Entry { path: path.to_vec(), known })
+}
+
+/// Remembers a file that was just written, with the time the disk gave it.
+fn Workspace.see(mut w: Workspace, path: [u8], seen: Seen) needs { fs.Files } {
+    if stat_of(path) is .Some(s) { w.remember(path, s.modified, seen) }
+}
