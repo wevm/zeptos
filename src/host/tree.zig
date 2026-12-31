@@ -103,6 +103,8 @@ pub const Config = struct {
     /// `send_agent_message` takes `"parent"` and `list_agents` a `relation` filter
     /// (`src/tree/tree.zig`, D-7).
     relative_addressing: bool = false,
+    /// The labels that `spawn_agent` takes. They outlive the tree.
+    labels: []const []const u8 = &.{},
     /// The most nodes the table holds, the root included.
     max_nodes: u32 = 256,
     /// The most children whose sessions drive at once, not counting those blocked on another
@@ -356,6 +358,7 @@ pub const Tree = struct {
             .policy = config.policy,
             .max_nodes = config.max_nodes,
             .relative_addressing = config.relative_addressing,
+            .labels = config.labels,
             .harness = config.profile.harness,
         }, .{
             .ctx = t,
@@ -714,6 +717,8 @@ pub const Tree = struct {
         /// The provider's id, empty for the root's.
         provider: []const u8,
         harness: semantics.Harness,
+        /// Empty without one.
+        label: []const u8,
     };
 
     /// Every node in id order, the root first, copied into `arena`.
@@ -742,6 +747,7 @@ pub const Tree = struct {
                 .model = try arena.dupe(u8, a.model),
                 .provider = try arena.dupe(u8, a.provider),
                 .harness = t.table.harnessOf(i),
+                .label = try arena.dupe(u8, a.label),
             };
             used += 1;
         }

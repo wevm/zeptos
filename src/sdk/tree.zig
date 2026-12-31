@@ -36,6 +36,8 @@ pub const Tree = struct {
         provider: []const u8,
         model: []const u8,
         harness: Harness,
+        /// Which of the session's `agent_labels` the agent that started the node gave it, or null.
+        label: ?[]const u8 = null,
 
         pub const Harness = @import("session.zig").Session.Harness;
     };
@@ -115,6 +117,7 @@ pub const Tree = struct {
             .harness = switch (info.harness) {
                 inline else => |named| @field(Node.Harness, @tagName(named)),
             },
+            .label = if (info.label.len == 0) null else info.label,
         };
     }
 

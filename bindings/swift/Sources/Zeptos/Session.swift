@@ -106,6 +106,10 @@ import Foundation
 
   /// The options of `create`.
   public struct CreateOptions: Sendable {
+    /// Labels that the model may give an agent it starts, as `label` in `spawn_agent`. Say in
+    /// `system` what each one means. `Tree.Node.label` returns it. At most 16, each of 1 to 64
+    /// bytes. @default no labels
+    public var agentLabels: [String]?
     /// Context compaction. @default the client's
     public var compaction: Compaction?
     /// When the session yields, in ms since the epoch. @default no deadline
@@ -157,6 +161,7 @@ import Foundation
 
     /// Creates the options.
     public init(
+      agentLabels: [String]? = nil,
       compaction: Compaction? = nil, deadline: Date? = nil, effort: String? = nil,
       hand: String? = nil, harness: String? = nil, id: String? = nil, inbox: Bool? = nil,
       leaseMs: Int? = nil,
@@ -166,6 +171,7 @@ import Foundation
       policy: JSON? = nil, provider: String? = nil, relativeAddressing: Bool? = nil,
       resourceId: String? = nil, system: String? = nil
     ) {
+      self.agentLabels = agentLabels
       self.compaction = compaction
       self.deadline = deadline
       self.effort = effort
@@ -669,6 +675,17 @@ import Foundation
       if maxDepth > 0 && workspace == nil {
         return InvalidOptionError(option: "maxDepth", reason: "needs the workspace plugin")
       }
+      // As `setAgentLabels` of `src/engine.zig` checks them.
+      let labels = options.agentLabels ?? []
+      if labels.count > 16 || Set(labels).count < labels.count
+        || labels.contains(where: { label in
+          !(1...64).contains(label.utf8.count) || label.utf8.contains { $0 < 32 || $0 == 127 }
+        })
+      {
+        return InvalidOptionError(
+          option: "agentLabels",
+          reason: "takes at most 16 different labels, each of 1 to 64 bytes")
+      }
       if hands && harness == "plain" {
         return InvalidOptionError(
           option: "harness", reason: "cannot be `plain` with the hand plugin")
@@ -809,6 +826,10 @@ import Foundation
         ("context_window_tokens", compaction?.windowTokens.map { .number(Double($0)) }),
         ("max_depth", maxDepth > 0 ? .number(Double(maxDepth)) : nil),
         ("relative_addressing", options.relativeAddressing == true ? .bool(true) : nil),
+        (
+          "agent_labels",
+          options.agentLabels.flatMap { $0.isEmpty ? nil : .array($0.map { .string($0) }) }
+        ),
         ("agent_providers", agentProviders(provider, harness)),
         ("resource_id", options.resourceId.map { .string($0) }),
         ("orchestration", codeMode ? "code-mode" : nil),

@@ -18603,5 +18603,66 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "agents-labels",
+    "note": "The lead labels one agent, gives another a label that the session does not list, which starts nothing, and starts a third without one. Its list names the label of the first alone.",
+    "fixture": "zeptos/agents-labels.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "maxDepth": 1,
+      "agentLabels": [
+        "thread",
+        "helper"
+      ]
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "claude-cell-labels",
+    "note": "A Code Mode cell labels one of its two agents. The tool's TypeScript declaration lists the labels.",
+    "fixture": "zeptos/cell-agents-labels.json",
+    "mode": "script",
+    "concurrent": true,
+    "codeMode": true,
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "maxDepth": 1,
+      "agentLabels": [
+        "thread",
+        "helper"
+      ]
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
   }
 ]

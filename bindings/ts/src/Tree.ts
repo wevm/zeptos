@@ -31,6 +31,11 @@ export type Node = {
   harness: Provider.Harness
   /** The node's id. The root is 0, and an id is never handed out twice. */
   id: number
+  /**
+   * Which of the session's `agentLabels` the agent that started the node gave it, or `undefined`
+   * without one.
+   */
+  label?: string | undefined
   /** The root and retained agents run in the foreground. */
   mode: 'background' | 'foreground'
   /** The model the node runs. */

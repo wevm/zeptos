@@ -433,6 +433,7 @@ enum Scenario {
 
     let s = scenario["session"] ?? .object([])
     var sessionOptions = Session.CreateOptions(
+      agentLabels: s["agentLabels"]?.array?.compactMap(\.string),
       compaction: s["compaction"].map { Session.Compaction(windowTokens: $0["windowTokens"]?.int) },
       effort: s["effort"]?.string, hand: s["hand"]?.string,
       harness: s["harness"]?.string, id: s["id"]?.string,

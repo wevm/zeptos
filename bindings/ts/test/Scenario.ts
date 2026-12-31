@@ -123,6 +123,7 @@ export type Scenario = {
     outputSchema?: Record<string, unknown> | undefined
     /** Whether `parent` and `root` name agents in the tree's messages. */
     relativeAddressing?: boolean | undefined
+    agentLabels?: readonly string[] | undefined
     system?: string | undefined
   }
   /** The steps the binding takes, in order. */
@@ -500,6 +501,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
     outputSchema: scenario.session.outputSchema,
     provider: undefined as 'acme' | undefined,
     relativeAddressing: scenario.session.relativeAddressing,
+    agentLabels: scenario.session.agentLabels,
     system: scenario.session.system,
   }
   // How many events of each type the session emitted, for `until`, and who waits on a count.

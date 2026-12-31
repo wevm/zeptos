@@ -166,6 +166,15 @@ own effort, or refuses the call and starts nothing:
 The two agents exchange prompts and results as text. No request holds the private reasoning of an
 agent on another provider.
 
+### Labels
+
+A host can list labels, at most 16. `spawn_agent` then takes one of them as `label`, and the tree
+keeps it with the agent across restarts. The tree refuses a label that the host did not list, and
+starts nothing. An agent without a label has none, also one from before the host listed any.
+
+The tree reads no meaning into a label. It changes no authority, completion or limit, and the host's
+instructions tell the model what each one stands for. A label stays after the host stops listing it.
+
 ### Close
 
 A close marks the target and every open node below it `closing` in one step. From then on none of

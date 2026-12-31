@@ -963,9 +963,12 @@ pub const Engine = struct {
     /// `relative_addressing` in `settings`: the agent tools take `"parent"` and a `relation`
     /// filter (`specs/010-tree/README.md`, D-7).
     relative_addressing: bool = false,
-    /// `agent_providers` in `settings`, as `claude.AgentProviders` takes it.
+    /// `agent_providers` in `settings`, as `claude.AgentFields` takes it.
     providers_schema: []u8 = &.{},
     providers_types: []u8 = &.{},
+    /// `agent_labels` in `settings`, in the same form.
+    labels_schema: []u8 = &.{},
+    labels_types: []u8 = &.{},
     /// `orchestration` in `settings`: `code-mode` gives the codex harness the Code Mode
     /// catalog, `exec` and `wait`, and `direct` the direct catalog.
     code_mode: bool = false,
@@ -1434,6 +1437,8 @@ pub const Engine = struct {
             "output_schema",
             "providers_schema",
             "providers_types",
+            "labels_schema",
+            "labels_types",
         }) |name| gpa.free(@field(self, name));
         self.cell_scope.deinit(gpa);
         self.output.deinit(gpa);
@@ -1493,6 +1498,7 @@ pub const Engine = struct {
     /// `price`, in `settings` or `switch`, is the model's list price (`core/price.zig`), empty when
     /// it is unknown, and each `run.completed` then holds the turn's cost. `agent_providers`, in
     /// `settings`, lists the providers that `spawn_agent` may name, the session's own first.
+    /// `agent_labels`, in `settings`, lists the labels that it may give an agent.
     pub fn command(self: *Engine, bytes: []const u8) Error!void {
         if (self.stopped) return error.InvalidCommand;
         self.askHooks();
@@ -1531,6 +1537,7 @@ pub const Engine = struct {
             max_depth: ?json.Uint(u8) = null,
             relative_addressing: ?bool = null,
             agent_providers: ?[]const struct { id: S, models: []const S = &.{} } = null,
+            agent_labels: ?[]const S = null,
             orchestration: ?S = null,
             harness_tools: ?bool = null,
             instructions: ?S = null,
@@ -1643,6 +1650,7 @@ pub const Engine = struct {
                 if (cmd.max_depth) |d| self.agents = d.value > 0;
                 if (cmd.relative_addressing) |b| self.relative_addressing = b;
                 if (cmd.agent_providers) |list| try self.setAgentProviders(list);
+                if (cmd.agent_labels) |list| try self.setAgentLabels(list);
                 if (cmd.orchestration) |o| self.code_mode = switch (std.meta.stringToEnum(
                     enum { @"code-mode", direct },
                     o.value,
@@ -3898,6 +3906,53 @@ pub const Engine = struct {
         self.providers_schema = kept;
     }
 
+    /// The most labels that `spawn_agent` lists, and the most bytes of one, zeptos's own. Every
+    /// request carries them.
+    const max_labels = 16;
+    const max_label_bytes = 64;
+
+    /// Renders the `label` field of `spawn_agent`, whose text is zeptos's own. What a label means is
+    /// the host's to say, in its instructions. An empty list leaves the field out.
+    fn setAgentLabels(self: *Engine, list: anytype) Error!void {
+        if (list.len > max_labels) return error.InvalidCommand;
+        if (list.len == 0) {
+            try self.replace(&self.labels_schema, "");
+            return self.replace(&self.labels_types, "");
+        }
+        var arena_state: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        var ids: std.ArrayList(u8) = .empty;
+        var union_: std.ArrayList(u8) = .empty;
+        for (list, 0..) |label, i| {
+            if (label.value.len == 0 or label.value.len > max_label_bytes) return error.InvalidCommand;
+            for (label.value) |c| if (std.ascii.isControl(c)) return error.InvalidCommand;
+            // A schema's `enum` holds each value once.
+            for (list[0..i]) |other| if (std.mem.eql(u8, other.value, label.value))
+                return error.InvalidCommand;
+            const text = try jsonText(arena, label.value);
+            if (i > 0) try ids.append(arena, ',');
+            if (i > 0) try union_.appendSlice(arena, " | ");
+            try ids.appendSlice(arena, text);
+            try union_.appendSlice(arena, text);
+        }
+        const about = "What kind of agent this is, as your instructions define it.";
+        const schema = try std.mem.concat(arena, u8, &.{
+            "\"label\":{\"type\":\"string\",\"enum\":[", ids.items,
+            "],\"description\":\"" ++ about ++ "\"},",
+        });
+        const types = try jsonText(arena, try std.mem.concat(arena, u8, &.{
+            "  // " ++ about ++ "\n  label?: ", union_.items, ";\n",
+        }));
+        std.debug.assert(types.len > 2);
+        // Both change or neither, as in `setAgentProviders`.
+        const kept = try self.gpa.dupe(u8, schema);
+        errdefer self.gpa.free(kept);
+        try self.replace(&self.labels_types, types[1 .. types.len - 1]);
+        self.gpa.free(self.labels_schema);
+        self.labels_schema = kept;
+    }
+
     /// `text` as a JSON string, in `arena`.
     fn jsonText(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
         // JSON escapes take at most six bytes for each byte.
@@ -3906,9 +3961,13 @@ pub const Engine = struct {
         return out.written();
     }
 
-    fn agentProviders(self: *const Engine) claude.AgentProviders {
+    fn agentFields(self: *const Engine) claude.AgentFields {
         std.debug.assert((self.providers_schema.len == 0) == (self.providers_types.len == 0));
-        return .{ .schema = self.providers_schema, .types = self.providers_types };
+        std.debug.assert((self.labels_schema.len == 0) == (self.labels_types.len == 0));
+        return .{
+            .provider = .{ .schema = self.providers_schema, .types = self.providers_types },
+            .label = .{ .schema = self.labels_schema, .types = self.labels_types },
+        };
     }
 
     /// Takes the MCP servers of `settings`, in name order. A name repeats at most once.
@@ -4450,7 +4509,7 @@ pub const Engine = struct {
             .session_id = self.session_id,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
-            .agent_providers = self.agentProviders(),
+            .agent_fields = self.agentFields(),
             .host_tools = self.host_tools,
             .host_nested = self.code_nested,
             .mcp_servers = self.mcp_servers,
@@ -4519,7 +4578,7 @@ pub const Engine = struct {
             .output_schema = self.output_schema,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
-            .agent_providers = self.agentProviders(),
+            .agent_fields = self.agentFields(),
             .system = self.system,
             .tools = self.harness_tools,
         };
@@ -4574,7 +4633,7 @@ pub const Engine = struct {
             .system = self.system,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
-            .agent_providers = self.agentProviders(),
+            .agent_fields = self.agentFields(),
             .tools = self.harness_tools,
         };
     }
@@ -4596,7 +4655,7 @@ pub const Engine = struct {
             .system = self.system,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
-            .agent_providers = self.agentProviders(),
+            .agent_fields = self.agentFields(),
             .tools = self.harness_tools,
             .effort = if (self.effort_set) self.effort else "",
             .max_tokens = if (self.max_tokens_set) self.max_tokens else null,
@@ -4621,7 +4680,7 @@ pub const Engine = struct {
             .system = self.system,
             .agents = self.agents,
             .relative_addressing = self.relative_addressing,
-            .agent_providers = self.agentProviders(),
+            .agent_fields = self.agentFields(),
             .tools = self.harness_tools,
             // The provider keeps its own default unless the caller set one.
             .effort = if (self.effort_set) self.effort else "",
@@ -5414,7 +5473,7 @@ pub const Engine = struct {
         try claude.writeAgentTools(
             out,
             self.relative_addressing,
-            self.agentProviders(),
+            self.agentFields(),
             .plain,
         );
         try out.byte(']');

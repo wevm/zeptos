@@ -22,13 +22,14 @@
 //! Exports:
 //!
 //! - `zt_allocate(len) -> ptr` and `zt_free(ptr, len)`: memory for arguments.
-//! - `zt_open(max_depth, max_nodes, policy_ptr, policy_len, flags) -> tree`: a tree
+//! - `zt_open(max_depth, max_nodes, policy_ptr, policy_len, flags, labels_ptr, labels_len) -> tree`: a tree
 //!   whose root is node 0. `policy` is empty for the default policy, or 8 bytes: `max_up` and
 //!   `max_down` for `delegate`, `interrupt`, `close`, and `budget`, in that order. `flags` has
 //!   bit 0 set for the agent tools' relative forms (D-7), and the bits above it hold the root's
 //!   harness, which every node on the root's provider runs: 0 claude, 1 codex, 2 grok, 3 generic,
 //!   4 gemini, 5 plain. A JavaScript caller that omits it passes 0, a claude tree without relative
-//!   forms. `zt_close(tree)` frees it.
+//!   forms. `labels` is a JSON array of the labels that `spawn_agent` takes, or empty for none.
+//!   `zt_close(tree)` frees it.
 //! - `zt_call(tree, caller, name_ptr, name_len, input_ptr, input_len, model_ptr, model_len,
 //!   effort_ptr, effort_len, random_ptr, hand_ptr, hand_len, place_ptr, place_len) -> result`:
 //!   one agent tool call. `input` is the JSON the model sent, `model` and `effort` the caller's,
@@ -106,6 +107,8 @@ const zt_host_save = @extern(*const fn (Address, [*]const u8, u32) callconv(.c) 
 
 const Handle = struct {
     table: semantics.Table,
+    /// Holds the labels of the table's config.
+    labels: std.heap.ArenaAllocator,
 };
 
 const Result = struct {
@@ -185,6 +188,8 @@ export fn zt_open(
     policy_ptr: ?[*]const u8,
     policy_len: u32,
     flags: u32,
+    labels_ptr: ?[*]const u8,
+    labels_len: u32,
 ) ?*Handle {
     const bytes = bytesOf(policy_ptr, policy_len) orelse return null;
     const harness = std.enums.fromInt(semantics.Harness, flags >> 1) orelse return null;
@@ -200,14 +205,27 @@ export fn zt_open(
     }, 0..) |name, i| {
         @field(policy, name) = .{ .max_up = bytes[2 * i], .max_down = bytes[2 * i + 1] };
     };
+    const labels = bytesOf(labels_ptr, labels_len) orelse return null;
     const h = gpa.create(Handle) catch return null;
-    h.* = .{ .table = undefined };
+    h.* = .{ .table = undefined, .labels = .init(gpa) };
+    const listed: []const []const u8 = if (labels.len == 0) &.{} else std.json.parseFromSliceLeaky(
+        []const []const u8,
+        h.labels.allocator(),
+        labels,
+        // The caller frees its bytes when this returns.
+        .{ .allocate = .alloc_always },
+    ) catch {
+        h.labels.deinit();
+        gpa.destroy(h);
+        return null;
+    };
     h.table = semantics.Table.init(gpa, .{
         .max_depth = @intCast(max_depth),
         .policy = policy,
         .max_nodes = max_nodes,
         .relative_addressing = flags & 1 != 0,
         .harness = harness,
+        .labels = listed,
     }, .{
         .ctx = @ptrFromInt(@intFromPtr(h)),
         .post = post,
@@ -215,6 +233,7 @@ export fn zt_open(
         .stop = stop,
         .save = save,
     }) catch {
+        h.labels.deinit();
         gpa.destroy(h);
         return null;
     };
@@ -226,6 +245,7 @@ export fn zt_open(
 export fn zt_close(handle: ?*Handle) void {
     const h = handle orelse return;
     h.table.deinit();
+    h.labels.deinit();
     gpa.destroy(h);
 }
 
@@ -619,6 +639,10 @@ export fn zt_page(handle: ?*Handle, start: u32, limit: u32, depth: u32) ?*Result
                 try j.write(a.model);
                 try j.objectField("harness");
                 try j.write(@tagName(table.harnessOf(i)));
+                if (a.label.len != 0) {
+                    try j.objectField("label");
+                    try j.write(a.label);
+                }
                 try j.endObject();
             }
             try j.endArray();

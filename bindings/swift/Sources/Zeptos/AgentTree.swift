@@ -230,7 +230,11 @@ import Foundation
     }
     // Bit 0 asks for the relative forms, and the bits above it hold the harness.
     let flags: UInt32 = (options.relativeAddressing == true ? 1 : 0) | UInt32(index) << 1
-    handle = zt_open(depth, agents + 1, policy, UInt32(policy.count), flags)
+    let listed = options.agentLabels ?? []
+    let labels = listed.isEmpty ? "" : JSON.array(listed.map { .string($0) }).text
+    handle = zt_open(
+      depth, agents + 1, policy, UInt32(policy.count), flags, Array(labels.utf8),
+      UInt32(labels.utf8.count))
     guard handle != 0 else { throw BaseError("The agent tree could not open.") }
     Self.hosts[handle] = self
     do {

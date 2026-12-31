@@ -303,6 +303,12 @@ const cases = [_]Case{
             "denied: no request\nreceiver: Notice received.\n",
     },
     .{
+        .example = "labels",
+        .fixture = "zeptos/cell-agents-labels.json",
+        .mode = "script",
+        .stdout = "agent 1: helper\nagent 2: no label\n",
+    },
+    .{
         .example = "lead_providers",
         .fixture = "zeptos/lead-providers.json",
         .mode = "script",

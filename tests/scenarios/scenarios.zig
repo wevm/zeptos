@@ -97,6 +97,7 @@ const Scenario = struct {
         maxDepth: u8 = 0,
         /// Whether `parent` and `root` name agents in the tree's messages.
         relativeAddressing: bool = false,
+        agentLabels: []const []const u8 = &.{},
         /// Whether each call of a cell sends its own events.
         nestedEvents: bool = true,
         compaction: ?struct { windowTokens: u64 } = null,
@@ -1097,6 +1098,7 @@ fn run(
         ) else null,
         .max_depth = scenario.session.maxDepth,
         .relative_addressing = scenario.session.relativeAddressing,
+        .agent_labels = scenario.session.agentLabels,
         .nested_events = scenario.session.nestedEvents,
         .hand = scenario.session.hand,
         .orchestration = if (scenario.codeMode) null else .direct,

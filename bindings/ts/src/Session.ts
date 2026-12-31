@@ -812,6 +812,21 @@ export async function create<
       return { option: 'deadline', reason: 'cannot accompany named hands' }
     if (maxDepth > 0 && !environment)
       return { option: 'maxDepth', reason: 'needs the workspace plugin' }
+    // As `setAgentLabels` of `src/engine.zig` checks them.
+    const labels = options.agentLabels ?? []
+    if (
+      labels.length > 16 ||
+      new Set(labels).size < labels.length ||
+      labels.some((label) => {
+        const { length } = new TextEncoder().encode(label)
+        // oxlint-disable-next-line no-control-regex
+        return length === 0 || length > 64 || /[\u0000-\u001f\u007f]/.test(label)
+      })
+    )
+      return {
+        option: 'agentLabels',
+        reason: 'takes at most 16 different labels, each of 1 to 64 bytes',
+      }
     // The plain harness has no tools for a hand to run.
     if (hands && harness === 'plain')
       return { option: 'harness', reason: 'cannot be `plain` with the hand plugin' }
@@ -966,6 +981,7 @@ export async function create<
     context_window_tokens: compaction?.windowTokens,
     ...(maxDepth > 0 ? { max_depth: maxDepth } : {}),
     ...(options.relativeAddressing ? { relative_addressing: true } : {}),
+    ...(options.agentLabels?.length ? { agent_labels: options.agentLabels } : {}),
     agent_providers: agentProviders(provider, harness),
     resource_id: options.resourceId,
     ...(codeMode ? { orchestration: 'code-mode' } : {}),
@@ -1372,6 +1388,7 @@ export async function create<
         for (const wake of child.waiters) wake()
       },
       relativeAddressing: options.relativeAddressing,
+      labels: options.agentLabels,
       restore: rows.length > 0 ? { journals, rows, seq, unended } : undefined,
       root: () => state.engine,
       save(row) {
@@ -2564,6 +2581,12 @@ export declare namespace create {
      */
     relativeAddressing?: boolean | undefined
     /**
+     * Labels that the model may give an agent it starts, as `label` in `spawn_agent`. Say in
+     * `system` what each one means. {@link Tree.Node} returns it as `label`. At most 16, each of 1
+     * to 64 bytes. @default no labels
+     */
+    agentLabels?: readonly string[] | undefined
+    /**
      * A stable resource and API version, such as `room/42/v1`. A different value blocks
      * recovery of an interrupted turn and isolates the cell's stored values. Never use a secret.
      */
@@ -3438,6 +3461,7 @@ function publicNode(node: AgentTree.Node, session: Session): Tree.Node {
     depth: node.depth,
     harness: node.harness,
     id: node.id,
+    ...(node.label === undefined ? {} : { label: node.label }),
     mode: node.mode,
     model: node.id === 0 ? model : node.model,
     parentId: node.parent ?? undefined,

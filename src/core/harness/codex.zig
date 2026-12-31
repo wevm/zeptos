@@ -116,8 +116,8 @@ pub const Options = struct {
     /// With `agents`, coordination takes `agent_id: "parent"` and `list_agents` a `relation`
     /// filter, as on the claude harness.
     relative_addressing: bool = false,
-    /// With `agents`, the `provider` field of `spawn_agent`. Empty leaves it out.
-    agent_providers: claude.AgentProviders = .{},
+    /// With `agents`, the fields of `spawn_agent` that the session adds.
+    agent_fields: claude.AgentFields = .{},
     /// The request is a compaction's summary call, and how it asks.
     summary: ?Summary = null,
     /// The host's base prompt, unescaped, in place of Codex's for the model. Empty sends Codex's.
@@ -1061,9 +1061,9 @@ fn writeAgents(ctx: *const anyopaque, out: *json.Out) json.Error!void {
     const options: *const Options = @ptrCast(@alignCast(ctx));
     std.debug.assert(options.agents);
     const relative = options.relative_addressing;
-    const providers = options.agent_providers;
-    if (options.code_mode) return claude.writeAgentNested(out, relative, providers);
-    return claude.writeAgentTools(out, relative, providers, .responses);
+    const fields = options.agent_fields;
+    if (options.code_mode) return claude.writeAgentNested(out, relative, fields);
+    return claude.writeAgentTools(out, relative, fields, .responses);
 }
 
 const Role = enum { developer, user };

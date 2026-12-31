@@ -38,6 +38,7 @@ let package = Package(
     .executableTarget(name: "LocalModel", dependencies: ["Zeptos"], path: "Examples/LocalModel"),
     .executableTarget(name: "McpServers", dependencies: ["Zeptos"], path: "Examples/McpServers"),
     .executableTarget(name: "Messages", dependencies: ["Zeptos"], path: "Examples/Messages"),
+    .executableTarget(name: "Labels", dependencies: ["Zeptos"], path: "Examples/Labels"),
     .executableTarget(
       name: "LeadProviders", dependencies: ["Zeptos"], path: "Examples/LeadProviders"),
     .executableTarget(name: "MixedAgents", dependencies: ["Zeptos"], path: "Examples/MixedAgents"),
