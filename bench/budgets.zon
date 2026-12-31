@@ -465,7 +465,9 @@
     // orb, plus 256 (2026-12-30, lead providers).
     // Hooks on every harness, with the Codex texts, and the `hooks` command: 758,718 bytes on an
     // orb, from 754,800 in the entry above, plus 256 (2026-12-30, hook listeners).
-    .wasm_bytes = 758_974,
+    // A cancel without the note: 759,124 bytes on an orb, from 758,829, plus 256
+    // (2026-12-31, cancel note).
+    .wasm_bytes = 759_380,
     // 139,147 bytes measured for zeptos-workspace.wasm, the tool semantics for JavaScript
     // hosts, after `wasm-opt -Oz`, once it serves background Bash, TaskStop, and stall notices
     // (2026-11-18, the Node host and the Zig SDK). +4.2%.

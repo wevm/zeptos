@@ -2753,6 +2753,9 @@ pub const Session = struct {
     }
 
     pub const CancelOptions = struct {
+        /// Whether the next prompt tells the model that the turn was interrupted. False suits a
+        /// turn that the host ends itself, such as one whose question the next prompt answers.
+        note: bool = true,
         /// The request to cancel. Null cancels every queued and running request.
         request_id: ?[]const u8 = null,
     };
@@ -2769,16 +2772,20 @@ pub const Session = struct {
         const id = options.request_id orelse {
             // The queued requests first, so none starts when the running one ends.
             for (self.requests.values()) |request| if (request.status == .queued) {
-                _ = try self.cancel(.{ .request_id = request.id });
+                _ = try self.cancel(.{ .note = options.note, .request_id = request.id });
             };
             const running = self.running orelse return null;
-            return self.cancel(.{ .request_id = running });
+            return self.cancel(.{ .note = options.note, .request_id = running });
         };
         const request = self.requests.get(id) orelse return null;
         if (!request.status.open()) return request;
         try self.prepareCancel();
         // The engine may have ended it already, with its events not yet returned by `next`.
-        self.command(.{ .type = "cancel", .request_id = id }) catch |err| switch (err) {
+        self.command(.{
+            .type = "cancel",
+            .request_id = id,
+            .note = options.note,
+        }) catch |err| switch (err) {
             error.NotQueued => {},
             else => return err,
         };

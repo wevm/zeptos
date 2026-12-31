@@ -185,7 +185,7 @@ type ToolSpec = {
 
 /** One step. Exactly one field is set, but for `crashes` beside `reopen`. */
 type Step = {
-  cancel?: { requestId?: string | undefined } | undefined
+  cancel?: { note?: boolean | undefined; requestId?: string | undefined } | undefined
   /** `session.child.create`, whose node the results record without its status, which may move. */
   child?:
     | {
@@ -528,7 +528,8 @@ export async function run(scenario: Scenario): Promise<unknown> {
         results.push(outcome(await session.child.wait(step.childWait)))
       } else if (step.steer) await session.steer({ requestId: step.steer })
       else if (step.cancel) {
-        if (step.cancel.requestId) await session.cancel({ requestId: step.cancel.requestId })
+        const { note, requestId } = step.cancel
+        if (requestId) await session.cancel({ note, requestId })
         else await session.cancel()
       } else if (step.compact) await session.compact()
       else if (step.settings) await session.settings(step.settings)

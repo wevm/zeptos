@@ -77,8 +77,9 @@ pub const Type = enum(u8) {
     /// The turn ended. Its `kind` and `input` are unused, and its `offset` is 0.
     finished = 3,
     /// The host cancelled the turn: no step acts after it, and a restart ends the turn
-    /// cancelled (J12). Its `step` is the step the turn would begin next, its `kind` and `input`
-    /// are unused, and its `offset` is 0. The value 4 is the engine's record of a request that
+    /// cancelled (J12). Its `step` is the step the turn would begin next, its `kind` is unused, and
+    /// its `offset` is 0. The engine keeps in `input` whether the next prompt names the cancel, and
+    /// this core does not read it. The value 4 is the engine's record of a request that
     /// ended without a turn, which never reaches this core.
     cancelling = 5,
 };

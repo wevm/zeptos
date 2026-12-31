@@ -16701,6 +16701,139 @@
     ]
   },
   {
+    "name": "interrupted-unnoted",
+    "note": "A cancel without the note while the model streams: the next prompt says nothing about it.",
+    "fixture": "zeptos/interrupted-claude.json",
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Count to ten.",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "assistant.delta"
+        }
+      },
+      {
+        "cancel": {
+          "note": false,
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "Say kiwi.",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "interrupted-unnoted-reopen",
+    "note": "A session created on the store of a turn cancelled without the note sends the next prompt without it, as the cancelling record says.",
+    "fixture": "zeptos/interrupted-codex.json",
+    "provider": "openai",
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Count to ten.",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "assistant.delta"
+        }
+      },
+      {
+        "cancel": {
+          "note": false,
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "prompt": "Say kiwi.",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
+    "name": "interrupted-unnoted-store-fails",
+    "note": "The store takes the cancelling record of a cancel without the note, then refuses the turn's end, as a crash would lose it. The next session ends the turn from that record, and its next prompt holds no note (J12).",
+    "fixture": "zeptos/interrupted-claude.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 2,
+      "times": 1
+    },
+    "session": {
+      "id": "s",
+      "model": "claude-opus-5-5"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "Count to ten.",
+          "requestId": "r1"
+        }
+      },
+      {
+        "until": {
+          "event": "assistant.delta"
+        }
+      },
+      {
+        "cancel": {
+          "note": false,
+          "requestId": "r1"
+        }
+      },
+      {
+        "reopen": true
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "Say kiwi.",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      }
+    ]
+  },
+  {
     "name": "interrupted-plain",
     "note": "The plain harness sends only what the host wrote, so a prompt after a cancel holds no note.",
     "fixture": "zeptos/interrupted-claude.json",

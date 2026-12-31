@@ -1255,6 +1255,9 @@ pub const Engine = struct {
     /// The last turn whose prompt history holds was cancelled. The next prompt then says so, on
     /// every harness but plain, or the model goes back to the cancelled task.
     interrupted: bool = false,
+    /// Whether the next prompt says that the running turn was cancelled, once it is. The cancel
+    /// command sets it, and so does the log of a turn that a restart ends cancelled.
+    cancel_note: bool = true,
     /// The turn that the resumed session goes on with stopped its last `max_crashes` holders. It
     /// takes the outcomes its log holds, as after a cancel (J12), and then fails with `crashes`.
     crashed_out: bool = false,
@@ -1472,7 +1475,8 @@ pub const Engine = struct {
     /// same prompt queues nothing. `meta`, an object of at most 4 KiB, returns on the request's
     /// `input.accepted` and never reaches the model. `steer` moves a queued request into the
     /// running turn. `cancel` ends the current run, or with `request_id` that request: a running one stops and a queued
-    /// one leaves the queue. `notice` queues a background notice for the model during a run of the
+    /// one leaves the queue. With `note` false, the next prompt does not tell the model that the
+    /// turn was interrupted. `notice` queues a background notice for the model during a run of the
     /// `claude` harness. `resume`, with `journal` set and before any send, takes the records a
     /// store holds for the session, each base64, in `entries`: history comes back and an
     /// unfinished turn starts again. `seq` sets the next event's seq. `compact` summarizes the
@@ -1538,6 +1542,7 @@ pub const Engine = struct {
             permission_mode: ?S = null,
             steer: ?bool = null,
             journal: ?bool = null,
+            note: bool = true,
             entries: ?[]const S = null,
             restore_queue: ?bool = null,
             crashes: ?json.Uint(u32) = null,
@@ -1755,6 +1760,8 @@ pub const Engine = struct {
                 // The original hand must confirm the resource before any recovery write.
                 if (self.jlog.len != 0 and (self.phase == .queued or self.phase == .selecting))
                     return error.Busy;
+                // The first cancel of a turn decides, and its record holds the decision.
+                if (!self.jstate.cancelling) self.cancel_note = cmd.note;
                 self.cancel();
             },
             .@"resume" => {
@@ -8587,7 +8594,7 @@ pub const Engine = struct {
             self.sink.op(self.sink.ctx, &header, &.{});
         }
         if (self.crashed_out) return self.endCrashed();
-        if (prompted) self.interrupted = true;
+        if (prompted) self.interrupted = self.cancel_note;
         self.endRun(
             .{
                 .run_failed = .{
@@ -8600,12 +8607,22 @@ pub const Engine = struct {
         );
     }
 
+    /// Whether the prompt after the turn in `records` says that it was cancelled, if it was. The
+    /// `input` of a cancelling record is 1 for a cancel without the note. It was 0 before.
+    fn noted(records: []const journal.Record) bool {
+        for (records) |record| if (record.type == .cancelling) return record.input == 0;
+        return true;
+    }
+
     /// Makes the cancelling record of the running turn, unless the turn has one.
     fn storeCancel(self: *Engine) void {
         std.debug.assert(self.jstate.phase == .running);
         std.debug.assert(self.jstate.made > 0);
         switch (journal.step(&self.jstate, .cancel)) {
-            .append => |r| {
+            .append => |made| {
+                var r = made;
+                // J12: a restart reads the decision here, and no fold reads this record's input.
+                r.input = @intFromBool(!self.cancel_note);
                 self.beginStore() catch
                     return self.storeFailed("out of memory for a journal record");
                 self.writeCancelled() catch
@@ -10016,6 +10033,7 @@ pub const Engine = struct {
             errdefer comptime unreachable;
             self.jlog = log;
             self.jpayloads = copies;
+            self.cancel_note = noted(log);
             const request: Request = .{
                 .id = id_copy,
                 .hand = hand_copy,
@@ -10064,7 +10082,7 @@ pub const Engine = struct {
                 self.requests.items[k] = request;
             } else self.requests.appendAssumeCapacity(request);
             self.prompts += 1;
-            self.interrupted = cancelled;
+            self.interrupted = cancelled and noted(records);
             self.forgetEnd();
             self.last_end = .{
                 .known = held orelse @intCast(self.requests.items.len - 1),

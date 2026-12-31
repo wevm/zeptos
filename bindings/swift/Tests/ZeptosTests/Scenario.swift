@@ -502,7 +502,8 @@ enum Scenario {
           _ = try await session.steer(requestId: steer)
         } else if let cancel = step["cancel"] {
           if let requestId = cancel["requestId"]?.string {
-            _ = try await session.cancel(requestId: requestId)
+            _ = try await session.cancel(
+              requestId: requestId, note: cancel["note"]?.bool ?? true)
           } else {
             _ = try await session.cancel()
           }

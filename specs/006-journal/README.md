@@ -238,6 +238,10 @@ shares the prompt's segment, so the prompt's intent stores both, and a summary c
 places. A restart between the cancel and the prompt reads the need for a note from the `cancelling`
 record or from the checkpoint. A run cancelled before its prompt joined history needs none.
 
+A host that ends a turn itself cancels with `note` false, and the next prompt then holds no note. For
+example, the next prompt answers a question that the turn asked. The `input` of the `cancelling` record
+is 1 for such a cancel and 0 for any other. An earlier version ignores this value and adds the note.
+
 A turn that [stopped six processes](../020-server/README.md#the-limit-of-crashes) ends the
 same way: the seventh stores the `cancelling` record first and acts on nothing after it. The turn then
 fails with the code `crashes`. The `finished` record names that reason, so an end that a crash kept
