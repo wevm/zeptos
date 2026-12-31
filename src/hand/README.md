@@ -17,3 +17,5 @@ The cell's nested calls run on the same tools as `Call` requests, with no round 
 A request's `host_tools` names the brain's host tools. A cell's call to one goes to the brain as a `callback` frame, which the brain answers with `callback_result`. A cell that ends first sends `callback_cancel`.
 
 A session's stored values live on the hand. Every cell of a connection ends when it closes, and a `CancelTurn` or `Cancel` ends the session's cells.
+
+A brain can also keep the cell loop and send each of its operations as a `CellStep` (`src/host/cell_steps.zig`). Those cells outlive a connection. `zeptos hand` runs them, and the Node hand server refuses them.

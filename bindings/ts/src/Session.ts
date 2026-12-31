@@ -559,7 +559,9 @@ export async function create<
       /** The session's journal held records when it opened. */
       resumed: false,
       sessionId,
-      workspace: own ? { ...configured.workspace!, run: own.run } : configured.workspace,
+      workspace: own
+        ? { ...configured.workspace!, cells: own.cells, run: own.run }
+        : configured.workspace,
       async selectHand(selector: string, signal: AbortSignal) {
         target.workspace = undefined
         const workspace = state.hands.get(selector)
@@ -653,6 +655,17 @@ export async function create<
     })
   }
 
+  /** Returns whether work under `signal` may still start, inside the owner's lease and a deadline. */
+  function dispatching(signal: AbortSignal): () => Promise<boolean> {
+    const expires = performance.now() + deadlines.toolMs
+    return async () => {
+      if (state.status === 'closed' || signal.aborted) return false
+      const renewal = owner?.hold()
+      if (renewal) await renewal
+      return session.status !== 'closed' && !signal.aborted && performance.now() < expires
+    }
+  }
+
   /** Runs one call of a plugin tool or the workspace for session `sessionId`. */
   async function run(
     call: Engine.Call & { signal: AbortSignal },
@@ -660,13 +673,7 @@ export async function create<
   ): Promise<{ ack?: () => void; error: boolean; text: string }> {
     const { sessionId, workspace } = target
     const plugin = configured.tools.get(call.name)
-    const expires = performance.now() + deadlines.toolMs
-    const dispatch = async () => {
-      if (state.status === 'closed' || call.signal.aborted) return false
-      const renewal = owner?.hold()
-      if (renewal) await renewal
-      return session.status !== 'closed' && !call.signal.aborted && performance.now() < expires
-    }
+    const dispatch = dispatching(call.signal)
     if (call.name === configured.offload?.name) return offload(call, target)
     if (!plugin?.ops?.tool) {
       // The workspace answers every other name, with its own text for one it lacks.
@@ -774,6 +781,10 @@ export async function create<
     defaultHand === undefined
       ? configured.workspace?.environment
       : state.hands.get(defaultHand)?.environment
+  // One place for every turn's cells, whichever hand it selects.
+  const onHand =
+    (defaultHand === undefined ? configured.workspace : state.hands.get(defaultHand))?.cells !==
+    undefined
   const harness = chosenHarness ?? 'claude'
   // The effort a child inherits when the session sets none, as `childEffort` in `src/engine.zig`.
   const childEffort =
@@ -793,6 +804,10 @@ export async function create<
       return { option: 'hand', reason: 'must name a default for multiple hands' }
     if (defaultHand !== undefined && !state.hands.has(defaultHand))
       return { option: 'hand', reason: 'names no hand of the client' }
+    if ([...state.hands.values()].some((other) => (other.cells !== undefined) !== onHand))
+      return { option: 'hand', reason: 'needs the same `cells` on every hand of the client' }
+    if (onHand && (configured.sandbox?.files || configured.sandbox?.image))
+      return { option: 'sandbox', reason: "takes no `files` or `image` with `cells: 'hand'`" }
     if (named && options.deadline !== undefined)
       return { option: 'deadline', reason: 'cannot accompany named hands' }
     if (maxDepth > 0 && !environment)
@@ -821,13 +836,16 @@ export async function create<
 
   // The session's own sandbox runs the cells of its tree. A default session whose host cannot
   // load zembed runs direct calls, since nothing could run its cells.
+  const cellLimits = {
+    interruptChecks: configured.sandbox?.interruptChecks ?? 1_000_000,
+    memoryBytes: configured.sandbox?.memoryBytes ?? 64 << 20,
+  }
   const sandbox = await (async () => {
-    if (orchestration === 'direct') return undefined
+    if (orchestration === 'direct' || onHand) return undefined
     const limits = {
+      ...cellLimits,
       files: configured.sandbox?.files,
       image: configured.sandbox?.image,
-      interruptChecks: configured.sandbox?.interruptChecks ?? 1_000_000,
-      memoryBytes: configured.sandbox?.memoryBytes ?? 64 << 20,
       module: configured.sandbox?.module,
     }
     if (orchestration === 'code-mode') return openSandbox(limits)
@@ -837,9 +855,27 @@ export async function create<
       throw error
     })
   })()
-  const codeMode = sandbox !== undefined
-  // Each engine of the tree opens its own cells on the sandbox.
-  const openCells = () => (sandbox ? Cell.sandbox(sandbox) : undefined)
+  const codeMode = onHand
+    ? orchestration === 'code-mode' || (orchestration !== 'direct' && codeFits)
+    : sandbox !== undefined
+  // Each engine of the tree opens its own cells, on the session's sandbox or its hand's.
+  const openCells = (target: ReturnType<typeof route>): Cell.Cells | undefined => {
+    if (sandbox) return Cell.sandbox(sandbox)
+    if (!codeMode) return undefined
+    const { sessionId } = target
+    return Cell.remote({
+      drop: (op) => target.workspace?.cells?.drop(sessionId, op),
+      async step(step) {
+        const failed = (error: string) => ({ report: JSON.stringify({ error }), status: 2 })
+        const cells = target.workspace?.cells
+        if (!cells) return failed('This session has no hand to run cells.')
+        const dispatch = dispatching(step.signal)
+        return cells
+          .step({ ...step, dispatch, limits: cellLimits, sessionId })
+          .catch((error: unknown) => failed(error instanceof Error ? error.message : String(error)))
+      },
+    })
+  }
 
   const compaction = options.compaction ?? shared.options.compaction
   // A hand's files may be on another machine, where the workspace plugin does not read.
@@ -1197,6 +1233,12 @@ export async function create<
         let childJournaled = journals.get(child.id)?.length ?? 0
         childRoute.resumed = childJournaled > 0
         journals.delete(child.id)
+        // Each agent runs its own cells, with the root's limits. Code Mode runs on two harnesses,
+        // and an agent on another one calls its tools directly.
+        const cells =
+          child.profile.harness === 'claude' || child.profile.harness === 'codex'
+            ? openCells(childRoute)
+            : undefined
         const unheard = module.open({
           call: (call) =>
             AgentTree.names.has(call.name)
@@ -1209,12 +1251,7 @@ export async function create<
                   signal: call.signal,
                 })
               : run(call, childRoute),
-          // Each agent runs its own cells on the shared module, with the root's limits. Code Mode
-          // runs on two harnesses, and an agent on another one calls its tools directly.
-          cells:
-            child.profile.harness === 'claude' || child.profile.harness === 'codex'
-              ? openCells()
-              : undefined,
+          cells,
           deadlines,
           limiter: child.profile.limiter,
           limits,
@@ -1254,8 +1291,11 @@ export async function create<
                 })
               if (outcome || event.type === 'assistant.message') record.ending = state.writing
             }
-            if (event.type === 'run.completed' || event.type === 'run.failed')
+            if (event.type === 'run.completed' || event.type === 'run.failed') {
+              // A script that computes on the hand would hold up the next turn's.
+              if (onHand) cells?.close()
               childRoute.endTurn?.()
+            }
             state.tree?.emit(child.id, json)
             emit('child', { events: [event], id: child.id, sessionId: child.session })
           },
@@ -1374,7 +1414,7 @@ export async function create<
     })
   }
 
-  const cells = openCells()
+  const cells = openCells(root)
   let restoring = true
   const engine = module.open({
     call(call) {
@@ -1421,6 +1461,8 @@ export async function create<
         state.known?.requests.add(requestId)
         return
       }
+      // Before the plugins hear it, whose `CancelTurn` would wait for a script that computes.
+      if (onHand && (event.type === 'run.completed' || event.type === 'run.failed')) cells?.close()
       state.tree?.emit(0, json)
       // With `live_deltas`, the engine writes deltas with seq 0 and takes no seq for them.
       if (

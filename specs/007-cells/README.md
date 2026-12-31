@@ -94,6 +94,9 @@ At most one operation per cell is in flight. An answer that arrives meanwhile is
 waits in the slot and goes out with the next operation. The [VM's cell protocol](https://github.com/wevm/zembed/blob/main/specs/javascript/018-cells/README.md)
 defines what one operation does to the script.
 
+The sandbox runs in the host's process, or on the session's [hand](../011-hands/README.md#scripts-on-the-hand).
+The engine sees the same reports from both.
+
 When a cell ends, the core cancels its remaining nested calls and its timer. The result counts the
 abandoned calls by name.
 

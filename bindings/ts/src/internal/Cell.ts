@@ -1,5 +1,6 @@
 /**
- * Drives Zembed manual cells from the brain. The engine owns timers and external calls.
+ * Drives Zembed manual cells from the brain, in its own sandbox or in a hand's ({@link remote}).
+ * The engine owns timers and external calls.
  * `src/sdk/sandbox.zig` writes the same reports and reads the same journal fields.
  * @module
  */
@@ -122,8 +123,22 @@ export type Limits = {
   module?: WebAssembly.Module | undefined
 }
 
+/** One engine operation on a cell in the sandbox of a hand. */
+export type Step = {
+  /** Checks the owner's lease before each request goes to the hand. */
+  dispatch?: (() => Promise<boolean>) | undefined
+  /** The limits of the sandbox that the hand opens. */
+  limits: Pick<Limits, 'interruptChecks' | 'memoryBytes'>
+  op: bigint
+  payload: string
+  sessionId: string
+  signal: AbortSignal
+}
+
 /** The cells of one engine. */
 export type Cells = {
+  /** The cells run elsewhere, so no other operation of the engine waits for one. */
+  beside?: true | undefined
   /** Drops the cell whose last operation was `op`. */
   cancel(op: bigint): void
   /** Drops every cell. */
@@ -363,6 +378,51 @@ async function pass(box: Sandbox, running: Running, request: Request): Promise<A
   if (!request.snapshot) return { report: JSON.stringify(report), status: 0 }
   const text = JSON.stringify({ ...report, ...answers(running) })
   return { report: text + (await checkpoint(running)), status: 0 }
+}
+
+/**
+ * One engine's cells in the sandbox of a hand. `drop` ends the cell that an operation last drove,
+ * or without one every cell of the session. `close` may come after each turn: it interrupts the
+ * operations that run and drops what the hand holds, and later operations open new cells.
+ */
+export function remote(options: {
+  drop: (op?: bigint) => void
+  step: (step: Pick<Step, 'op' | 'payload' | 'signal'>) => Promise<Answer>
+}): Cells {
+  // The operation that last drove each live cell, by the cell's slot.
+  const live = new Map<string, bigint>()
+  const running = new Map<bigint, AbortController>()
+  // An operation reached the hand since the last `close`.
+  let used = false
+  return {
+    beside: true,
+    cancel(op) {
+      // The engine cancels calls and streams here too.
+      const slot = [...live].find((entry) => entry[1] === op)?.[0]
+      if (slot === undefined) return
+      live.delete(slot)
+      running.get(op)?.abort()
+      options.drop(op)
+    },
+    close() {
+      if (!used) return
+      used = false
+      live.clear()
+      for (const step of running.values()) step.abort()
+      options.drop()
+    },
+    async perform(op, payload) {
+      const { slot } = JSON.parse(payload) as Request
+      const controller = new AbortController()
+      used = true
+      live.set(slot, op)
+      running.set(op, controller)
+      const answer = await options.step({ op, payload, signal: controller.signal })
+      running.delete(op)
+      if (answer.status !== 0 && live.get(slot) === op) live.delete(slot)
+      return answer
+    },
+  }
 }
 
 /** Opens one engine's cells in a JavaScript-only sandbox. */

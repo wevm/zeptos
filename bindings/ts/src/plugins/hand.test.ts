@@ -18,7 +18,7 @@ import * as Tls from 'node:tls'
 import { WebSocket, WebSocketServer } from 'ws'
 import { Client, Session, Store } from 'zeptos'
 import { HandServer } from 'zeptos/hand'
-import { hand } from 'zeptos/plugins'
+import { hand, sandbox } from 'zeptos/plugins'
 import { anthropic, openai } from 'zeptos/providers'
 import { http } from 'zeptos/transports'
 import * as Certificate from '../../test/Certificate.js'
@@ -697,6 +697,357 @@ describe('hand', () => {
     }
   })
 
+  test("with `cells: 'hand'`, sends the model what cells on the brain send", async () => {
+    const frames: string[] = []
+    const sentWith = (cells: 'brain' | 'hand') =>
+      run(
+        async (options) => {
+          const { handDir } = options
+          const command = `tee -a ${handDir}.frames | ${zeptos} hand --stdio --name h1 -C ${handDir}`
+          await typescript(
+            { orchestration: 'code-mode', plugins: [hand({ cells, command, root: options.work })] },
+            options.baseUrl,
+          )
+          frames.push(await Fs.readFile(`${handDir}.frames`, 'utf8'))
+          await Fs.rm(`${handDir}.frames`)
+        },
+        { fixture: 'zeptos/codex-cell-wait.json' },
+      )
+    const brain = await sentWith('brain')
+    const onHand = await sentWith('hand')
+
+    expect(onHand).toStrictEqual(brain)
+    expect(frames[0]).not.toContain('{"CellStep":{')
+    expect(frames[1]).toContain('{"CellStep":{')
+    // The script's calls still come back to the brain, which sends each as any other call.
+    expect(frames[1]).toMatch(/"call_id":"zeptos\/code-[0-9a-f-]+\/1"/)
+  })
+
+  test('answers a message while a script computes on the hand, and drops the script', async () => {
+    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+    // The script is `while (true) {}`, which runs until its fuel ends or the hand does.
+    const server = await Replay.start({ fixture: 'zeptos/hand-cell-busy.json', mode: 'script' })
+    const client = Client.create({
+      plugins: [
+        hand({
+          cells: 'hand',
+          command: `tee -a ${work}/frames | ${zeptos} hand --stdio -C ${work}`,
+          root: work,
+        }),
+      ],
+      providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
+    })
+    try {
+      const session = await client.session.create({ model: 'custom-claude' })
+      const frames = () => Fs.readFile(`${work}/frames`, 'utf8')
+      await session.send({ prompt: 'start', requestId: 'r1' })
+      await expect.poll(frames).toContain('{"CellStep":{')
+      await session.send({ prompt: 'what are you doing', requestId: 'r2', steer: true })
+      // `Done.` would answer a script that ended first.
+      expect((await session.wait({ requestId: 'r1' })).result?.ok?.message).toBe('Steered.')
+      // It names no operation, so the next turn's script does not wait behind this one.
+      await expect.poll(frames).toMatch(/\{"CellDrop":\{"session_id":"[^"]+","run":\d+\}\}/)
+      // The turn's end reaches the hand too, so the next turn does not wait for the script.
+      await expect.poll(frames).toContain('"CancelTurn"')
+      expect((await frames()).match(/\{"CellStep":/g)).toHaveLength(1)
+    } finally {
+      await client.dispose()
+      await server.close()
+      await Fs.rm(work, { force: true, recursive: true })
+    }
+  })
+
+  test('thaws a script on another hand from a snapshot longer than a frame', async () => {
+    // The script fills 1,200,000 bytes with random numbers, and waits on `sleep 30`.
+    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+    const record = await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-rec-'))
+    const server = await Replay.start({
+      fixture: 'zeptos/hand-cell-thaw.json',
+      mode: 'script',
+      record,
+    })
+    const store = Store.memory()
+    const open = () =>
+      Client.create({
+        plugins: [
+          hand({
+            cells: 'hand',
+            command: `tee -a ${work}/frames | ${zeptos} hand --stdio -C ${work}`,
+            root: work,
+          }),
+        ],
+        providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
+        store,
+      })
+    const first = open()
+    const second = open()
+    try {
+      const session = await first.session.create({ id: 's1', model: 'custom-claude' })
+      const called = new Promise<void>((resolve) =>
+        session.on('events', (events) => {
+          if (events.some((event) => event.type === 'tool.call' && event.payload.tool === 'Bash'))
+            resolve()
+        }),
+      )
+      await session.send({ prompt: 'go', requestId: 'r1' })
+      await called
+      await first.dispose()
+
+      const again = await second.session.create({ id: 's1', model: 'custom-claude' })
+      expect((await again.wait({ requestId: 'r1' })).result?.ok?.message).toBe('Done.')
+      const last = (await sent(record, {})).at(-1)
+      // The Park-Miller generator from seed 1 reaches 1,323,815,419 at step 300,000.
+      expect(last).toContain('state 300000 1323815419 48271 cut')
+      expect(await Fs.readFile(`${work}/frames`, 'utf8')).toContain('"more":true')
+      // The command never ran a second time.
+      const runs = await Fs.readFile(`${work}/runs`, 'utf8').catch(() => '')
+      expect(runs.length).toBeLessThanOrEqual('run\n'.length)
+    } finally {
+      await first.dispose()
+      await second.dispose()
+      await server.close()
+      for (const dir of [work, record]) await Fs.rm(dir, { force: true, recursive: true })
+    }
+  })
+
+  test('fails a script on an older hand, and never runs it on the brain', async () => {
+    const sent = await run(
+      async ({ baseUrl, handDir, work }) => {
+        // The renamed operation is one the hand does not know, as `CellStep` is to an older one.
+        const command = `sed -u 's/"CellStep"/"Unheard"/' | ${zeptos} hand --stdio -C ${handDir}`
+        await typescript(
+          { orchestration: 'code-mode', plugins: [hand({ cells: 'hand', command, root: work })] },
+          baseUrl,
+        )
+      },
+      { fixture: 'zeptos/codex-cell-pwd.json' },
+    )
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toContain('Update zeptos on the hand.')
+  })
+
+  test('fails a script on a Node hand, which has no sandbox for it', async () => {
+    const requests = await run(
+      async ({ baseUrl, handDir, work }) => {
+        const server = await HandServer.create({
+          cells: true,
+          listen: '127.0.0.1:0',
+          name: 'h1',
+          root: handDir,
+          token: 't',
+        })
+        try {
+          const url = `ws://127.0.0.1:${server.address!.port}`
+          const plugins = [hand({ cells: 'hand', root: work, token: 't', url })]
+          await typescript({ orchestration: 'code-mode', plugins }, baseUrl)
+        } finally {
+          await server.close()
+        }
+      },
+      { fixture: 'zeptos/codex-cell-pwd.json' },
+    )
+    expect(requests).toHaveLength(2)
+    expect(requests[1]).toContain('this hand has no sandbox')
+  })
+
+  test('a hand drops cells before the next step, and with every step slot taken', async () => {
+    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+    const child = ChildProcess.spawn(zeptos, ['hand', '--stdio', '-C', work], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    const replies = new Map<number, string>()
+    Readline.createInterface({ input: child.stdout }).on('line', (line) => {
+      const frame = JSON.parse(line) as { id?: number; type: string }
+      if (frame.type === 'reply') replies.set(frame.id!, line)
+    })
+    const tell = (id: number, operation: unknown) =>
+      child.stdin.write(`${JSON.stringify({ id, operation, type: 'request' })}\n`)
+    const step = (id: number, session: string, payload: unknown) =>
+      tell(id, {
+        CellStep: {
+          at: 0,
+          data: Buffer.from(JSON.stringify(payload)).toString('base64'),
+          max_checks: 1_000_000,
+          memory_bytes: 64 << 20,
+          op: id,
+          run: 1,
+          session_id: session,
+        },
+      })
+    const drop = (id: number, session: string) =>
+      tell(id, { CellDrop: { run: 1, session_id: session } })
+    /** The report in the reply to request `id`, or the reply's error. */
+    const answer = async (id: number) => {
+      await expect.poll(() => replies.has(id), { interval: 1, timeout: 20_000 }).toBe(true)
+      const { result } = JSON.parse(replies.get(id)!) as {
+        result: { Err?: string; Ok?: { data: string } }
+      }
+      return result.Err ?? Buffer.from(result.Ok!.data, 'base64').toString()
+    }
+    const waits = { slot: '0', source: 'text(await tools.weather({}))' }
+    try {
+      child.stdin.write('{"type":"ack","ids":[]}\n')
+      // One turn's end drops its cells, and the next turn's step follows in the same write.
+      for (let id = 1; id < 200; id += 4) {
+        step(id, 'idle', waits)
+        drop(id + 1, 'idle')
+        step(id + 2, 'idle', waits)
+        await answer(id + 2)
+        step(id + 3, 'idle', { call: 1, failed: false, slot: '0', value: 'sun' })
+        expect(await answer(id + 3)).toContain('{"text":"sun"}')
+      }
+      // This script still waits for its tool, so only the drop can end it.
+      step(299, 'idle', waits)
+      await answer(299)
+      drop(300, 'idle')
+      step(301, 'idle', { call: 1, failed: false, slot: '0', value: 'sun' })
+      expect(await answer(301)).toContain('the cell is not running')
+      // A ninth upload that never ends takes the place of the first, since a session has 8 cells.
+      const upload = (id: number, at: number, data: string, more: boolean) =>
+        tell(id, {
+          CellStep: {
+            at,
+            data: Buffer.from(data).toString('base64'),
+            max_checks: 1_000_000,
+            memory_bytes: 64 << 20,
+            more,
+            op: 400 + (id % 10),
+            run: 1,
+            session_id: 'uploads',
+          },
+        })
+      for (let id = 400; id < 409; id++) {
+        upload(id, 0, '{"slot":"0",', true)
+        await answer(id)
+      }
+      upload(410, 12, '"source":"text(1)"}', false)
+      expect(await answer(410)).toContain('a piece of this cell operation is missing')
+      upload(411, 12, '"source":"text(1)"}', false)
+      expect(await answer(411)).toContain('{"text":"1"}')
+      // Two scripts compute, and the steps behind them hold the other 62 slots.
+      for (let i = 0; i < 64; i++)
+        step(1000 + i, `busy-${i % 2}`, { slot: String(i), source: 'while (true) {}' })
+      step(2000, 'idle', waits)
+      expect(await answer(2000)).toContain('the hand runs too many scripts')
+      drop(2001, 'idle')
+      await expect.poll(() => replies.has(2001)).toBe(true)
+      expect(JSON.parse(replies.get(2001)!).result).toEqual({ Ok: null })
+      expect(replies.has(1000)).toBe(false)
+    } finally {
+      child.kill('SIGKILL')
+      await Fs.rm(work, { force: true, recursive: true })
+    }
+  })
+
+  test('a hand that prices cells charges for each step that runs, and refuses one without a limit', async () => {
+    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+    const rules = Path.join(work, 'rules.json')
+    const payee = '0x00000000000000000000000000000000000000aa'
+    await Fs.writeFile(rules, JSON.stringify({ payee, rules: [{ ops: ['cell'], usd: 0.5 }] }))
+    const source = Buffer.from('{"slot":"0","source":"text(1)"}').toString('base64')
+    const step = (
+      id: number,
+      data: string,
+      options: { at?: number; max?: number; more?: true },
+    ) => ({
+      id,
+      ...(options.max === undefined ? {} : { max_usd: options.max }),
+      operation: {
+        CellStep: {
+          at: options.at ?? 0,
+          data,
+          max_checks: 1_000_000,
+          memory_bytes: 64 << 20,
+          ...(options.more ? { more: true } : {}),
+          op: id < 3 ? id : 3,
+          run: 1,
+          session_id: 's',
+        },
+      },
+      type: 'request',
+    })
+    const requests = [
+      step(1, source, {}),
+      step(2, source, { max: 1 }),
+      // 12 bytes of the payload are 16 characters of its base64.
+      step(3, source.slice(0, 16), { more: true }),
+      step(4, source.slice(16), { at: 12, max: 1 }),
+    ]
+    const child = ChildProcess.spawn(zeptos, ['hand', '--stdio', '-C', work, '--pricing', rules], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    try {
+      const lines = Readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+      await lines.next()
+      const replies: { charge?: { usd: number }; result: { Err?: string } }[] = []
+      for (const request of requests) {
+        child.stdin.write(`${JSON.stringify(request)}\n`)
+        replies.push(JSON.parse((await lines.next()).value as string))
+      }
+      expect(replies[0]?.result.Err).toContain('this hand charges $0.5 for this operation')
+      expect(replies.map((reply) => reply.charge?.usd)).toEqual([undefined, 0.5, undefined, 0.5])
+      expect(replies.slice(1).map((reply) => reply.result.Err)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ])
+    } finally {
+      child.kill('SIGKILL')
+      await Fs.rm(work, { force: true, recursive: true })
+    }
+  })
+
+  // Frame 0 of the brain is its `ack`, and frame 0 of the hand its catalog. A cut at the brain's
+  // step keeps it from the hand, and a cut at the hand's reply loses a report that the hand holds.
+  test.each([
+    { frame: 1, from: 'brain' },
+    { frame: 1, from: 'hand' },
+    { frame: 2, from: 'hand' },
+    { frame: 3, from: 'hand' },
+  ] as const)(
+    'a script goes on after its link drops at frame $frame from the $from',
+    async (cut) => {
+      const requests = await run(
+        async ({ baseUrl, handDir, work }) => {
+          const target = await listen(handDir)
+          const link = await cutAt(Number(new URL(target.url).port), [cut])
+          try {
+            const plugins = [hand({ cells: 'hand', root: work, token: 't', url: link.url })]
+            await typescript({ orchestration: 'code-mode', plugins }, baseUrl)
+          } finally {
+            link.close()
+            target.stop()
+          }
+        },
+        { fixture: 'zeptos/codex-cell-pwd.json' },
+      )
+      expect(requests).toHaveLength(2)
+      expect(requests[1]).toContain('Script completed')
+      expect(requests[1]).toContain('<hand-workdir>')
+    },
+  )
+
+  test('refuses hands that place cells apart, and seeded files on a hand', async () => {
+    const create = (plugins: Client.create.Options['plugins'], id?: string) => {
+      const client = Client.create({ plugins, providers: [openai({ apiKey: 'sk-test' })] })
+      return client.session.create({
+        harness: 'codex',
+        model: 'custom-gpt',
+        ...(id ? { hand: id } : {}),
+      })
+    }
+    const command = 'exit 1'
+    await expect(
+      create([hand({ cells: 'hand', command, id: 'a' }), hand({ command, id: 'b' })], 'a'),
+    ).rejects.toThrow('needs the same `cells` on every hand of the client')
+    await expect(
+      create([
+        hand({ cells: 'hand', command, workspace: '/w' }),
+        sandbox({ files: { '/workspace/a': 'a' } }),
+      ]),
+    ).rejects.toThrow("takes no `files` or `image` with `cells: 'hand'`")
+  })
+
   test('leaves a remote reply unacknowledged if the receipt conflicts', async () => {
     await run(
       async (options) => {
@@ -865,60 +1216,64 @@ describe('hand', () => {
     },
   )
 
-  test("gives each agent a hand of its own, whose command reads the agent's session", async () => {
-    // The same fixture. Two hands in one folder run the agents' calls side by side, so agent 2 finds
-    // `a-busy` and submits `PAR1ALLEL`.
-    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
-    const server = await Replay.start({
-      fixture: 'zeptos/cell-agents-drives-bound.json',
-      mode: 'script',
-    })
-    const client = Client.create({
-      plugins: [
-        hand({
-          command:
-            `echo "agent=\${ZEPTOS_AGENT_SESSION-root} $$" >> ${work}.started; ` +
-            `exec ${zeptos} hand --stdio -C ${work}`,
-          idleMs: 20,
-          root: work,
-          scope: 'isolate',
-          workspace: work,
-        }),
-      ],
-      providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
-    })
-    try {
-      const session = await client.session.create({ maxDepth: 2, model: 'custom-claude' })
-      const texts: string[] = []
-      session.on('events', (events) => {
-        for (const event of events)
-          if (event.type === 'assistant.message') texts.push(event.payload.text)
+  test.each(['brain', 'hand'] as const)(
+    "gives each agent a hand of its own, whose command reads the agent's session, with cells on the %s",
+    async (cells) => {
+      // The same fixture. Two hands in one folder run the agents' calls side by side, so agent 2 finds
+      // `a-busy` and submits `PAR1ALLEL`.
+      const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+      const server = await Replay.start({
+        fixture: 'zeptos/cell-agents-drives-bound.json',
+        mode: 'script',
       })
-      await session.send({ prompt: 'ping', requestId: 'r1' })
-      await session.settle()
+      const client = Client.create({
+        plugins: [
+          hand({
+            cells,
+            command:
+              `echo "agent=\${ZEPTOS_AGENT_SESSION-root} $$" >> ${work}.started; ` +
+              `exec ${zeptos} hand --stdio -C ${work}`,
+            idleMs: 20,
+            root: work,
+            scope: 'isolate',
+            workspace: work,
+          }),
+        ],
+        providers: [anthropic({ apiKey: 'sk-test', baseUrl: server.url })],
+      })
+      try {
+        const session = await client.session.create({ maxDepth: 2, model: 'custom-claude' })
+        const texts: string[] = []
+        session.on('events', (events) => {
+          for (const event of events)
+            if (event.type === 'assistant.message') texts.push(event.payload.text)
+        })
+        await session.send({ prompt: 'ping', requestId: 'r1' })
+        await session.settle()
 
-      expect(texts).toContain('Parallel.')
-      expect(texts).not.toContain('Serial.')
-      // Only the agents call Bash, so the root's hand never starts.
-      const started = (await Fs.readFile(`${work}.started`, 'utf8')).trim().split('\n')
-      expect(started.map((line) => line.split(' ')[0]).sort()).toStrictEqual(
-        session
-          .tree()
-          .nodes.slice(1)
-          .map((node) => `agent=${node.sessionId}`)
-          .sort(),
-      )
-      // Each agent's hand ends after its idle turn, while the session stays open.
-      for (const line of started)
-        await expect.poll(() => alive(Number(line.split(' ')[1])), { timeout: 5000 }).toBe(false)
-    } finally {
-      await client.dispose()
-      await server.close()
-      await Promise.all(
-        [work, `${work}.started`].map((dir) => Fs.rm(dir, { force: true, recursive: true })),
-      )
-    }
-  })
+        expect(texts).toContain('Parallel.')
+        expect(texts).not.toContain('Serial.')
+        // Only the agents call Bash, so the root's hand starts only for its scripts.
+        const started = (await Fs.readFile(`${work}.started`, 'utf8')).trim().split('\n')
+        expect(started.map((line) => line.split(' ')[0]).sort()).toStrictEqual(
+          session
+            .tree()
+            .nodes.slice(cells === 'hand' ? 0 : 1)
+            .map((node) => `agent=${node.id === 0 ? 'root' : node.sessionId}`)
+            .sort(),
+        )
+        // Each agent's hand ends after its idle turn, while the session stays open.
+        for (const line of started)
+          await expect.poll(() => alive(Number(line.split(' ')[1])), { timeout: 5000 }).toBe(false)
+      } finally {
+        await client.dispose()
+        await server.close()
+        await Promise.all(
+          [work, `${work}.started`].map((dir) => Fs.rm(dir, { force: true, recursive: true })),
+        )
+      }
+    },
+  )
 
   test("sends the recorded frames to a hand that plays the golden's hand side", async () => {
     // The golden's brain frames, with machine facts named (`tests/golden/README.md`). The close

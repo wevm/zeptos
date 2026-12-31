@@ -276,7 +276,9 @@
     // 16 KiB as above (2026-12-30, agent providers).
     // Hooks on every harness: 16,894,288 bytes on CI at 5d699251, +28,672 against main, plus
     // 16 KiB (2026-12-30, hook listeners).
-    .zeptos_bytes = 16_910_672,
+    // Scripts on the hand: 16,923,344 bytes on CI at d0cc582e, +31,232 against main, plus 16 KiB
+    // (2026-12-31, scripts on a hand).
+    .zeptos_bytes = 16_939_728,
     // 215,028 bytes measured after `wasm-opt -Oz` with all three families, 10.4 KB of the growth
     // the generic harness's former prompt and tool text (2026-11-18, the generic harness). +2.8%.
     // 234,027 bytes once the engine compacts (2026-11-18, automatic compaction): the
@@ -527,7 +529,9 @@
     // plus 256 (2026-12-29, native harnesses).
     // The tools of each harness on a hand: 69,609 bytes on an orb, +281, plus 256
     // (2026-12-30, harness hands).
-    .hand_wasm_bytes = 69_865,
+    // Scripts on the hand: 73,214 bytes on an orb, +3,605 for the three requests and the report's
+    // reader, plus 256 (2026-12-31, scripts on a hand).
+    .hand_wasm_bytes = 73_470,
     // 113,522 bytes measured for zeptos-hand-server.wasm, a hand server's decisions for the
     // Node hand server, after `wasm-opt -Oz` (2026-11-21, TypeScript hand server).
     // +3.2%.
@@ -565,7 +569,9 @@
     // A larger result limit in shared code: 199,596 bytes, plus 256 (2026-12-25, media reads).
     // 200,181 bytes on CI with #157, plus 2 KiB, so small changes to shared code fit (2026-12-25,
     // headroom).
-    .hand_server_wasm_bytes = 202_229,
+    // Scripts on the hand: 204,899 bytes on an orb, +4,161 for the parser of the three requests and
+    // the price of a step, plus 256 (2026-12-31, scripts on a hand).
+    .hand_server_wasm_bytes = 205_155,
     // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
     // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
     // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read
@@ -952,7 +958,9 @@
     // 16 KiB (2026-12-30, agent providers).
     // Hooks on every harness: 16,360,144 bytes on CI at 5d699251, +51,072 against main, plus
     // 16 KiB (2026-12-30, hook listeners).
-    .zeptos_openai_bytes = 16_376_528,
+    // Scripts on the hand, as zeptos_bytes above: 16,387,792 bytes on CI at d0cc582e, +30,592
+    // against main, plus 16 KiB (2026-12-31, scripts on a hand).
+    .zeptos_openai_bytes = 16_404_176,
     // 141,290 bytes once the engine compacts, from 122,100: +10,580 bytes of code (the summary
     // path, its request and history rewrite, the compaction core) and +8,581 bytes of data, 6,369
     // of them the compaction prompt (2026-11-18, automatic compaction). 143,625

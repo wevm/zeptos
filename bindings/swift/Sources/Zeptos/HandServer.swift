@@ -39,7 +39,8 @@ import Network
   /// The options of `create`.
   public struct CreateOptions: Sendable {
     /// Accept `Execute` and `Wait` from older brains. If false, the catalog advertises
-    /// `tools_only`. Current brains always run their own cells. @default true
+    /// `tools_only`. Current brains run their own cells, and the scripts of `cells: .hand` need
+    /// `zeptos hand`. @default true
     public var cells: Bool?
     /// The heartbeat period: a ping each period, and a brain silent for a whole period drops.
     /// @default 20_000

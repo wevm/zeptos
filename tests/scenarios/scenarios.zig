@@ -157,6 +157,8 @@ const Scenario = struct {
     hand: ?struct {
         transport: []const u8 = "stdio",
         ids: []const []const u8 = &.{},
+        /// The `cells` option of every hand.
+        cells: @FieldType(zeptos.plugins.HandOptions, "cells") = .brain,
         /// What the hands in `ids` are good for, by id.
         describe: std.json.ArrayHashMap([]const u8) = .{},
         /// Each hand in `ids` declares its workspace, so it starts with the first tool call and
@@ -959,6 +961,7 @@ fn run(
                 if (std.mem.eql(u8, other, id)) break true;
             } else false else false;
             try plugins.append(arena, zeptos.plugins.hand(.{
+                .cells = h.cells,
                 .description = h.describe.map.get(id),
                 .id = id,
                 .command = if (h.lazy == null)
@@ -975,6 +978,7 @@ fn run(
         }
         if (h.ids.len == 0) try plugins.append(arena, zeptos.plugins.hand(if (stdio)
             .{
+                .cells = h.cells,
                 .command = try arena.print(
                     "{s} hand --stdio --name h1 -C {s}",
                     .{ zeptos_bin, root },
@@ -982,7 +986,12 @@ fn run(
                 .root = root,
             }
         else
-            .{ .url = try listen(io, arena, zeptos_bin, root, &listener), .token = "t", .root = root }));
+            .{
+                .cells = h.cells,
+                .url = try listen(io, arena, zeptos_bin, root, &listener),
+                .token = "t",
+                .root = root,
+            }));
     }
     // The servers live until the client ends, and an HTTP server's mock until the transcript.
     var mcp_mocks: std.ArrayList(Mock) = .empty;

@@ -393,6 +393,8 @@ pub const Hand = struct {
     /// The hand runs Code Mode cells: its first catalog leaves out `tools_only`.
     cells: bool = false,
     next_id: u64 = 1,
+    /// Names this attachment's cells on the hand, which drops the ones an earlier brain left.
+    cell_run: u64 = 1,
     /// Guards the ledger, the flights, and the fields that follow. No caller holds it while it
     /// reads, writes, or dials.
     mutex: std.Io.Mutex = .init,
@@ -637,6 +639,7 @@ pub const Hand = struct {
         };
         self.ledger.calls = &self.calls;
         self.next_id = firstId(io);
+        self.cell_run = firstId(io);
         return self;
     }
 
@@ -967,6 +970,33 @@ pub const Hand = struct {
         const x = try self.enter(arena, options.alone);
         defer self.leave(x);
         return self.run(x, .{ .buffer = frame, .operation = op.written() }, options);
+    }
+
+    /// Whether a connection to the hand stands now.
+    pub fn attached(self: *Hand) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.ledger.up;
+    }
+
+    /// Sends one request and waits for nothing: its reply names no flight, so the reader drops it. A
+    /// hand that is out of reach does not hear it.
+    pub fn tell(self: *Hand, operation: remote.Operation) void {
+        // `operationSize` bounds an operation without a payload at 4096 bytes.
+        std.debug.assert(remote.operationSize(operation) <= 4096);
+        var buffer: [3 * 4096]u8 = undefined;
+        var op: json.Out = .init(buffer[0..4096]);
+        remote.writeOperation(&op, operation) catch return;
+        self.mutex.lockUncancelable(self.io);
+        const id = self.next_id;
+        self.next_id += 1;
+        self.mutex.unlock(self.io);
+        var out: json.Out = .init(buffer[4096..]);
+        core.hands.writeRequest(&out, id, op.written(), .{}) catch return;
+        self.writer.lockUncancelable(self.io);
+        defer self.writer.unlock(self.io);
+        if (self.runtime == null) return;
+        self.writeLocked(.text, out.written()) catch {};
     }
 
     /// Takes a slot for a request, once no request that runs alone is in the way.

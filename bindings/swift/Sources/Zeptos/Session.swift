@@ -541,6 +541,16 @@ import Foundation
       }
     }
 
+    // Whether work under `signal` may still start, inside the owner's lease and a deadline.
+    func dispatching(_ signal: AbortSignal) -> @ZeptosActor @Sendable () async throws -> Bool {
+      let expires = monotonicMs() + toolMs
+      return {
+        if session.status == .closed || signal.aborted { return false }
+        try await owner?.held()
+        return session.status != .closed && !signal.aborted && monotonicMs() < expires
+      }
+    }
+
     // Runs one call of a plugin tool or the workspace for session `sessionId` on `harness`. `model`
     // is the child's, or nil for the root, whose model can change between requests.
     func run(
@@ -550,12 +560,7 @@ import Foundation
     ) async -> (
       error: Bool, text: String
     ) {
-      let expires = monotonicMs() + toolMs
-      let dispatch: @ZeptosActor @Sendable () async throws -> Bool = {
-        if session.status == .closed || signal.aborted { return false }
-        try await owner?.held()
-        return session.status != .closed && !signal.aborted && monotonicMs() < expires
-      }
+      let dispatch = dispatching(signal)
       if call.name == configured.offload {
         return await offload(call, signal, sessionId, hand, harness: harness, model: model)
       }
@@ -631,6 +636,8 @@ import Foundation
     let maxDrives = options.maxDrives ?? 64
     let hand = configured.workspace?.hand
     let hands = hand != nil || named || configured.workspace?.selectHand != nil
+    // One place for every turn's cells, whichever hand it selects.
+    let onHand = workspace?.cells != nil
     // Code Mode is the default wherever it runs, as in `zeptos exec`: the claude and codex harnesses,
     // with the workspace that runs the cells' calls, or the default `codeMode()`. Asked for by a
     // client plugin, it runs without a workspace too, and its cells call only the plugins' tools.
@@ -645,6 +652,16 @@ import Foundation
       }
       if let defaultHand, !session.hands.contains(defaultHand) {
         return InvalidOptionError(option: "hand", reason: "names no hand of the client")
+      }
+      if configured.hands.values.contains(where: { ($0.cells != nil) != onHand }) {
+        return InvalidOptionError(
+          option: "hand", reason: "needs the same `cells` on every hand of the client")
+      }
+      if onHand, let sandbox = configured.sandbox,
+        sandbox.files?.isEmpty == false || sandbox.image != nil
+      {
+        return InvalidOptionError(
+          option: "sandbox", reason: "takes no `files` or `image` with `cells: .hand`")
       }
       if named && options.deadline != nil {
         return InvalidOptionError(option: "deadline", reason: "cannot accompany named hands")
@@ -681,7 +698,7 @@ import Foundation
       throw refused
     }
 
-    let cellsServed = CellModule.available
+    let cellsServed = onHand || CellModule.available
     if orchestration == "code-mode" && !cellsServed {
       session.emit(.status, .closed)
       await owner?.release(true)
@@ -699,7 +716,7 @@ import Foundation
     let env = workspace?.environment
     // The root's cells open first, so a model without a workspace learns the sandbox's tools
     // from their declaration.
-    var rootCells = codeMode ? try CellModule.open(cellLimits) : nil
+    var rootCells = codeMode && !onHand ? try CellModule.open(cellLimits) : nil
     var declared: String?
     if env == nil, let cells = rootCells { declared = try await CellModule.declarations(cells) }
     // A hand's files may be on another machine, where the workspace plugin does not read.
@@ -849,7 +866,26 @@ import Foundation
       current.workspace = configured.workspace
       let own = root
         ? nil : session.agents.flatMap { configured.workspace?.forAgent?($0.agent(of: node)) }
-      if let own { current.workspace?.run = own.run }
+      if let own {
+        current.workspace?.cells = own.cells
+        current.workspace?.run = own.run
+      }
+      // The cells of this engine on its hand.
+      var remote: CellModule.Remote?
+      if onHand, codeMode, profile.harness == "claude" || profile.harness == "codex" {
+        remote = CellModule.Remote(
+          drop: { op in current.workspace?.cells?.drop(sessionId, op) },
+          step: { op, payload, signal in
+            guard let cells = current.workspace?.cells else {
+              return CellModule.failed("This session has no hand to run cells.")
+            }
+            return await cells.step(
+              CellModule.Step(
+                dispatch: dispatching(signal), limits: cellLimits, op: op, payload: payload,
+                sessionId: sessionId, signal: signal))
+          })
+      }
+      let onHandCells = remote
       let host = try Engine.Host(
         call: { call, signal in
           if let tree = session.agents, AgentTree.names.contains(call.name) {
@@ -861,6 +897,7 @@ import Foundation
             hand: current.hand, resumed: journaled > 0)
         },
         cells: try {
+          if let onHandCells { return onHandCells }
           // Code Mode runs on two harnesses, and an agent on another one calls its tools directly.
           guard codeMode, profile.harness == "claude" || profile.harness == "codex" else {
             return nil
@@ -873,6 +910,12 @@ import Foundation
           return try CellModule.open(cellLimits)
         }(), closed: own?.close, deadlines: deadlines,
         emit: { json in
+          // A script that computes on the hand would hold up the next turn's.
+          if let onHandCells, let type = (try? JSON.parse(json))?["type"]?.string,
+            type == "run.completed" || type == "run.failed"
+          {
+            onHandCells.close()
+          }
           if root {
             session.published(json, state: state, messages: messages, stream: stream)
           } else if let log, let wire = try? JSON.parse(json) {

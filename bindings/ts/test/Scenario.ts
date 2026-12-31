@@ -64,6 +64,8 @@ export type Scenario = {
    */
   hand?:
     | {
+        /** The `cells` option of every hand. */
+        cells?: 'brain' | 'hand' | undefined
         /** What the hands in `ids` are good for, by id. */
         describe?: Readonly<Record<string, string>> | undefined
         ids?: readonly string[]
@@ -420,8 +422,10 @@ export async function run(scenario: Scenario): Promise<unknown> {
         const command = `${zeptos} hand --stdio -C ${workdir}/${id}`
         const description = scenario.hand?.describe?.[id]
         const lazy = scenario.hand?.lazy
-        if (!lazy) return hand({ command, description, id, root: workdir })
+        const cells = scenario.hand?.cells
+        if (!lazy) return hand({ cells, command, description, id, root: workdir })
         return hand({
+          cells,
           command: `echo $$ >> ${workdir}/${id}/starts && exec ${command}`,
           description,
           id,
@@ -433,8 +437,12 @@ export async function run(scenario: Scenario): Promise<unknown> {
       ...(scenario.hand && !scenario.hand.ids
         ? [
             url
-              ? hand({ root: workdir, token: 't', url })
-              : hand({ command: `${zeptos} hand --stdio --name h1 -C ${workdir}`, root: workdir }),
+              ? hand({ cells: scenario.hand.cells, root: workdir, token: 't', url })
+              : hand({
+                  cells: scenario.hand.cells,
+                  command: `${zeptos} hand --stdio --name h1 -C ${workdir}`,
+                  root: workdir,
+                }),
           ]
         : []),
       // A hand serves the workspace itself, so the root's files reach it through the hand.

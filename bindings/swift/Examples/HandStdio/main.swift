@@ -19,7 +19,7 @@ let lookup = tools(
 
 let client = try await Client.create(
   .init(
-    plugins: [try hand(.init(command: "zeptos hand --stdio")), lookup],
+    plugins: [try hand(.init(cells: .hand, command: "zeptos hand --stdio")), lookup],
     providers: [
       openai(
         .init(

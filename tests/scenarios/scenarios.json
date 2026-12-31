@@ -18460,5 +18460,148 @@
         "wait": "r1"
       }
     ]
+  },
+  {
+    "name": "hand-cells-tool",
+    "note": "`hand-cell-tool` with the script in the hand's sandbox. The weather tool still runs on the brain.",
+    "fixture": "zeptos/codex-cell-tool.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": {
+      "transport": "listen",
+      "cells": "hand"
+    },
+    "provider": "openai",
+    "codeMode": true,
+    "tools": [
+      {
+        "name": "weather",
+        "description": "Returns the weather in a city.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string",
+              "description": "The city to look up."
+            },
+            "units": {
+              "enum": [
+                "metric",
+                "imperial"
+              ],
+              "description": "Defaults to metric."
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "effect": "none",
+        "result": "Sunny, 21 C"
+      }
+    ],
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
+    "name": "hand-cells-store",
+    "note": "`hand-cell-store` with the scripts in the sandbox of the hand that each turn selects. The brain keeps `visits`, also over its restart.",
+    "fixture": "zeptos/hand-cell-store.json",
+    "workspace": {
+      "cloud/location": "cloud",
+      "local/location": "local"
+    },
+    "hand": {
+      "ids": [
+        "cloud",
+        "local"
+      ],
+      "cells": "hand"
+    },
+    "provider": "openai",
+    "codeMode": true,
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex",
+      "hand": "cloud"
+    },
+    "steps": [
+      {
+        "send": {
+          "hand": "local",
+          "prompt": "visit",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      },
+      {
+        "send": {
+          "prompt": "visit",
+          "requestId": "r2"
+        }
+      },
+      {
+        "wait": "r2"
+      },
+      {
+        "reopen": true
+      },
+      {
+        "send": {
+          "hand": "local",
+          "prompt": "visit",
+          "requestId": "r3"
+        }
+      },
+      {
+        "wait": "r3"
+      }
+    ]
+  },
+  {
+    "name": "hand-cells-claude",
+    "note": "`hand-claude-cell` with the script in the hand's sandbox.",
+    "fixture": "zeptos/claude-cell.json",
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "hand": {
+      "transport": "stdio",
+      "cells": "hand"
+    },
+    "codeMode": true,
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "say hi",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
   }
 ]

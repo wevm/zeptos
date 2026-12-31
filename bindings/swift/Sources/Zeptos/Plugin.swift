@@ -215,6 +215,13 @@ public struct Plugin: Sendable {
       public var tools: NestedTools?
     }
 
+    /// The cells that a hand's sandbox runs.
+    struct Cells: Sendable {
+      /// Drops the cell that an operation last drove, or with nil every cell of the session.
+      var drop: @ZeptosActor @Sendable (_ sessionId: String, _ op: UInt64?) -> Void
+      var step: @ZeptosActor @Sendable (CellModule.Step) async -> CellModule.Outcome
+    }
+
     /// The plugin tools a cell on a hand calls back through the brain.
     public struct NestedTools: Sendable {
       public var names: [String]
@@ -223,6 +230,8 @@ public struct Plugin: Sendable {
 
     public var environment: Environment
     public var hand: Hand?
+    /// Runs Code Mode cells in the hand's sandbox. Nil runs them in this process.
+    var cells: Cells? = nil
     /// What a described hand is good for, which the model reads.
     var description: String? = nil
     /// Runs an agent's calls apart from the session's. It takes the session of the agent, or of its
@@ -230,6 +239,7 @@ public struct Plugin: Sendable {
     /// what the agent used.
     var forAgent:
       (@ZeptosActor @Sendable (String) -> (
+        cells: Cells?,
         close: @ZeptosActor @Sendable () -> Void,
         endTurn: @ZeptosActor @Sendable () -> Void,
         run: @ZeptosActor @Sendable (Call) async throws -> (error: Bool, text: String)

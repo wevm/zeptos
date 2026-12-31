@@ -745,7 +745,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "streams", .seeds = 3000, .gate_seeds = 100, .mutate_seeds = 300, .imports = &.{ .{ .name = "engine", .module = sim_engine }, .{ .name = "contract", .module = sim_contract } }, .tables = &.{ "specs/018-streams/dst/messages", "specs/018-streams/dst/responses", "specs/018-streams/dst/reply", "specs/018-streams/dst/engine" } },
         // The native MCP client over pipes, processes, and HTTP on the sim's `std.Io`.
         .{ .name = "mcp", .seeds = 2000, .gate_seeds = 300, .mutate_seeds = 250, .imports = &.{.{ .name = "host_mcp", .module = b.createModule(.{ .root_source_file = b.path("src/host/mcp.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "mcp", .module = b.createModule(.{ .root_source_file = b.path("src/mcp/client.zig"), .target = b.graph.host, .optimize = sim_mode, .imports = &.{.{ .name = "core", .module = sim_core }} }) }} }) }}, .tables = &mcp_tables },
-        .{ .name = "sandbox", .seeds = 64, .gate_seeds = 64, .mutate_seeds = 16, .imports = &.{
+        .{ .name = "sandbox", .seeds = 128, .gate_seeds = 128, .mutate_seeds = 16, .imports = &.{
             .{ .name = "engine", .module = sim_engine },
             .{ .name = "host", .module = sim_host },
             .{ .name = "sandbox", .module = zeptosSandbox(b, b.graph.host, sim_mode, sim_core, sim_host) },

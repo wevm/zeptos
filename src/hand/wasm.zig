@@ -30,6 +30,14 @@
 //!   `callback` frame `id` with a host tool's text, as `Err` when `failed` is 1.
 //! - `zh_cell_reply(text, id) -> result`: as `zh_reply`, with the cell's output JSON as the text,
 //!   which the engine takes as the call's result (`handCell` in `src/host/drive.zig`).
+//! - `zh_cell_step(id, resumable, session, run, op, at, payload, more, max_checks, memory_bytes) ->
+//! result`:
+//!   the `request` frame of a `CellStep`, one piece of a cell operation of the brain's engine
+//!   (`src/host/cell_steps.zig`). `payload` is the piece's bytes, which the frame holds in base64.
+//! - `zh_cell_read(id, resumable, session, run, op, at) -> result` and
+//!   `zh_cell_drop(id, session, run, op) -> result`: the frames of a `CellRead` and a `CellDrop`,
+//!   whose `op` 0 drops every cell of the session.
+//! - `zh_value(text, id) -> result`: as `zh_reply`, with the reply's JSON value as the text.
 //! - `zh_cancel_turn(id, resumable, session) -> result`: the `request` frame of a `CancelTurn`.
 //! - `zh_catalog(text) -> result`: kind 0 for a `catalog` frame, with the hand's name as the text
 //!   (`hand` when it names none), its tool count as the value, and its workspace as the extra
@@ -289,6 +297,71 @@ export fn zh_cell_reply(text_ptr: ?[*]const u8, text_len: u32, id: u64) ?*Result
     };
 }
 
+export fn zh_cell_step(
+    id: u64,
+    resumable: u32,
+    session_ptr: ?[*]const u8,
+    session_len: u32,
+    run: u64,
+    op: u64,
+    at: u64,
+    payload_ptr: ?[*]const u8,
+    payload_len: u32,
+    more: u32,
+    max_checks: u64,
+    memory_bytes: u64,
+) ?*Result {
+    const session = bytesOf(session_ptr, session_len) orelse return null;
+    const payload = bytesOf(payload_ptr, payload_len) orelse return null;
+    if (run == 0) return null;
+    const encoder = std.base64.standard.Encoder;
+    const data = gpa.alloc(u8, encoder.calcSize(payload.len)) catch return null;
+    defer gpa.free(data);
+    const operation: remote.Operation = .{ .cell_step = .{
+        .session_id = session,
+        .run = run,
+        .op = op,
+        .at = at,
+        .data = encoder.encode(data, payload),
+        .more = more != 0,
+        .max_checks = max_checks,
+        .memory_bytes = memory_bytes,
+    } };
+    return request(id, resumable, operation, remote.operationSize(operation));
+}
+
+export fn zh_cell_read(
+    id: u64,
+    resumable: u32,
+    session_ptr: ?[*]const u8,
+    session_len: u32,
+    run: u64,
+    op: u64,
+    at: u64,
+) ?*Result {
+    const session = bytesOf(session_ptr, session_len) orelse return null;
+    if (run == 0) return null;
+    const operation: remote.Operation = .{
+        .cell_read = .{ .session_id = session, .run = run, .op = op, .at = at },
+    };
+    return request(id, resumable, operation, remote.operationSize(operation));
+}
+
+export fn zh_cell_drop(
+    id: u64,
+    session_ptr: ?[*]const u8,
+    session_len: u32,
+    run: u64,
+    op: u64,
+) ?*Result {
+    const session = bytesOf(session_ptr, session_len) orelse return null;
+    if (run == 0) return null;
+    const operation: remote.Operation = .{
+        .cell_drop = .{ .session_id = session, .run = run, .op = if (op == 0) null else op },
+    };
+    return request(id, 0, operation, remote.operationSize(operation));
+}
+
 export fn zh_cancel_turn(
     id: u64,
     resumable: u32,
@@ -372,6 +445,28 @@ export fn zh_reply(text_ptr: ?[*]const u8, text_len: u32, id: u64) ?*Result {
             };
             return text(0, !output.success, output.output);
         },
+    };
+}
+
+export fn zh_value(text_ptr: ?[*]const u8, text_len: u32, id: u64) ?*Result {
+    const bytes = bytesOf(text_ptr, text_len) orelse return null;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const frame = remote.decode(
+        arena.allocator(),
+        bytes,
+        flags.max_frame_bytes.?,
+    ) catch |err| return switch (err) {
+        error.OutOfMemory => null,
+        else => text(2, false, ""),
+    };
+    const reply = switch (frame) {
+        .reply => |r| if (r.id == id) r else return text(1, false, ""),
+        else => return text(1, false, ""),
+    };
+    return switch (reply.result) {
+        .err => |message| text(0, true, message),
+        .ok => |value| text(0, false, value),
     };
 }
 

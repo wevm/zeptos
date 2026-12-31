@@ -47,6 +47,8 @@ const hand_mod = @import("hand.zig");
 const Hand = hand_mod.Hand;
 const Mcp = @import("mcp.zig").Mcp;
 const Cells = @import("cell.zig").Cells;
+const cell_steps = @import("cell_steps.zig");
+const piece_bytes = cell_steps.piece_bytes;
 
 const debug = @import("builtin").mode == .debug;
 
@@ -344,6 +346,8 @@ pub const Queue = struct {
                     if (comptime engine.serves(
                         .codex,
                     ) or engine.serves(.claude)) if (self.cells) |c| c.cancel(op.header.stream);
+                    if (comptime engine.serves(.codex)) if (self.hand) |h|
+                        self.remote.dropCell(h, self.hand_context.session_id, op.header.stream);
                 },
                 .cell => try self.cell(e, op),
                 // Only a workspace runs background tasks. The loop answers the hold once it is idle.
@@ -378,6 +382,10 @@ pub const Queue = struct {
         if (comptime !engine.serves(.codex) and !engine.serves(.claude)) unreachable;
         const c = self.cells orelse
             return e.complete(op.header.id, 2, "{\"error\":\"This host runs no cells.\"}");
+        if (comptime engine.serves(.codex)) if (c.limits.on_hand) if (self.hand) |h| {
+            if (cancelled(self.items.items[self.head..], op.header.id)) return;
+            return self.remote.startCell(h, self.hand_context, op.header.id, op.payload, c.limits);
+        };
         try c.perform(e, op.header.id, op.payload);
     }
 
@@ -644,7 +652,7 @@ pub fn handOp(
         host_tools,
     );
     // The hand runs as many calls side by side as a workspace does.
-    if (remote.jobs.items.len == max_running) try remote.finish(e, null);
+    while (remote.calls() >= max_running) try remote.finish(e, null);
     try remote.start(h, context, header, payload, null);
 }
 
@@ -658,7 +666,7 @@ pub fn offloadOp(
     named: Remote.Named,
     remote: *Remote,
 ) engine.Error!void {
-    if (remote.jobs.items.len == max_running) try remote.finish(e, null);
+    while (remote.calls() >= max_running) try remote.finish(e, null);
     try remote.start(h, context, header, payload, named);
 }
 
@@ -769,6 +777,8 @@ pub const Remote = struct {
         payload: []const u8 = "",
         /// Set for a `run_on_hand` call: the hand it names, resolved on the job's task.
         named: ?Named = null,
+        /// Set for a cell operation: the limits of the sandbox that the hand opens.
+        cell: ?Cells.Limits = null,
         done: std.atomic.Value(bool) = .init(false),
         task: ?std.Io.Future(engine.Error!RemoteResult) = null,
         ack: ?Hand.Ack = null,
@@ -779,6 +789,7 @@ pub const Remote = struct {
                 job.remote.ended.set(job.hand.io);
             }
             if (job.named) |named| return offload(job, named);
+            if (job.cell) |limits| return cellStep(job, limits);
             return handTool(job.arena.allocator(), job.hand, job.context, job.payload, .{
                 .ack = if (job.nested) &job.ack else null,
                 .lease = &job.remote.lease,
@@ -799,6 +810,10 @@ pub const Remote = struct {
     lease: Hand.Lease = .init(std.math.maxInt(i64)),
     /// The acks of results on their way to the journal.
     pending: std.ArrayList(struct { op: u64, ack: Hand.Ack }) = .empty,
+    /// The live cells on the hand: the hash of each one's slot, and the operation that last drove it.
+    cells: [core.cells.max_cells]struct { slot: u64 = 0, op: u64 = 0 } = @splat(.{}),
+    /// The turn ran a cell on the hand. A cancel forgets the cell while its script still computes.
+    reached: bool = false,
 
     /// The hands a `run_on_hand` call can reach. `resolve` runs on the call's own task.
     pub const Named = struct {
@@ -812,6 +827,68 @@ pub const Remote = struct {
         return self.jobs.items.len > 0;
     }
 
+    /// The tool calls that run, without the cell operations.
+    fn calls(self: *const Remote) u32 {
+        var n: u32 = 0;
+        for (self.jobs.items) |job| n += @intFromBool(job.cell == null);
+        return n;
+    }
+
+    /// Runs cell operation `id` in the hand's sandbox, beside the loop, which then still serves a
+    /// message or a cancel while the script computes or the hand is out of reach.
+    pub fn startCell(
+        self: *Remote,
+        h: *Hand,
+        context: HandContext,
+        id: u64,
+        payload: []const u8,
+        limits: Cells.Limits,
+    ) error{OutOfMemory}!void {
+        std.debug.assert(limits.on_hand);
+        var scratch: std.heap.ArenaAllocator = .init(h.gpa);
+        defer scratch.deinit();
+        const Slot = struct { slot: core.json.String };
+        // The engine wrote the payload, so only memory can run out here.
+        const read = core.json.parse(Slot, scratch.allocator(), payload) catch
+            return error.OutOfMemory;
+        const slot = std.hash.Wyhash.hash(0, read.slot.value);
+        // An entry with operation 0 is free. A turn holds at most `max_cells` cells.
+        const entry = for (&self.cells) |*cell| {
+            if (cell.op != 0 and cell.slot == slot) break cell;
+        } else for (&self.cells) |*cell| {
+            if (cell.op == 0) break cell;
+        } else &self.cells[0];
+        entry.* = .{ .slot = slot, .op = id };
+        self.reached = true;
+        try self.launch(h, context, id, payload, .{ .cell = limits });
+    }
+
+    /// Forgets the cell that operation `op` last drove, and returns whether one was.
+    fn forgetCell(self: *Remote, op: u64) bool {
+        std.debug.assert(op != 0);
+        for (&self.cells) |*cell| if (cell.op == op) {
+            cell.op = 0;
+            return true;
+        };
+        return false;
+    }
+
+    /// Drops every cell on the hand at the turn's end. The engine's own cancels wait for the host's
+    /// next step, and a session that goes idle takes none, so a script would compute on. A cancelled
+    /// script still holds the session's sandbox, and only this drop gives the next turn another one.
+    pub fn dropCells(self: *Remote, h: *Hand, session_id: []const u8) void {
+        if (!self.reached) return;
+        self.reached = false;
+        self.cells = @splat(.{});
+        h.tell(.{ .cell_drop = .{ .session_id = session_id, .run = h.cell_run, .op = null } });
+    }
+
+    /// Drops the hand's cell that operation `op` last drove, if the engine cancelled one.
+    pub fn dropCell(self: *Remote, h: *Hand, session_id: []const u8, op: u64) void {
+        if (op == 0 or !self.forgetCell(op)) return;
+        h.tell(.{ .cell_drop = .{ .session_id = session_id, .run = h.cell_run, .op = op } });
+    }
+
     fn start(
         self: *Remote,
         h: *Hand,
@@ -820,16 +897,31 @@ pub const Remote = struct {
         payload: []const u8,
         named: ?Named,
     ) !void {
-        std.debug.assert(self.jobs.items.len < max_running);
+        std.debug.assert(self.calls() < max_running);
+        return self.launch(h, context, header.id, payload, .{
+            .nested = header.flags == engine.nested_flag,
+            .named = named,
+        });
+    }
+
+    fn launch(
+        self: *Remote,
+        h: *Hand,
+        context: HandContext,
+        id: u64,
+        payload: []const u8,
+        kind: struct { nested: bool = false, named: ?Named = null, cell: ?Cells.Limits = null },
+    ) error{OutOfMemory}!void {
         const job = try h.gpa.create(Job);
         job.* = .{
             .arena = .init(h.gpa),
             .remote = self,
             .hand = h,
             .context = context,
-            .id = header.id,
-            .nested = header.flags == engine.nested_flag,
-            .named = named,
+            .id = id,
+            .nested = kind.nested,
+            .named = kind.named,
+            .cell = kind.cell,
         };
         errdefer job.free();
         job.payload = try job.arena.allocator().dupe(u8, payload);
@@ -873,6 +965,7 @@ pub const Remote = struct {
             const result = try job.task.?.await(job.hand.io);
             job.task = null;
             const ack = job.ack;
+            if (job.cell != null and result.status != 0) _ = self.forgetCell(job.id);
             if (ack) |a| if (e.journal_on) try self.pending.append(
                 job.hand.gpa,
                 .{ .op = job.id, .ack = a },
@@ -954,6 +1047,109 @@ fn offload(job: *Remote.Job, named: Remote.Named) engine.Error!RemoteResult {
         .status = @intFromBool(step.done.is_error),
         .text = try arena.dupe(u8, step.done.text),
     };
+}
+
+/// Runs one cell operation in the hand's sandbox: its payload goes out in pieces, and its report
+/// comes back in pieces. A hand that fails ends the cell, since the sandbox held its state.
+fn cellStep(job: *Remote.Job, limits: Cells.Limits) engine.Error!RemoteResult {
+    const h = job.hand;
+    const arena = job.arena.allocator();
+    var message: []const u8 = "";
+    const report = cellReport(job, limits, &message) catch |err| {
+        const text = switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => interrupted: {
+                h.io.recancel();
+                break :interrupted "The script was interrupted.";
+            },
+            error.Refused => message,
+            error.BadFrame => "The hand runs an older zeptos that cannot run this session's " ++
+                "scripts. Update zeptos on the hand.",
+            error.NotDispatched => "The hand was out of reach, so the script stopped here.",
+            else => "The hand's connection failed while it ran this script, so the script ended.",
+        };
+        const failed = try arena.print("{{\"error\":{f}}}", .{std.json.fmt(text, .{})});
+        return .{ .status = 2, .text = try Cells.stamp(h.io, arena, failed) };
+    };
+    return .{ .status = report.status, .text = try Cells.stamp(h.io, arena, report.bytes) };
+}
+
+/// The times one cell operation goes out again after a drop that kept it from the hand.
+const max_resends = 8;
+
+/// The report of a cell operation, as the hand's sandbox wrote it.
+fn cellReport(
+    job: *Remote.Job,
+    limits: Cells.Limits,
+    message: *[]const u8,
+) hand_mod.Error!struct { status: u32, bytes: []const u8 } {
+    const h = job.hand;
+    const standard = std.base64.standard;
+    // Each holds one piece at a time.
+    var scratch: std.heap.ArenaAllocator = .init(h.gpa);
+    defer scratch.deinit();
+    const Piece = struct {
+        status: core.json.Uint(u32),
+        size: core.json.Uint(u32),
+        data: core.json.String,
+    };
+    const session_id = job.context.session_id;
+    const asks: Hand.Options = .{ .lease = &job.remote.lease, .message = message };
+    var report: []u8 = &.{};
+    var at: usize = 0;
+    var sent: usize = 0;
+    var resent: u32 = 0;
+    while (true) {
+        _ = scratch.reset(.retain_capacity);
+        const a = scratch.allocator();
+        const sending = sent < job.payload.len;
+        const operation: core.remote.Operation = if (sending) step: {
+            const bytes = job.payload[sent..@min(job.payload.len, sent + piece_bytes)];
+            const data = try a.alloc(u8, standard.Encoder.calcSize(bytes.len));
+            break :step .{ .cell_step = .{
+                .session_id = session_id,
+                .run = h.cell_run,
+                .op = job.id,
+                .at = sent,
+                .data = standard.Encoder.encode(data, bytes),
+                .more = sent + bytes.len < job.payload.len,
+                .max_checks = limits.max_checks,
+                .memory_bytes = limits.memory_bytes,
+            } };
+        } else .{ .cell_read = .{
+            .session_id = session_id,
+            .run = h.cell_run,
+            .op = job.id,
+            .at = at,
+        } };
+        const value = h.request(a, operation, asks) catch |err| {
+            // The link dropped before the hand read the request, and stands again, so nothing ran.
+            if (err == error.NotDispatched and resent < max_resends and h.attached()) {
+                resent += 1;
+                continue;
+            }
+            // The message lives in the piece's arena.
+            if (err == error.Refused) message.* = try job.arena.allocator().dupe(u8, message.*);
+            return err;
+        };
+        // An older hand answers `null` to an operation it does not know.
+        const piece = core.json.parse(Piece, a, value) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.BadFrame,
+        };
+        if (sending) sent += @min(job.payload.len - sent, piece_bytes);
+        if (sent < job.payload.len) continue;
+        // The hand names the size, so a faulty one must not exhaust this process.
+        if (piece.size.value > cell_steps.max_transfer_bytes) return error.Dropped;
+        if (sending) report = try job.arena.allocator().alloc(u8, piece.size.value);
+        const size = standard.Decoder.calcSizeForSlice(piece.data.value) catch return error.Dropped;
+        if (size == 0 or size > report.len - at) return error.Dropped;
+        standard.Decoder.decode(report[at..][0..size], piece.data.value) catch return error.Dropped;
+        at += size;
+        if (at < report.len) continue;
+        if (report.len < 2 or report[0] != '{') return error.Dropped;
+        return .{ .status = @min(piece.status.value, 2), .bytes = report };
+    }
 }
 
 /// The reply borrows the job's arena until the engine copies it.

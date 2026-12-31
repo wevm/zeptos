@@ -5,6 +5,7 @@
  * `connect` returns a WebSocket, a type that Zig lacks, so Zig has no `connect`.
  * @module
  */
+import type * as Cell from '../internal/Cell.js'
 import * as Environment from '../internal/Environment.js'
 import * as Hand from '../internal/Hand.js'
 import * as Plugin from '../Plugin.js'
@@ -15,7 +16,7 @@ import * as Plugin from '../Plugin.js'
  * `command` starts under `sh -c`, one JSON frame a line, such as `ssh HOST zeptos hand --stdio`. The
  * hand's catalog names it, and the harness tells the model the hand's workspace and tool count.
  * The permitted workspace calls of a reply go to the hand side by side. Each turn ends with
- * `CancelTurn`. Needs any harness but `plain`, which has no tools. The brain runs cells locally and checks
+ * `CancelTurn`. Needs any harness but `plain`, which has no tools. The brain runs cells by default and checks
  * `allowedTools` before each nested workspace call. A single unnamed hand attaches at session
  * open and throws `Hand.AttachError` after 40 s.
  * Named hands attach on first use and stay open until the session closes. A failed attachment
@@ -24,6 +25,8 @@ import * as Plugin from '../Plugin.js'
  * With `workspace`, the model is called without the hand, and the first tool call connects to it or
  * starts its command. `idleMs` lets the hand go after a turn that used it, and the next tool call
  * reaches it again. A hand out of reach or in another directory fails its calls, not the turn.
+ *
+ * With `cells: 'hand'`, the hand's sandbox runs the scripts too, and the brain runs none.
  *
  * With `scope: 'isolate'` too, each agent of the tree has a hand of its own. Agents on machines of
  * their own share no files, and no agent's call waits for another's.
@@ -119,6 +122,8 @@ export function hand(options: hand.Options): Plugin.Plugin {
         // The calls that run, and the calls ever made, which show whether the hand rested.
         let running = 0
         let calls = 0
+        // The sessions whose cells the hand holds, which would end with it.
+        const held = new Set<string>()
         let resting: ReturnType<typeof setTimeout> | undefined
 
         /** Attaches once for every caller that waits. */
@@ -182,7 +187,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
           resting = setTimeout(() => {
             if (inTurn) return
             // The agents a turn leaves running call on.
-            if (calls !== seen || running > 0 || connecting) return rest()
+            if (calls !== seen || running > 0 || held.size > 0 || connecting) return rest()
             attached?.close()
             attached = undefined
           }, idleMs)
@@ -190,7 +195,42 @@ export function hand(options: hand.Options): Plugin.Plugin {
           if (typeof resting === 'object') resting.unref?.()
         }
 
+        /** Runs `use` on the hand for `sessionId`, or returns why the hand cannot be reached. */
+        async function using<value>(
+          call: { sessionId: string; signal: AbortSignal },
+          use: (target: Hand.Hand) => Promise<value>,
+        ): Promise<string | value> {
+          if (agent !== undefined || call.sessionId === session.id) inTurn = true
+          calls++
+          running++
+          try {
+            const target = declared === undefined ? attached : await reached(call.signal)
+            if (!target) throw new Error('The hand is not attached.')
+            if (typeof target === 'string') return target
+            first ??= target.runtime
+            return await use(target)
+          } finally {
+            running--
+          }
+        }
+
         return {
+          cells:
+            options.cells === 'hand'
+              ? {
+                  drop(sessionId: string, op?: bigint) {
+                    if (op === undefined) held.delete(sessionId)
+                    attached?.drop(sessionId, op)
+                  },
+                  // `allowedTools` still covers each call that a script makes.
+                  async step(step: Cell.Step): Promise<Cell.Answer> {
+                    held.add(step.sessionId)
+                    const answer = await using(step, (target) => target.step(step))
+                    if (typeof answer !== 'string') return answer
+                    return { report: JSON.stringify({ error: answer }), status: 2 }
+                  },
+                }
+              : undefined,
           /** Attaches before a call needs the hand, for its catalog. */
           async catalog(signal: AbortSignal) {
             if (!attached) await connect(() => attach({ agent, sessionId: session.id }, signal))
@@ -215,19 +255,11 @@ export function hand(options: hand.Options): Plugin.Plugin {
             if (allowed && (call.cell || !allowed.has(call.name)))
               return { error: true, text: 'Tool not allowed by this hand.' }
             const request = { ...call, turn }
-            if (agent !== undefined || call.sessionId === session.id) inTurn = true
-            calls++
-            running++
-            try {
-              const target = declared === undefined ? attached : await reached(call.signal)
-              if (!target) throw new Error('The hand is not attached.')
-              if (typeof target === 'string') return { error: true, text: target }
-              first ??= target.runtime
+            const reply = await using(call, (target) => {
               const resumed = call.resumed !== false || target.runtime !== first
-              return await (call.cell ? target.cell(request) : target.call({ ...request, resumed }))
-            } finally {
-              running--
-            }
+              return call.cell ? target.cell(request) : target.call({ ...request, resumed })
+            })
+            return typeof reply === 'string' ? { error: true, text: reply } : reply
           },
           select() {
             selected = true
@@ -258,6 +290,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
 
       return {
         workspace: {
+          cells: root.cells,
           // The brain's facts, except that the model works in the hand's workspace.
           environment: {
             ...environment,
@@ -269,6 +302,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
                   const agent = open(session)
                   agents.add(agent)
                   return {
+                    cells: agent.cells,
                     close() {
                       agents.delete(agent)
                       agent.close()
@@ -386,10 +420,21 @@ export declare namespace hand {
   type Options = Target & {
     /**
      * Exact, case-sensitive workspace tool names. An empty list denies all workspace calls.
-     * The brain always runs cells and agent tools.
+     * It covers no agent tool and no script, only the workspace calls that a script makes.
      * @default all workspace tools
      */
     allowedTools?: readonly string[] | undefined
+    /**
+     * Where Code Mode cells run. With `'brain'`, they run in this process and only their tool
+     * calls go to the hand. With `'hand'`, each script also runs in the hand's sandbox, and none
+     * falls back to this process: this process keeps the session's loop, journal, and snapshots,
+     * so a script still thaws after this process restarts. A message or a cancel does not wait for
+     * a script. A hand that restarts ends the scripts it ran, and one older than 0.6.6 fails each
+     * script with a text that says so. A client's hands all name the same place, and `'hand'`
+     * takes no `sandbox()` with `files` or an `image`.
+     * @default 'brain'
+     */
+    cells?: 'brain' | 'hand' | undefined
     /**
      * With `id`, what the hand is good for, such as `16 cores and Docker, for full test runs`.
      * Sessions on another hand then offer the model `run_on_hand`, which runs a command here with

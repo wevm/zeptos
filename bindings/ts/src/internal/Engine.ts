@@ -726,7 +726,8 @@ function open(exports: Exports, handle: number, host: Host, release: () => void)
         cells.delete(op.seq)
         complete(op.id, answer.status, encoder.encode(report))
       })().finally(() => cells.delete(op.seq))
-      cells.set(op.seq, running)
+      // A message's model request must not wait for a script that computes on a hand.
+      if (!host.cells?.beside) cells.set(op.seq, running)
       return await running
     }
 

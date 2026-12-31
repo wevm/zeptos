@@ -76,6 +76,14 @@ pub const HandOptions = struct {
     /// root. Every hand works in `workspace`, on a machine of its own or on one they share. An
     /// agent's hand ends when its session closes.
     scope: plugin.Hand.Scope = .inherit,
+    /// Where Code Mode cells run. With `brain`, they run in this process and only their tool calls
+    /// go to the hand. With `hand`, each script also runs in the hand's sandbox, and none falls
+    /// back to this process: this process keeps the session's loop, journal, and snapshots, so a
+    /// script still thaws after this process restarts. A message or a cancel does not wait for a
+    /// script. A hand that restarts ends the scripts it ran, and one older than 0.6.6 fails each
+    /// script with a text that says so. A client's hands all name the same place, and `hand` takes
+    /// no sandbox plugin with `files` or an `image`.
+    cells: plugin.Hand.Cells = .brain,
 };
 
 /// Returns a plugin that attaches each session to a hand, which runs the tool calls of any harness but
@@ -110,6 +118,7 @@ pub fn hand(options: HandOptions) plugin.Plugin {
                 .workspace = options.workspace,
                 .idle_ms = options.idle_ms,
                 .scope = options.scope,
+                .cells = options.cells,
             },
         },
     };

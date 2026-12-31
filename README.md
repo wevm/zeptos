@@ -1776,7 +1776,9 @@ The host passes a closed socket to `live.disconnected({ reason })`. Examples: [`
 
 ### Remote hands
 
-The `hand()` plugin sends individual workspace calls over a command's stdio or a WebSocket. The brain owns the sandbox, runs host and agent tools, and records each nested result before it acknowledges the hand.
+The `hand()` plugin sends individual workspace calls over a command's stdio or a WebSocket. The brain runs Code Mode's scripts, host tools, and agent tools, and records each nested result before it acknowledges the hand.
+
+With `cells: 'hand'`, each script also runs in the hand's sandbox, and none runs in the brain's process. The brain still keeps the session, its journal, and the state of each script, so a script goes on after a dropped link or a restart of the brain. A message or a cancel does not wait for a script that computes. A hand that restarts ends its scripts, and one older than 0.6.6 fails them.
 
 Each agent in a tree follows the same rule, as `zeptos exec --max-depth N --hand COMMAND` does:
 
@@ -1789,7 +1791,7 @@ import { z } from 'zod'
 
 const client = Client.create({
   plugins: [
-    hand({ command: 'zeptos hand --stdio' }),
+    hand({ cells: 'hand', command: 'zeptos hand --stdio' }),
     tool({
       description: 'Returns the weather in a city.',
       effect: 'none',

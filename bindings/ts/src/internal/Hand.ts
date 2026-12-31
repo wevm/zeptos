@@ -16,19 +16,33 @@
  * it. A hand with another `runtime_id` restarted, so the outcome is unknown, and a request that
  * went out is never sent again. The brain refuses a catalog without `runtime_id`.
  *
- * The brain runs cells locally. It acks a nested reply after the journal append and a direct
+ * The brain runs cells in its own sandbox, or with `cells: 'hand'` drives each one in the hand's
+ * through {@link Hand.step} (`src/host/cell_steps.zig`). It acks a nested reply after the journal append and a direct
  * reply on receipt. A crash with only an intent leaves the outcome unknown (`specs/011-hands`, H5,
  * and `specs/006-journal`, J4). A stdio hand ends with its pipes, so a drop leaves the call
  * unknown.
  * @module
  */
 import * as Errors from '../Errors.js'
+import type * as Cell from './Cell.js'
 
 /** The request timeout, 40 s, which bounds the upgrade and the catalog together. */
 export const handshakeMs = 40_000
 
 /** The most bytes one message from the hand may hold, `zeptos`'s frame buffer. */
 const maxMessageBytes = 1 << 20
+
+/**
+ * The bytes of a cell operation's payload in one frame, `piece_bytes` in
+ * `src/host/cell_steps.zig`.
+ */
+const pieceBytes = 512 << 10
+
+/** The longest report of a cell operation, `max_transfer_bytes` in `src/host/cell_steps.zig`. */
+const maxReportBytes = 64 << 20
+
+/** The times one piece goes out again after a drop that kept it from the hand. */
+const maxResends = 8
 
 const guid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const encoder = new TextEncoder()
@@ -77,6 +91,36 @@ export type Codec = {
     sessionId: string
     turn: number
   }): string
+  /**
+   * The `request` frame of a `CellDrop`, for the cell that operation `op` last drove, or without
+   * `op` for every cell of the session.
+   */
+  cellDrop(options: { id: bigint; op?: bigint | undefined; run: bigint; sessionId: string }): string
+  /** The `request` frame of a `CellRead`, for the piece at byte `at` of an operation's report. */
+  cellRead(options: {
+    at: number
+    id: bigint
+    op: bigint
+    resumable: boolean
+    run: bigint
+    sessionId: string
+  }): string
+  /**
+   * The `request` frame of a `CellStep`: a piece of a cell operation's payload, which starts at
+   * byte `at`. The operation runs once a piece arrives without `more`.
+   */
+  cellStep(options: {
+    at: number
+    id: bigint
+    interruptChecks: number
+    memoryBytes: number
+    more: boolean
+    op: bigint
+    piece: Uint8Array
+    resumable: boolean
+    run: bigint
+    sessionId: string
+  }): string
   /** Reads the reply to cell request `id`, as `reply` does, with the cell's output JSON. */
   cellReply(text: string, id: bigint): { error: boolean; text: string } | undefined
   /** The `request` frame of a `CancelTurn`. */
@@ -109,6 +153,8 @@ export type Codec = {
    * error. Returns `undefined` for another frame.
    */
   reply(text: string, id: bigint): { error: boolean; text: string } | undefined
+  /** Reads the reply to request `id`, as `reply` does, with the reply's JSON value. */
+  value(text: string, id: bigint): { error: boolean; text: string } | undefined
 }
 
 /** The exports of `zeptos-hand.wasm` (`src/hand/wasm.zig`). */
@@ -157,6 +203,30 @@ type Exports = {
     hostToolsLen: number,
   ): number
   zh_callback_result(id: bigint, failed: number, ptr: number, len: number): number
+  zh_cell_drop(id: bigint, sessionPtr: number, sessionLen: number, run: bigint, op: bigint): number
+  zh_cell_read(
+    id: bigint,
+    resumable: number,
+    sessionPtr: number,
+    sessionLen: number,
+    run: bigint,
+    op: bigint,
+    at: bigint,
+  ): number
+  zh_cell_step(
+    id: bigint,
+    resumable: number,
+    sessionPtr: number,
+    sessionLen: number,
+    run: bigint,
+    op: bigint,
+    at: bigint,
+    payloadPtr: number,
+    payloadLen: number,
+    more: number,
+    maxChecks: bigint,
+    memoryBytes: bigint,
+  ): number
   zh_cell_reply(ptr: number, len: number, id: bigint): number
   zh_catalog(ptr: number, len: number): number
   zh_free(ptr: number, len: number): void
@@ -189,6 +259,7 @@ type Exports = {
   zh_result_len(result: number): number
   zh_result_ptr(result: number): number
   zh_result_value(result: number): number
+  zh_value(ptr: number, len: number, id: bigint): number
 }
 
 /** Reads `zeptos-hand.wasm` from beside this module. */
@@ -205,14 +276,14 @@ export async function codec(compiled: WebAssembly.Module): Promise<Codec> {
   const view = () => new Uint8Array(exports.memory.buffer)
 
   /**
-   * Copies each string into the module, calls `fn` with pointer and length pairs, and frees them.
+   * Copies each string or byte range into the module, calls `fn` with pointer and length pairs, and frees them.
    */
   function withStrings(
-    strings: readonly string[],
+    strings: readonly (string | Uint8Array)[],
     fn: (args: readonly number[]) => number,
   ): number {
     const held = strings.map((value) => {
-      const bytes = encoder.encode(value)
+      const bytes = typeof value === 'string' ? encoder.encode(value) : value
       const ptr = bytes.length === 0 ? 0 : exports.zh_allocate(bytes.length) >>> 0
       if (bytes.length > 0 && ptr === 0)
         throw new Errors.BaseError('The hand module could not allocate.')
@@ -354,6 +425,48 @@ export async function codec(compiled: WebAssembly.Module): Promise<Codec> {
         ),
       ).text
     },
+    cellDrop(options) {
+      return take(
+        withStrings([options.sessionId], (a) =>
+          exports.zh_cell_drop(options.id, a[0]!, a[1]!, options.run, options.op ?? 0n),
+        ),
+      ).text
+    },
+    cellRead(options) {
+      return take(
+        withStrings([options.sessionId], (a) =>
+          exports.zh_cell_read(
+            options.id,
+            options.resumable ? 1 : 0,
+            a[0]!,
+            a[1]!,
+            options.run,
+            options.op,
+            BigInt(options.at),
+          ),
+        ),
+      ).text
+    },
+    cellStep(options) {
+      return take(
+        withStrings([options.sessionId, options.piece], (a) =>
+          exports.zh_cell_step(
+            options.id,
+            options.resumable ? 1 : 0,
+            a[0]!,
+            a[1]!,
+            options.run,
+            options.op,
+            BigInt(options.at),
+            a[2]!,
+            a[3]!,
+            options.more ? 1 : 0,
+            BigInt(options.interruptChecks),
+            BigInt(options.memoryBytes),
+          ),
+        ),
+      ).text
+    },
     cellReply(text, id) {
       const result = take(withStrings([text], (a) => exports.zh_cell_reply(a[0]!, a[1]!, id)))
       if (result.kind === 1) return undefined
@@ -415,6 +528,12 @@ export async function codec(compiled: WebAssembly.Module): Promise<Codec> {
       if (result.kind === 2) throw new AttachError({ reason: 'bad-frame' })
       return { error: result.error, text: result.text }
     },
+    value(text, id) {
+      const result = take(withStrings([text], (a) => exports.zh_value(a[0]!, a[1]!, id)))
+      if (result.kind === 1) return undefined
+      if (result.kind === 2) throw new AttachError({ reason: 'bad-frame' })
+      return { error: result.error, text: result.text }
+    },
   }
 }
 
@@ -472,6 +591,16 @@ export type Hand = Catalog & {
   }): Promise<{ error: boolean; text: string }>
   /** Whether a connection is open. A command's process that ended never opens another. */
   connected(): boolean
+  /**
+   * Drops the cell that operation `op` last drove, or without `op` every cell of the session. A
+   * hand that is out of reach does not hear it.
+   */
+  drop(sessionId: string, op?: bigint): void
+  /**
+   * Runs one cell operation of the brain's engine in the hand's sandbox and returns its report. A
+   * failure ends the cell, since the sandbox held its state, so its report is an error.
+   */
+  step(options: Cell.Step): Promise<Cell.Answer>
   /** Ends a turn on the hand with `CancelTurn`, after the calls before it. */
   cancelTurn(sessionId: string): Promise<void>
   /** Sends a close with no payload and ends the connection, or the hand's process. */
@@ -531,6 +660,26 @@ export const redialMs = 500
 const unknownCell =
   "The hand's connection failed while it ran this cell, so its outcome is unknown and it was " +
   'not retried.'
+
+/** The text of a script whose hand failed while it ran, as `zeptos` words it. */
+const lostStep = "The hand's connection failed while it ran this script, so the script ended."
+
+/** The text of a script on a hand that knows no cell operation, as `zeptos` words it. */
+const olderHand =
+  "The hand runs an older zeptos that cannot run this session's scripts. Update zeptos on the hand."
+
+/** Reads the value of a cell operation's reply, or `undefined` for one of another shape. */
+function readPiece(text: string): { data: Uint8Array; size: number; status: number } | undefined {
+  try {
+    const value = JSON.parse(text) as { data?: unknown; size?: unknown; status?: unknown } | null
+    if (typeof value?.data !== 'string') return undefined
+    if (typeof value.size !== 'number' || typeof value.status !== 'number') return undefined
+    const data = Uint8Array.from(atob(value.data), (c) => c.charCodeAt(0))
+    return { data, size: value.size, status: Math.min(value.status, 2) }
+  } catch {
+    return undefined
+  }
+}
 
 /** The longest host tool result a lost cell's text repeats, as `zeptos`'s `lost_result_bytes`. */
 const lostResultBytes = 2000
@@ -706,6 +855,8 @@ function open(
   // unacked reply by its id for its whole life, so a brain that restarted, or a second brain,
   // would read that reply for a new call that reused its id. Ids read as JSON numbers stay exact.
   let nextId = (crypto.getRandomValues(new BigUint64Array(1))[0]! >> 12n) + 1n
+  // Names this attachment's cells on the hand, which drops the ones an earlier brain left.
+  const cellRun = (crypto.getRandomValues(new BigUint64Array(1))[0]! >> 12n) + 1n
   // The requests the hand holds, which resume together after a drop.
   const sent = new Map<bigint, Sent>()
   let reconnecting: Promise<void> | undefined
@@ -811,7 +962,9 @@ function open(
     options: {
       /** Runs with no other request in flight, for a cell or the end of a turn. */
       alone: boolean
-      call?: { dispatch?: () => Promise<boolean>; signal: AbortSignal }
+      call?: { dispatch?: (() => Promise<boolean>) | undefined; signal: AbortSignal }
+      /** Settles once `call.signal` aborts, before the hand answers. */
+      abandon?: boolean
       deferAck?: boolean
       /** Takes the frame that replies to `id`, or `undefined` for another frame. */
       read: (text: string, id: bigint) => { error: boolean; text: string } | undefined
@@ -873,9 +1026,14 @@ function open(
         },
       })
       current.send(message)
-      return promise
+      if (!options.abandon || !call) return promise
+      // The request stays in `sent`, so its late reply still gets its ack.
+      const abort = () => resolve('unknown')
+      call.signal.addEventListener('abort', abort, { once: true })
+      return promise.finally(() => call.signal.removeEventListener('abort', abort))
     }
-    return schedule(run, options)
+    // A script that computes must not hold up the end of a turn, nor wait behind a tool call.
+    return options.abandon ? run() : schedule(run, options)
   }
 
   return {
@@ -955,6 +1113,70 @@ function open(
       if (outcome === 'not-dispatched') return { error: true, text: notDispatched }
       if (outcome === 'unknown') return { error: true, text: lostCellText(called) }
       return outcome
+    },
+    drop(sessionId, op) {
+      // Its reply names no request, so the reader skips it.
+      try {
+        wire?.send(codec.cellDrop({ id: nextId++, op, run: cellRun, sessionId }))
+      } catch {
+        // A connection that dropped meanwhile does not hear it.
+      }
+    },
+    async step(options) {
+      const { limits, op, sessionId } = options
+      const failed = (error: string) => ({ report: JSON.stringify({ error }), status: 2 })
+      const base = { op, resumable: catalog.resumable, run: cellRun, sessionId }
+      const payload = encoder.encode(options.payload)
+      let report = new Uint8Array()
+      let at = 0
+      let sent = 0
+      let resent = 0
+      for (;;) {
+        const piece = payload.subarray(sent, sent + pieceBytes)
+        const outcome = await request(
+          (id) =>
+            piece.length > 0
+              ? codec.cellStep({
+                  ...base,
+                  ...limits,
+                  at: sent,
+                  id,
+                  more: sent + piece.length < payload.length,
+                  piece,
+                })
+              : codec.cellRead({ ...base, at, id }),
+          {
+            abandon: true,
+            alone: false,
+            call: options,
+            read: (text, id) => codec.value(text, id),
+          },
+        ).catch(() => 'unknown' as const)
+        if (options.signal.aborted) return failed('The script was interrupted.')
+        if (outcome === 'not-dispatched') {
+          // The link dropped before the hand read the request, and stands again, so nothing ran.
+          if (wire && !closing && resent++ < maxResends) continue
+          return failed('The hand was out of reach, so the script stopped here.')
+        }
+        if (outcome === 'unknown') return failed(lostStep)
+        if (outcome.error) return failed(outcome.text)
+        const value = readPiece(outcome.text)
+        // An older hand answers `null` to an operation it does not know.
+        if (!value) return failed(olderHand)
+        const first = piece.length > 0
+        sent += piece.length
+        if (sent < payload.length) continue
+        // The hand names the size, so a faulty one must not exhaust this process.
+        if (value.size > maxReportBytes) return failed(lostStep)
+        if (first) report = new Uint8Array(value.size)
+        if (value.data.length === 0 || value.data.length > report.length - at)
+          return failed(lostStep)
+        report.set(value.data, at)
+        at += value.data.length
+        if (at < report.length) continue
+        const text = decoder.decode(report)
+        return text.startsWith('{') ? { report: text, status: value.status } : failed(lostStep)
+      }
     },
     async cancelTurn(sessionId) {
       // Its reply is `null`, which rebuilds no call output, so any reply with its id ends it.

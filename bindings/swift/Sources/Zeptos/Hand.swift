@@ -53,8 +53,16 @@ public enum Hand {
   public struct Options: Sendable {
     let endpoint: Endpoint
     /// Exact, case-sensitive workspace tool names. Nil permits all and an empty list denies all.
-    /// The brain always runs cells and agent tools.
+    /// It covers no agent tool and no script, only the workspace calls that a script makes.
     public var allowedTools: [String]?
+    /// Where Code Mode cells run. With `.brain`, they run in this process and only their tool
+    /// calls go to the hand. With `.hand`, each script also runs in the hand's sandbox, and none
+    /// falls back to this process: this process keeps the session's loop, journal, and snapshots,
+    /// so a script still thaws after this process restarts. A message or a cancel does not wait
+    /// for a script. A hand that restarts ends the scripts it ran, and one older than 0.6.6 fails
+    /// each script with a text that says so. A client's hands all name the same place, and
+    /// `.hand` takes no `sandbox()` with `files` or an `image`.
+    public var cells = Cells.brain
     /// With `id`, what the hand is good for, such as `16 cores and Docker, for full test runs`.
     /// Sessions on another hand then offer the model `run_on_hand`, which runs a command here with
     /// the files of the session's workspace and brings back what the command changed. Both
@@ -79,17 +87,21 @@ public enum Hand {
     /// another directory runs nothing. Nil attaches the hand before the model call.
     public var workspace: String?
 
+    /// Whose sandbox runs the Code Mode cells.
+    public enum Cells: String, Sendable { case brain, hand }
+
     /// Whether agents run their calls on the session's hand or on hands of their own.
     public enum Scope: String, Sendable { case inherit, isolate }
 
     /// Starts `command` under `sh -c` on macOS and exchanges one JSON frame per line.
     public init(
-      allowedTools: [String]? = nil, command: String, description: String? = nil,
+      allowedTools: [String]? = nil, cells: Cells = .brain, command: String, description: String? = nil,
       id: String? = nil, idleMs: Double? = nil, root: String? = nil,
       scope: Scope = .inherit, workspace: String? = nil
     ) {
       endpoint = .command(command)
       self.allowedTools = allowedTools
+      self.cells = cells
       self.description = description
       self.id = id
       self.idleMs = idleMs
@@ -102,13 +114,14 @@ public enum Hand {
     /// connection drops. The hand sends its tools as soon as it is connected, so `receive` returns
     /// also the messages that arrived before the first call.
     public init(
-      allowedTools: [String]? = nil,
+      allowedTools: [String]? = nil, cells: Cells = .brain,
       connect: @escaping @ZeptosActor @Sendable (_ sessionId: String) async throws -> any Socket,
       description: String? = nil, id: String? = nil, idleMs: Double? = nil,
       root: String? = nil, scope: Scope = .inherit, workspace: String? = nil
     ) {
       endpoint = .connect(connect)
       self.allowedTools = allowedTools
+      self.cells = cells
       self.description = description
       self.id = id
       self.idleMs = idleMs
@@ -127,12 +140,13 @@ public enum Hand {
     ///   - headers: Sent with each upgrade, such as the `authorization` a private address asks for.
     ///     With `authorization`, `token` travels in `x-zeptos-hand-token` instead.
     public init(
-      allowedTools: [String]? = nil, caFile: String? = nil, description: String? = nil,
-      headers: [String: String] = [:], id: String? = nil, idleMs: Double? = nil,
+      allowedTools: [String]? = nil, caFile: String? = nil, cells: Cells = .brain,
+      description: String? = nil, headers: [String: String] = [:], id: String? = nil, idleMs: Double? = nil,
       root: String? = nil, token: String, url: String, workspace: String? = nil
     ) {
       endpoint = .socket(Address(caFile: caFile, headers: headers, token: token, url: url))
       self.allowedTools = allowedTools
+      self.cells = cells
       self.description = description
       self.id = id
       self.idleMs = idleMs
@@ -209,6 +223,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
       var workspace = Plugin.Workspace(
         environment: environment, hand: catalog,
         run: { call in try await connection.run(call) })
+      workspace.cells = connection.cells
       workspace.description = options.description
       workspace.selectHand = { root in try await connection.select(root: root) }
       if options.scope == .isolate {
@@ -217,6 +232,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
           own.turn = connection.turn
           agents.open[ObjectIdentifier(own)] = own
           return (
+            cells: own.cells,
             close: {
               agents.open[ObjectIdentifier(own)] = nil
               session?.closings.append(own.close())
@@ -263,6 +279,13 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   // The calls that run, and the calls ever made, which show whether the hand rested.
   private var running = 0
   private var calls = 0
+  // The sessions whose cells the hand holds, which would end with it.
+  private var held: Set<String> = []
+  private let cellsHere: Bool
+  // Names this connection's cells on the hand, which drops the ones an earlier brain left.
+  private let cellRun = UInt64.random(in: 1...(1 << 52))
+  // The last drop sent. A step after it must not reach the hand first.
+  private var dropping = Future<Void>(value: Void())
   private var resting: Timer?
   private var reaching: Future<Void>?
   private var wire: HandWire?
@@ -286,6 +309,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   /// `agent` is the session of the agent, or of its ancestor below the root. Nil is the root.
   init(_ options: Hand.Options, session: String, agent: String? = nil) {
     allowedTools = options.allowedTools
+    cellsHere = options.cells == .brain
     declared = options.workspace
     if options.scope == .isolate, case let .command(command) = options.endpoint {
       // The shell sets the name that the command reads, as `attachFor` in `src/sdk/session.zig`.
@@ -409,7 +433,9 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     resting = Timer(ms: idleMs) {
       if self.inTurn || self.closing { return }
       // The agents a turn leaves running call on.
-      if self.calls != seen || self.running > 0 || self.reaching != nil { return self.rest() }
+      if self.calls != seen || self.running > 0 || !self.held.isEmpty || self.reaching != nil {
+        return self.rest()
+      }
       self.letGo()
     }
   }
@@ -418,14 +444,104 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     if let allowedTools, call.cell || !allowedTools.contains(where: { JSON.same($0, call.name) }) {
       return (true, "Tool not allowed by this hand.")
     }
-    if owner != session || call.sessionId == session { inTurn = true }
-    calls += 1
-    running += 1
+    began(call.sessionId)
     defer { running -= 1 }
     if declared != nil, let refusal = await reach(call.signal) { return (true, refusal) }
     guard catalog != nil, !closing else { throw BaseError("The hand is not attached.") }
-    return await enqueue(call).value
+    return await enqueue(.call(call)).value
   }
+
+  /// Counts a call or a script of `sessionId` that uses the hand.
+  private func began(_ sessionId: String) {
+    if owner != session || sessionId == session { inTurn = true }
+    calls += 1
+    running += 1
+  }
+
+  /// The hand's sandbox for the session's scripts, or nil if this process runs them. `allowedTools`
+  /// still covers each call that a script makes.
+  var cells: Plugin.Workspace.Cells? {
+    if cellsHere { return nil }
+    return .init(
+      drop: { sessionId, op in self.drop(sessionId, op) },
+      step: { step in await self.step(step) })
+  }
+
+  /// A hand that is out of reach does not hear a drop.
+  private func drop(_ sessionId: String, _ op: UInt64?) {
+    if op == nil { held.remove(sessionId) }
+    guard let wire, let frame = try? HandCodec.drop(sessionId, op: op, id: nextId, run: cellRun)
+    else { return }
+    // Its reply names no request, so the reader skips it.
+    nextId += 1
+    let before = dropping
+    dropping = Future<Void>.run {
+      await before.value
+      try? await wire.send(frame)
+    }
+  }
+
+  /// Runs one cell operation in the hand's sandbox, as `step` in `internal/Hand.ts`: its payload
+  /// goes out in pieces, and its report comes back in pieces. A failure ends the cell, since the
+  /// sandbox held its state.
+  private func step(_ step: CellModule.Step) async -> CellModule.Outcome {
+    // `piece_bytes` and `max_transfer_bytes` in `src/host/cell_steps.zig`.
+    let pieceBytes = 512 << 10
+    let maxReportBytes = 64 << 20
+    let failed = CellModule.failed
+    held.insert(step.sessionId)
+    began(step.sessionId)
+    defer { running -= 1 }
+    if declared != nil, let refusal = await reach(step.signal) { return failed(refusal) }
+    guard catalog != nil, !closing else { return failed("The hand is not attached.") }
+    await dropping.value
+    let payload = Array(step.payload.utf8)
+    var report: [UInt8] = []
+    var size = 0
+    var sent = 0
+    var resent = 0
+    while true {
+      let end = min(payload.count, sent + pieceBytes)
+      let sending = sent < payload.count
+      let answer = await request(
+        .piece(
+          .init(
+            at: sending ? sent : report.count, data: sending ? payload[sent..<end] : nil,
+            more: end < payload.count, run: cellRun, step: step)), turn: turn)
+      if step.signal.aborted { return failed("The script was interrupted.") }
+      if answer.0 && answer.1 == Self.notDispatched {
+        // The link dropped before the hand read the request, and stands again, so nothing ran.
+        resent += 1
+        if wire != nil && !closing && resent <= 8 { continue }
+        return failed("The hand was out of reach, so the script stopped here.")
+      }
+      if answer.0 { return failed(answer.1) }
+      // An older hand answers `null` to an operation it does not know.
+      guard let value = try? JSON.parse(answer.1), let encoded = value["data"]?.string,
+        let data = Data(base64Encoded: encoded),
+        let whole = value["size"]?.number.flatMap({ Int(exactly: $0) }),
+        let status = value["status"]?.number.flatMap({ UInt32(exactly: $0) })
+      else {
+        return failed(
+          "The hand runs an older zeptos that cannot run this session's scripts. "
+            + "Update zeptos on the hand.")
+      }
+      sent = end
+      if sent < payload.count { continue }
+      if sending { size = whole }
+      // The hand names the size, so a faulty one must not exhaust this process.
+      guard size <= maxReportBytes, !data.isEmpty, data.count <= size - report.count else {
+        return failed(Self.lostStep)
+      }
+      report.append(contentsOf: data)
+      if report.count < size { continue }
+      guard report.first == UInt8(ascii: "{") else { return failed(Self.lostStep) }
+      return (String(decoding: report, as: UTF8.self), min(status, 2))
+    }
+  }
+
+  private static let lostStep =
+    "The hand's connection failed while it ran this script, so the script ended."
 
   /// Counts `idleMs` from here. An agent ends no turn on a hand, its own or a shared one.
   func endAgentTurn() {
@@ -437,7 +553,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     let used = inTurn
     inTurn = false
     if !closing && (unnamed || selected || used) && catalog != nil {
-      let ended = enqueue(nil)
+      let ended = enqueue(.endTurn)
       Task { @ZeptosActor in
         _ = await ended.value
         if !self.inTurn { self.rest() }
@@ -457,7 +573,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
       self.wire?.close(abort: true)
       self.closed.resolve(())
     }
-    let before = [alone] + beside
+    let before = [alone, dropping] + beside
     Task { @ZeptosActor in
       for request in before { await request.value }
       timer.cancel()
@@ -470,10 +586,11 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   }
 
   /// Capture the turn before queuing. The root can finish before the hand reads this request.
-  private func enqueue(_ call: Plugin.Workspace.Call?) -> Future<Answer> {
+  private func enqueue(_ ask: HandCodec.Ask) -> Future<Answer> {
     let number = turn
     let after = Future<Void>()
-    let ordered = call == nil || call?.cell == true
+    let ordered: Bool
+    if case .call(let call) = ask { ordered = call.cell } else { ordered = true }
     let before = ordered ? [alone] + beside : [alone]
     if ordered {
       alone = after
@@ -485,7 +602,7 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     return Future<Answer>.run {
       for request in before { await request.value }
       defer { after.resolve(Void()) }
-      return await self.request(call, turn: number)
+      return await self.request(ask, turn: number)
     }
   }
 
@@ -562,25 +679,36 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   private static let notDispatched =
     "The hand's connection dropped before the hand received this call, so it did not run."
 
-  private func request(_ call: Plugin.Workspace.Call?, turn: UInt32) async -> Answer {
+  private func request(_ ask: HandCodec.Ask, turn: UInt32) async -> Answer {
+    var call: Plugin.Workspace.Call?
+    var step: CellModule.Step?
+    switch ask {
+    case .call(let asked): call = asked
+    case .endTurn: break
+    case .piece(let piece): step = piece.step
+    }
+    let signal = call?.signal ?? step?.signal
+    let dispatch = call?.dispatch ?? step?.dispatch
     let notDispatched = Self.notDispatched
     let notReceived = "the hand never received this operation before its connection dropped; "
       + "it was not dispatched"
     let notStarted = "The hand call did not start."
-    let request = HandRequest(id: nextId, call: call)
+    let request = HandRequest(id: nextId, ask: ask)
     nextId += 1
-    let lost = { request.callbacks.lost(cell: call?.cell == true) }
+    let lost = {
+      step == nil ? request.callbacks.lost(cell: call?.cell == true) : Self.lostStep
+    }
     while true {
-      if let call, closing || call.signal.aborted { return (true, notStarted) }
+      if let signal, closing || signal.aborted { return (true, notStarted) }
       guard let current = await connected(), let catalog else { return (true, notDispatched) }
       let same = firstRuntime.map { JSON.same($0, catalog.runtime) } ?? false
       guard let frame = try? HandCodec.request(
-        call, id: request.id, resumable: catalog.resumable,
+        ask, id: request.id, resumable: catalog.resumable,
         fresh: call.map { $0.name == "Write" && !$0.resumed && same } ?? false,
         session: session, turn: turn, host: host)
       else { return (true, lost()) }
-      if let call {
-        guard (try? await call.dispatch?()) == true, !closing, !call.signal.aborted else {
+      if let signal {
+        guard (try? await dispatch?()) == true, !closing, !signal.aborted else {
           return (true, notStarted)
         }
       }
@@ -592,6 +720,10 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
       try? await current.send(frame)
       break
     }
+    // An interrupted script leaves at once. The request stays in `sent`, so its late reply still
+    // gets its ack.
+    let token = step?.signal.onAbort { request.answer.resolve(nil) }
+    defer { if let token { step?.signal.removeListener(token) } }
     guard let answer = await request.answer.value else { return (true, lost()) }
     await request.ack?()
     return answer.0 && answer.1 == notReceived ? (true, notDispatched) : answer
@@ -606,18 +738,22 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
   /// Acks a reply that waits for no receipt.
   private(set) var ack: (() async -> Void)?
   var settle: (@ZeptosActor ((Bool, String)?) -> Void)?
-  private let call: Plugin.Workspace.Call?
+  private let ask: HandCodec.Ask
+  private var call: Plugin.Workspace.Call? {
+    if case .call(let call) = ask { return call }
+    return nil
+  }
 
-  init(id: UInt64, call: Plugin.Workspace.Call?) {
+  init(id: UInt64, ask: HandCodec.Ask) {
     self.id = id
-    self.call = call
+    self.ask = ask
   }
 
   /// Reads a frame, and returns whether it was the reply. Its ack waits for the receipt, if any.
   func heard(_ text: String, from wire: HandWire) -> Bool {
     let reply: (Bool, String)?
     // Bytes that are not a frame end the call, as `zeptos` ends it.
-    do { reply = try HandCodec.reply(text, id: id, call: call) } catch {
+    do { reply = try HandCodec.reply(text, id: id, ask: ask) } catch {
       settle?(nil)
       return false
     }
@@ -628,6 +764,8 @@ public func hand(_ options: Hand.Options) throws -> Plugin {
     let frame = #"{"type":"ack","ids":[\#(id)]}"#
     if let receipt = call?.receipt {
       receipt.ack = { try? await wire.send(frame) }
+    } else if case .piece = ask {
+      Task { @ZeptosActor in try? await wire.send(frame) }
     } else {
       ack = { try? await wire.send(frame) }
     }

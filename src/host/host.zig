@@ -13,6 +13,7 @@ pub const hand = @import("hand.zig");
 pub const hand_server = @import("hand_server.zig");
 pub const trajectory = @import("trajectory.zig");
 pub const cell = @import("cell.zig");
+pub const cell_steps = @import("cell_steps.zig");
 pub const mcp = @import("mcp.zig");
 pub const pricing = @import("hand").pricing;
 pub const heap = @import("heap.zig");

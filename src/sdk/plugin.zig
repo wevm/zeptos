@@ -173,7 +173,12 @@ pub const Hand = struct {
     idle_ms: ?u32 = null,
     /// With `isolate`, each agent starts `command` for itself.
     scope: Scope = .inherit,
+    /// With `hand`, the cells of the session and of its agents run on their hand.
+    cells: Cells = .brain,
 
     /// Whether agents run their calls on the session's hand or on hands of their own.
     pub const Scope = enum { inherit, isolate };
+
+    /// Whose sandbox runs the Code Mode cells.
+    pub const Cells = enum { brain, hand };
 };

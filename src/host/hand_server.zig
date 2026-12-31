@@ -41,6 +41,9 @@
 //! for an apply_patch that applies, which is empty. With `--pricing`, the hand screens requests
 //! and stamps replies as `src/hand/pricing.zig` states.
 //!
+//! A brain can keep the loop of its cells and run each one's script here (`cell_steps.zig`). Those
+//! steps have slots of their own.
+//!
 //! The decisions above live in `src/hand/server.zig`, which the Node hand server shares through
 //! `zeptos-hand-server.wasm`. This file owns the socket or stdio, the heartbeat, the tasks, and
 //! the
@@ -55,6 +58,7 @@ const Lines = @import("hand.zig").Lines;
 const Server = decide.Server;
 const pricing = decide.pricing;
 const CellRuntime = @import("cell.zig").Cells;
+const Steps = @import("cell_steps.zig").Steps;
 
 /// `CALL_CANCELLED`, the reply of a call a cancel stopped.
 pub const call_cancelled = decide.call_cancelled;
@@ -64,6 +68,11 @@ pub const max_frame_bytes = decide.max_frame_bytes;
 
 /// The most calls that run at once. With every slot taken, the oldest call ends first.
 const max_calls = 16;
+
+/// The most operations on the brain's cells that run at once, apart from the calls: every request
+/// that zeptos's brain has open. The reader refuses one past it, since a wait for a script that
+/// computes would hold up every other request.
+const max_steps = @import("hand.zig").max_requests;
 
 /// The most nested calls and timers of cells that run at once. One past it fails at once.
 const max_cell_tasks = 64;
@@ -98,6 +107,7 @@ pub const Options = struct {
             .runtime_id = o.runtime_id,
             .pricing = o.pricing,
             .cells = o.cells != null,
+            .steps = o.cells != null,
         };
     }
 };
@@ -106,6 +116,8 @@ pub const Options = struct {
 const Slot = struct {
     arena: std.heap.ArenaAllocator,
     call: decide.Call,
+    /// The session whose cells a `CellStep` or `CellRead` uses.
+    cells: ?*Steps.Session = null,
     future: std.Io.Future(void) = undefined,
     /// Both under the connection's `mutex`.
     cancelled: bool = false,
@@ -145,6 +157,9 @@ const Connection = struct {
     /// Holds `workspace` for one call at a time.
     serial: std.Io.Mutex = .init,
     slots: [max_calls]?*Slot = @splat(null),
+    /// The cells whose engine the brain runs, which outlive a connection.
+    steps: ?*Steps = null,
+    step_slots: [max_steps]?*Slot = @splat(null),
     /// Runs the cells' `cell` operations, one at a time, under `cell_mutex`.
     cells: ?*CellRuntime = null,
     cell_mutex: std.Io.Mutex = .init,
@@ -194,6 +209,8 @@ fn run(
 ) Error!void {
     var server: Server = try .init(gpa, options.server());
     defer server.deinit();
+    var steps: ?Steps = if (options.cells) |c| .{ .gpa = gpa, .io = io, .runtime = c.runtime } else null;
+    defer if (steps) |*s| s.deinit();
     var codex: Workspace = .init(gpa, io, workspace.root);
     defer codex.deinit();
     codex.codex = true;
@@ -216,6 +233,7 @@ fn run(
                 .server = &server,
                 .heartbeat_ms = options.heartbeat_ms,
                 .cells = options.cells,
+                .steps = if (steps) |*s| s else null,
             };
             journal.outcome(io, session(&c));
             return;
@@ -255,6 +273,7 @@ fn run(
             .server = &server,
             .heartbeat_ms = options.heartbeat_ms,
             .cells = options.cells,
+            .steps = if (steps) |*s| s else null,
         };
         journal.outcome(io, session(&c));
     }
@@ -372,6 +391,10 @@ fn session(c: *Connection) Outcome {
     // retained for a brain that reconnects and resumes it. Every cell ends, with what it runs.
     defer {
         for (&c.slots) |*slot| if (slot.*) |s| {
+            s.future.await(c.io);
+            free(c, slot);
+        };
+        for (&c.step_slots) |*slot| if (slot.*) |s| {
             s.future.await(c.io);
             free(c, slot);
         };
@@ -661,7 +684,12 @@ fn heartbeat(c: *Connection) void {
 
 /// Frees the slots of calls that ended.
 fn reap(c: *Connection) void {
-    for (&c.slots) |*slot| if (slot.*) |s| {
+    reapSlots(c, &c.slots);
+    reapSlots(c, &c.step_slots);
+}
+
+fn reapSlots(c: *Connection, slots: []?*Slot) void {
+    for (slots) |*slot| if (slot.*) |s| {
         c.mutex.lockUncancelable(c.io);
         const done = s.done;
         c.mutex.unlock(c.io);
@@ -673,6 +701,7 @@ fn reap(c: *Connection) void {
 
 fn free(c: *Connection, slot: *?*Slot) void {
     const s = slot.*.?;
+    if (s.cells) |cells| c.steps.?.leave(cells);
     s.arena.deinit();
     c.gpa.destroy(s);
     slot.* = null;
@@ -754,12 +783,22 @@ fn upgrade(io: std.Io, stream: std.Io.net.Stream, token: []const u8) !bool {
 
 /// Runs a call, or a `Notices` wait, on its own task, in a free slot or the oldest's.
 fn spawn(c: *Connection, call: decide.Call) !void {
-    const slot = for (&c.slots) |*slot| {
+    // The reader drops cells itself, so a drop never takes those of a later step, and never waits
+    // for a slot.
+    if (call.cell) |cell| if (cell.does == .drop) {
+        try c.steps.?.drop(call.session, cell.run, cell.does.drop);
+        return answerCell(c, call, .{ .ok = "null" });
+    };
+    if (call.cell != null) for (c.step_slots) |slot| {
+        if (slot == null) break;
+    } else return answerCell(c, call, .{ .err = "the hand runs too many scripts; nothing ran" });
+    const slots: []?*Slot = if (call.cell == null) &c.slots else &c.step_slots;
+    const slot = for (slots) |*slot| {
         if (slot.* == null) break slot;
     } else oldest: {
-        c.slots[0].?.future.await(c.io);
-        free(c, &c.slots[0]);
-        break :oldest &c.slots[0];
+        slots[0].?.future.await(c.io);
+        free(c, &slots[0]);
+        break :oldest &slots[0];
     };
     const s = try c.gpa.create(Slot);
     s.* = .{ .arena = .init(c.gpa), .call = call };
@@ -774,9 +813,24 @@ fn spawn(c: *Connection, call: decide.Call) !void {
     s.call.name = try a.dupe(u8, call.name);
     s.call.input = try a.dupe(u8, call.input);
     s.call.model = try a.dupe(u8, call.model);
+    if (call.cell) |cell| {
+        if (cell.does == .step) s.call.cell.?.does.step.data = try a.dupe(u8, cell.does.step.data);
+        // The reader takes the cells here, so a `CellDrop` after this one waits for it.
+        s.cells = try c.steps.?.enter(call.session, cell.run);
+    }
     slot.* = s;
     // A host without threads runs the call here, to its end.
     s.future = c.io.concurrent(runCall, .{ c, s }) catch c.io.async(runCall, .{ c, s });
+}
+
+/// Answers a cell operation on the reader's own task.
+fn answerCell(c: *Connection, call: decide.Call, result: core.remote.Result) !void {
+    var arena: std.heap.ArenaAllocator = .init(c.gpa);
+    defer arena.deinit();
+    c.mutex.lockUncancelable(c.io);
+    const text = c.server.finish(arena.allocator(), call, .{ .cell = result });
+    c.mutex.unlock(c.io);
+    try writeFrame(c, .text, try text);
 }
 
 /// Stops call `id`, which ends with the `CALL_CANCELLED` reply unless it ended first.
@@ -788,6 +842,14 @@ fn stop(c: *Connection, id: u64) void {
         c.mutex.unlock(c.io);
         s.future.cancel(c.io);
         free(c, slot);
+    };
+    // A script that computes reads no cancel, and the reader must not wait for its end. The step
+    // answers `CALL_CANCELLED` once it ends, or its report if that went first.
+    for (&c.step_slots) |*slot| if (slot.*) |s| {
+        if (s.call.id != id) continue;
+        c.mutex.lockUncancelable(c.io);
+        s.cancelled = !s.done;
+        c.mutex.unlock(c.io);
     };
 }
 
@@ -812,6 +874,12 @@ fn runCall(c: *Connection, s: *Slot) void {
 fn callRun(c: *Connection, s: *Slot) error{OutOfMemory}!decide.Ran {
     const arena = s.arena.allocator();
     if (s.call.notices_ms) |ms| return noticesRun(c, s, ms);
+    if (s.call.cell) |cell| {
+        const result = try c.steps.?.perform(arena, s.cells.?, cell.does);
+        c.mutex.lockUncancelable(c.io);
+        defer c.mutex.unlock(c.io);
+        return if (s.cancelled) .cancelled else .{ .cell = result };
+    }
     // The codex tools run as the codex harness runs them, and the rest as the Claude
     // harness does.
     const codex = std.mem.eql(
@@ -945,6 +1013,8 @@ const TestHand = struct {
     heartbeat_ms: u64 = 20_000,
     /// The hand's decisions, kept across connections as `run` keeps them, made on first use.
     server: ?Server = null,
+    /// The brain's cells, kept across connections as `run` keeps them, made on first use.
+    steps: ?Steps = null,
     outcome: ?Outcome = null,
     pricing: ?pricing.Pricing = null,
     runtime_id: []const u8 = "r",
@@ -973,6 +1043,9 @@ const TestHand = struct {
             .pricing = t.pricing,
             .cells = t.cells,
         };
+        if (t.steps == null) if (t.cells) |cells| {
+            t.steps = .{ .gpa = gpa, .io = io, .runtime = cells.runtime };
+        };
         if (t.server == null) {
             t.server = try .init(gpa, options.server());
             if (t.max_kept_bytes) |m| t.server.?.memory.options.max_kept_bytes = m;
@@ -987,6 +1060,7 @@ const TestHand = struct {
             .server = &t.server.?,
             .heartbeat_ms = t.heartbeat_ms,
             .cells = t.cells,
+            .steps = if (t.steps) |*s| s else null,
         };
         const upgraded = upgrade(io, stream, options.token) catch {
             t.outcome = .dropped;
@@ -1741,6 +1815,69 @@ fn probeWith(
     open = false;
     hand.close();
     try future.await(io);
+}
+
+test "a cell on the hand outlives a dropped connection, and a new brain finds none of its cells" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    var workspace: Workspace = .init(gpa, io, root[0..try tmp.dir.realPathFile(io, ".", &root)]);
+    defer workspace.deinit();
+    var cells: CellRuntime = .{ .gpa = gpa, .io = io, .runtime = @import("sandbox").default };
+    defer cells.deinit();
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var t: TestHand = .{
+        .listener = try address.listen(io, .{}),
+        .workspace = &workspace,
+        .cells = &cells,
+    };
+    defer {
+        if (t.steps) |*steps| steps.deinit();
+        if (t.server) |*server| server.deinit();
+        t.listener.deinit(io);
+    }
+    var future = try io.concurrent(serveTwice, .{ &t, gpa, io, false });
+    const hand = try @import("hand.zig").Hand.dial(gpa, io, .{
+        .url = try arena.print("ws://127.0.0.1:{d}/", .{t.listener.socket.address.getPort()}),
+        .token = "t",
+    }, 40_000);
+    defer {
+        hand.close();
+        future.await(io) catch {};
+    }
+    // The brain's own side sends each step, as a session's loop does.
+    const drive = @import("drive.zig");
+    const Test = struct {
+        fn step(a: std.mem.Allocator, h: anytype, op: u64, payload: []const u8) ![]const u8 {
+            var remote: drive.Remote = .{};
+            defer remote.stopAll();
+            try remote.startCell(h, .{ .session_id = "s" }, op, payload, .{ .on_hand = true });
+            const job = remote.jobs.items[0];
+            const result = try job.task.?.await(std.testing.io);
+            job.task = null;
+            return a.dupe(u8, result.text);
+        }
+    };
+    const source = "{\"slot\":\"0\",\"source\":\"const kept = 'kept'; " ++
+        "text(kept + await tools.weather({}))\"}";
+    const answer = "{\"slot\":\"0\",\"call\":1,\"value\":\" sun\",\"failed\":false}";
+    const began = try Test.step(arena, hand, 1, source);
+    try std.testing.expect(std.mem.indexOf(u8, began, "\"tool\":\"weather\"") != null);
+    hand.wire.socket.shutdown(io, .both) catch {};
+    const ended = try Test.step(arena, hand, 2, answer);
+    try std.testing.expect(std.mem.indexOf(u8, ended, "{\"text\":\"kept sun\"}") != null);
+
+    // A brain that starts again names its cells anew, so an old one never takes its answer.
+    _ = try Test.step(arena, hand, 3, source);
+    hand.cell_run += 1;
+    const lost = try Test.step(arena, hand, 4, answer);
+    try std.testing.expect(std.mem.indexOf(u8, lost, "\"error\":\"the cell is not running\"") != null);
+    try std.testing.expectEqual(1, t.steps.?.sessions.items.len);
 }
 
 test "a wrong credential is refused with a 401 or a 1008 close" {

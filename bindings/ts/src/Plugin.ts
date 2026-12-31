@@ -6,6 +6,7 @@
  */
 import type * as Client from './Client.js'
 import * as Errors from './Errors.js'
+import type * as Cell from './internal/Cell.js'
 import type * as Hand from './internal/Hand.js'
 import type * as Session from './Session.js'
 import type * as Store from './Store.js'
@@ -154,6 +155,14 @@ export type Workspace = {
   hand?:
     | { cells?: boolean | undefined; name: string; tools: number; workspace: string | undefined }
     | undefined
+  /** @internal Runs Code Mode cells in the hand's sandbox. Absent, the brain runs them. */
+  cells?:
+    | {
+        /** Drops the cell that operation `op` last drove, or every cell of the session. */
+        drop(sessionId: string, op?: bigint): void
+        step(step: Cell.Step): Promise<Cell.Answer>
+      }
+    | undefined
   /** @internal What a described hand is good for, and its frame module (`internal/Hand.ts`). */
   offload?: { codec: () => Promise<Hand.Codec>; description: string } | undefined
   /**
@@ -162,7 +171,12 @@ export type Workspace = {
    * what the agent used.
    */
   forAgent?:
-    | ((agent: string) => { close(): void; endTurn(): void; run: Workspace['run'] })
+    | ((agent: string) => {
+        cells: Workspace['cells']
+        close(): void
+        endTurn(): void
+        run: Workspace['run']
+      })
     | undefined
   /** @internal Attaches a named hand for this turn and returns its catalog. */
   selectHand?: (

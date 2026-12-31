@@ -196,6 +196,36 @@ agents.
 The brain runs [cells](../007-cells/README.md) itself and sends each nested call as its own request,
 even to a hand that offers cells. A hand still accepts `Execute` and `Wait` from older brains.
 
+### Scripts on the hand
+
+The Zig SDK's option `cells: .hand` moves the sandbox to the hand. The brain keeps the cell loop, the
+journal and the snapshots, so model-written code never runs in the brain's process. Nothing falls back
+to the brain: a hand that cannot run a script fails it.
+
+Each cell [operation](../007-cells/README.md#operations-and-nested-calls) becomes a `CellStep`, and its
+report returns in the reply. A nested call in the report goes to the hand as any other request.
+
+| Request | Effect on the hand |
+| --- | --- |
+| `CellStep` | Takes a piece of an operation's payload, and runs the operation at the last piece |
+| `CellRead` | Returns the next piece of a report |
+| `CellDrop` | Drops one cell, or every cell of the session |
+
+A thaw or a report with a snapshot can exceed a frame, so both travel in pieces of 512 KiB. A payload
+holds at most 64 MiB. A hand runs at most 64 steps at once, beside the 16 calls, so a long command never
+holds up a script. It refuses a step past that, and a `CellDrop` waits for no step.
+
+Steps run beside the brain's loop. A steer or a cancel therefore does not wait for a script that
+computes. The script goes on until its step ends, and fuel bounds that time.
+
+The cells outlive a dropped connection. A step that the hand never received goes out again. Each step
+carries `run`, which the brain draws at random for each attachment. A brain that restarted has another
+`run`, so the hand drops the old cells, and the brain thaws its own from the journal. If the hand
+restarts, its scripts end with an error, although the brain holds their last snapshots.
+
+A hand keeps the cells of at most 64 sessions. One more replaces the session that ran no step for the
+longest time.
+
 A message holds at most 1 MiB in each direction, and a longer one ends the connection. The hand
 therefore sends no reply longer than 1 MiB less a frame header. The call that made it reads as an
 error that states the size.
