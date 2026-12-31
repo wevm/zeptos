@@ -3086,6 +3086,32 @@ test "a command answers once it ends while a command that started beside it runs
     try testing.expectEqual(.cancelled, session.get("r1").?.status);
 }
 
+test "a prompt after a cancel does not wait for the cancelled reply without a store" {
+    // The first reply sends "Hello", then nothing, and holds its connection.
+    var mock: Mock = try .start("zeptos/interrupted-claude.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    // Without a store no inbox runs, so a read blocks the session until this deadline.
+    const stall_ms = 10_000;
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .deadlines = .{ .stall_ms = stall_ms },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "claude-opus-5-5" });
+    defer session.deinit();
+
+    _ = try session.send(.{ .prompt = "Count to ten.", .request_id = "r1" });
+    while (try session.next()) |event| if (event.payload == .assistant_delta) break;
+    const cancelled: std.Io.Timestamp = .now(io, .awake);
+    _ = try session.cancel(.{ .request_id = "r1" });
+    try testing.expectEqual(.cancelled, (try session.wait("r1")).status);
+    _ = try session.send(.{ .prompt = "Say kiwi.", .request_id = "r2" });
+    const second = try session.wait("r2");
+    try testing.expectEqual(.completed, second.status);
+    try testing.expectEqualStrings("Hello from zeptos.", second.result.?.ok.message);
+    try testing.expect(cancelled.untilNow(io, .awake).toMilliseconds() < stall_ms);
+}
+
 test "cancel during a batch stops the workspace command still running" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

@@ -133,23 +133,29 @@ pub const Queue = struct {
             std.debug.assert(borrows(&p.header, p.payload));
         }
 
-        /// For a `close`, removes the queued `fetch` of its stream from `pending`, which the
-        /// engine stopped waiting for and whose borrowed bytes may already be gone. A fetch
-        /// that never ran sends no request, and the close finds no open stream.
+        /// For a `close`, removes the queued `fetch` or `read` of its stream from `pending`, which
+        /// the engine stopped waiting for. A fetch's borrowed bytes may already be gone, and one
+        /// that never ran sends no request, so the close finds no open stream. A read would hold
+        /// the loop until a stalled reply sends more. The engine awaits one of them at a time.
         pub fn dropClosed(
+            gpa: std.mem.Allocator,
             pending: *std.ArrayList(Pending),
             from: u32,
             close: *const engine.OpHeader,
         ) void {
             if (close.kind != .close) return;
             std.debug.assert(from <= pending.items.len);
-            for (pending.items[from..], from..) |p, i| if (p.header.kind == .fetch and
-                p.header.id == close.stream)
-            {
-                std.debug.assert(!p.owned);
-                _ = pending.orderedRemove(i);
+            for (pending.items[from..], from..) |p, i| {
+                const stream = switch (p.header.kind) {
+                    .fetch => p.header.id,
+                    .read => p.header.stream,
+                    else => continue,
+                };
+                if (stream != close.stream) continue;
+                std.debug.assert(p.header.kind == .read or !p.owned);
+                pending.orderedRemove(i).free(gpa);
                 return;
-            };
+            }
         }
     };
 
@@ -182,7 +188,7 @@ pub const Queue = struct {
         payload: []const u8,
     ) error{OutOfMemory}!void {
         try self.items.ensureUnusedCapacity(self.gpa, 1);
-        Pending.dropClosed(&self.items, self.head, header);
+        Pending.dropClosed(self.gpa, &self.items, self.head, header);
         self.model.dropClosed(self.gpa, header);
         self.items.appendAssumeCapacity(try Pending.take(self.gpa, header, payload));
     }
@@ -241,8 +247,7 @@ pub const Queue = struct {
                 );
                 continue;
             }
-            if (self.inbox != null and
-                !self.model.ready(self.gpa, net, &self.items, &self.head)) continue;
+            if (self.inbox != null and !self.model.ready(net, &self.items, self.head)) continue;
             const op = self.items.items[self.head];
             self.head += 1;
             defer op.free(self.gpa);
@@ -1224,28 +1229,15 @@ pub const Model = struct {
     }
 
     /// Whether the operation at `head` runs now, or the loop looks at its inbox first. A `fetch`
-    /// leaves on a task of its own, and a `read` stays queued until it has something to read. A
-    /// `read` whose stream closed meanwhile has no reader, so it leaves the queue.
-    pub fn ready(
-        m: *Model,
-        gpa: std.mem.Allocator,
-        net: *Net,
-        queue: *std.ArrayList(Pending),
-        head: *u32,
-    ) bool {
-        std.debug.assert(head.* < queue.items.len);
-        const op = queue.items[head.*];
+    /// leaves on a task of its own, and a `read` stays queued until it has something to read.
+    pub fn ready(m: *Model, net: *Net, queue: *std.ArrayList(Pending), head: u32) bool {
+        std.debug.assert(head < queue.items.len);
+        const op = queue.items[head];
         if (op.header.kind == .fetch) {
-            m.depart(net, queue, head.*);
+            m.depart(net, queue, head);
             return m.flight == null or m.flight.?.op.header.id != op.header.id;
         }
         if (op.header.kind != .read) return true;
-        for (queue.items[head.* + 1 ..]) |later| {
-            if (later.header.kind != .close or later.header.stream != op.header.stream) continue;
-            op.free(gpa);
-            head.* += 1;
-            return false;
-        }
         return net.readable(op.header.stream, nextLook(net.io));
     }
 
