@@ -5496,11 +5496,14 @@ test "an attachment whose base64 the decoder refuses is refused at send" {
 }
 
 test "the hand plugin runs a tree's cells here and every agent's calls on the hand, as zeptos does" {
-    try treeOnHand(false);
-    try treeOnHand(true);
+    try treeOnHand(false, .brain);
+    try treeOnHand(true, .brain);
+    // The scripts of the lead and of both agents move to the hand, and every answer stays the same.
+    try treeOnHand(false, .hand);
+    try treeOnHand(true, .hand);
 }
 
-fn treeOnHand(named: bool) !void {
+fn treeOnHand(named: bool, cells: zeptos.plugin.Hand.Cells) !void {
     // `cell-agents-drives-bound.json`: two agents' cells run Bash. Agent 1 holds the file `a-busy`
     // for 5 s, and agent 2 submits `PAR1ALLEL` when it finds it 0.5 s in, else `SER1IAL`. The hand
     // runs one call at a time, so agent 2's check waits for agent 1's sleep. The answers are zeptos's
@@ -5524,11 +5527,11 @@ fn treeOnHand(named: bool) !void {
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
     const local = if (named) @as(?[]const u8, "local") else null;
     const plugins = [_]zeptos.Plugin{
-        zeptos.plugins.hand(.{ .id = "cloud", .command = try arena.print(
+        zeptos.plugins.hand(.{ .cells = cells, .id = "cloud", .command = try arena.print(
             "{s} hand --stdio -C {s} 2>/dev/null",
             .{ zeptos_bin, brain },
         ) }),
-        zeptos.plugins.hand(.{ .id = local, .command = command, .root = brain }),
+        zeptos.plugins.hand(.{ .cells = cells, .id = local, .command = command, .root = brain }),
         zeptos.plugins.codeMode(),
     };
     var client: zeptos.Client = try .init(testing.allocator, io, .{
@@ -5561,8 +5564,18 @@ fn treeOnHand(named: bool) !void {
         try std.mem.join(arena, ",", messages.items),
     );
     // The cells call the agent tools, which only the brain serves, so none ran on the hand.
-    const sent = try std.Io.Dir.cwd().readFileAlloc(io, frames, arena, .limited(1 << 20));
+    const sent = try std.Io.Dir.cwd().readFileAlloc(io, frames, arena, .limited(4 << 20));
     try testing.expectEqual(2, std.mem.count(u8, sent, "{\"Call\":{\"name\":\"Bash\""));
+    for (tree_sessions: {
+        var nodes = try session.tree(testing.allocator);
+        defer nodes.deinit();
+        const ids = try arena.alloc([]const u8, nodes.nodes.len);
+        for (ids, nodes.nodes) |*id, node| id.* = try arena.dupe(u8, node.session_id);
+        break :tree_sessions ids;
+    }) |id| {
+        const step = try arena.print("{{\"CellStep\":{{\"session_id\":\"{s}\"", .{id});
+        try testing.expectEqual(cells == .hand, std.mem.indexOf(u8, sent, step) != null);
+    }
     try testing.expect(std.mem.indexOf(u8, sent, "{\"Execute\":{") == null);
     var tree = try session.tree(testing.allocator);
     defer tree.deinit();
@@ -5701,6 +5714,126 @@ test "a steer and a turn's end do not wait for another agent's call on the hand"
     };
     try testing.expectEqualStrings("Got it.", last);
     try tmp.dir.access(io, "ended", .{});
+}
+
+test "a script on the hand thaws on another hand after the brain stops, from a snapshot longer than a frame" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "record" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    // The script fills 1,200,000 bytes with random numbers, prints `before`, and waits on `sleep 30`.
+    var mock: Mock = try .startIn("script", "zeptos/hand-cell-thaw.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{ .cells = .hand, .root = work, .command = try arena.print(
+                "tee -a {s}/frames | {s} hand --stdio -C {s} 2>/dev/null",
+                .{ work, zeptos_bin, work },
+            ) }),
+            zeptos.plugins.codeMode(),
+        },
+        .store = memory.store(),
+    });
+    defer client.deinit();
+    {
+        const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        while (try session.next()) |event| if (event.payload == .tool_call and
+            std.mem.eql(u8, event.payload.tool_call.tool, "Bash")) break;
+    }
+    const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
+    defer session.deinit();
+    const finished = try session.wait("r1");
+    try testing.expectEqualStrings("Done.", finished.result.?.ok.message);
+    const bodies = try bodiesNamed(arena, record);
+    const last = bodies[bodies.len - 1];
+    // The Park-Miller generator from seed 1 reaches 1,323,815,419 at step 300,000, computed in
+    // Python, so the state is the one the first brain's cell built.
+    try testing.expect(std.mem.indexOf(u8, last, "state 300000 1323815419 48271 cut") != null);
+    // Without a snapshot, the script would run again from its short source, in one piece.
+    const sent = try tmp.dir.readFileAlloc(io, "work/frames", arena, .limited(16 << 20));
+    try testing.expect(std.mem.indexOf(u8, sent, "\"more\":true") != null);
+    // The command never ran a second time.
+    const runs = tmp.dir.readFileAlloc(io, "work/runs", arena, .limited(64)) catch "";
+    try testing.expect(runs.len <= "run\n".len);
+}
+
+test "a message does not wait for a script that computes on the hand, and the hand still answers" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    // The script is `while (true) {}`, which runs until its fuel ends or the hand does.
+    var mock: Mock = try .startIn("script", "zeptos/hand-cell-busy.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{ .cells = .hand, .root = work, .command = try arena.print(
+                "tee -a {s}/frames | {s} hand --stdio -C {s} 2>/dev/null",
+                .{ work, zeptos_bin, work },
+            ) }),
+            zeptos.plugins.codeMode(),
+        },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-claude" });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "start", .request_id = "r1" });
+    while (try session.next()) |event| if (event.payload == .tool_call) break;
+    _ = try session.send(.{ .prompt = "what are you doing", .request_id = "r2", .steer = true });
+    const finished = try session.wait("r1");
+    // `Done.` would answer a script that ended first.
+    try testing.expectEqualStrings("Steered.", finished.result.?.ok.message);
+    // The end of the turn drops the script, whose step the hand still runs.
+    const sent = try tmp.dir.readFileAlloc(io, "frames", arena, .limited(1 << 20));
+    try testing.expectEqual(1, std.mem.count(u8, sent, "{\"CellStep\":"));
+    try testing.expect(std.mem.indexOf(u8, sent, "{\"CellDrop\":") != null);
+}
+
+test "a hand that cannot run a script fails it, and the script never runs in this process" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "work", "record" }) |name| try tmp.dir.createDir(io, name, .default_dir);
+    const work = try tmp.dir.realPathFileAlloc(io, "work", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    var mock: Mock = try .startIn("script", "zeptos/codex-cell-pwd.json", record);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.openai(.{ .api_key = "k", .base_url = mock.url() })},
+        .plugins = &.{
+            // The renamed operation is one the hand does not know, as `CellStep` is to an older one.
+            zeptos.plugins.hand(.{ .cells = .hand, .root = work, .command = try arena.print(
+                "sed -u 's/\"CellStep\"/\"Unheard\"/' | {s} hand --stdio -C {s} 2>/dev/null",
+                .{ zeptos_bin, work },
+            ) }),
+            zeptos.plugins.codeMode(),
+        },
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .model = "custom-gpt", .harness = .codex });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
+    try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    const bodies = try bodiesNamed(arena, record);
+    try testing.expectEqual(2, bodies.len);
+    try testing.expect(std.mem.indexOf(u8, bodies[1], "Update zeptos on the hand.") != null);
 }
 
 test "queued turns select named hands at dispatch and reuse each attachment" {

@@ -1093,6 +1093,13 @@ pub const Session = struct {
             (client.workspace != null or client.code_mode == .default);
         const orchestration = options.orchestration orelse
             if (client.code_mode == .requested) Orchestration.code_mode else null;
+        // One place for every turn's cells, whichever hand it selects.
+        const on_hand = hand_target != null and hand_target.?.cells == .hand;
+        var named = client.hands.valueIterator();
+        while (named.next()) |w| if ((w.hand.?.cells == .hand) != on_hand)
+            return error.HandUnavailable;
+        if (on_hand) if (client.sandbox) |s| if (s.files.len > 0 or s.image != null)
+            return error.HandUnavailable;
         // Asked for, Code Mode runs without a workspace too, and its cells call the plugin tools.
         if (orchestration == .code_mode and !code_harness) return error.CodeModeUnavailable;
         // Code Mode is the default wherever it runs, as in `zeptos exec`. Without a sandbox plugin,
@@ -1111,6 +1118,7 @@ pub const Session = struct {
                         .memory_bytes = s.memory_bytes,
                         .image = s.image,
                         .files = s.files,
+                        .on_hand = on_hand,
                     },
                 };
             break :cells null;
@@ -1700,6 +1708,7 @@ pub const Session = struct {
     }
 
     fn closeHands(self: *Session) void {
+        if (self.cells) |c| if (c.limits.on_hand) self.dropCells();
         if (self.default_hand == null) {
             if (self.hand) |h| h.close();
         } else {
@@ -1708,6 +1717,24 @@ pub const Session = struct {
             self.attached.deinit(self.gpa);
         }
         self.hand = null;
+    }
+
+    /// Ends the session's cells in the sandbox of each hand it reached.
+    fn dropCells(self: *Session) void {
+        if (self.default_hand == null) {
+            if (self.hand) |h| h.tell(.{ .cell_drop = .{
+                .session_id = self.id,
+                .run = h.cell_run,
+                .op = null,
+            } });
+            return;
+        }
+        var hands = self.attached.valueIterator();
+        while (hands.next()) |h| h.*.tell(.{ .cell_drop = .{
+            .session_id = self.id,
+            .run = h.*.cell_run,
+            .op = null,
+        } });
     }
 
     /// A trace build writes the engine's records to `<dir>/<id>-<uuid>.ndjson` for
@@ -3500,6 +3527,7 @@ pub const Session = struct {
                 // Each turn ends on its hand with `CancelTurn`, so the hand counts the next turn.
                 if (self.hand) |h| {
                     self.remote.stopAll();
+                    self.remote.dropCells(h, self.id);
                     try h.endTurn(self.id);
                     // The hands `run_on_hand` reached end the turn too.
                     try self.endOffloads();
@@ -3690,6 +3718,8 @@ pub const Session = struct {
                 if (comptime engine.serves(
                     .codex,
                 ) or engine.serves(.claude)) if (self.cells) |*c| c.cancel(op.header.stream);
+                if (comptime engine.serves(.codex)) if (self.hand) |h|
+                    self.remote.dropCell(h, self.id, op.header.stream);
             },
             // Plugin tools run no background work, so only the workspace can have a notice.
             .hold => {
@@ -3714,11 +3744,20 @@ pub const Session = struct {
                 .codex,
             ) and !engine.serves(
                 .claude,
-            )) unreachable else if (self.cells) |*c| try c.perform(
-                self.engine,
-                op.header.id,
-                op.payload,
-            ) else try self.engine.complete(
+            )) unreachable else if (self.cells) |*c| {
+                if (comptime engine.serves(.codex)) if (c.limits.on_hand) if (self.hand) |h| {
+                    const later = self.ops.items[self.op_head..];
+                    if (host.drive.cancelled(later, op.header.id)) return;
+                    self.fence() catch |err| return self.ownerFailed(err);
+                    if (self.owner) |*owner|
+                        self.remote.lease.store(@intCast(owner.dispatchUntil()), .release);
+                    try self.followModel();
+                    h.beginTurn();
+                    const at = op.header.id;
+                    return self.remote.startCell(h, self.hand_context, at, op.payload, c.limits);
+                };
+                try c.perform(self.engine, op.header.id, op.payload);
+            } else try self.engine.complete(
                 op.header.id,
                 2,
                 "{\"error\":\"This host runs no cells.\"}",

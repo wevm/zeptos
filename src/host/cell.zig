@@ -29,6 +29,9 @@ pub const Cells = struct {
         memory_bytes: u64 = 64 << 20,
         image: ?[]const u8 = null,
         files: []const File = &.{},
+        /// The cells run in the sandbox of the session's hand (`cell_steps.zig`). `run` then fails
+        /// each operation, so none falls back to this process.
+        on_hand: bool = false,
     };
 
     /// A file the sandbox starts with: its absolute path under `/workspace`, such as
@@ -89,13 +92,17 @@ pub const Cells = struct {
         op: u64,
         payload: []const u8,
     ) error{OutOfMemory}!struct { status: u32, report: []const u8 } {
+        if (self.limits.on_hand) return .{
+            .status = 2,
+            .report = try stamp(self.io, arena, "{\"error\":\"This session has no hand to run cells.\"}"),
+        };
         const state = self.state orelse opened: {
             const state = self.runtime.open(self.runtime.ctx, self.gpa, self.io, self.limits) catch |err|
                 switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Unavailable => return .{
                         .status = 2,
-                        .report = try self.stamp(arena, "{\"error\":\"the cell could not open\"}"),
+                        .report = try stamp(self.io, arena, "{\"error\":\"the cell could not open\"}"),
                     },
                 };
             self.state = state;
@@ -103,7 +110,7 @@ pub const Cells = struct {
         };
         const answer = try self.runtime.run(state, arena, op, payload);
         std.debug.assert(answer.status <= 2);
-        const stamped = try self.stamp(arena, answer.report);
+        const stamped = try stamp(self.io, arena, answer.report);
         const snapshot = answer.snapshot orelse
             return .{ .status = answer.status, .report = stamped };
         const report = try arena.print("{s}\n{s}", .{ stamped, snapshot });
@@ -111,14 +118,14 @@ pub const Cells = struct {
     }
 
     /// `report`, a JSON object, with `"now"` first in it.
-    fn stamp(
-        self: *Cells,
+    pub fn stamp(
+        io: std.Io,
         arena: std.mem.Allocator,
         report: []const u8,
     ) error{OutOfMemory}![]const u8 {
         std.debug.assert(report.len >= 2);
         std.debug.assert(report[0] == '{');
-        const now: u64 = @intCast(std.Io.Timestamp.now(self.io, .awake).toMilliseconds());
+        const now: u64 = @intCast(std.Io.Timestamp.now(io, .awake).toMilliseconds());
         return arena.print(
             "{{\"now\":{d}{s}{s}",
             .{ now, if (report.len > 2) "," else "", report[1..] },

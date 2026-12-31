@@ -61,6 +61,7 @@ const not_kept = "the hand dropped this operation's kept reply to bound what it 
 const not_resumable = "the hand keeps no reply for an operation sent without resumable, so its " ++
     "outcome is unknown, and it was not run again";
 const unreadable_text = "the hand could not read this operation; it was not dispatched";
+const no_steps = "this hand has no sandbox for the session's scripts; nothing ran";
 const selection_busy = "hand tool selection cannot change while this session runs work; nothing " ++
     "was dispatched";
 /// `CALL_CANCELLED`, the reply of a call a cancel stopped.
@@ -81,6 +82,8 @@ pub const Options = struct {
     pricing: ?pricing.Pricing = null,
     /// The host runs Code Mode cells (`cells.zig`), so the catalog leaves out `tools_only`.
     cells: bool = false,
+    /// The host runs the operations of cells whose engine the brain runs (`Call.cell`).
+    steps: bool = false,
     /// The bytes of kept replies the hand holds at most. 16 frames of the largest size fit, one
     /// for each call that runs at once.
     max_kept_bytes: u64 = 16 * max_frame_bytes,
@@ -106,6 +109,27 @@ pub const Call = struct {
     background: bool = true,
     /// The request's `compact`, `output_prefix`, and `resumable`, which shape the reply.
     flags: core.hands.Flags = .{},
+    /// Set for an operation on the cells whose engine the brain runs.
+    cell: ?CellOp = null,
+};
+
+/// An operation on a cell of the brain's engine, for the cells that `run` names.
+pub const CellOp = struct {
+    run: u64,
+    does: union(enum) {
+        step: struct {
+            op: u64,
+            at: u64,
+            /// Base64.
+            data: []const u8,
+            more: bool,
+            max_checks: u64,
+            memory_bytes: u64,
+        },
+        read: struct { op: u64, at: u64 },
+        /// The operation whose cell goes, or null for every cell.
+        drop: ?u64,
+    },
 };
 
 /// What the host does with one frame from the brain, in this order: send `send`, start `start`,
@@ -125,6 +149,8 @@ pub const Ran = union(enum) {
     output: struct { text: []const u8, is_error: bool, notices: []const []const u8 = &.{} },
     /// A `Notices` wait's notices and whether a task still runs.
     notices: struct { notices: []const []const u8, busy: bool },
+    /// A cell operation's answer: the reply's JSON value, or the text of its refusal.
+    cell: remote.Result,
     /// A cancel stopped the call before it ended.
     cancelled,
 };
@@ -409,6 +435,7 @@ pub const Server = struct {
     ) error{OutOfMemory}!Replies {
         const text = switch (ran) {
             .cancelled => try s.fit(arena, call.id, .{ .err = call_cancelled }),
+            .cell => |result| try s.fit(arena, call.id, result),
             .notices => |n| notices: {
                 var size = n.notices.len * 4 + 64;
                 for (n.notices) |t| size += t.len * 6;
@@ -537,6 +564,15 @@ pub const Server = struct {
                 .refused => |message| s.answered(arena, key, .{ .err = message }, flags),
                 .step => |step| s.cellStep(arena, step),
             };
+        }
+        if (try cellOp(arena, name, operation)) |cell| {
+            if (!s.options.steps) return s.answered(arena, key, .{ .err = no_steps }, flags);
+            return s.started(.{
+                .id = id,
+                .session = cell.session,
+                .flags = flags,
+                .cell = cell.op,
+            });
         }
         const result: remote.Result = if (eql(name, "Execute"))
             .{
@@ -849,6 +885,51 @@ fn tag(operation: []const u8) []const u8 {
     return t[from..end];
 }
 
+/// Reads a `CellStep`, `CellRead`, or `CellDrop`, or returns null for any other operation and for
+/// one the hand cannot read.
+fn cellOp(
+    arena: std.mem.Allocator,
+    name: []const u8,
+    operation: []const u8,
+) error{OutOfMemory}!?struct { session: []const u8, op: CellOp } {
+    if (!std.mem.startsWith(u8, name, "Cell")) return null;
+    const Fields = struct {
+        session_id: json.String,
+        run: json.Uint(u64),
+        op: ?json.Uint(u64) = null,
+        at: json.Uint(u64) = .{ .value = 0 },
+        data: json.String = .{ .value = "" },
+        more: bool = false,
+        max_checks: json.Uint(u64) = .{ .value = 0 },
+        memory_bytes: json.Uint(u64) = .{ .value = 0 },
+    };
+    const Operations = struct {
+        CellStep: ?Fields = null,
+        CellRead: ?Fields = null,
+        CellDrop: ?Fields = null,
+    };
+    const parsed = json.parse(Operations, arena, operation) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const f = parsed.CellStep orelse parsed.CellRead orelse parsed.CellDrop orelse return null;
+    const op = if (f.op) |o| o.value else null;
+    return .{ .session = f.session_id.value, .op = .{
+        .run = f.run.value,
+        .does = if (parsed.CellStep != null) .{ .step = .{
+            .op = op orelse return null,
+            .at = f.at.value,
+            .data = f.data.value,
+            .more = f.more,
+            .max_checks = f.max_checks.value,
+            .memory_bytes = f.memory_bytes.value,
+        } } else if (parsed.CellRead != null)
+            .{ .read = .{ .op = op orelse return null, .at = f.at.value } }
+        else
+            .{ .drop = op },
+    } };
+}
+
 /// The session an operation names: its `session_id`, or its context's, and empty for an
 /// operation that names none or that the hand cannot read. Strings live in `arena`.
 fn sessionOf(arena: std.mem.Allocator, operation: []const u8) error{OutOfMemory}![]const u8 {
@@ -862,6 +943,9 @@ fn sessionOf(arena: std.mem.Allocator, operation: []const u8) error{OutOfMemory}
         Cancel: ?Named = null,
         CancelTurn: ?Named = null,
         CancelCall: ?Named = null,
+        CellStep: ?Named = null,
+        CellRead: ?Named = null,
+        CellDrop: ?Named = null,
     };
     const parsed = json.parse(Operations, arena, operation) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
@@ -870,7 +954,10 @@ fn sessionOf(arena: std.mem.Allocator, operation: []const u8) error{OutOfMemory}
     inline for (.{ "Call", "Execute", "Wait" }) |name| {
         if (@field(parsed, name)) |o| return o.context.session_id.value;
     }
-    inline for (.{ "Notices", "Cancel", "CancelTurn", "CancelCall" }) |name| {
+    inline for (.{
+        "Notices",  "Cancel",   "CancelTurn", "CancelCall",
+        "CellStep", "CellRead", "CellDrop",
+    }) |name| {
         if (@field(parsed, name)) |o| return o.session_id.value;
     }
     return "";

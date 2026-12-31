@@ -19,7 +19,8 @@
 //! `tool_settings` out, since zeptos sets none. It also writes zeptos's own `Execute` and `Wait`,
 //! an `exec` or `wait` call a hand runs as a cell (`src/hand/cells.zig`), and the `callback`,
 //! `callback_result`, and `callback_cancel` frames through which such a cell calls the brain's
-//! host tools. `outputFromWire` keeps a structured result's bytes as
+//! host tools. `CellStep`, `CellRead`, and `CellDrop` are zeptos's own too: the brain's engine drives
+//! a cell whose sandbox the hand holds (`src/host/cell_steps.zig`). `outputFromWire` keeps a structured result's bytes as
 //! the output text without parsing and writing it again, which is the same text for a hand that
 //! writes with serde. It leaves `output_images` unapplied, so a structured result keeps `null`
 //! where the hand shared an image with the output, since the model reads only the output.
@@ -330,6 +331,25 @@ pub const Operation = union(enum) {
     execute: Cell,
     /// A `wait` call on a cell on the hand.
     wait: Cell,
+    /// A piece of one cell operation of the brain's engine, whose last piece runs it on the hand.
+    cell_step: CellStep,
+    /// Asks for the piece at byte `at` of an operation's report.
+    cell_read: struct { session_id: []const u8, run: u64, op: u64, at: u64 },
+    /// Drops the cell that operation `op` last drove, or with null every cell of the session.
+    cell_drop: struct { session_id: []const u8, run: u64, op: ?u64 },
+
+    /// `run` names the brain's cells, so a step from a brain that restarted finds none of the old.
+    /// `data` is base64 of the payload's bytes from `at`, and `more` says that pieces follow.
+    pub const CellStep = struct {
+        session_id: []const u8,
+        run: u64,
+        op: u64,
+        at: u64,
+        data: []const u8,
+        more: bool,
+        max_checks: u64,
+        memory_bytes: u64,
+    };
 
     /// An `exec` or `wait` call: its input as the engine writes it, its context, the harness
     /// whose texts and yields the cell takes, `codex` or `claude`, and the names of the brain's
@@ -348,6 +368,10 @@ pub fn operationSize(operation: Operation) u32 {
     const c = switch (operation) {
         .call => |c| c.context,
         .execute, .wait => |cell| cell.context,
+        .cell_step => |step| return @intCast(@min(
+            step.data.len + step.session_id.len * 6 + 512,
+            std.math.maxInt(u32),
+        )),
         else => return 4096,
     };
     const body: u64 = switch (operation) {
@@ -427,7 +451,46 @@ pub fn writeOperation(out: *json.Out, operation: Operation) json.Error!void {
             if (cell.host_tools.len > 0) try names(out, ",\"host_tools\":[", cell.host_tools);
             try out.raw("}}");
         },
+        .cell_step => |step| {
+            try cellHead(out, "CellStep", step.session_id, step.run);
+            inline for (.{ "op", "at", "max_checks", "memory_bytes" }) |name| {
+                try out.raw(",\"" ++ name ++ "\":");
+                try out.int(@field(step, name));
+            }
+            if (step.more) try out.raw(",\"more\":true");
+            try out.raw(",\"data\":");
+            try out.string(step.data);
+            try out.raw("}}");
+        },
+        .cell_read => |read| {
+            try cellHead(out, "CellRead", read.session_id, read.run);
+            try out.raw(",\"op\":");
+            try out.int(read.op);
+            try out.raw(",\"at\":");
+            try out.int(read.at);
+            try out.raw("}}");
+        },
+        .cell_drop => |drop| {
+            try cellHead(out, "CellDrop", drop.session_id, drop.run);
+            if (drop.op) |op| {
+                try out.raw(",\"op\":");
+                try out.int(op);
+            }
+            try out.raw("}}");
+        },
     }
+}
+
+/// The start of a cell operation, up to its `run`.
+fn cellHead(out: *json.Out, name: []const u8, session_id: []const u8, run: u64) json.Error!void {
+    std.debug.assert(name.len > 0);
+    std.debug.assert(run > 0);
+    try out.raw("{\"");
+    try out.raw(name);
+    try out.raw("\":{\"session_id\":");
+    try out.string(session_id);
+    try out.raw(",\"run\":");
+    try out.int(run);
 }
 
 /// `head`, then `list` as JSON strings and the closing bracket.

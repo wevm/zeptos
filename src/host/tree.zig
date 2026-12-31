@@ -283,9 +283,21 @@ const Live = struct {
     /// to open again at the next cell.
     fn endCells(live: *Live) void {
         const c = &(live.cells orelse return);
+        live.dropCells();
         const fresh: Cells = .{ .gpa = c.gpa, .io = c.io, .runtime = c.runtime, .limits = c.limits };
         c.deinit();
         live.cells = fresh;
+    }
+
+    /// Ends the child's cells in the sandbox of its hand.
+    fn dropCells(live: *Live) void {
+        const c = live.cells orelse return;
+        const h = live.host.queue.hand orelse return;
+        if (c.limits.on_hand) h.tell(.{ .cell_drop = .{
+            .session_id = live.host.queue.hand_context.session_id,
+            .run = h.cell_run,
+            .op = null,
+        } });
     }
 
     /// Closes what is open and frees the session.
@@ -1167,6 +1179,7 @@ pub const Tree = struct {
     /// Frees a child's session. The end of its hand's process can take a while, and callers hold
     /// the mutex, so another task waits for it. `destroy` waits for that task.
     fn freeLive(t: *Tree, live: *Live) void {
+        live.dropCells();
         if (live.hand) |hand| {
             live.hand = null;
             defer t.group.concurrent(t.io, closeHand, .{hand}) catch hand.close();
