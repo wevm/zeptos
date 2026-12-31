@@ -3070,6 +3070,35 @@
     ]
   },
   {
+    "name": "agents-interrupt-silent",
+    "note": "An interrupt stops an agent whose model went silent, without waiting for the stall deadline.",
+    "fixture": "zeptos/agents-interrupt-silent.json",
+    "mode": "script",
+    "concurrent": true,
+    "deadlines": {
+      "stallMs": 10000
+    },
+    "workspace": {
+      "README.md": "# demo\n"
+    },
+    "session": {
+      "id": "s",
+      "model": "custom-claude",
+      "maxDepth": 1
+    },
+    "steps": [
+      {
+        "send": {
+          "prompt": "ping",
+          "requestId": "r1"
+        }
+      },
+      {
+        "wait": "r1"
+      }
+    ]
+  },
+  {
     "name": "agents-interrupt-idle",
     "note": "The model reads that the agent it interrupts has no turn to stop, not that it has none itself.",
     "fixture": "zeptos/agents-interrupt-idle.json",

@@ -1,4 +1,53 @@
 {
+ "cancel-no-head": [
+  {
+   "ok": "ok"
+  },
+  {
+   "ok": "ok"
+  },
+  {
+   "ok": {
+    "requestId": "r1",
+    "status": "running"
+   }
+  },
+  {
+   "ok": {
+    "after": [
+     0,
+     0,
+     1
+    ],
+    "before": [
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "ok": [
+    {
+     "requestId": "r1",
+     "status": "running"
+    }
+   ]
+  },
+  {
+   "ok": {
+    "requestId": "r2",
+    "status": "running"
+   }
+  },
+  {
+   "ok": {
+    "message": "Hello from zeptos.",
+    "requestId": "r2",
+    "status": "completed"
+   }
+  }
+ ],
  "code-mode-cancel-nested": [
   {
    "ok": "ok"

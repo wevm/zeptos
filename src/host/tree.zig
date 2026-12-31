@@ -27,8 +27,9 @@
 //! - A restored child goes on with a turn a crash cut off from its own journal, by the engine's
 //!   durable step rule, as the root does. A message the target had not read when the process
 //!   died is lost.
-//! - An interrupt or close stops a child at its next operation, or at once while it waits on
-//!   Bash or `interrupt_agent`. A model stream in flight runs to its next chunk first.
+//! - A cancel, an interrupt, or a close stops a child at its next operation, or at once while it
+//!   waits on Bash or `interrupt_agent`. A wait for the model, a retry's delay, a call on a hand,
+//!   or a background task ends within 100 ms (`src/host/drive.zig`).
 //! - With more than `max_drives` children running, the rest wait for a drive in arrival order.
 const std = @import("std");
 const core = @import("core");

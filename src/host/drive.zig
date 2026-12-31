@@ -6,6 +6,10 @@
 //! which waits until a notice was pushed or no background task is busy. A notice that ends while
 //! a request streams waits for the next of these points.
 //!
+//! A loop with an inbox or an agent's mail reads it every `tick_ms` while it waits for the model, a
+//! retry's delay, a call on a hand, or a hold, so a cancel stops the turn also when the model is
+//! silent. Mail for an agent ends its wait for Bash at once (`Workspace.kick`).
+//!
 //! The tool operations of one batch run together. The engine emits every call of a batch at once
 //! (`core.tools`), and the loop starts each with `Workspace.begin` on this thread, so their Bash
 //! processes overlap. Once the queue is empty it waits for the first command to end, finishes it
@@ -78,6 +82,8 @@ pub const Queue = struct {
     mcp: ?*Mcp = null,
     timers: Timers = .{},
     model: Model = .{},
+    /// The hold the engine waits on, answered once a notice was pushed or no background task runs.
+    held: ?u64 = null,
     /// A Unix time in ms. Once it passed while a run is open, the loop asks the engine to yield.
     deadline_ms: ?i64 = null,
     /// Asks about gated calls. Null denies them.
@@ -159,6 +165,11 @@ pub const Queue = struct {
         }
     };
 
+    /// Whether a command, such as a cancel, can reach this loop while it waits.
+    fn listens(self: *const Queue) bool {
+        return self.inbox != null or self.agent != null;
+    }
+
     /// Sends `yield` once `deadline_ms` passed or `yield_signal` is set while a run is open. A
     /// run that already ended keeps its end, so an idle engine is not stopped.
     fn checkYield(self: *Queue, e: *engine.Engine, io: std.Io) engine.Error!void {
@@ -222,19 +233,30 @@ pub const Queue = struct {
             std.debug.assert(self.calls.len <= max_running);
             if (self.head == self.items.items.len) {
                 if (self.model.flight != null) {
-                    if (self.inbox != null and !self.model.landed()) continue;
+                    if (self.listens() and !self.model.landed()) continue;
                     try self.model.land(self.gpa, e);
                     continue;
                 }
                 if (try self.timers.fireDue(e, net.io)) continue;
                 if (comptime engine.serves(.codex)) if (self.remote.busy()) {
-                    try self.remote.finish(e, callDeadline(net.io, &self.timers, self.inbox != null));
+                    try self.remote.finish(e, callDeadline(net.io, &self.timers, self.listens()));
                     continue;
                 };
+                if (self.held) |id| {
+                    const ws = workspace.?;
+                    if (try pushNotices(e, ws) > 0 or !ws.busy()) {
+                        self.held = null;
+                        try e.complete(id, 0, "");
+                        continue;
+                    }
+                    const until = callDeadline(net.io, &self.timers, self.listens());
+                    _ = ws.waitForNotice(if (until) |t| .{ .deadline = t } else .none);
+                    continue;
+                }
                 // Calls run only on a workspace.
                 if (self.calls.len == 0) {
                     if (self.timers.len > 0) {
-                        try self.timers.sleep(net.io);
+                        try self.timers.sleep(net.io, self.listens());
                         continue;
                     }
                     if (self.inbox) |inbox| if (try serve(inbox, e, false) > 0) continue;
@@ -247,7 +269,7 @@ pub const Queue = struct {
                 );
                 continue;
             }
-            if (self.inbox != null and !self.model.ready(net, &self.items, self.head)) continue;
+            if (self.listens() and !self.model.ready(net, &self.items, self.head)) continue;
             const op = self.items.items[self.head];
             self.head += 1;
             defer op.free(self.gpa);
@@ -314,6 +336,8 @@ pub const Queue = struct {
                         "Run with --permission-mode bypass to allow tools.",
                 ),
                 .cancel => {
+                    // The engine drops a late answer to a cancelled hold.
+                    if (self.held == op.header.stream) self.held = null;
                     self.timers.cancel(op.header.stream);
                     self.remote.stop(op.header.stream);
                     if (workspace) |ws| self.calls.stop(ws, op.header.stream);
@@ -322,9 +346,14 @@ pub const Queue = struct {
                     ) or engine.serves(.claude)) if (self.cells) |c| c.cancel(op.header.stream);
                 },
                 .cell => try self.cell(e, op),
+                // Only a workspace runs background tasks. The loop answers the hold once it is idle.
                 .hold => {
-                    if (workspace) |ws| try hold(e, ws);
-                    try e.complete(op.header.id, 0, "");
+                    std.debug.assert(self.held == null);
+                    if (workspace != null) self.held = op.header.id else try e.complete(
+                        op.header.id,
+                        0,
+                        "",
+                    );
                 },
                 .wait => try self.timers.arm(
                     e,
@@ -1373,9 +1402,10 @@ pub const Timers = struct {
         return t.deadlines[t.first() orelse return null];
     }
 
-    /// Sleeps until the earliest deadline. A cancelation of the sleep is passed on.
-    pub fn sleep(t: *const Timers, io: std.Io) engine.Error!void {
-        const deadline = t.earliest().?;
+    /// Sleeps until the earliest deadline, and with `inbox` at most 100 ms (`callDeadline`). A
+    /// cancelation of the sleep is passed on.
+    pub fn sleep(t: *const Timers, io: std.Io, inbox: bool) engine.Error!void {
+        const deadline = callDeadline(io, t, inbox).?;
         io.sleep(
             .fromNanoseconds(
                 @intCast(
@@ -1419,18 +1449,6 @@ pub const Timers = struct {
         try e.complete(id, 0, std.fmt.bufPrint(&digits, "{d}", .{now}) catch unreachable);
     }
 };
-
-/// The turn ends once no background task is busy, and a notice continues it instead. Each wait
-/// lasts until a task ends or stalls, so a hold lasts at
-/// most until the latest background limit. The Zig SDK's session answers its holds from its own
-/// loop instead, which serves its inbox while it waits.
-pub fn hold(e: *engine.Engine, ws: *Workspace) engine.Error!void {
-    while (true) {
-        if (try pushNotices(e, ws) > 0) return;
-        if (!ws.busy()) return;
-        if (!ws.waitForNotice(.none)) return;
-    }
-}
 
 /// Sends the notice of each background task that ended, in the order they ended, and returns
 /// how many the engine took. The Zig SDK's session calls it before each tool answer too.
