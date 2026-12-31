@@ -3,15 +3,15 @@ public struct Tree: Sendable {
   /// One agent, or the session itself at id zero.
   public struct Node: Sendable, Equatable, Codable {
     public let depth: Int
-    /// The harness that runs the node's model.
+    /// The harness that runs the node's model. Empty when decoded from data that predates it.
     public let harness: String
     public let id: Int
     public let mode: Session.ChildMode
-    /// The model the node runs.
+    /// The model the node runs. Empty when decoded from data that predates it.
     public internal(set) var model: String
     public let parentId: Int?
     public let prompt: String
-    /// The id of the provider that the node runs on.
+    /// The id of the provider that the node runs on. Empty when decoded from data that predates it.
     public internal(set) var provider: String
     public let status: String
     /// The durable session that owns this node's history.
@@ -327,4 +327,22 @@ extension Session {
 extension EventKey where Map == Session.EventMap, Value == Session.ChildEvent {
   /// A child's events in its own sequence order.
   public static var child: Self { .init("child") }
+}
+
+extension Tree.Node {
+  /// Reads a node, also one that an earlier version wrote without a harness, model, or provider.
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      depth: try values.decode(Int.self, forKey: .depth),
+      harness: try values.decodeIfPresent(String.self, forKey: .harness) ?? "",
+      id: try values.decode(Int.self, forKey: .id),
+      mode: try values.decode(Session.ChildMode.self, forKey: .mode),
+      model: try values.decodeIfPresent(String.self, forKey: .model) ?? "",
+      parentId: try values.decodeIfPresent(Int.self, forKey: .parentId),
+      prompt: try values.decode(String.self, forKey: .prompt),
+      provider: try values.decodeIfPresent(String.self, forKey: .provider) ?? "",
+      status: try values.decode(String.self, forKey: .status),
+      sessionId: try values.decode(String.self, forKey: .sessionId))
+  }
 }

@@ -144,6 +144,12 @@ import Testing
       #expect(try decoder.decode(Session.Request.self, from: saved) == done)
       let nodes = session.tree().nodes
       #expect(try decoder.decode([Tree.Node].self, from: encoder.encode(nodes)) == nodes)
+      // A node as 0.5.12 wrote it, before nodes named their harness, model, and provider.
+      let earlier = #"{"depth":1,"id":2,"mode":"background","parent":0,"prompt":"hi","# +
+        #""session":"s/2","status":"running"}"#
+      let node = try decoder.decode(Tree.Node.self, from: Data(earlier.utf8))
+      #expect([node.harness, node.model, node.provider] == ["", "", ""])
+      #expect(node.id == 2 && node.parentId == 0 && node.sessionId == "s/2")
 
       // Compare with the engine's own rows. A matching pair of codecs can both omit a field.
       let rows = try await first.store.read("log/s", 0, 100)
