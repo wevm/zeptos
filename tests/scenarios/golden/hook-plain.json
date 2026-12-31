@@ -1,0 +1,543 @@
+{
+ "requests": [
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nStartup context.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nSession \"context\" <1>.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "say hi"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nFirst\nprompt.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nPrompt context.\n</system-reminder>"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nStartup context.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nSession \"context\" <1>.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "say hi"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nFirst\nprompt.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nPrompt context.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello from zeptos."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application asks you to keep working before you end this turn:\nRun the <unit> & \"slow\" tests first.\n</system-reminder>"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/v1/messages",
+   "body": {
+    "model": "custom-claude",
+    "max_tokens": 32768,
+    "stream": true,
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nStartup context.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nSession \"context\" <1>.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "say hi"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nFirst\nprompt.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nPrompt context.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello from zeptos."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application asks you to keep working before you end this turn:\nRun the <unit> & \"slow\" tests first.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": [
+       {
+        "type": "text",
+        "text": "Hello again."
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nResume context.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "again"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nFirst\nprompt.\n</system-reminder>"
+       }
+      ]
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "<system-reminder>\nThe application adds this context:\nPrompt context.\n</system-reminder>"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "results": [
+  {
+   "requestId": "r1",
+   "status": "completed",
+   "message": "Hello again.",
+   "model": "custom-claude",
+   "inputTokens": 64,
+   "outputTokens": 14
+  },
+  {
+   "requestId": "r2",
+   "status": "completed",
+   "message": "Hello again.",
+   "model": "custom-claude",
+   "inputTokens": 40,
+   "outputTokens": 8
+  }
+ ],
+ "asked": [
+  {
+   "on": "session.start",
+   "source": "startup"
+  },
+  {
+   "on": "session.start",
+   "source": "startup"
+  },
+  {
+   "on": "prompt.submit",
+   "prompt": "say hi"
+  },
+  {
+   "on": "prompt.submit",
+   "prompt": "say hi"
+  },
+  {
+   "on": "turn.end",
+   "continued": false,
+   "message": "Hello from zeptos."
+  },
+  {
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello again."
+  },
+  {
+   "on": "session.start",
+   "source": "resume"
+  },
+  {
+   "on": "session.start",
+   "source": "resume"
+  },
+  {
+   "on": "prompt.submit",
+   "prompt": "again"
+  },
+  {
+   "on": "prompt.submit",
+   "prompt": "again"
+  },
+  {
+   "on": "turn.end",
+   "continued": false,
+   "message": "Hello again."
+  }
+ ],
+ "store": {
+  "journal/s": [
+   {
+    "record": "0000000004020000",
+    "fields": [
+     "r1",
+     "say hi"
+    ]
+   },
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "r1",
+     "say hi",
+     "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application adds this context:\\nStartup context.\\n</system-reminder>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application adds this context:\\nSession \\\"context\\\" <1>.\\n</system-reminder>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"say hi\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application adds this context:\\nFirst\\nprompt.\\n</system-reminder>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application adds this context:\\nPrompt context.\\n</system-reminder>\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "end_turn",
+     " "
+    ]
+   },
+   {
+    "record": "0100000000000000",
+    "fields": [
+     "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application asks you to keep working before you end this turn:\\nRun the <unit> & \\\"slow\\\" tests first.\\n</system-reminder>\"}]}"
+    ]
+   },
+   {
+    "record": "0100000001000000",
+    "fields": [
+     "end_turn",
+     " "
+    ]
+   },
+   {
+    "record": "0200000003000000",
+    "fields": []
+   },
+   {
+    "record": "0000000004020000",
+    "fields": [
+     "r2",
+     "again"
+    ]
+   },
+   {
+    "record": "0000000000000000",
+    "fields": [
+     "r2",
+     "again",
+     "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application adds this context:\\nResume context.\\n</system-reminder>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"again\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application adds this context:\\nFirst\\nprompt.\\n</system-reminder>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-reminder>\\nThe application adds this context:\\nPrompt context.\\n</system-reminder>\"}]}"
+    ]
+   },
+   {
+    "record": "0000000001000000",
+    "fields": [
+     "end_turn",
+     " "
+    ]
+   },
+   {
+    "record": "0100000003000000",
+    "fields": []
+   }
+  ],
+  "log/s": [
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 0,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "say hi"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 1,
+    "type": "run.started",
+    "payload": {
+     "model": "custom-claude"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 2,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "Hello"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 3,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": " from zeptos."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 4,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "Hello from zeptos."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 5,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 1,
+     "item_id": null,
+     "phase": null,
+     "text": "Hello again."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 6,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 1,
+     "item_id": null,
+     "phase": null,
+     "text": "Hello again."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r1",
+    "seq": 7,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "custom-claude",
+     "usage": {
+      "input_tokens": 64,
+      "output_tokens": 14
+     }
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 8,
+    "type": "input.accepted",
+    "payload": {
+     "session_id": "s",
+     "kind": "prompt",
+     "input": "again"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 9,
+    "type": "run.started",
+    "payload": {
+     "model": "custom-claude"
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 10,
+    "type": "assistant.delta",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "Hello again."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 11,
+    "type": "assistant.message",
+    "payload": {
+     "model_call_index": 0,
+     "item_id": null,
+     "phase": null,
+     "text": "Hello again."
+    }
+   },
+   {
+    "protocol_version": 1,
+    "request_id": "r2",
+    "seq": 12,
+    "type": "run.completed",
+    "payload": {
+     "status": "completed",
+     "model": "custom-claude",
+     "usage": {
+      "input_tokens": 40,
+      "output_tokens": 8
+     }
+    }
+   }
+  ]
+ }
+}

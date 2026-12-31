@@ -156,7 +156,7 @@ const cases = [_]Case{
     .{
         .example = "hooks",
         .fixture = "anthropic/tool.json",
-        .stdout = "PreToolUse: weather {\"city\":\"Paris\"}\n" ++
+        .stdout = "tool.call: weather {\"city\":\"Paris\"}\n" ++
             "weather: Sunny, 21 °C, checked by a hook\nIt is sunny in Paris.\n",
     },
     .{

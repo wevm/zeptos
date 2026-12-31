@@ -57,11 +57,11 @@ export type Payloads = {
     sessionId: string
   }
   /**
-   * A `UserPromptSubmit` hook blocked a prompt that was steered into the request. No model reads
+   * A `prompt.submit` listener blocked a prompt that was steered into the request. No model reads
    * it, and the request goes on without it.
    */
   'input.blocked': {
-    /** The hook's reason, or empty. */
+    /** The listener's reason, or empty. */
     reason: string
     /** The request the blocked prompt came from. */
     requestId: string

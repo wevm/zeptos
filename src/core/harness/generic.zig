@@ -39,6 +39,42 @@ pub const Environment = codex.Environment;
 pub const interrupted_text = "<turn_aborted>\nThe previous turn was interrupted before it " ++
     "finished. Its task no longer applies unless a later message asks for it.\n</turn_aborted>";
 
+/// What the host's hooks tell the model on the generic, grok, gemini, and plain harnesses. The texts
+/// are zeptos's own. A `<system-reminder>` tells the host's words from the user's, and a summary and
+/// a transcript leave such a message out.
+pub const HookText = enum { context, stop };
+
+/// The start of a stop's message, which a restart reads back (`stop_marker`).
+const stop_head = "<system-reminder>\nThe application asks you to keep working before you end " ++
+    "this turn:\n";
+
+/// `stop_head` as a JSON string starts with it.
+pub const stop_marker = codex.escapeLiteral(stop_head);
+
+/// One hook text, escaped into `out` without quotes: a context, or a stop's reason.
+pub fn writeHookText(
+    out: *json.Out,
+    text: HookText,
+    value: []const u8,
+) json.Error!void {
+    try out.escaped(if (text == .stop)
+        stop_head
+    else
+        "<system-reminder>\nThe application adds this context:\n");
+    try out.escaped(value);
+    try out.escaped("\n</system-reminder>");
+}
+
+/// The result of a call to `tool` that a hook denied, as text.
+pub fn deniedText(
+    gpa: std.mem.Allocator,
+    tool: []const u8,
+    reason: []const u8,
+) error{OutOfMemory}![]u8 {
+    std.debug.assert(tool.len > 0);
+    return gpa.print("The application blocked this {s} call: {s}", .{ tool, reason });
+}
+
 pub const Options = struct {
     model: []const u8,
     /// The tag of the provider and model the request goes to. Reasoning and signatures in

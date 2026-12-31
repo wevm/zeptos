@@ -1217,7 +1217,7 @@ pub const Session = struct {
         self.engine = try engine.Engine.open(
             gpa,
             .{ .model_calls = client.options.limits.model_calls },
-            .{ .ctx = self, .op = onOp, .emit = onEmit },
+            .{ .ctx = self, .op = onOp, .emit = onEmit, .hooks = hookEvents },
         );
         errdefer self.engine.close();
         // Before the settings, whose list of providers depends on the session's own.
@@ -1321,6 +1321,7 @@ pub const Session = struct {
             },
             .profiles = .{ .ctx = self, .of = profileOf, .place = placeChild },
             .deadlines = client.options.deadlines,
+            .hooks = .{ .ctx = self, .events = agentHooks, .ask = askAgent },
             .workdir = facts.workdir,
             .environ = client.options.environ_map,
             .max_depth = options.max_depth,
@@ -3069,13 +3070,6 @@ pub const Session = struct {
         try w.writeAll(",\"session_id\":");
         try std.json.Stringify.value(self.id, .{}, w);
         if (self.client.options.store != null) try w.writeAll(",\"journal\":true");
-        // Only the root session runs the client's hooks. Agents of its tree take none.
-        var names: [5][]const u8 = undefined;
-        const events = self.client.options.hooks.events(&names);
-        if (events.len > 0) {
-            try w.writeAll(",\"hooks\":");
-            try std.json.Stringify.value(events, .{}, w);
-        }
         if (self.client.tools.count() != 0) {
             try w.writeAll(",\"tools\":");
             var json: std.json.Stringify = .{ .writer = w };
@@ -3516,12 +3510,41 @@ pub const Session = struct {
         }
     }
 
-    /// Runs the client's hooks for a hook operation and answers with their outputs.
+    /// Asks the client's listeners for a hook operation and answers with what they returned.
     fn runHooks(self: *Session, op: Op) Error!void {
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
-        const answer = try hooks.run(arena.allocator(), self.client.options.hooks, op.payload);
+        const answer = try self.client.listeners.ask(
+            arena.allocator(),
+            .{ .session_id = self.id },
+            op.payload,
+        );
         return self.engine.complete(op.header.id, 0, answer);
+    }
+
+    /// `Sink.hooks` for the lead's engine.
+    fn hookEvents(ctx: ?*anyopaque) u8 {
+        const self: *const Session = @ptrCast(@alignCast(ctx.?));
+        return self.client.listeners.events(false);
+    }
+
+    /// `host.drive.Hooks.events` for the session's agents.
+    fn agentHooks(ctx: *anyopaque) u8 {
+        const self: *const Session = @ptrCast(@alignCast(ctx));
+        return self.client.listeners.events(true);
+    }
+
+    /// `host.drive.Hooks.ask`, from the thread that drives the agent.
+    fn askAgent(
+        ctx: *anyopaque,
+        arena: std.mem.Allocator,
+        agent: u32,
+        payload: []const u8,
+    ) error{OutOfMemory}![]const u8 {
+        const self: *const Session = @ptrCast(@alignCast(ctx));
+        std.debug.assert(agent != 0);
+        const from: hooks.Origin = .{ .session_id = self.id, .agent_id = agent };
+        return self.client.listeners.ask(arena, from, payload);
     }
 
     fn selectHand(self: *Session, op: Op) Error!void {

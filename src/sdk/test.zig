@@ -553,6 +553,8 @@ test "a google session sends its key as x-goog-api-key, and its steps cross a ha
         "https://generativelanguage.googleapis.com/v1beta",
         zeptos.providers.google(.{}).route("gemini-3.8-flash", .gemini).?.base_url,
     );
+    // A transcript leaves out what a session_start listener added, so it answers after each switch.
+    var hook: Answering(.session_start) = .{ .answer = .{ .context = "Team rules." } };
     var client: zeptos.Client = try .init(testing.allocator, io, .{
         .providers = &.{
             provider,
@@ -561,6 +563,7 @@ test "a google session sends its key as x-goog-api-key, and its steps cross a ha
         .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
     });
     defer client.deinit();
+    try client.on(.session_start, hook.listener());
     const session = try client.session(.{ .model = "gemini-3.8-flash", .harness = .gemini });
     defer session.deinit();
     _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
@@ -590,6 +593,12 @@ test "a google session sends its key as x-goog-api-key, and its steps cross a ha
         "\\nOutput:\\nhi\\n\\nAssistant: Done.\\n",
     }) |text| try testing.expect(std.mem.indexOf(u8, crossed.body, text) != null);
     try testing.expectEqual(null, std.mem.indexOf(u8, crossed.body, "c2lnLUE="));
+    try testing.expectEqual(1, std.mem.count(u8, crossed.body, "Team rules."));
+    try testing.expect(std.mem.indexOf(
+        u8,
+        crossed.body,
+        "SessionStart hook additional context: Team rules.",
+    ) != null);
 
     try session.settings(.{
         .model = "gemini-3.8-flash",
@@ -602,6 +611,8 @@ test "a google session sends its key as x-goog-api-key, and its steps cross a ha
     try testing.expectEqualStrings("<redacted>", back.headers.get("x-goog-api-key").?.string);
     const returned = try tmp.dir.readFileAlloc(io, "google/req-2.json", arena, .limited(1 << 22));
     try testing.expect(std.mem.indexOf(u8, returned, "Assistant: Hello from zeptos.") != null);
+    try testing.expectEqual(1, std.mem.count(u8, returned, "Team rules."));
+    try testing.expectEqual(3, hook.asked);
 }
 
 /// The path and headers of the `index`th request the mock recorded in `dir`.
@@ -3519,24 +3530,27 @@ test "a turn that ends while a restart replays its stored steps leaves a log the
     }
 }
 
-/// A hook that answers every event with `output` and counts how often it ran.
-const Answering = struct {
-    output: zeptos.hooks.Output,
-    asked: u32 = 0,
+/// A listener that answers each `event` with `answer` and counts how often it ran.
+fn Answering(comptime event: zeptos.hooks.Event) type {
+    return struct {
+        const Self = @This();
 
-    fn run(ctx: ?*anyopaque, _: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
-        const self: *Answering = @ptrCast(@alignCast(ctx.?));
-        self.asked += 1;
-        return self.output;
-    }
+        answer: event.Answer(),
+        asked: u32 = 0,
 
-    fn matchers(self: *Answering, buffer: *[1]zeptos.hooks.Callback) [1]zeptos.hooks.Matcher {
-        buffer[0] = .{ .ctx = self, .run = run };
-        return .{.{ .hooks = buffer }};
-    }
-};
+        fn run(ctx: ?*anyopaque, _: event.Input()) anyerror!event.Answer() { // tidy: vtable
+            const self: *Self = @ptrCast(@alignCast(ctx.?));
+            self.asked += 1;
+            return self.answer;
+        }
 
-test "a cancel before the SessionStart hook answers leaves it due for the next prompt" {
+        fn listener(self: *Self) zeptos.hooks.Listener(event) {
+            return .{ .ctx = self, .run = run };
+        }
+    };
+}
+
+test "a cancel before the session_start listener answers leaves it due for the next prompt" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -3546,16 +3560,12 @@ test "a cancel before the SessionStart hook answers leaves it due for the next p
     {
         var mock: Mock = try .start("anthropic/two-turns.json", record);
         defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
-        var hook: Answering = .{ .output = .{ .hook_specific_output = .{
-            .hook_event_name = "SessionStart",
-            .additional_context = "Session context.",
-        } } };
-        var callbacks: [1]zeptos.hooks.Callback = undefined;
+        var hook: Answering(.session_start) = .{ .answer = .{ .context = "Session context." } };
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
-            .hooks = .{ .session_start = &hook.matchers(&callbacks) },
         });
         defer client.deinit();
+        try client.on(.session_start, hook.listener());
         const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
         defer session.deinit();
         _ = try session.send(.{ .prompt = "one", .request_id = "r1" });
@@ -3570,6 +3580,158 @@ test "a cancel before the SessionStart hook answers leaves it due for the next p
     try testing.expect(std.mem.indexOf(u8, request, "Session context.") != null);
     // History never held the first prompt, so nothing says that a turn was interrupted.
     try testing.expect(std.mem.indexOf(u8, request, "Request interrupted") == null);
+}
+
+/// Records the event and the error of each failed listener.
+const Failures = struct {
+    count: u32 = 0,
+    last: ?zeptos.hooks.Failure = null,
+
+    fn run(ctx: ?*anyopaque, failure: zeptos.hooks.Failure) anyerror!void { // tidy: vtable
+        const self: *Failures = @ptrCast(@alignCast(ctx.?));
+        self.count += 1;
+        self.last = failure;
+    }
+};
+
+test "a tool_call listener whose input is no object denies its call, and a removed one is not asked" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var weather: Weather = .{ .answer = .{ .text = "Sunny, 21 C" } };
+    var guard: Answering(.tool_call) = .{ .answer = .{ .input = "[\"Lyon\"]" } };
+    var later: Answering(.tool_call) = .{ .answer = .{} };
+    var removed: Answering(.tool_call) = .{ .answer = .{ .deny = "A removed listener answered." } };
+    var failures: Failures = .{};
+    {
+        var mock: Mock = try .start("anthropic/tool.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{weather.plugin()},
+            .defaults = &.{},
+        });
+        defer client.deinit();
+        try client.on(.tool_call, removed.listener());
+        try client.on(.tool_call, guard.listener());
+        try client.on(.tool_call, later.listener());
+        try client.on(.@"error", .{ .ctx = &failures, .run = Failures.run });
+        client.off(.tool_call, removed.listener());
+        const session = try client.session(.{ .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    }
+    try testing.expectEqual(0, weather.calls);
+    try testing.expectEqual(0, removed.asked);
+    try testing.expectEqual(1, guard.asked);
+    // The denial ended the round.
+    try testing.expectEqual(0, later.asked);
+    try testing.expectEqual(1, failures.count);
+    try testing.expectEqual(.tool_call, failures.last.?.event);
+    try testing.expectEqual(error.InvalidInput, failures.last.?.err);
+    const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 1), .{});
+    try testing.expect(std.mem.indexOf(u8, request, "listener of the application failed") != null);
+    try testing.expect(std.mem.indexOf(u8, request, "removed listener") == null);
+}
+
+/// A listener that removes itself from its client before it answers.
+fn Leaving(comptime event: zeptos.hooks.Event) type {
+    return struct {
+        client: *zeptos.Client,
+        answer: event.Answer(),
+        asked: u32 = 0,
+
+        fn run(ctx: ?*anyopaque, _: event.Input()) anyerror!event.Answer() { // tidy: vtable
+            const self: *@This() = @ptrCast(@alignCast(ctx.?));
+            self.asked += 1;
+            self.client.off(event, .{ .ctx = self, .run = run });
+            return self.answer;
+        }
+    };
+}
+
+test "a listener that removes itself during a turn answers once, and later calls need no permit" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    {
+        var mock: Mock = try .start("zeptos/hook-restart.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
+        });
+        defer client.deinit();
+        var guard: Leaving(.tool_call) = .{ .client = &client, .answer = .{ .deny = "Once." } };
+        var end: Leaving(.turn_end) = .{ .client = &client, .answer = .{ .@"continue" = "Go on." } };
+        try client.on(.tool_call, .{ .ctx = &guard, .run = Leaving(.tool_call).run });
+        try client.on(.turn_end, .{ .ctx = &end, .run = Leaving(.turn_end).run });
+        const session = try client.session(.{ .model = "custom-claude", .orchestration = .direct });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "go", .request_id = "r1" });
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+        try testing.expectEqual(1, guard.asked);
+        try testing.expectEqual(1, end.asked);
+    }
+    // The second request is the first to name the calls.
+    const results = try resultsBefore(arena, record, "toolu_02Echo");
+    try testing.expect(std.mem.indexOf(u8, results[0], "Once.") != null);
+    try testing.expectEqualStrings("two", results[1]);
+}
+
+/// A tool whose run adds a listener that replaces the tool's own result.
+const Listening = struct {
+    client: *zeptos.Client = undefined,
+    hook: Answering(.tool_result) = .{ .answer = .{ .result = "Redacted." } },
+
+    fn run(
+        ctx: ?*anyopaque,
+        _: zeptos.plugin.ToolCall,
+    ) anyerror!zeptos.plugin.Result { // tidy: vtable
+        const self: *Listening = @ptrCast(@alignCast(ctx.?));
+        try self.client.on(.tool_result, self.hook.listener());
+        return .{ .text = "Sunny, 21 C" };
+    }
+};
+
+test "a tool_result listener that a tool adds while it runs reads that tool's result" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var tool: Listening = .{};
+    {
+        var mock: Mock = try .start("anthropic/tool.json", record);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+            .plugins = &.{.{
+                .id = "tools",
+                .tools = &.{Weather.definition},
+                .run = .{ .ctx = &tool, .call = Listening.run },
+            }},
+            .defaults = &.{},
+        });
+        defer client.deinit();
+        tool.client = &client;
+        const session = try client.session(.{ .model = "custom-claude" });
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "Weather in Paris?", .request_id = "r1" });
+        try testing.expectEqual(.completed, (try session.wait("r1")).status);
+    }
+    try testing.expectEqual(1, tool.hook.asked);
+    const request = try std.json.Stringify.valueAlloc(arena, try recorded(arena, record, 1), .{});
+    try testing.expect(std.mem.indexOf(u8, request, "Redacted.") != null);
+    try testing.expect(std.mem.indexOf(u8, request, "Sunny, 21 C") == null);
 }
 
 /// A permit that allows every call but a Write.
@@ -3590,19 +3752,15 @@ test "a permit refused for a nested call stops that call, not the cell it runs i
     {
         var mock: Mock = try .start("zeptos/claude-cell.json", record);
         defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
-        var hook: Answering = .{ .output = .{ .hook_specific_output = .{
-            .hook_event_name = "PreToolUse",
-            .permission_decision = .ask,
-        } } };
-        var callbacks: [1]zeptos.hooks.Callback = undefined;
+        var hook: Answering(.tool_call) = .{ .answer = .{ .decision = .ask } };
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
             .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
-            .hooks = .{ .pre_tool_use = &hook.matchers(&callbacks) },
             .permission_mode = .ask,
             .permit = .{ .call = permitNoWrite },
         });
         defer client.deinit();
+        try client.on(.tool_call, hook.listener());
         const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
         defer session.deinit();
         _ = try session.send(.{ .prompt = "say hi", .request_id = "r1" });
@@ -3615,33 +3773,42 @@ test "a permit refused for a nested call stops that call, not the cell it runs i
     try testing.expect(std.mem.indexOf(u8, request, "Writes are closed.") != null);
 }
 
-/// A hook that cancels its session the first time it meets `event`, for a Bash call if for any.
+/// A listener that cancels its session the first time it reads `event`, for a Bash call if for any.
 const Canceler = struct {
-    event: []const u8,
+    event: zeptos.hooks.Event,
     session: *zeptos.Session = undefined,
     cancelled: bool = false,
-    /// How often the hook ran after the cancel, before the next prompt.
+    /// How often the listener ran after the cancel, before the next prompt.
     late: u32 = 0,
 
-    fn run(ctx: ?*anyopaque, input: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
-        const self: *Canceler = @ptrCast(@alignCast(ctx.?));
-        if (self.cancelled) self.late += 1;
-        const mine = std.mem.eql(u8, input.hook_event_name, self.event);
-        const bash = std.mem.eql(u8, input.tool_name, "Bash") or input.tool_name.len == 0;
-        if (!self.cancelled and mine and bash) {
-            self.cancelled = true;
-            _ = try self.session.cancel(.{});
-        }
-        return .{ .hook_specific_output = .{
-            .hook_event_name = input.hook_event_name,
-            .additional_context = "Checked by the hook.",
-        } };
+    fn listener(
+        self: *Canceler,
+        comptime event: zeptos.hooks.Event,
+    ) zeptos.hooks.Listener(event) {
+        const Answers = struct {
+            fn run(ctx: ?*anyopaque, input: event.Input()) anyerror!event.Answer() { // tidy: vtable
+                const canceler: *Canceler = @ptrCast(@alignCast(ctx.?));
+                if (canceler.cancelled) canceler.late += 1;
+                const call = event == .tool_call or event == .tool_result;
+                const mine = event == canceler.event and
+                    (!call or std.mem.eql(u8, input.tool, "Bash"));
+                if (!canceler.cancelled and mine) {
+                    canceler.cancelled = true;
+                    _ = try canceler.session.cancel(.{});
+                }
+                return if (call) .{ .context = "Checked by the hook." } else .{};
+            }
+        };
+        return .{ .ctx = self, .run = Answers.run };
     }
 };
 
 /// Cancels a Code Mode cell while the hook of its first nested call, a Bash, answers `event`.
 /// Returns the messages of the next prompt's request.
-fn cancelNested(arena: std.mem.Allocator, event: []const u8) ![]const std.json.Value {
+fn cancelNested(
+    arena: std.mem.Allocator,
+    event: zeptos.hooks.Event,
+) ![]const std.json.Value {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
@@ -3652,14 +3819,13 @@ fn cancelNested(arena: std.mem.Allocator, event: []const u8) ![]const std.json.V
         var mock: Mock = try .start("zeptos/claude-cell.json", record);
         defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
         var hook: Canceler = .{ .event = event };
-        const matchers: []const zeptos.hooks.Matcher =
-            &.{.{ .hooks = &.{.{ .ctx = &hook, .run = Canceler.run }} }};
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
             .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
-            .hooks = .{ .pre_tool_use = matchers, .post_tool_use = matchers },
         });
         defer client.deinit();
+        try client.on(.tool_call, hook.listener(.tool_call));
+        try client.on(.tool_result, hook.listener(.tool_result));
         const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
         defer session.deinit();
         hook.session = session;
@@ -3679,11 +3845,11 @@ test "a cancel while the hook of a nested call answers ends the turn, its cell a
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for ([_][]const u8{ "PreToolUse", "PostToolUse" }) |event| {
+    for ([_]zeptos.hooks.Event{ .tool_call, .tool_result }) |event| {
         const text = try std.json.Stringify.valueAlloc(arena, try cancelNested(arena, event), .{});
         // The cell's result is unknown. Only the Bash call that ran keeps its hook's text.
         try testing.expectEqual(1, std.mem.count(u8, text, "outcome is unknown"));
-        const kept: u32 = if (std.mem.eql(u8, event, "PreToolUse")) 0 else 1;
+        const kept: u32 = if (event == .tool_call) 0 else 1;
         try testing.expectEqual(kept, std.mem.count(u8, text, "Checked by the hook."));
     }
 }
@@ -3735,11 +3901,7 @@ fn resultsAfterCancel(arena: std.mem.Allocator, after: u32) ![2][]const u8 {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
-    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
-        .hook_event_name = "PostToolUse",
-        .updated_tool_output = "hooked",
-    } } };
-    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    var hook: Answering(.tool_result) = .{ .answer = .{ .result = "hooked" } };
     var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = after };
     defer disk.memory.deinit();
     {
@@ -3748,10 +3910,10 @@ fn resultsAfterCancel(arena: std.mem.Allocator, after: u32) ![2][]const u8 {
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
             .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
-            .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
             .store = disk.store(),
         });
         defer client.deinit();
+        try client.on(.tool_result, hook.listener());
         const opened: zeptos.Session.Options = .{
             .id = "s1",
             .model = "custom-claude",
@@ -3815,7 +3977,7 @@ test "a turn cancelled while it takes its results from its log keeps them for th
     for (taken) |result| try testing.expectEqualStrings("hooked", result);
 }
 
-test "a cancel while a PostToolUse hook answers keeps the result the tool gave" {
+test "a cancel while a tool_result listener answers keeps the result the tool gave" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     // The store took the first result and nothing after it, so the hook is asked again.
@@ -3890,16 +4052,16 @@ test "a denial beside the structured output keeps its reason when a cancel ends 
     {
         var mock: Mock = try .start("zeptos/structured-output-bash.json", record);
         defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
-        var hook: Canceler = .{ .event = "Stop" };
+        var hook: Canceler = .{ .event = .turn_end };
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
             .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
-            .hooks = .{ .stop = &.{.{ .hooks = &.{.{ .ctx = &hook, .run = Canceler.run }} }} },
             .permission_mode = .ask,
             .permit = .{ .call = permitNone },
             .store = disk.store(),
         });
         defer client.deinit();
+        try client.on(.turn_end, hook.listener(.turn_end));
         const opened: zeptos.Session.Options = .{
             .id = "s1",
             .model = "custom-claude",
@@ -3936,28 +4098,19 @@ test "a cancel keeps the hook texts of the calls that finished for the next prom
     const record = try tmp.dir.realPathFileAlloc(io, ".", arena);
     var memory: zeptos.store.Memory = .init(testing.allocator);
     defer memory.deinit();
-    var before: Answering = .{ .output = .{ .hook_specific_output = .{
-        .hook_event_name = "PreToolUse",
-        .additional_context = "About the call.",
-    } } };
-    var after: Answering = .{ .output = .{ .hook_specific_output = .{
-        .hook_event_name = "PostToolUse",
-        .additional_context = "About the result.",
-    } } };
-    var callbacks: [2][1]zeptos.hooks.Callback = undefined;
+    var before: Answering(.tool_call) = .{ .answer = .{ .context = "About the call." } };
+    var after: Answering(.tool_result) = .{ .answer = .{ .context = "About the result." } };
     {
         var mock: Mock = try .start("zeptos/hook-restart.json", record);
         defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
             .plugins = &.{zeptos.plugins.workspace(.{ .root = record })},
-            .hooks = .{
-                .pre_tool_use = &before.matchers(&callbacks[0]),
-                .post_tool_use = &after.matchers(&callbacks[1]),
-            },
             .store = memory.store(),
         });
         defer client.deinit();
+        try client.on(.tool_call, before.listener());
+        try client.on(.tool_result, after.listener());
         const opened: zeptos.Session.Options = .{
             .id = "s1",
             .model = "custom-claude",
@@ -4003,11 +4156,7 @@ test "a turn whose hook shortened a result past the limit resumes from its log" 
     defer testing.allocator.free(long);
     @memset(long, 'x');
     var weather: Weather = .{ .answer = .{ .text = long } };
-    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
-        .hook_event_name = "PostToolUse",
-        .updated_tool_output = "-",
-    } } };
-    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    var hook: Answering(.tool_result) = .{ .answer = .{ .result = "-" } };
     // The store took the second model call, whose history holds what the hook answered, and
     // refused its reply.
     var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 4 };
@@ -4020,10 +4169,10 @@ test "a turn whose hook shortened a result past the limit resumes from its log" 
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
             .plugins = &.{weather.plugin()},
             .defaults = &.{},
-            .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
             .store = disk.store(),
         });
         defer client.deinit();
+        try client.on(.tool_result, hook.listener());
         const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
         defer session.deinit();
         if (process == 0) {
@@ -4081,11 +4230,7 @@ fn resumePastLimit(arena: std.mem.Allocator, look: *LongLook, refusals: []const 
     defer testing.allocator.free(long);
     @memset(long, 'x');
     look.text = long;
-    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
-        .hook_event_name = "PostToolUse",
-        .updated_tool_output = "-",
-    } } };
-    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    var hook: Answering(.tool_result) = .{ .answer = .{ .result = "-" } };
     var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 0 };
     defer disk.memory.deinit();
     var sent: [2][]const u8 = .{ "", "" };
@@ -4104,12 +4249,12 @@ fn resumePastLimit(arena: std.mem.Allocator, look: *LongLook, refusals: []const 
                 .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
                 .plugins = &.{look.plugin()},
                 .defaults = &.{},
-                .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
                 .permission_mode = .ask,
                 .permit = .{ .ctx = look, .call = LongLook.permit },
                 .store = disk.store(),
             });
             defer client.deinit();
+            try client.on(.tool_result, hook.listener());
             const session = try client.session(.{ .id = "s1", .model = "custom-claude" });
             defer session.deinit();
             if (process == 0) _ = try session.send(.{ .prompt = "Look.", .request_id = "r1" });
@@ -4162,17 +4307,16 @@ test "a cancel while a turn takes its structured output from its log ends it can
     // no step left.
     var disk: RefusesOnce = .{ .memory = .init(testing.allocator), .after = 5 };
     defer disk.memory.deinit();
-    var hook: Answering = .{ .output = .{} };
-    var callbacks: [1]zeptos.hooks.Callback = undefined;
+    var hook: Answering(.tool_result) = .{ .answer = .{} };
     var mock: Mock = try .start("zeptos/bash-structured-output.json", null);
     defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
     var client: zeptos.Client = try .init(testing.allocator, io, .{
         .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
         .plugins = &.{zeptos.plugins.workspace(.{ .root = root })},
-        .hooks = .{ .post_tool_use = &hook.matchers(&callbacks) },
         .store = disk.store(),
     });
     defer client.deinit();
+    try client.on(.tool_result, hook.listener());
     const opened: zeptos.Session.Options = .{
         .id = "s1",
         .model = "custom-claude",
@@ -7757,20 +7901,28 @@ const SweepTurn = struct {
     output_schema: ?[]const u8 = null,
 };
 
-/// A hook that adds context to every event and asks for a permit with a rewritten input.
-fn sweepHook(_: ?*anyopaque, input: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
-    if (std.mem.eql(u8, input.hook_event_name, "Stop")) return .{};
-    const pre = std.mem.eql(u8, input.hook_event_name, "PreToolUse");
-    const one = std.mem.indexOf(u8, input.tool_input, "echo one") != null;
-    return .{ .hook_specific_output = .{
-        .hook_event_name = input.hook_event_name,
-        .additional_context = "Context.",
-        .permission_decision = if (pre) .ask else null,
-        .updated_input = if (pre and !one and std.mem.eql(u8, input.tool_name, "Bash"))
-            "{\"command\":\"echo hooked\"}"
-        else
-            null,
-    } };
+/// Adds listeners that give each event but the last context, and ask for a permit with a rewritten
+/// input.
+fn sweepListeners(client: *zeptos.Client) !void {
+    inline for (.{ .session_start, .prompt_submit, .tool_call, .tool_result, .turn_end }) |event| {
+        const Answers = struct {
+            fn run(
+                _: ?*anyopaque,
+                input: zeptos.hooks.Event.Input(event),
+            ) anyerror!zeptos.hooks.Event.Answer(event) { // tidy: vtable
+                if (event == .turn_end) return .{};
+                if (event != .tool_call) return .{ .context = "Context." };
+                const one = std.mem.indexOf(u8, input.input, "echo one") != null;
+                const bash = std.mem.eql(u8, input.tool, "Bash");
+                return .{
+                    .context = "Context.",
+                    .decision = .ask,
+                    .input = if (bash and !one) "{\"command\":\"echo hooked\"}" else null,
+                };
+            }
+        };
+        try client.on(event, .{ .run = Answers.run });
+    }
 }
 
 fn sweepPermit(_: ?*anyopaque, call: zeptos.plugin.ToolCall) ?[]const u8 {
@@ -7944,8 +8096,6 @@ fn sweepProcess(
     if (turn.code_mode) plugins.appendAssumeCapacity(
         zeptos.plugins.codeMode(),
     );
-    const matchers: []const zeptos.hooks.Matcher =
-        if (turn.gated) &.{.{ .hooks = &.{.{ .run = sweepHook }} }} else &.{};
     var client: zeptos.Client = try .init(
         gpa,
         clock,
@@ -7953,18 +8103,12 @@ fn sweepProcess(
             .providers = &.{provider},
             .plugins = plugins.items,
             .store = if (turn.store) store else null,
-            .hooks = .{
-                .session_start = matchers,
-                .user_prompt_submit = matchers,
-                .pre_tool_use = matchers,
-                .post_tool_use = matchers,
-                .stop = matchers,
-            },
             .permission_mode = if (turn.gated) .ask else .bypass,
             .permit = if (turn.gated) .{ .call = sweepPermit } else null,
         },
     );
     defer client.deinit();
+    if (turn.gated) try sweepListeners(&client);
     const session = try client.session(.{
         .id = "s1",
         .model = turn.model,
@@ -8274,7 +8418,6 @@ const Brain = struct {
         cut_bytes: u32 = 0,
         max_connections: u32 = 1024,
         head_ms: u32 = 60_000,
-        hooks: zeptos.hooks.Hooks = .{},
         host: ?zeptos.server.Host = null,
         idle_ms: u32 = 1000,
         namespaces: []const ?[]const u8 = &.{},
@@ -8292,7 +8435,6 @@ const Brain = struct {
             .providers = providers,
             .plugins = o.plugins,
             .defaults = &.{},
-            .hooks = o.hooks,
             .store = store,
         });
         b.server = try .init(&b.client, .{
@@ -9484,17 +9626,14 @@ test "a store server's fallback brain runs an input that no device runs, and fre
 test "a store server's brain calls the model before the store took the prompt's events" {
     keepCancels();
     try callsEarly(null);
-    var hook: Answering = .{ .output = .{ .hook_specific_output = .{
-        .hook_event_name = "UserPromptSubmit",
-        .additional_context = "The goal is green.",
-    } } };
+    var hook: Answering(.prompt_submit) = .{ .answer = .{ .context = "The goal is green." } };
     try callsEarly(&hook);
     try testing.expectEqual(1, hook.asked);
 }
 
 /// Sends a prompt whose events the store holds back until the model has the call. `hook` answers
 /// for the prompt first, and its context is in that call.
-fn callsEarly(hook: ?*Answering) !void {
+fn callsEarly(hook: ?*Answering(.prompt_submit)) !void {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -9509,16 +9648,13 @@ fn callsEarly(hook: ?*Answering) !void {
     defer watched.memory.deinit();
     watched.hold_before = true;
     watched.hold = "\"type\":\"input.accepted\"";
-    var callbacks: [1]zeptos.hooks.Callback = undefined;
-    const matchers = if (hook) |h| h.matchers(&callbacks) else undefined;
     const providers = [_]zeptos.providers.Provider{
         zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
     };
     var brain: Brain = undefined;
-    try brain.start(watched.store(), &providers, .{
-        .hooks = if (hook == null) .{} else .{ .user_prompt_submit = &matchers },
-    });
+    try brain.start(watched.store(), &providers, .{});
     defer brain.stop();
+    if (hook) |h| try brain.client.on(.prompt_submit, h.listener());
     var remote = brain.remote(asUser("ana/viem"));
     defer remote.deinit();
     const ana = remote.store();
@@ -9547,15 +9683,13 @@ test "a hook answers for a prompt sent during a turn once the store holds the ro
     defer memory.deinit();
     const inner = memory.store();
     var hook: Records = .{ .store = inner };
-    const matchers = [_]zeptos.hooks.Matcher{
-        .{ .hooks = &.{.{ .ctx = &hook, .run = Records.run }} },
-    };
     const providers = [_]zeptos.providers.Provider{
         zeptos.providers.anthropic(.{ .api_key = "test", .base_url = mock.url() }),
     };
     var brain: Brain = undefined;
-    try brain.start(inner, &providers, .{ .hooks = .{ .user_prompt_submit = &matchers } });
+    try brain.start(inner, &providers, .{});
     defer brain.stop();
+    try brain.client.on(.prompt_submit, .{ .ctx = &hook, .run = Records.run });
     // Both wait in the inbox before a brain reads it, so the second joins the first's turn.
     try inner.append(inner.ctx, "inbox/viem/s1", 0, &.{
         "{\"msg\":{\"request_id\":\"r1\",\"text\":\"say hi\",\"type\":\"send\"}}",
@@ -9570,13 +9704,16 @@ test "a hook answers for a prompt sent during a turn once the store holds the ro
     try testing.expect(hook.held);
 }
 
-/// A hook that looks in the journal for the result of a tool call when a turn takes a steer.
+/// A listener that looks in the journal for the result of a tool call when a turn takes a steer.
 const Records = struct {
     store: zeptos.Store,
     asked: u32 = 0,
     held: bool = false,
 
-    fn run(ctx: ?*anyopaque, input: zeptos.hooks.Input) anyerror!zeptos.hooks.Output { // tidy: vtable
+    fn run(
+        ctx: ?*anyopaque,
+        input: zeptos.hooks.PromptSubmit,
+    ) anyerror!zeptos.hooks.PromptAnswer { // tidy: vtable
         const self: *Records = @ptrCast(@alignCast(ctx.?));
         self.asked += 1;
         if (!std.mem.eql(u8, input.prompt, "also this")) return .{};

@@ -37,7 +37,6 @@ import * as Environment from './internal/Environment.js'
 import * as Files from './internal/Files.js'
 import * as Follow from './internal/Follow.js'
 import * as Pages from './internal/History.js'
-import * as Hooks from './internal/Hooks.js'
 import type * as Engine from './internal/Engine.js'
 import * as Inbox from './internal/Inbox.js'
 import * as Live from './internal/Live.js'
@@ -596,7 +595,20 @@ export async function create<
   )
   const permit =
     shared.options.permit ?? (() => 'No permit handler is configured, so this call was denied.')
-  const hooks = shared.options.hooks
+  /** `engine` with the listeners' events, which it learns now and whenever they change. */
+  const listening = (engine: Engine.Engine, agentId?: number): Engine.Engine => {
+    const unwatch = shared.hooks.watch({
+      agent: agentId !== undefined,
+      told: (hooks) => void engine.command({ type: 'hooks', hooks }),
+    })
+    return {
+      ...engine,
+      close() {
+        unwatch()
+        engine.close()
+      },
+    }
+  }
   /** Reports what an operation of an engine's host threw, and closes the session. */
   const fail = (error: unknown) => {
     emit('error', { error, event: undefined })
@@ -1185,7 +1197,7 @@ export async function create<
         let childJournaled = journals.get(child.id)?.length ?? 0
         childRoute.resumed = childJournaled > 0
         journals.delete(child.id)
-        const engine = module.open({
+        const unheard = module.open({
           call: (call) =>
             AgentTree.names.has(call.name)
               ? state.tree!.call({
@@ -1248,6 +1260,8 @@ export async function create<
             emit('child', { events: [event], id: child.id, sessionId: child.session })
           },
           fail,
+          hook: (payload, signal) =>
+            shared.hooks.run({ agentId: child.id, payload, sessionId: id, signal }),
           permit: async (call) =>
             permit({
               callId: call.id,
@@ -1292,6 +1306,7 @@ export async function create<
               }
             : {}),
         })
+        const engine = listening(unheard, child.id)
         if (!childRoute.close) return engine
         return {
           ...engine,
@@ -1361,7 +1376,7 @@ export async function create<
 
   const cells = openCells()
   let restoring = true
-  state.engine = module.open({
+  const engine = module.open({
     call(call) {
       if (state.tree && AgentTree.names.has(call.name))
         return state.tree.call({
@@ -1484,7 +1499,7 @@ export async function create<
         })
     },
     fail,
-    ...(hooks ? { hook: (payload, signal) => Hooks.run(hooks, { payload, signal }) } : {}),
+    hook: (payload, signal) => shared.hooks.run({ payload, sessionId: id, signal }),
     permit: async (call) =>
       permit({
         callId: call.id,
@@ -1530,6 +1545,8 @@ export async function create<
       : {}),
   })
 
+  state.engine = listening(engine)
+
   // Only the root session answers with the structured output. An agent answers with
   // `submit_result`.
   const window = state.windowOf?.(state.model) ?? 0
@@ -1542,8 +1559,6 @@ export async function create<
     default_hand: defaultHand,
     session_id: id,
     journal: true,
-    // Only the root session runs the client's hooks. Agents of its tree take none.
-    ...(hooks ? { hooks: Hooks.events(hooks) } : {}),
     ...(options.outputSchema ? { output_schema: options.outputSchema } : {}),
   })
   // The journal's rows are already base64, and the restored turn's events continue the log's seq.

@@ -749,17 +749,17 @@
    "costUsd": 0.0007
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_01Echo",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_01Echo",
+   "command": "echo hi",
+   "input": {
     "command": "echo hi",
     "description": "Print hi"
    },
-   "tool_response": "hi"
+   "result": "hi",
+   "tool": "Bash"
   }
  ],
  "store": {

@@ -175,17 +175,20 @@ const Scenario = struct {
     /// The MCP servers whose tools `tools` holds. A tool's `result` is then the JSON text of the
     /// server's `CallToolResult`.
     servers: []const zeptos.plugin.McpServer = &.{},
-    /// Hooks by Claude Code's event name, each one callback (`HookSpec`). The transcript then
-    /// records every input a callback read, in order, under `hooks`.
-    hooks: ?std.json.ArrayHashMap([]const HookSpec) = null,
+    /// The client's listeners in order (`ListenerSpec`). The transcript then records every event a
+    /// listener read, in order, under `asked`.
+    listeners: ?[]const ListenerSpec = null,
     steps: []const Step,
 };
 
-/// One hook: its matcher and the outputs, in Claude Code's shape, that its callback returns in
-/// turn, the last for every later call. A `null` output makes the callback fail.
-const HookSpec = struct {
-    matcher: []const u8 = "",
-    outputs: []const std.json.Value,
+/// One listener: its event, the tools or session sources it answers for, joined by `|`, or empty
+/// for all, and the answers it returns in turn, the last for every later event. A `null` answer
+/// makes the listener fail. The client adds the listener once the ones before it read `after` events.
+const ListenerSpec = struct {
+    on: []const u8,
+    after: u32 = 0,
+    @"for": []const u8 = "",
+    answers: []const std.json.Value,
 };
 
 const ToolSpec = struct {
@@ -612,12 +615,14 @@ const Tools = struct {
     }
 };
 
-/// A scenario's hook callback: it records each input it reads and returns its spec's outputs in
-/// turn.
-const Hook = struct {
-    spec: HookSpec,
-    event: []const u8,
+/// A scenario's listener: it records each event it reads and returns its spec's answers in turn.
+const Asked = struct {
+    spec: ListenerSpec,
+    client: *zeptos.Client,
     log: *std.json.Array,
+    /// Every listener of the scenario, of which some wait for their `after`.
+    all: []Asked,
+    added: bool = false,
     /// In the sweep, a question is asked again after the crash when no record holds its answer, and
     /// gets its latest answer. A batch can ask several about its calls, which their ids tell apart.
     /// Of the others, only the last one before the crash can come again.
@@ -628,53 +633,99 @@ const Hook = struct {
     /// asks those again too, so they do not count here.
     refused: ?usize = null,
 
-    fn run(
-        ctx: ?*anyopaque,
-        input: zeptos.hooks.Input,
-    ) anyerror!zeptos.hooks.Output { // tidy: vtable
-        const self: *Hook = @ptrCast(@alignCast(ctx.?));
+    /// Adds the listener to its client once it is due.
+    fn add(self: *Asked) !void {
+        if (self.added or self.log.items.len < self.spec.after) return;
+        self.added = true;
+        const name = try std.mem.replaceOwned(u8, self.log.allocator, self.spec.on, ".", "_");
+        const event = std.meta.stringToEnum(zeptos.hooks.Event, name) orelse
+            return error.UnknownEvent;
+        switch (event) {
+            inline else => |named| try self.client.on(named, self.listener(named)),
+        }
+    }
+
+    /// The listener for `event`, whose strings and JSON the transcript names as TypeScript does.
+    fn listener(self: *Asked, comptime event: zeptos.hooks.Event) zeptos.hooks.Listener(event) {
+        const Answers = struct {
+            fn run(ctx: ?*anyopaque, input: event.Input()) anyerror!event.Answer() { // tidy: vtable
+                const asked: *Asked = @ptrCast(@alignCast(ctx.?));
+                if (event == .@"error") {
+                    _ = try asked.record(input);
+                    return;
+                }
+                const about = comptime event == .tool_call or event == .tool_result;
+                const subject =
+                    if (about) input.tool else if (event == .session_start) input.source else "";
+                if (!asked.wants(subject)) return .{};
+                const value = try asked.next(
+                    try asked.record(input),
+                    if (about) input.call_id else "",
+                );
+                return answer(event.Answer(), input.arena, value);
+            }
+        };
+        return .{ .ctx = self, .run = Answers.run };
+    }
+
+    fn wants(self: *const Asked, subject: []const u8) bool {
+        if (self.spec.@"for".len == 0) return true;
+        var names = std.mem.splitScalar(u8, self.spec.@"for", '|');
+        while (names.next()) |name| if (std.mem.eql(u8, name, subject)) return true;
+        return false;
+    }
+
+    /// The transcript's entry for `input`, without its session.
+    fn record(self: *Asked, input: anytype) !std.json.Value {
         const a = self.log.allocator;
         var entry: std.json.ObjectMap = .empty;
-        try entry.put(a, "matcher", .{ .string = self.spec.matcher });
-        try entry.put(a, "hook_event_name", .{ .string = try a.dupe(u8, input.hook_event_name) });
+        try entry.put(a, "on", .{ .string = self.spec.on });
         inline for (.{
-            "tool_name",
-            "tool_use_id",
-            "prompt",
-            "source",
-            "last_assistant_message",
-        }) |name| {
-            if (@field(input, name).len > 0) try entry.put(
-                a,
-                name,
-                .{ .string = try a.dupe(u8, @field(input, name)) },
-            );
-        }
-        inline for (.{ "tool_input", "tool_response" }) |name| {
-            if (@field(input, name).len > 0) try entry.put(
-                a,
-                name,
-                try std.json.parseFromSliceLeaky(std.json.Value, a, @field(input, name), .{}),
-            );
-        }
-        if (std.mem.eql(u8, input.hook_event_name, "Stop")) try entry.put(
-            a,
-            "stop_hook_active",
-            .{ .bool = input.stop_hook_active },
-        );
+            .{ "agent_id", "agentId" }, .{ "call_id", "callId" },
+            .{ "command", "command" },  .{ "continued", "continued" },
+            .{ "event", "event" },      .{ "input", "input" },
+            .{ "message", "message" },  .{ "prompt", "prompt" },
+            .{ "result", "result" },    .{ "source", "source" },
+            .{ "tool", "tool" },
+        }) |names| if (@hasField(@TypeOf(input), names[0])) {
+            const field = @field(input, names[0]);
+            const json = std.mem.eql(u8, names[0], "input") or std.mem.eql(u8, names[0], "result");
+            const value: ?std.json.Value = switch (@TypeOf(field)) {
+                bool => .{ .bool = field },
+                ?u32 => if (field) |id| .{ .integer = id } else null,
+                ?[]const u8 => if (field) |text| .{ .string = try a.dupe(u8, text) } else null,
+                []const u8 => if (json)
+                    try std.json.parseFromSliceLeaky(
+                        std.json.Value,
+                        a,
+                        try a.dupe(u8, field),
+                        .{},
+                    )
+                else
+                    .{ .string = try a.dupe(u8, field) },
+                zeptos.hooks.Event => .{
+                    .string = try std.mem.replaceOwned(u8, a, @tagName(field), "_", "."),
+                },
+                else => comptime unreachable,
+            };
+            if (value) |v| try entry.put(a, names[1], v);
+        };
         try self.log.append(.{ .object = entry });
-        const question = try std.json.Stringify.valueAlloc(
-            a,
-            std.json.Value{ .object = entry },
-            .{},
-        );
+        for (self.all) |*other| try other.add();
+        return .{ .object = entry };
+    }
+
+    /// The spec's answer to the event `entry`, about call `call` if about any.
+    fn next(self: *Asked, entry: std.json.Value, call: []const u8) !std.json.Value {
+        const a = self.log.allocator;
+        const question = try std.json.Stringify.valueAlloc(a, entry, .{});
         const asked = self.questions.items;
         const again: ?usize = again: {
             const probe = self.probe orelse break :again null;
             if (probe.refused != null and self.refused == null) self.refused = asked.len;
             if (!probe.crashed) break :again null;
             defer self.revived = true;
-            const from = if (input.tool_use_id.len > 0)
+            const from = if (call.len > 0)
                 0
             else if (self.revived) asked.len else asked.len -| 1;
             var i = asked.len;
@@ -686,83 +737,45 @@ const Hook = struct {
         };
         if (again == null) try self.questions.append(a, question);
         const turn = again orelse self.questions.items.len - 1;
-        const value = self.spec.outputs[@min(turn, self.spec.outputs.len - 1)];
-        return output(input.arena, value);
+        return self.spec.answers[@min(turn, self.spec.answers.len - 1)];
     }
 
-    /// `value`, a hook output in Claude Code's shape, as the SDK's.
-    fn output(arena: std.mem.Allocator, value: std.json.Value) !zeptos.hooks.Output {
-        const o = switch (value) {
-            .object => |o| o,
-            else => return error.HookFailed,
-        };
-        var out: zeptos.hooks.Output = .{};
-        if (o.get("decision")) |d| out.decision = std.meta.stringToEnum(
-            zeptos.hooks.Decision,
-            d.string,
-        ) orelse return error.UnknownDecision;
-        if (o.get("reason")) |r| out.reason = r.string;
-        const specific = (o.get("hookSpecificOutput") orelse return out).object;
-        var s: zeptos.hooks.Specific = .{
-            .hook_event_name = specific.get("hookEventName").?.string,
-        };
-        if (specific.get("permissionDecision")) |d| s.permission_decision = std.meta.stringToEnum(
-            zeptos.hooks.PermissionDecision,
-            d.string,
-        ) orelse return error.UnknownDecision;
-        if (specific.get("permissionDecisionReason")) |r| s.permission_decision_reason = r.string;
-        if (specific.get("additionalContext")) |c| s.additional_context = c.string;
-        if (specific.get("updatedToolOutput")) |t| s.updated_tool_output = t.string;
-        if (specific.get("updatedInput")) |i| s.updated_input = try std.json.Stringify.valueAlloc(
-            arena,
-            i,
-            .{},
-        );
-        out.hook_specific_output = s;
+    /// `value`, a spec's answer, as the SDK's.
+    fn answer(comptime Answer: type, arena: std.mem.Allocator, value: std.json.Value) !Answer {
+        if (value != .object) return error.ListenerFailed;
+        var out: Answer = .{};
+        for (value.object.keys(), value.object.values()) |key, field| {
+            var known = false;
+            inline for (@typeInfo(Answer).@"struct".field_names) |name| {
+                if (std.mem.eql(u8, name, key)) {
+                    known = true;
+                    if (comptime std.mem.eql(u8, name, "decision")) {
+                        const decision = std.meta.stringToEnum(zeptos.hooks.Decision, field.string);
+                        @field(out, name) = decision orelse return error.UnknownDecision;
+                    } else @field(out, name) = if (field == .string)
+                        field.string
+                    else
+                        try std.json.Stringify.valueAlloc(arena, field, .{});
+                }
+            }
+            if (!known) return error.UnknownAnswer;
+        }
         return out;
     }
 };
 
-/// The client's hooks for a scenario's `hooks`, whose callbacks record into `log`.
-fn scenarioHooks(
+/// Adds a scenario's `listeners` to `client`, which record into `log`.
+fn addListeners(
     arena: std.mem.Allocator,
-    specs: std.json.ArrayHashMap([]const HookSpec),
+    client: *zeptos.Client,
+    specs: []const ListenerSpec,
     log: *std.json.Array,
     probe: ?*sweep.Probe,
-) !zeptos.Hooks {
-    var hooks: zeptos.Hooks = .{};
-    for (specs.map.keys(), specs.map.values()) |event, list| {
-        const matchers = try arena.alloc(zeptos.hooks.Matcher, list.len);
-        for (matchers, list) |*m, spec| {
-            const hook = try arena.create(Hook);
-            hook.* = .{ .spec = spec, .event = event, .log = log, .probe = probe };
-            const callbacks = try arena.alloc(zeptos.hooks.Callback, 1);
-            callbacks[0] = .{ .ctx = hook, .run = Hook.run };
-            m.* = .{ .matcher = spec.matcher, .hooks = callbacks };
-        }
-        if (std.mem.eql(
-            u8,
-            event,
-            "SessionStart",
-        )) hooks.session_start = matchers else if (std.mem.eql(
-            u8,
-            event,
-            "UserPromptSubmit",
-        )) hooks.user_prompt_submit = matchers else if (std.mem.eql(
-            u8,
-            event,
-            "PreToolUse",
-        )) hooks.pre_tool_use = matchers else if (std.mem.eql(
-            u8,
-            event,
-            "PostToolUse",
-        )) hooks.post_tool_use = matchers else if (std.mem.eql(
-            u8,
-            event,
-            "Stop",
-        )) hooks.stop = matchers else return error.UnknownHookEvent;
-    }
-    return hooks;
+) !void {
+    const all = try arena.alloc(Asked, specs.len);
+    for (specs, all) |spec, *asked|
+        asked.* = .{ .spec = spec, .client = client, .log = log, .all = all, .probe = probe };
+    for (all) |*asked| try asked.add();
 }
 
 /// A running `zeptos-mock` recording into `record`.
@@ -1025,13 +1038,7 @@ fn run(
         .io = io,
     };
     if (probe) |p| p.inner = if (scenario.storeFails != null) failing.store() else memory.store();
-    var hook_log: std.json.Array = .init(arena);
-    const hooks: zeptos.Hooks = if (scenario.hooks) |h| try scenarioHooks(
-        arena,
-        h,
-        &hook_log,
-        probe,
-    ) else .{};
+    var asked_log: std.json.Array = .init(arena);
     var client: zeptos.Client = try .init(gpa, Network.over(io, scenario.refused), .{
         .providers = if (std.mem.eql(u8, provider.id, second.id) or
             (scenario.session.maxDepth > 0 and !scenario.mixed))
@@ -1049,7 +1056,6 @@ fn run(
         } else return error.UnknownPermit else null,
         .parallel_tools = scenario.parallelTools,
         .eager_calls = scenario.eagerCalls,
-        .hooks = hooks,
         .deadlines = if (scenario.deadlines) |d| .{
             .stall_ms = d.stallMs orelse (@FieldType(zeptos.Client.Options, "deadlines"){}).stall_ms,
             .attempt_ms = d.attemptMs orelse (@FieldType(zeptos.Client.Options, "deadlines"){}).attempt_ms,
@@ -1061,6 +1067,7 @@ fn run(
         .environ_map = environ,
     });
     defer client.deinit();
+    if (scenario.listeners) |specs| try addListeners(arena, &client, specs, &asked_log, probe);
     const options: zeptos.Session.Options = .{
         .id = scenario.session.id,
         .model = scenario.session.model,
@@ -1209,10 +1216,10 @@ fn run(
             try normalize(arena, io, .{ .array = requests }, root),
     );
     try transcript.put(arena, "results", try normalize(arena, io, .{ .array = results }, root));
-    if (scenario.hooks != null) try transcript.put(
+    if (scenario.listeners != null) try transcript.put(
         arena,
-        "hooks",
-        try normalize(arena, io, .{ .array = hook_log }, root),
+        "asked",
+        try normalize(arena, io, .{ .array = asked_log }, root),
     );
 
     // Each scope under its normalized name, sorted, and a name that normalizes alike, such as

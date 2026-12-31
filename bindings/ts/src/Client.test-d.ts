@@ -3,7 +3,7 @@
  * plugins' `clientActions` add, and only those, and each hook reads its own event's input.
  * @module
  */
-import { Client, type Hook, Plugin, Store } from 'zeptos'
+import { Client, Plugin, Store } from 'zeptos'
 import { login, server, trajectory } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 
@@ -52,39 +52,37 @@ test("`login()` puts its issuer's login on the client", () => {
   expectTypeOf(client.login.issuer).toEqualTypeOf<'claude'>()
 })
 
-test("each hook reads its own event's input, and returns Claude Code's output", () => {
-  Client.create({
-    hooks: {
-      PreToolUse: [
-        {
-          hooks: [
-            (input) => {
-              expectTypeOf(input.toolName).toEqualTypeOf<string>()
-              // @ts-expect-error A PreToolUse hook reads no result.
-              void input.toolResponse
-              return {
-                hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
-              }
-            },
-          ],
-          matcher: 'Bash',
-        },
-      ],
-      Stop: [
-        {
-          hooks: [
-            (input) => {
-              expectTypeOf(input.stopHookActive).toEqualTypeOf<boolean>()
-              return { decision: 'block', reason: 'Run the tests first.' }
-            },
-          ],
-        },
-      ],
-    },
-    providers: [anthropic()],
+test("each listener reads its own event, and returns that event's answer", () => {
+  const client = Client.create({ providers: [anthropic()] })
+
+  client.on('tool.call', (event) => {
+    expectTypeOf(event.tool).toEqualTypeOf<string>()
+    expectTypeOf(event.command).toEqualTypeOf<string | undefined>()
+    expectTypeOf(event.agentId).toEqualTypeOf<number | undefined>()
+    // @ts-expect-error A call has no result yet.
+    void event.result
+    if (event.tool === 'Bash') return { deny: 'Not here.' }
   })
+  client.on('tool.result', async (event) => {
+    expectTypeOf(event.result).toEqualTypeOf<unknown>()
+    return { context: 'Checked.', result: 'ok' }
+  })
+  client.on('turn.end', (event) => {
+    expectTypeOf(event.continued).toEqualTypeOf<boolean>()
+    if (!event.continued) return { continue: 'Run the tests first.' }
+  })
+  client.on('error', (failure) => {
+    expectTypeOf(failure.error).toEqualTypeOf<unknown>()
+    expectTypeOf(failure.event).toEqualTypeOf<string | undefined>()
+  })
+  client.on('session.start', () => {})
 
   // @ts-expect-error `stop` is no decision.
-  const invalid: Hook.Output = { decision: 'stop' }
-  void invalid
+  client.on('tool.call', () => ({ decision: 'stop' }))
+  // @ts-expect-error A denied call takes no input.
+  client.on('tool.call', () => ({ deny: 'No.', input: {} }))
+  // @ts-expect-error A turn's end takes no context.
+  client.on('turn.end', () => ({ context: 'More.' }))
+  // @ts-expect-error No event has this name.
+  client.on('tool.before', () => {})
 })

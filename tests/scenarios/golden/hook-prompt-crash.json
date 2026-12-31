@@ -191,20 +191,17 @@
    "costUsd": 0.00032
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "startup",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "startup",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "startup"
   },
   {
-   "matcher": "resume",
-   "hook_event_name": "SessionStart",
+   "on": "session.start",
    "source": "resume"
   }
  ],

@@ -307,9 +307,11 @@ fn run(w: *World, p: *Proc) void {
     const gpa = p.heap.allocator();
     sleepMs(io, p.start_ms);
     var handle: Handle = .{ .w = w, .process = p.id };
+    var listeners: sdk.hooks.Listeners = .{ .gpa = gpa, .io = io };
     const client: sdk.Client = .{
         .gpa = gpa,
         .io = io,
+        .listeners = &listeners,
         .options = .{ .providers = &.{}, .store = handle.store() },
     };
     switch (p.kind) {

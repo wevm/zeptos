@@ -1,146 +1,128 @@
 /**
- * Hooks: callbacks the engine calls at points of a turn, which may block an action, rewrite a tool
- * call's input or output, or add context the model reads. The shape is Claude Code's Agent SDK
- * `hooks` option: each event holds matchers, and each matcher holds callbacks that return Claude
- * Code's hook output. The claude harness serves them. `src/sdk/hooks.zig` mirrors this module, and
- * its callbacks return at once with no `signal`, since the Zig session performs one operation at a
- * time.
+ * Hook listeners: functions that a client asks at five points of a turn, on every harness. A
+ * listener returns what should change, or nothing when it has no opinion. `client.on` adds one.
  *
- * When the process ends before the session stores an answer, a resumed turn runs the callback again,
- * so its own effects must be safe to repeat.
+ * Listeners of an event run one at a time, in the order the client added them. Each reads a tool's
+ * input as the ones before it changed it, and the first `deny` ends the round. A listener added
+ * during a turn answers from the next event on.
+ *
+ * When the process ends before the session stores an answer, a resumed turn asks again, so a
+ * listener's own effects must be safe to repeat. `src/sdk/hooks.zig` mirrors this module.
  * @module
  */
 
-/** Each event's matchers, in the order they run, keyed by Claude Code's event name. */
-export type Hooks = {
+/** What each event's listener reads, by the event's name. */
+export type Events = {
   /**
-   * After a tool call ran without an error. Blocks, which the model reads beside the result,
-   * replaces its output, or adds context. It can run twice about one call after a crash, and
-   * `toolUseId` names the call it already handled.
+   * Before a model reads a prompt, also one sent with `steer` or by an agent. Asked for the lead
+   * only.
    */
-  PostToolUse?: readonly Matcher<'PostToolUse'>[] | undefined
-  /**
-   * Before a tool call runs, in its permit's place. Allows, asks, denies, rewrites its input, or
-   * adds context. Calls nested in a Code Mode cell come here too.
-   */
-  PreToolUse?: readonly Matcher<'PreToolUse'>[] | undefined
-  /** Once a session, before its first turn's first model call. Adds context. */
-  SessionStart?: readonly Matcher<'SessionStart'>[] | undefined
-  /**
-   * When the model ends its turn. A block sends the reason to the model and keeps the turn going,
-   * up to eight times a turn.
-   */
-  Stop?: readonly Matcher<'Stop'>[] | undefined
-  /**
-   * Before a model reads a prompt. Blocks the turn it would start, or drops a prompt sent with
-   * `steer`, or adds context.
-   */
-  UserPromptSubmit?: readonly Matcher<'UserPromptSubmit'>[] | undefined
-}
-
-/** An event a hook can answer. */
-export type Event = keyof Hooks
-
-/** Callbacks that run for the event when `matcher` matches. */
-export type Matcher<event extends Event = Event> = {
-  /** The callbacks, in order. */
-  hooks: readonly Callback<event>[]
-  /**
-   * The tool names, or SessionStart's sources, the callbacks run for, separated by `|`. Claude
-   * Code also reads a regular expression, which zeptos does not.
-   * @default '*', which matches any
-   */
-  matcher?: string | undefined
-}
-
-/**
- * Returns the hook's output, or nothing to add nothing. A callback that throws adds nothing, as a
- * Claude Code callback that throws.
- */
-export type Callback<event extends Event = Event> = (
-  input: Input<event>,
-  options: Callback.Options,
-) => Output | undefined | Promise<Output | undefined>
-
-export declare namespace Callback {
-  /** What a callback receives beside its input. */
-  type Options = {
-    /** Aborts when the engine no longer waits for the answer, such as after a cancel. */
-    signal: AbortSignal
-  }
-}
-
-/** What a hook reads for each event: Claude Code's hook input, in camelCase. */
-export type Input<event extends Event = Event> = Inputs[event]
-
-/** The input of every event, by its name. */
-export type Inputs = {
-  /** After a tool call ran. */
-  PostToolUse: ToolInput<'PostToolUse'> & {
-    /** The result: its text, or a cell's output object. */
-    toolResponse: unknown
-  }
-  /** Before a tool call runs. */
-  PreToolUse: ToolInput<'PreToolUse'>
-  /** Once a session. */
-  SessionStart: {
-    /** The event's name. */
-    hookEventName: 'SessionStart'
-    /** `resume` for a session restored from its store. */
-    source: 'resume' | 'startup'
-  }
-  /** When the model ends its turn. */
-  Stop: {
-    /** The event's name. */
-    hookEventName: 'Stop'
-    /** The text of the model's last reply. */
-    lastAssistantMessage: string
-    /** Whether a Stop hook already kept this turn going. */
-    stopHookActive: boolean
-  }
-  /** Before a turn's first model call. */
-  UserPromptSubmit: {
-    /** The event's name. */
-    hookEventName: 'UserPromptSubmit'
+  'prompt.submit': Origin & {
     /** The prompt. */
     prompt: string
   }
+  /** Before the first prompt after a session opens. Asked for the lead only. */
+  'session.start': Origin & {
+    /** `resume` for a session restored from its store. */
+    source: 'resume' | 'startup'
+  }
+  /** Before a tool call runs, in its permit's place, also one from a Code Mode cell. */
+  'tool.call': ToolCall
+  /** After a tool call ran without an error. */
+  'tool.result': ToolCall & {
+    /** The result: its text, or a cell's output object. */
+    result: unknown
+  }
+  /** When the model would end its turn. Asked for the lead only. */
+  'turn.end': Origin & {
+    /** Whether a listener already kept this turn going. */
+    continued: boolean
+    /** The text of the model's last reply. */
+    message: string
+  }
 }
 
-/** The input of a tool event. */
-export type ToolInput<event extends 'PostToolUse' | 'PreToolUse'> = {
-  /** The event's name. */
-  hookEventName: event
-  /** The tool's input. PostToolUse reads the input the call ran with. */
-  toolInput: unknown
-  /** The tool's name. */
-  toolName: string
-  /** The model's id for the call. */
-  toolUseId: string
+/** An event a listener can answer. */
+export type Event = keyof Events
+
+/** What each event's listener may return, by the event's name. */
+export type Answers = {
+  /** Adds context, or blocks the prompt with a reason. */
+  'prompt.submit': Context | Deny
+  /** Adds context. */
+  'session.start': Context
+  /** Denies the call, or decides on it, rewrites its input, and adds context. */
+  'tool.call':
+    | (Context &
+        Deny & {
+          /** A denied call takes no decision. */
+          decision?: undefined
+          /** A denied call takes no input. */
+          input?: undefined
+        })
+    | (Context & {
+        /** `allow` skips the permit, and `ask` asks for it. */
+        decision?: 'allow' | 'ask' | undefined
+        /** A call with an input or a decision is not denied. */
+        deny?: undefined
+        /** The input the call runs with instead. */
+        input?: Record<string, unknown> | undefined
+      })
+  /** Replaces the result the model reads, and adds context. */
+  'tool.result': Context & {
+    /** The text the model reads instead of the result. */
+    result?: string | undefined
+  }
+  /** Keeps the turn going, up to eight times a turn. */
+  'turn.end': {
+    /** What the model reads as the reason to go on. */
+    continue: string
+  }
 }
 
-/** A hook's output, Claude Code's `HookJSONOutput`. An empty object adds nothing. */
-export type Output = {
-  /** `block` denies the action. `approve` allows a tool call. */
-  decision?: 'approve' | 'block' | undefined
-  /** The fields that belong to the event this output answers. */
-  hookSpecificOutput?: SpecificOutput | undefined
-  /** Why the action is blocked, which the model reads. */
-  reason?: string | undefined
+/**
+ * Answers one event, or returns nothing. When a `tool.call` listener throws or misses
+ * `deadlines.hookMs`, the call is denied, since a broken guard must not approve. In the other
+ * events a failure adds nothing. The client's `error` listeners read each failure.
+ */
+export type Listener<event extends Event = Event> = (event: Events[event]) => Results[event]
+
+/** A listener's answer, or nothing. `void` lets a listener without a `return` compile. */
+export type Answer<event extends Event = Event> = Answers[event] | undefined | void
+
+/** What each event's listener may return, with nothing and promises, by the event's name. */
+export type Results = { [event in Event]: Answer<event> | Promise<Answer<event>> }
+
+/** The session that asks. */
+export type Origin = {
+  /** The id in `session.child` of the agent that asks. Absent for the lead. */
+  agentId?: number | undefined
+  /** The id of the session, also when one of its agents asks. */
+  sessionId: string
+  /** Aborts when the engine no longer waits for the answer, such as after a cancel. */
+  signal: AbortSignal
 }
 
-/** The fields of an output that belong to one event. */
-export type SpecificOutput = {
-  /** Context the model reads with the event. */
-  additionalContext?: string | undefined
-  /** The event this output answers. Another event's name fails the hook. */
-  hookEventName: Event
-  /** PreToolUse: overrides `decision`. */
-  permissionDecision?: 'allow' | 'ask' | 'deny' | undefined
-  /** PreToolUse: why, which the model reads on a deny. */
-  permissionDecisionReason?: string | undefined
-  /** PreToolUse: the input the call runs with instead. */
-  updatedInput?: Record<string, unknown> | undefined
-  /** PostToolUse: the result text the model reads instead. */
-  updatedToolOutput?: string | undefined
+/** A tool call. */
+export type ToolCall = Origin & {
+  /** The model's id for the call. After a crash it names a call that was already asked about. */
+  callId: string
+  /** The command line of a shell tool, whatever the harness calls the tool. */
+  command?: string | undefined
+  /** The tool's input. `tool.result` reads the input the call ran with. */
+  input: unknown
+  /** The tool's name on the session's harness, such as `Bash` or `exec_command`. */
+  tool: string
+}
+
+/** Text that the model reads with the event. */
+export type Context = {
+  /** The text. */
+  context?: string | undefined
+}
+
+/** A refusal. */
+export type Deny = {
+  /** Why, which the model reads for a call, and the caller for a prompt. */
+  deny: string
 }

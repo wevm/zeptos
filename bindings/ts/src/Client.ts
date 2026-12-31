@@ -8,6 +8,7 @@ import type * as Hook from './Hook.js'
 import * as Inbox from './Inbox.js'
 import * as Emitter from './internal/Emitter.js'
 import * as Engine from './internal/Engine.js'
+import * as Hooks from './internal/Hooks.js'
 import * as InboxCore from './internal/Inbox.js'
 import * as RemoteCore from './internal/Remote.js'
 import * as Rows from './internal/Rows.js'
@@ -19,13 +20,22 @@ import type * as Provider from './Provider.js'
 import * as Session from './Session.js'
 import * as Store from './Store.js'
 
-/** The events a client emits. */
-export type EventMap = {
-  /** The `server()` plugin failed to answer a request or to run a session. */
-  error: { error: unknown }
+/**
+ * The events a client emits. The listeners of {@link Hook.Events} are asked during a turn, and what
+ * they return changes it.
+ */
+export type EventMap = Hook.Events & {
+  /**
+   * A listener threw or missed `deadlines.hookMs`, and `event` names its event. Or the `server()`
+   * plugin failed to answer a request or to run a session.
+   */
+  error: { error: unknown; event?: string | undefined }
   /** The client opened a session. */
   session: Session.Session
 }
+
+/** What the listeners of each event may return. */
+type Answers = Hook.Results & { [event in 'error' | 'session']: void }
 
 /** @internal The key of a client's private state. */
 export const internal = Symbol('zeptos.client')
@@ -55,7 +65,7 @@ export type Client<
 type Base<
   providers extends readonly Provider.Provider[],
   plugins extends readonly Plugin.Plugin[],
-> = Emitter.Emitter<EventMap> & {
+> = Emitter.Emitter<EventMap, Answers> & {
   /** Disposes every open session, and ends the server's work. Same as {@link dispose}. */
   dispose(): Promise<void>
   /** The inboxes of sessions in the client's store, which other processes may hold. */
@@ -97,6 +107,8 @@ type Internal = {
   endings: Set<() => Promise<void>>
   /** Tells listeners that the client's server failed. */
   fail(error: unknown): void
+  /** Asks the client's listeners, for each session and agent. */
+  hooks: Hooks.Hooks
   /** The inbox module's instance, loaded when a session first has `inbox` or a send uses it. */
   inboxModule(): Promise<InboxCore.Module>
   /** The module's instance, loaded on first use. */
@@ -158,7 +170,14 @@ export function create<
     }
   }
 
-  const { emit, emitter } = Emitter.create<EventMap>()
+  const { answering, emit, emitter } = Emitter.create<EventMap, Answers>({
+    changed: () => hooks.changed(),
+  })
+  const hooks = Hooks.create({
+    fail: (failure) => emit('error', failure),
+    listeners: answering,
+    timeoutMs: options.deadlines?.hookMs ?? 600_000,
+  })
   const sessions = new Map<string, Session.Session>()
   const store = options.store ?? Store.memory()
   let loading: Promise<Engine.Module> | undefined
@@ -178,6 +197,7 @@ export function create<
     },
     endings: new Set(),
     fail: (error) => emit('error', { error }),
+    hooks,
     inboxModule() {
       loadingInbox ??= (async () => {
         const module = options.inboxModule ?? (await InboxCore.compile())
@@ -303,11 +323,11 @@ export declare namespace create {
     compaction?: Session.create.Compaction | undefined
     /**
      * How long a model request may wait for its response head, its body between two reads, and
-     * one whole attempt, and how long a tool call and a permit may take. A missed model deadline
-     * is a timeout the engine retries, and a second one fails the call. `fetch` exposes no
-     * connect step, so the head deadline covers it. A tool call past `toolMs` is aborted and
-     * fails, and a permit past `permitMs` is denied.
-     * @default { attemptMs: 1_800_000, firstByteMs: 600_000, permitMs: 1_800_000, stallMs: 300_000, toolMs: 900_000 }
+     * one whole attempt, and how long a tool call, a permit and a listener's answer may take. A
+     * missed model deadline is a timeout the engine retries, and a second one fails the call.
+     * `fetch` exposes no connect step, so the head deadline covers it. A tool call past `toolMs`
+     * is aborted and fails, and a permit past `permitMs` is denied. A listener past `hookMs` fails.
+     * @default { attemptMs: 1_800_000, firstByteMs: 600_000, hookMs: 600_000, permitMs: 1_800_000, stallMs: 300_000, toolMs: 900_000 }
      */
     deadlines?: create.Deadlines | undefined
     /**
@@ -327,12 +347,6 @@ export declare namespace create {
      * @default the module shipped beside this package, read from disk
      */
     module?: WebAssembly.Module | undefined
-    /**
-     * Callbacks the engine calls before and after tool calls, on a prompt, at a turn's end, and at
-     * a session's start, which may block, rewrite, or add context. The claude harness serves them,
-     * in the root session of a tree. @default no hooks
-     */
-    hooks?: Hook.Hooks | undefined
     /**
      * Whether a model call goes out while its journal record is still being saved, which saves one
      * append of latency on a distant store. A crash in between sends that call again, and the
@@ -406,6 +420,11 @@ export declare namespace create {
     attemptMs?: number | undefined
     /** Milliseconds from sending a request to its response head. @default 600_000 */
     firstByteMs?: number | undefined
+    /**
+     * Milliseconds a listener that answers an event may take, such as one of `tool.call`, before it
+     * counts as failed. @default 600_000
+     */
+    hookMs?: number | undefined
     /** Milliseconds a permit may wait for its answer before the call is denied. @default 1_800_000 */
     permitMs?: number | undefined
     /** Milliseconds between two reads of a response body. @default 300_000 */

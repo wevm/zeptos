@@ -126,6 +126,10 @@ pub const Options = struct {
     /// tools of `exec`, the permissions, and the environment. Off, the request offers only the
     /// host's tools. Off is zeptos's own, for a host with no workspace to run Codex's tools.
     tools: bool = true,
+    /// What the SessionStart hooks added, which goes before the prompt, and what the UserPromptSubmit
+    /// hooks added, which goes after it, as Codex records them (`hookParts`).
+    session_context: []const u8 = "",
+    prompt_context: []const u8 = "",
     /// The turn before the prompt was cancelled, so `interrupted_text` comes before the prompt.
     interrupted: bool = false,
 };
@@ -471,6 +475,11 @@ pub fn writePrompt(
         &n,
         sent,
     );
+    var session = hookParts(options.session_context);
+    while (session.next()) |part| {
+        try writeHookMessage(out, options, segment, &n, .context, part);
+        try out.byte(',');
+    }
     try itemStartFiles(out, options, segment, &n, .user, files);
     try out.escaped(text);
     try itemEnd(out);
@@ -480,6 +489,11 @@ pub fn writePrompt(
         try out.string(options.effort);
         try out.raw("}}");
     };
+    var added = hookParts(options.prompt_context);
+    while (added.next()) |part| {
+        try out.byte(',');
+        try writeHookMessage(out, options, segment, &n, .context, part);
+    }
 }
 
 /// `INTERRUPTED_NEUTRAL_GUIDANCE` in Codex's `context/turn_aborted.rs`, which goes out as a
@@ -739,6 +753,8 @@ pub fn keptPrompt(item: []const u8) bool {
     if (std.mem.startsWith(u8, text, environment_head)) return false;
     // `AGENTS_MD_FRAGMENT` in Codex's `context/user_instructions.rs`.
     if (std.mem.startsWith(u8, text, instructions_head)) return false;
+    // `TurnItem::HookPrompt` in Codex's `protocol/src/items.rs` is no user message.
+    if (std.mem.startsWith(u8, text, stop_marker)) return false;
     return !std.mem.startsWith(u8, text, comptime escapeLiteral(summary_prefix ++ "\n"));
 }
 
@@ -783,7 +799,7 @@ pub fn writeSummary(
 }
 
 /// A literal as it reads escaped inside a JSON string.
-fn escapeLiteral(comptime text: []const u8) []const u8 {
+pub fn escapeLiteral(comptime text: []const u8) []const u8 {
     comptime {
         @setEvalBranchQuota(100_000);
         var buffer: [text.len * 6]u8 = undefined;
@@ -805,6 +821,72 @@ pub fn writeSteer(
     var n: u32 = 0;
     try itemStartFiles(out, options, segment, &n, .user, files);
     try out.escaped(text);
+    try itemEnd(out);
+}
+
+/// Hook texts as Codex CLI 0.178.0 sends them, recorded by running the pinned binary against
+/// zeptos-mock with a hook on each event:
+/// - Each added context is its own developer message, without a label.
+/// - A Stop hook's reason is a user message in a `hook_prompt` element. Codex names the hook's file
+///   in `hook_run_id`. A host's callback has none, so the id here is `stop`.
+/// - A denied call's result names PreToolUse, without the reason's last full stops.
+///
+/// zeptos differs in one place: a round's contexts follow its results, where Codex records them
+/// before the output of the call they are about.
+pub const HookText = enum { context, stop };
+
+const stop_head = "<hook_prompt hook_run_id=\"stop\">";
+
+/// `stop_head` as a JSON string starts with it, which a restart and `keptPrompt` read back.
+pub const stop_marker = escapeLiteral(stop_head);
+
+/// One hook text, escaped into `out` without quotes.
+pub fn writeHookText(out: *json.Out, text: HookText, value: []const u8) json.Error!void {
+    if (text == .context) return out.escaped(value);
+    try out.escaped(stop_head);
+    // Codex's XML writer leaves quotes in a text as they are.
+    for (value, 0..) |c, i| switch (c) {
+        '&' => try out.raw("&amp;"),
+        '<' => try out.raw("&lt;"),
+        '>' => try out.raw("&gt;"),
+        else => try out.escaped(value[i..][0..1]),
+    };
+    try out.escaped("</hook_prompt>");
+}
+
+/// The result of a call to `tool` that a PreToolUse hook denied, as text
+/// (`core/src/hook_runtime.rs`).
+pub fn deniedText(
+    gpa: std.mem.Allocator,
+    tool: []const u8,
+    reason: []const u8,
+) error{OutOfMemory}![]u8 {
+    std.debug.assert(tool.len > 0);
+    const text = std.mem.trimEnd(u8, reason, ".");
+    if (std.mem.eql(u8, tool, "exec_command") or std.mem.eql(u8, tool, "apply_patch"))
+        return gpa.print("Command blocked by PreToolUse hook: {s}", .{text});
+    return gpa.print("Tool call blocked by PreToolUse hook: {s}. Tool: {s}", .{ text, tool });
+}
+
+/// The hook texts of a list that the engine keeps, one for each message. No escaped text holds a line
+/// feed, so one separates two texts.
+pub fn hookParts(list: []const u8) std.mem.TokenIterator(u8, .scalar) {
+    return std.mem.tokenizeScalar(u8, list, '\n');
+}
+
+/// A message that holds one hook text, `part`, which `writeHookText` escaped: a developer message for
+/// a context and a user message for a stop's reason. `n` counts the segment's items.
+pub fn writeHookMessage(
+    out: *json.Out,
+    options: Options,
+    segment: u64,
+    n: *u32,
+    text: HookText,
+    part: []const u8,
+) json.Error!void {
+    std.debug.assert(part.len > 0);
+    try itemStart(out, options, segment, n, if (text == .stop) .user else .developer);
+    try out.raw(part);
     try itemEnd(out);
 }
 

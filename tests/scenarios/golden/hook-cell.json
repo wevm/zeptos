@@ -501,27 +501,26 @@
    "outputTokens": 60
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "Bash",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_01Cell/code-1",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_01Cell/code-1",
+   "command": "pwd",
+   "input": {
     "command": "pwd",
     "description": "Print the directory"
    },
-   "tool_response": "{\"stdout\":\"<root>\\n\",\"stderr\":\"\",\"exit_code\":0,\"interrupted\":false,\"truncated\":false,\"background\":false,\"status\":\"completed\",\"task_id\":null,\"output_file\":null,\"output_bytes\":null,\"message\":null}"
+   "result": "{\"stdout\":\"<root>\\n\",\"stderr\":\"\",\"exit_code\":0,\"interrupted\":false,\"truncated\":false,\"background\":false,\"status\":\"completed\",\"task_id\":null,\"output_file\":null,\"output_bytes\":null,\"message\":null}",
+   "tool": "Bash"
   },
   {
-   "matcher": "Write",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "Write",
-   "tool_use_id": "toolu_01Cell/code-2",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_01Cell/code-2",
+   "input": {
     "file_path": "<root>/notes.txt",
     "content": "one\ntwo\n"
-   }
+   },
+   "tool": "Write"
   }
  ],
  "store": {

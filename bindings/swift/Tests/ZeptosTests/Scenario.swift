@@ -219,7 +219,9 @@ enum Scenario {
     var refused = 0
     var seen: [String: Int] = [:]
     var calls: [String: Int] = [:]
-    var hooks: [JSON] = []
+    var asked: [JSON] = []
+    /// The scenario's listeners that the client has yet to add.
+    var listeners: [JSON] = []
     var admissions: Future<Void>?
     var notify: () -> Void = {}
   }
@@ -413,7 +415,6 @@ enum Scenario {
     let client = try Client.Lite.create(
       .init(
         deadlines: deadlines, eagerCalls: scenario["eagerCalls"]?.bool ?? false,
-        hooks: scenario["hooks"].map { hooks(for: $0, counts) },
         limits: scenario["modelCalls"]?.int.map { Client.Limits(modelCalls: $0) },
         parallelTools: scenario["parallelTools"]?.bool ?? false,
         permissionMode: scenario["permissionMode"]?.string ?? "bypass",
@@ -424,6 +425,8 @@ enum Scenario {
           ? [provider] : [provider, second],
         // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
         retrySeed: 0, store: recording.store(scenario["storeFails"])))
+    counts.listeners = scenario["listeners"]?.array ?? []
+    addDue(client, counts)
 
     let s = scenario["session"] ?? .object([])
     var sessionOptions = Session.CreateOptions(
@@ -452,8 +455,8 @@ enum Scenario {
         toFile: "/tmp/zeptos-scenarios-swf.current", atomically: true, encoding: .utf8)
       do {
         if let send = step["send"] {
-          // The Zig runner admits consecutive sends before `next` can answer a prompt hook.
-          // A Swift hook can otherwise race the caller when the first admission commits.
+          // The Zig runner admits consecutive sends before `next` can ask a listener.
+          // A Swift listener can otherwise race the caller when the first admission commits.
           let more = index + 1 < steps.count && steps[index + 1]["send"] != nil
           if more && counts.admissions == nil { counts.admissions = Future() }
           defer {
@@ -617,79 +620,104 @@ enum Scenario {
         scenario["concurrent"]?.bool == true ? bySession(requests, fix) : fix(.array(requests))
       ),
       ("results", fix(.array(results))),
-      ("hooks", scenario["hooks"] != nil ? fix(.array(counts.hooks)) : nil),
+      ("asked", scenario["listeners"] != nil ? fix(.array(counts.asked)) : nil),
       ("store", .object(saved)),
       ("trajectory", folded.map(fix)),
     ])
   }
 
-  /// The client's hooks for a scenario's `hooks`, whose callbacks record into `counts.hooks`.
-  @ZeptosActor static func hooks(for specs: JSON, _ counts: Counts) -> Hook.Hooks {
-    var hooks: Hook.Hooks = [:]
-    for (event, list) in specs.entries ?? [] {
-      guard let key = Hook.Event(rawValue: event) else { continue }
-      hooks[key] = (list.array ?? []).map { spec in
-        let state = HookCalls()
-        let outputs = spec["outputs"]?.array ?? []
-        let matcher = spec["matcher"]?.string
-        return Hook.Matcher(
-          hooks: [
-            { input, _ in
-              await counts.admissions?.value
-              counts.hooks.append(Scenario.record(matcher ?? "", input))
-              let output = outputs.isEmpty ? JSON.null : outputs[min(state.calls, outputs.count - 1)]
-              state.calls += 1
-              if output == .null { throw BaseError("The scenario fails this hook.") }
-              return Scenario.output(output)
-            }
-          ], matcher: matcher)
+  /// Adds the listeners whose turn has come: each once the ones before it read `after` events.
+  @ZeptosActor static func addDue(_ client: Client, _ counts: Counts) {
+    let read = counts.asked.count
+    let due = counts.listeners.filter { ($0["after"]?.int ?? 0) <= read }
+    counts.listeners.removeAll { ($0["after"]?.int ?? 0) <= read }
+    for spec in due { addListener(spec, client, counts) }
+  }
+
+  /// Adds a scenario's listener `spec` to `client`, which records into `counts.asked`.
+  @ZeptosActor static func addListener(_ spec: JSON, _ client: Client, _ counts: Counts) {
+    let on = spec["on"]?.string ?? ""
+    let script = Answers(spec, client, counts)
+    switch on {
+    case "session.start":
+      client.on(.sessionStart) { event in
+        let answer = try await script.next(event.source, [("source", .string(event.source))])
+        return answer.map { .init(context: $0["context"]?.string) }
+      }
+    case "prompt.submit":
+      client.on(.promptSubmit) { event in
+        let answer = try await script.next("", [("prompt", .string(event.prompt))])
+        return answer.map { .init(context: $0["context"]?.string, deny: $0["deny"]?.string) }
+      }
+    case "tool.call":
+      client.on(.toolCall) { event in
+        let answer = try await script.next(
+          event.tool,
+          [
+            ("agentId", event.agentId.map { .number(Double($0)) }),
+            ("callId", .string(event.callId)), ("command", event.command.map { .string($0) }),
+            ("input", event.input), ("tool", .string(event.tool)),
+          ])
+        return answer.map {
+          .init(
+            context: $0["context"]?.string,
+            decision: $0["decision"]?.string.flatMap { Hook.Decision(rawValue: $0) },
+            deny: $0["deny"]?.string, input: $0["input"])
+        }
+      }
+    case "tool.result":
+      client.on(.toolResult) { event in
+        let answer = try await script.next(
+          event.tool,
+          [
+            ("agentId", event.agentId.map { .number(Double($0)) }),
+            ("callId", .string(event.callId)), ("command", event.command.map { .string($0) }),
+            ("input", event.input), ("result", event.result), ("tool", .string(event.tool)),
+          ])
+        return answer.map { .init(context: $0["context"]?.string, result: $0["result"]?.string) }
+      }
+    case "turn.end":
+      client.on(.turnEnd) { event in
+        let answer = try await script.next(
+          "", [("continued", .bool(event.continued)), ("message", .string(event.message))])
+        return answer?["continue"]?.string.map { .init(continue: $0) }
+      }
+    default:
+      client.on(.error) { failure in
+        counts.asked.append(
+          .object([("on", .string("error")), ("event", failure.event.map { .string($0) })]))
+        addDue(client, counts)
       }
     }
-    return hooks
   }
 
-  @ZeptosActor final class HookCalls { var calls = 0 }
+  /// The answers of one listener, in turn, the last for every later event.
+  @ZeptosActor final class Answers {
+    private var calls = 0
+    private weak var client: Client?
+    private let counts: Counts
+    private let spec: JSON
 
-  /// A hook output in Claude Code's shape from its JSON.
-  static func output(_ json: JSON) -> Hook.Output {
-    let specific = json["hookSpecificOutput"].map { s in
-      Hook.SpecificOutput(
-        additionalContext: s["additionalContext"]?.string,
-        hookEventName: Hook.Event(rawValue: s["hookEventName"]?.string ?? "") ?? .PreToolUse,
-        permissionDecision: s["permissionDecision"]?.string,
-        permissionDecisionReason: s["permissionDecisionReason"]?.string,
-        updatedInput: s["updatedInput"], updatedToolOutput: s["updatedToolOutput"]?.string)
+    init(_ spec: JSON, _ client: Client, _ counts: Counts) {
+      self.client = client
+      self.counts = counts
+      self.spec = spec
     }
-    return Hook.Output(
-      decision: json["decision"]?.string, hookSpecificOutput: specific,
-      reason: json["reason"]?.string)
-  }
 
-  /// A hook's input in Claude Code's field names, in the order the Zig runner writes them.
-  static func record(_ matcher: String, _ input: Hook.Input) -> JSON {
-    var entry: [(String, JSON?)] = [
-      ("matcher", .string(matcher)), ("hook_event_name", .string(input.hookEventName.rawValue)),
-    ]
-    func string(_ key: String, _ value: String) {
-      if !value.isEmpty { entry.append((key, .string(value))) }
+    /// Records an event about `subject`, a tool or a session source, and returns its answer. Returns
+    /// nil without a record for a subject that the spec does not name.
+    func next(_ subject: String, _ fields: [(String, JSON?)]) async throws -> JSON? {
+      let names = spec["for"]?.string?.split(separator: "|").map(String.init)
+      if let names, !names.contains(subject) { return nil }
+      await counts.admissions?.value
+      counts.asked.append(.object([("on", spec["on"])] + fields))
+      if let client { addDue(client, counts) }
+      let answers = spec["answers"]?.array ?? []
+      let answer = answers[min(calls, answers.count - 1)]
+      calls += 1
+      if answer == .null { throw BaseError("The scenario fails this listener.") }
+      return answer
     }
-    switch input {
-    case let .preToolUse(toolInput, toolName, toolUseId):
-      string("tool_name", toolName)
-      string("tool_use_id", toolUseId)
-      entry.append(("tool_input", toolInput))
-    case let .postToolUse(toolInput, toolName, toolResponse, toolUseId):
-      string("tool_name", toolName)
-      string("tool_use_id", toolUseId)
-      entry.append(("tool_input", toolInput))
-      entry.append(("tool_response", toolResponse))
-    case let .userPromptSubmit(prompt): string("prompt", prompt)
-    case let .sessionStart(source): string("source", source)
-    case let .stop(last, active):
-      string("last_assistant_message", last)
-      entry.append(("stop_hook_active", .bool(active)))
-    }
-    return .object(entry)
   }
 
   /// The last of `rows` for each `node`, by node.

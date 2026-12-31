@@ -283,6 +283,11 @@ The `generic-` scripts follow the chunk shapes of the OpenAI Chat Completions st
 - `bash-structured-output.json`: one Messages reply with the Bash call `echo one` and a valid StructuredOutput call, then `Done.`.
 - `structured-output-bash.json`: the two calls in the other order, then a reply with a StructuredOutput call alone.
 - `hook-restart.json`: one Messages reply with the Bash calls `echo one` and `echo two`, then `Done.` four times.
+- `hook-codex.json`, `hook-grok.json`, `hook-generic.json`, and `hook-gemini.json`: two replies that each print a line with the harness's shell tool, then `Done.`, `Checked.`, and `Again.`. Built in Python in the event shapes of `codex-exec-echo.json`, `grok-tools.json`, `generic-tools.json`, and `gemini-tools.json`.
+- `hook-codex-cell.json`: a cell that runs `echo one` and `echo two` and prints what each returns or throws, then `Done.`. Built as the four above.
+- `hook-added-cell.json`: `hook-codex-cell.json` with a cell that runs `sleep 0.5; echo one` beside `echo two`.
+- `hook-plain.json`: `anthropic/two-turns.json` with its last exchange twice.
+- `spare/hook-stop-codex.json` and `spare/hook-stop-generic.json`: `Done.`, then `Checked.` twice, since the journal refuses the first. Built as the four above.
 - `codex-unknown-items.json`: a Responses event and two items of types no client knows, whose fields have other shapes than the known ones, then a `weather` call, then `Done.`.
 - `retry-unavailable.json`: Messages HTTP 502, 503 with `retry-after-ms: 900`, and 504, then `Done.`. This entry and the eleven after it have hand-written bodies in the shapes the providers document.
 - `codex-retry-unavailable.json`: Responses HTTP 503, 408, and 400 with `x-should-retry: true`, then `Done.`.

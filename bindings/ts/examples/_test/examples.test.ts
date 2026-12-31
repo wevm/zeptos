@@ -533,7 +533,7 @@ const examples: readonly {
     fixture: 'anthropic/tool.json',
     // The same lines examples/hooks.zig prints.
     stdout:
-      'PreToolUse: weather {"city":"Paris"}\n' +
+      'tool.call: weather {"city":"Paris"}\n' +
       'weather: Sunny, 21 °C, checked by a hook\nIt is sunny in Paris.\n',
   },
   {

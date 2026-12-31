@@ -1434,60 +1434,51 @@
    "costUsd": 0.001944
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": false
+   "on": "turn.end",
+   "continued": false,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   },
   {
-   "matcher": "",
-   "hook_event_name": "Stop",
-   "last_assistant_message": "Hello from zeptos.",
-   "stop_hook_active": true
+   "on": "turn.end",
+   "continued": true,
+   "message": "Hello from zeptos."
   }
  ],
  "store": {

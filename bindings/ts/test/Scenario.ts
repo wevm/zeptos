@@ -51,10 +51,10 @@ export type Scenario = {
   /** The most model calls in one turn (`limits.modelCalls`), the default when undefined. */
   modelCalls?: number | undefined
   /**
-   * Hooks by Claude Code's event name, each one callback (`HookSpec`). The transcript then records
-   * every input a callback read, in order, under `hooks`.
+   * The client's listeners in order (`ListenerSpec`). The transcript then records every event a
+   * listener read, in order, under `asked`.
    */
-  hooks?: Readonly<Partial<Record<Hook.Event, readonly HookSpec[]>>> | undefined
+  listeners?: readonly ListenerSpec[] | undefined
   /**
    * The `hand()` plugin on a native `zeptos hand` named `h1` whose workspace is the root, over its
    * stdin and stdout (`stdio`) or a WebSocket to `zeptos hand --listen` (`listen`). The hand serves the
@@ -158,10 +158,16 @@ export type Scenario = {
 }
 
 /**
- * One hook: its matcher and the outputs, in Claude Code's shape, that its callback returns in turn,
- * the last for every later call. A `null` output makes the callback throw.
+ * One listener: its event, the tools or session sources it answers for, joined by `|`, and the
+ * answers it returns in turn, the last for every later event. A `null` answer makes it throw. The
+ * client adds it once the ones before it read `after` events.
  */
-type HookSpec = { matcher?: string | undefined; outputs: readonly (Hook.Output | null)[] }
+type ListenerSpec = {
+  after?: number | undefined
+  answers: readonly (Record<string, unknown> | null)[]
+  for?: string | undefined
+  on: Hook.Event | 'error'
+}
 
 /** A tool the scenario declares, which answers every call with `result`. */
 type ToolSpec = {
@@ -386,10 +392,9 @@ export async function run(scenario: Scenario): Promise<unknown> {
   const specs = scenario.tools ?? []
   // The calls each tool answered, for a tool with `results`.
   const calls = new Map<string, number>()
-  // Every input a hook read, in order, as `Hook.run` in `tests/scenarios/scenarios.zig` records it.
-  const hookLog: unknown[] = []
+  // Every event a listener read, in order, as `Asked` in `tests/scenarios/scenarios.zig` records it.
+  const asked: unknown[] = []
   const client = Client.create({
-    ...(scenario.hooks ? { hooks: scenarioHooks(scenario.hooks, hookLog) } : {}),
     ...(scenario.deadlines ? { deadlines: scenario.deadlines } : {}),
     ...(scenario.modelCalls ? { limits: { modelCalls: scenario.modelCalls } } : {}),
     // A fixed seed keeps each retry's wait the same in both bindings and in the goldens.
@@ -470,6 +475,7 @@ export async function run(scenario: Scenario): Promise<unknown> {
         : [provider, second],
     store,
   })
+  if (scenario.listeners) addListeners(client, { log: asked, specs: scenario.listeners })
 
   const sessionOptions = {
     compaction: scenario.session.compaction,
@@ -640,50 +646,69 @@ export async function run(scenario: Scenario): Promise<unknown> {
   return {
     requests: scenario.concurrent ? bySession(requests, fix) : fix(requests),
     results: fix(results),
-    ...(scenario.hooks ? { hooks: fix(hookLog) } : {}),
+    ...(scenario.listeners ? { asked: fix(asked) } : {}),
     store: saved,
     ...(folded ? { trajectory: fix(folded) } : {}),
   }
 }
 
-/** The client's hooks for a scenario's `hooks`, whose callbacks record into `log`. */
-function scenarioHooks(specs: NonNullable<Scenario['hooks']>, log: unknown[]): Hook.Hooks {
-  const hooks: Record<string, readonly Hook.Matcher[]> = {}
-  for (const [event, list] of Object.entries(specs))
-    hooks[event] = list.map((spec) => {
-      let calls = 0
-      const callback = (input: Hook.Input) => {
-        log.push(record(spec.matcher ?? '', input))
-        const output = spec.outputs[Math.min(calls, spec.outputs.length - 1)]
-        calls += 1
-        if (output === null || output === undefined)
-          throw new Error('The scenario fails this hook.')
-        return output
-      }
-      return { hooks: [callback], ...(spec.matcher === undefined ? {} : { matcher: spec.matcher }) }
-    })
-  return hooks
+/** Adds a scenario's `listeners` to `client`, which record into `log`. */
+function addListeners(client: Client.Client, options: addListeners.Options) {
+  const { log } = options
+  const waiting = [...options.specs]
+  const read = (entry: unknown) => {
+    log.push(entry)
+    addDue()
+  }
+  const add = (spec: ListenerSpec) => {
+    if (spec.on === 'error') {
+      client.on('error', (failure) => read({ on: 'error', event: failure.event }))
+      return
+    }
+    const names = spec.for?.split('|')
+    let calls = 0
+    // A spec's answers are data, so each one's type is checked by the client as it answers.
+    const listener = (event: Partial<Record<string, unknown>>): never => {
+      const subject = event.tool ?? event.source
+      if (names && !names.includes(String(subject))) return undefined as never
+      read(record(spec.on, event))
+      const answer = spec.answers[Math.min(calls, spec.answers.length - 1)]
+      calls += 1
+      if (!answer) throw new Error('The scenario fails this listener.')
+      return answer as never
+    }
+    client.on(spec.on, listener)
+  }
+  const addDue = () => {
+    const due = waiting.filter((spec) => (spec.after ?? 0) <= log.length)
+    for (const spec of due) {
+      waiting.splice(waiting.indexOf(spec), 1)
+      add(spec)
+    }
+  }
+  addDue()
 }
 
-/** A hook's input in Claude Code's field names, in the order the Zig runner writes them. */
-function record(matcher: string, input: Hook.Input) {
-  const fields = input as Partial<Record<string, unknown>>
-  const entry: Record<string, unknown> = { matcher, hook_event_name: input.hookEventName }
-  const strings = [
-    ['tool_name', 'toolName'],
-    ['tool_use_id', 'toolUseId'],
-    ['prompt', 'prompt'],
-    ['source', 'source'],
-    ['last_assistant_message', 'lastAssistantMessage'],
-  ] as const
-  for (const [wire, key] of strings) {
-    const value = fields[key]
-    if (typeof value === 'string' && value !== '') entry[wire] = value
-  }
-  if ('toolInput' in input) entry.tool_input = input.toolInput
-  if ('toolResponse' in input) entry.tool_response = input.toolResponse
-  if (input.hookEventName === 'Stop') entry.stop_hook_active = input.stopHookActive
-  return entry
+declare namespace addListeners {
+  type Options = { log: unknown[]; specs: readonly ListenerSpec[] }
+}
+
+/** An event without its session, in the order the Zig runner writes the fields. */
+function record(on: string, event: Partial<Record<string, unknown>>) {
+  const names = [
+    'agentId',
+    'callId',
+    'command',
+    'continued',
+    'input',
+    'message',
+    'prompt',
+    'result',
+    'source',
+    'tool',
+  ]
+  const entries = names.filter((name) => event[name] !== undefined)
+  return { on, ...Object.fromEntries(entries.map((name) => [name, event[name]])) }
 }
 
 /** The last of `rows` for each `node`, by node. */

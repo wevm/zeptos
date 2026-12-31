@@ -13,7 +13,7 @@ import { Client, Store } from 'zeptos'
 import { server } from 'zeptos/plugins'
 import { anthropic } from 'zeptos/providers'
 
-// Each project has its own key, plugins, and hooks.
+// Each project has its own key, plugins, and listeners.
 const project = Client.create({
   providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
 })

@@ -164,7 +164,7 @@
        {
         "type": "tool_result",
         "tool_use_id": "toolu_01Weather",
-        "content": "Rainy, 12 C"
+        "content": "Rainy, 12 C, checked"
        }
       ]
      },
@@ -173,7 +173,7 @@
       "content": [
        {
         "type": "text",
-        "text": "PreToolUse:weather hook additional context: Prefer Celsius.\n\nPreToolUse:weather hook additional context: Cities are in France.\n\nPostToolUse:weather hook blocking error from command: \"callback\": Check the forecast again.\n\nPostToolUse:weather hook additional context: The data comes from the mock."
+        "text": "PreToolUse:weather hook additional context: Prefer Celsius.\n\nPreToolUse:weather hook additional context: Cities are in France.\n\nPostToolUse:weather hook additional context: The data comes from the mock.\n\nPostToolUse:weather hook additional context: Check the forecast again."
        }
       ]
      }
@@ -210,62 +210,57 @@
    "costUsd": 0.00082
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_01Weather",
+   "input": {
     "city": "Paris"
-   }
+   },
+   "tool": "weather"
   },
   {
-   "matcher": "*",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
-    "city": "Paris"
-   }
-  },
-  {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
-    "city": "Paris"
-   }
-  },
-  {
-   "matcher": "",
-   "hook_event_name": "PreToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
-    "city": "Paris"
-   }
-  },
-  {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
+   "on": "tool.call",
+   "callId": "toolu_01Weather",
+   "input": {
     "city": "Lyon"
    },
-   "tool_response": "Sunny, 21 C"
+   "tool": "weather"
   },
   {
-   "matcher": "",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "weather",
-   "tool_use_id": "toolu_01Weather",
-   "tool_input": {
-    "city": "Lyon"
+   "on": "tool.call",
+   "callId": "toolu_01Weather",
+   "input": {
+    "city": "Nice"
    },
-   "tool_response": "Sunny, 21 C"
+   "tool": "weather"
+  },
+  {
+   "on": "tool.result",
+   "callId": "toolu_01Weather",
+   "input": {
+    "city": "Nice"
+   },
+   "result": "Sunny, 21 C",
+   "tool": "weather"
+  },
+  {
+   "on": "tool.result",
+   "callId": "toolu_01Weather",
+   "input": {
+    "city": "Nice"
+   },
+   "result": "Rainy, 12 C",
+   "tool": "weather"
+  },
+  {
+   "on": "tool.result",
+   "callId": "toolu_01Weather",
+   "input": {
+    "city": "Nice"
+   },
+   "result": "Rainy, 12 C",
+   "tool": "weather"
   }
  ],
  "store": {
@@ -298,8 +293,8 @@
    {
     "record": "0200000000000000",
     "fields": [
-     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Weather\",\"content\":\"Rainy, 12 C\"}]}",
-     "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"PreToolUse:weather hook additional context: Prefer Celsius.\\n\\nPreToolUse:weather hook additional context: Cities are in France.\\n\\nPostToolUse:weather hook blocking error from command: \\\"callback\\\": Check the forecast again.\\n\\nPostToolUse:weather hook additional context: The data comes from the mock.\"}]}"
+     "{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_01Weather\",\"content\":\"Rainy, 12 C, checked\"}]}",
+     "{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"PreToolUse:weather hook additional context: Prefer Celsius.\\n\\nPreToolUse:weather hook additional context: Cities are in France.\\n\\nPostToolUse:weather hook additional context: The data comes from the mock.\\n\\nPostToolUse:weather hook additional context: Check the forecast again.\"}]}"
     ]
    },
    {
@@ -344,7 +339,7 @@
      "call_id": "toolu_01Weather",
      "tool": "weather",
      "arguments": {
-      "city": "Lyon"
+      "city": "Nice"
      },
      "model_call_index": 0
     }
@@ -358,7 +353,7 @@
      "call_id": "toolu_01Weather",
      "tool": "weather",
      "status": "completed",
-     "result": "Rainy, 12 C"
+     "result": "Rainy, 12 C, checked"
     }
    },
    {

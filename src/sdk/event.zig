@@ -44,11 +44,11 @@ pub const Payload = union(enum) {
         /// The metadata sent with the prompt, an object the model never reads, or null.
         meta: ?std.json.Value = null,
     },
-    /// A `UserPromptSubmit` hook blocked the prompt of request `steer`, which was steered into the
+    /// A `prompt.submit` listener blocked the prompt of request `steer`, which was steered into the
     /// request. No model reads it, and the request goes on without it.
     input_blocked: struct {
         steer: []const u8,
-        /// The hook's reason, or empty.
+        /// The listener's reason, or empty.
         reason: []const u8,
     },
     run_started: struct { model: []const u8 },

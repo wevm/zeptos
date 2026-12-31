@@ -87,6 +87,9 @@ A host may register hooks that run where a turn would complete. A hook that bloc
 to the model, and the turn goes on. The core counts these continuations up to 8 per turn. The block
 past the cap completes the turn.
 
+A host may add a hook while the turn runs, so the engine starts each turn as one that asks. If the
+host has no hook when the turn would complete, the engine answers in its place that none blocks.
+
 ### The call cap
 
 A turn sends at most $M$ model calls, where $M$ is `Limits.model_calls`, 500 by default. The call past

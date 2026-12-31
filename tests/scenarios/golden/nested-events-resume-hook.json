@@ -478,28 +478,28 @@
    "outputTokens": 60
   }
  ],
- "hooks": [
+ "asked": [
   {
-   "matcher": "Bash",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_01Cell/code-2",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_01Cell/code-2",
+   "command": "echo one",
+   "input": {
     "command": "echo one",
     "description": "One"
    },
-   "tool_response": "{\"stdout\":\"one\\n\",\"stderr\":\"\",\"exit_code\":0,\"interrupted\":false,\"truncated\":false,\"background\":false,\"status\":\"completed\",\"task_id\":null,\"output_file\":null,\"output_bytes\":null,\"message\":null}"
+   "result": "{\"stdout\":\"one\\n\",\"stderr\":\"\",\"exit_code\":0,\"interrupted\":false,\"truncated\":false,\"background\":false,\"status\":\"completed\",\"task_id\":null,\"output_file\":null,\"output_bytes\":null,\"message\":null}",
+   "tool": "Bash"
   },
   {
-   "matcher": "Bash",
-   "hook_event_name": "PostToolUse",
-   "tool_name": "Bash",
-   "tool_use_id": "toolu_01Cell/code-2",
-   "tool_input": {
+   "on": "tool.result",
+   "callId": "toolu_01Cell/code-2",
+   "command": "echo one",
+   "input": {
     "command": "echo one",
     "description": "One"
    },
-   "tool_response": "{\"stdout\":\"one\\n\",\"stderr\":\"\",\"exit_code\":0,\"interrupted\":false,\"truncated\":false,\"background\":false,\"status\":\"completed\",\"task_id\":null,\"output_file\":null,\"output_bytes\":null,\"message\":null}"
+   "result": "{\"stdout\":\"one\\n\",\"stderr\":\"\",\"exit_code\":0,\"interrupted\":false,\"truncated\":false,\"background\":false,\"status\":\"completed\",\"task_id\":null,\"output_file\":null,\"output_bytes\":null,\"message\":null}",
+   "tool": "Bash"
   }
  ],
  "store": {
