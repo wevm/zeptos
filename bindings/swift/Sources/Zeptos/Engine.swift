@@ -65,6 +65,8 @@ import Foundation
 
   /// The Code Mode cells of one engine, as `Cell.Cells`.
   protocol Cells: AnyObject {
+    /// The cells run elsewhere, so no other operation of the engine waits for one.
+    @ZeptosActor var beside: Bool { get }
     @ZeptosActor func cancel(_ op: UInt64)
     @ZeptosActor func close()
     @ZeptosActor func perform(_ op: UInt64, _ payload: String) async -> (
@@ -559,7 +561,8 @@ import Foundation
       // for its answer. It starts after the operations queued before it, so its completion does
       // not run inside this loop over the queue.
       let finished = Future<Void>()
-      cellsRunning[op.seq] = finished
+      // A message's model request must not wait for a script that computes on a hand.
+      if host.cells?.beside != true { cellsRunning[op.seq] = finished }
       microtask {
         Task { @ZeptosActor in
           await self.performCell(op)

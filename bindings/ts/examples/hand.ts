@@ -1,9 +1,9 @@
 /**
  * A hand: the codex harness's tool calls run on a hand, such as `zeptos hand`, in place of a local
  * workspace, as `zeptos exec --hand` runs them. Here the hand is `zeptos hand --stdio`, which speaks one
- * JSON frame a line on its stdin and stdout. A hand that runs cells runs
- * each Code Mode cell, and the cell's call to the session's `weather` tool comes back here, where
- * the session runs it. Prints each `weather` call, each tool call's status, and the answer.
+ * JSON frame a line on its stdin and stdout. With `cells: 'hand'`, each Code Mode script runs there
+ * too, and its call to the session's `weather` tool comes back here, where the session runs it.
+ * Prints each `weather` call, each tool call's status, and the answer.
  * @module
  */
 // Run the codex harness's tool calls on a hand over stdio, and a host tool beside them.
@@ -14,7 +14,7 @@ import { z } from 'zod'
 
 const client = Client.create({
   plugins: [
-    hand({ command: 'zeptos hand --stdio' }),
+    hand({ cells: 'hand', command: 'zeptos hand --stdio' }),
     tool({
       description: 'Returns the weather in a city.',
       effect: 'none',

@@ -1,6 +1,8 @@
 //! Crash the brain twice in one Zembed cell (journal J10). The low four seed bits cover every
 //! pair of cuts around the intent and receipt of actions B and C. The next two select which
-//! restarts meet an incompatible checkpoint and need the journal. The hand keeps its file, but
+//! restarts meet an incompatible checkpoint and need the journal. The seventh selects the hand's
+//! sandbox for the cell (`cell_steps.zig`), whose loop, journal and snapshots stay on the brain. The
+//! hand keeps its file, and there the cell of the brain that crashed, which no restart may use, but
 //! each restart opens a fresh engine, sandbox and connection. Only the journal links the brains.
 //! A missing receipt must read as unknown, even if the file proves the action ran.
 const std = @import("std");
@@ -29,6 +31,8 @@ const World = struct {
     records: std.ArrayList([]u8) = .empty,
     cuts: [2]Cut,
     incompatible: [2]bool,
+    /// The cell runs in the hand's sandbox.
+    on_hand: bool,
     crashes: u32 = 0,
     trace: bool,
 
@@ -67,6 +71,7 @@ fn runBrain(w: *World, gpa: std.mem.Allocator) !void {
     const hand = try host.hand.Hand.dial(gpa, w.io, .{ .url = w.url, .token = "t" }, host.hand.handshake_ms);
     defer hand.close();
     var cells: host.cell.Cells = .{ .gpa = gpa, .io = w.io, .runtime = sandbox.default };
+    cells.limits.on_hand = w.on_hand;
     defer cells.deinit();
     var b: Brain = .{ .queue = .{ .gpa = gpa } };
     const q = &b.queue;
@@ -138,19 +143,24 @@ fn drive(
                 try e.complete(id, 200, "");
             },
             .read => try e.complete(id, 0, reply),
-            .cell => if (refuse) {
-                const old = try oldThaw(gpa, op.payload);
-                defer gpa.free(old);
-                if (w.trace) std.debug.print("thaw ZCP4\n", .{});
-                try cells.perform(e, id, old);
+            .cell => {
+                const old = if (refuse) try oldThaw(gpa, op.payload) else null;
+                defer if (old) |bytes| gpa.free(bytes);
+                if (w.trace and refuse) std.debug.print("thaw ZCP4\n", .{});
                 refuse = false;
-            } else try cells.perform(e, id, op.payload),
+                const payload = old orelse op.payload;
+                if (w.on_hand) {
+                    hand.beginTurn();
+                    try q.remote.startCell(hand, context, id, payload, cells.limits);
+                } else try cells.perform(e, id, payload);
+            },
             .tool => try host.drive.handOp(e, hand, context, op.header, op.payload, null, &q.remote),
             .hold => try e.complete(id, 0, ""),
             .cancel => {
                 cells.cancel(op.header.stream);
                 q.timers.cancel(op.header.stream);
                 q.remote.stop(op.header.stream);
+                q.remote.dropCell(hand, context.session_id, op.header.stream);
             },
             .wait => try q.timers.arm(e, w.io, op.header, op.payload, q.items.items[q.head..]),
             .close => {},
@@ -191,6 +201,8 @@ fn serve(gpa: std.mem.Allocator, io: Io, listener: *Io.net.Server, root: []const
     var workspace: host.workspace.Workspace = .init(gpa, io, root);
     var buf: [256]u8 = undefined;
     var log: Io.Writer.Discarding = .init(&buf);
+    var cells: host.cell.Cells = .{ .gpa = gpa, .io = io, .runtime = sandbox.default };
+    defer cells.deinit();
     host.hand_server.serve(gpa, io, listener, .{
         .name = "sim",
         .token = "t",
@@ -200,6 +212,7 @@ fn serve(gpa: std.mem.Allocator, io: Io, listener: *Io.net.Server, root: []const
         .shell = "sh",
         .is_git = false,
         .runtime_id = "00000000000000000000000000000001",
+        .cells = &cells,
     }, &workspace, &log.writer) catch {};
 }
 
@@ -236,6 +249,7 @@ fn runSeed(init: std.process.Init, root: []const u8, seed: u64, trace: bool) !vo
             @fromBackingInt(@as(u2, @truncate(seed >> 2))),
         },
         .incompatible = .{ seed & 16 != 0, seed & 32 != 0 },
+        .on_hand = seed & 64 != 0,
         .trace = trace,
     };
     defer {

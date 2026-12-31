@@ -1,7 +1,7 @@
 //! A hand: the codex harness's tool calls run on a hand, such as `zeptos hand`, in place of a local
 //! workspace, as `zeptos exec --hand` runs them. Here the hand is the process COMMAND starts, which
-//! speaks one JSON frame a line on its stdin and stdout. A hand that runs cells runs each Code
-//! Mode cell, and the cell's call to the session's `weather` tool comes back here, where the
+//! speaks one JSON frame a line on its stdin and stdout. With `.cells = .hand`, each Code Mode
+//! script runs there too, and its call to the session's `weather` tool comes back here, where the
 //! session runs it. Prints each `weather` call, each tool call's status, and the answer.
 //!
 //! hand COMMAND PROMPT
@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
         })},
         .plugins = &.{
             zeptos.plugins.hand(
-                .{ .command = if (args.len > 1) args[1] else "zeptos hand --stdio" },
+                .{ .cells = .hand, .command = if (args.len > 1) args[1] else "zeptos hand --stdio" },
             ),
             zeptos.plugins.tool(.{
                 .name = "weather",

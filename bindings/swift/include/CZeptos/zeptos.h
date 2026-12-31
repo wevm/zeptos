@@ -253,6 +253,12 @@ zh_result *zh_cell(uint64_t, uint32_t, const uint8_t *, uint32_t, const uint8_t 
                    const uint8_t *, uint32_t);
 zh_result *zh_callback_result(uint64_t, uint32_t, const uint8_t *, uint32_t);
 zh_result *zh_cell_reply(const uint8_t *, uint32_t, uint64_t);
+// One operation of a cell whose engine the brain runs (src/host/cell_steps.zig).
+zh_result *zh_cell_step(uint64_t, uint32_t, const uint8_t *, uint32_t, uint64_t, uint64_t, uint64_t,
+                        const uint8_t *, uint32_t, uint32_t, uint64_t, uint64_t);
+zh_result *zh_cell_read(uint64_t, uint32_t, const uint8_t *, uint32_t, uint64_t, uint64_t, uint64_t);
+zh_result *zh_cell_drop(uint64_t, const uint8_t *, uint32_t, uint64_t, uint64_t);
+zh_result *zh_value(const uint8_t *, uint32_t, uint64_t);
 zh_result *zh_cancel_turn(uint64_t, uint32_t, const uint8_t *, uint32_t);
 zh_result *zh_catalog(const uint8_t *, uint32_t);
 zh_result *zh_reply(const uint8_t *, uint32_t, uint64_t);

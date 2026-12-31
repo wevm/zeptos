@@ -19,9 +19,9 @@ const Cells = @import("cell.zig").Cells;
 /// 699,052 bytes of the frame's 1 MiB.
 pub const piece_bytes: u32 = 512 << 10;
 
-/// The longest payload. A thaw carries a snapshot and the turn's answers, which the engine bounds
+/// The longest payload or report. A thaw carries a snapshot and the turn's answers, which the engine bounds
 /// at 32 MiB together, inside JSON strings.
-const max_payload_bytes: u64 = 64 << 20;
+pub const max_transfer_bytes: u64 = 64 << 20;
 
 /// The sessions whose cells the hand holds. One past it replaces the oldest that runs no step.
 const max_sessions: u32 = 64;
@@ -160,7 +160,7 @@ pub const Steps = struct {
                 }
                 errdefer self.remove(s, i);
                 const size = decoder.calcSizeForSlice(step.data) catch return self.unreadable(s, i);
-                if (step.at + size > max_payload_bytes) return self.unreadable(s, i);
+                if (step.at + size > max_transfer_bytes) return self.unreadable(s, i);
                 const into = try t.payload.addManyAsSlice(self.gpa, size);
                 decoder.decode(into, step.data) catch return self.unreadable(s, i);
                 if (step.more) return .{ .ok = "{\"status\":0,\"size\":0,\"data\":\"\"}" };

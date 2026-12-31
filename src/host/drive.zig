@@ -43,7 +43,8 @@ const hand_mod = @import("hand.zig");
 const Hand = hand_mod.Hand;
 const Mcp = @import("mcp.zig").Mcp;
 const Cells = @import("cell.zig").Cells;
-const piece_bytes = @import("cell_steps.zig").piece_bytes;
+const cell_steps = @import("cell_steps.zig");
+const piece_bytes = cell_steps.piece_bytes;
 
 const debug = @import("builtin").mode == .debug;
 
@@ -1107,6 +1108,8 @@ fn cellReport(
         };
         if (sending) sent += @min(job.payload.len - sent, piece_bytes);
         if (sent < job.payload.len) continue;
+        // The hand names the size, so a faulty one must not exhaust this process.
+        if (piece.size.value > cell_steps.max_transfer_bytes) return error.Dropped;
         if (sending) report = try job.arena.allocator().alloc(u8, piece.size.value);
         const size = standard.Decoder.calcSizeForSlice(piece.data.value) catch return error.Dropped;
         if (size == 0 or size > report.len - at) return error.Dropped;

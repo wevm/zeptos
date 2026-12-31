@@ -44,6 +44,24 @@ import CZeptos
     }
   }
 
+  /// What a request asks of the hand.
+  enum Ask {
+    case call(Plugin.Workspace.Call)
+    /// Ends the session's turn.
+    case endTurn
+    case piece(Piece)
+  }
+
+  /// A piece of a cell operation: its payload's bytes from `at`, or with nil `data` a request for
+  /// its report's bytes from `at`.
+  struct Piece {
+    let at: Int
+    let data: ArraySlice<UInt8>?
+    let more: Bool
+    let run: UInt64
+    let step: CellModule.Step
+  }
+
   static func catalog(_ text: String) throws -> Catalog {
     let frame = try bytes(text) { zh_catalog($0, $1) }
     // Without a runtime id a restart could turn an unknown outcome into a false non-dispatch.
@@ -57,12 +75,28 @@ import CZeptos
   }
 
   static func request(
-    _ call: Plugin.Workspace.Call?, id: UInt64, resumable: Bool, fresh: Bool, session: String,
-    turn: UInt32, host: String
+    _ ask: Ask, id: UInt64, resumable: Bool, fresh: Bool, session: String, turn: UInt32,
+    host: String
   ) throws -> String {
     let flag: UInt32 = resumable ? 1 : 0
-    guard let call else {
-      return try bytes(session) { zh_cancel_turn(id, flag, $0, $1) }.text
+    let call: Plugin.Workspace.Call
+    switch ask {
+    case .call(let asked): call = asked
+    case .endTurn: return try bytes(session) { zh_cancel_turn(id, flag, $0, $1) }.text
+    case .piece(let piece):
+      let step = piece.step
+      let at = UInt64(piece.at)
+      return try bytes(step.sessionId) { name, count in
+        guard let data = piece.data else {
+          return zh_cell_read(id, flag, name, count, piece.run, step.op, at)
+        }
+        return data.withUnsafeBufferPointer {
+          zh_cell_step(
+            id, flag, name, count, piece.run, step.op, at, $0.baseAddress, UInt32($0.count),
+            piece.more ? 1 : 0, UInt64(clamping: step.limits.interruptChecks),
+            UInt64(clamping: step.limits.memoryBytes))
+        }
+      }.text
     }
     let tools = call.tools?.names.joined(separator: "\n") ?? ""
     let fields = [call.harness, call.model, call.sessionId, call.callId, host, call.name,
@@ -133,14 +167,17 @@ import CZeptos
     return (step.failed, step.text)
   }
 
+  /// The frame that drops the cell that operation `op` last drove, or with nil every cell.
+  static func drop(_ session: String, op: UInt64?, id: UInt64, run: UInt64) throws -> String {
+    try bytes(session) { zh_cell_drop(id, $0, $1, run, op ?? 0) }.text
+  }
+
   static func callbackResult(_ id: UInt64, _ answer: (Bool, String)) throws -> String {
     try bytes(answer.1) { zh_callback_result(id, answer.0 ? 1 : 0, $0, $1) }.text
   }
 
-  static func reply(_ text: String, id: UInt64, call: Plugin.Workspace.Call?) throws
-    -> (Bool, String)?
-  {
-    guard let call else {
+  static func reply(_ text: String, id: UInt64, ask: Ask) throws -> (Bool, String)? {
+    if case .endTurn = ask {
       // CancelTurn returns null, not a tool output. Only the reply's id matters here.
       let fields = try JSON.parse(text)
       guard fields["type"]?.string == "reply", fields["id"]?.number == Double(id) else {
@@ -149,7 +186,11 @@ import CZeptos
       return (fields["result"]?["Err"] != nil, "")
     }
     let frame = try bytes(text) {
-      call.cell ? zh_cell_reply($0, $1, id) : zh_reply($0, $1, id)
+      switch ask {
+      case .call(let call) where call.cell: zh_cell_reply($0, $1, id)
+      case .piece: zh_value($0, $1, id)
+      default: zh_reply($0, $1, id)
+      }
     }
     if frame.kind == 1 { return nil }
     guard frame.kind == 0 else { throw Hand.AttachError(reason: "bad-frame") }

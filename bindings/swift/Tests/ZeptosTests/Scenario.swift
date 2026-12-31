@@ -318,6 +318,7 @@ enum Scenario {
     let listener = Process()
     defer { if listener.isRunning { listener.terminate() } }
     if let target = scenario["hand"] {
+      let cells = Hand.Options.Cells(rawValue: target["cells"]?.string ?? "brain") ?? .brain
       if let ids = target["ids"]?.array {
         for id in ids.compactMap(\.string) {
           let command = "\(zeptos) hand --stdio -C \(workdir)/\(id)"
@@ -325,13 +326,15 @@ enum Scenario {
           guard let lazy = target["lazy"] else {
             plugins.append(
               try hand(
-                .init(command: command, description: description, id: id, root: workdir)))
+                .init(
+                  cells: cells, command: command, description: description, id: id, root: workdir)))
             continue
           }
           let misplaced = lazy["misplaced"]?.array?.contains { $0.string == id } == true
           plugins.append(
             try hand(
               .init(
+                cells: cells,
                 command: "echo $$ >> \(workdir)/\(id)/starts && exec \(command)",
                 description: description, id: id,
                 idleMs: lazy["idleMs"]?.number, root: workdir,
@@ -339,10 +342,10 @@ enum Scenario {
         }
       } else if target["transport"]?.string == "listen" {
         let url = try listen(listener, workdir: workdir)
-        plugins.append(try hand(.init(root: workdir, token: "t", url: url)))
+        plugins.append(try hand(.init(cells: cells, root: workdir, token: "t", url: url)))
       } else {
         let command = "\(zeptos) hand --stdio --name h1 -C \(workdir)"
-        plugins.append(try hand(.init(command: command, root: workdir)))
+        plugins.append(try hand(.init(cells: cells, command: command, root: workdir)))
       }
     } else if scenario["workspace"] != nil {
       plugins.append(try workspace(.init(root: workdir, rules: rules)))

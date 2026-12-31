@@ -230,7 +230,8 @@ export declare namespace create {
   type Options = {
     /**
      * Accept `Execute` and `Wait` from older brains. If false, the catalog advertises
-     * `tools_only`. Current brains always run their own cells. @default true
+     * `tools_only`. Current brains run their own cells, and the scripts of `cells: 'hand'` need
+     * `zeptos hand`. @default true
      */
     cells?: boolean | undefined
     /**

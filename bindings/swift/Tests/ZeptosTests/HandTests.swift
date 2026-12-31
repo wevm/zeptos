@@ -549,6 +549,20 @@ import Testing
       _ = try await client.session.create(
         .init(deadline: Date(timeIntervalSince1970: 1), hand: "local"))
     } throws: { message($0).contains("deadline") }
+    await #expect {
+      let apart = try hand(.init(cells: .hand, command: command, id: "local"))
+      let mixed = try Client.create(.init(plugins: [cloud, apart], providers: providers))
+      _ = try await mixed.session.create(.init(hand: "cloud"))
+    } throws: { message($0).contains("needs the same `cells` on every hand") }
+    await #expect {
+      let seeded = try Client.create(
+        .init(
+          plugins: [
+            try hand(.init(cells: .hand, command: command, workspace: "/w")),
+            sandbox(.init(files: ["/workspace/a": [97]])),
+          ], providers: providers))
+      _ = try await seeded.session.create()
+    } throws: { message($0).contains("takes no `files` or `image`") }
     let session = try await client.session.create(.init(hand: "cloud"))
     await #expect { _ = try await session.send(.init(hand: "other", prompt: "pwd")) } throws: {
       message($0).contains("names no hand")
@@ -652,6 +666,135 @@ import Testing
     }
   }
 
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func cellsOnTheHandSendTheModelWhatCellsHereSend() async throws {
+    var frames: [String] = []
+    func sent(_ cells: Hand.Options.Cells) async throws -> [String] {
+      try await Self.run(fixture: "zeptos/codex-cell-wait.json") { run in
+        let log = "\(run.handDir).frames"
+        let command = "tee -a \(log) | \(Self.zeptos) hand --stdio --name h1 -C \(run.handDir)"
+        try await Self.swift(
+          [try hand(.init(cells: cells, command: command, root: run.work))], run,
+          orchestration: "code-mode")
+        frames.append(Self.read(log))
+        try? FileManager.default.removeItem(atPath: log)
+      }
+    }
+    let brain = try await sent(.brain)
+    Self.same(try await sent(.hand), brain)
+    try #require(frames.count == 2)
+    #expect(!frames[0].contains(#"{"CellStep":{"#))
+    #expect(frames[1].contains(#"{"CellStep":{"#))
+    #expect(frames[1].contains(#"{"Call":{"name":"exec_command""#))
+  }
+
+  /// A client on `mock` whose hand in `work` runs the scripts and logs each frame it reads.
+  @ZeptosActor private static func onHand(
+    _ work: String, _ mock: Scenario.Mock, store: Store? = nil
+  ) throws -> Client {
+    let command = "tee -a \(work)/frames | \(zeptos) hand --stdio -C \(work)"
+    return try Client.create(
+      .init(
+        plugins: [try hand(.init(cells: .hand, command: command, root: work))],
+        providers: [anthropic(.init(apiKey: "sk-test", baseUrl: mock.url))], store: store))
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func answersAMessageWhileAScriptComputesOnTheHandAndDropsTheScript() async throws {
+    let work = try HandServers.temporary("zeptos-hand-")
+    defer { try? FileManager.default.removeItem(atPath: work) }
+    // The script is `while (true) {}`, which runs until its fuel ends or the hand does.
+    let mock = try Scenario.Mock(fixture: "zeptos/hand-cell-busy.json", mode: "script", record: nil)
+    defer { mock.close() }
+    let client = try Self.onHand(work, mock)
+    let session = try await client.session.create(.init(model: "custom-claude"))
+    let frames = { Self.read("\(work)/frames") }
+    _ = try await session.send(.init(prompt: "start", requestId: "r1"))
+    #expect(try await Self.until { frames().contains(#"{"CellStep":{"#) })
+    _ = try await session.send(
+      .init(prompt: "what are you doing", requestId: "r2", steer: true))
+    // `Done.` would answer a script that ended first.
+    #expect(try await session.wait(requestId: "r1").result?.ok?.message == "Steered.")
+    // It names no operation, so the next turn's script does not wait behind this one.
+    let drop = #/\{"CellDrop":\{"session_id":"[^"]+","run":\d+\}\}/#
+    #expect(try await Self.until { frames().contains(drop) })
+    // The turn's end reaches the hand too, so the next turn does not wait for the script.
+    #expect(try await Self.until { frames().contains("CancelTurn") })
+    #expect(frames().components(separatedBy: #"{"CellStep":"#).count == 2)
+    await client.dispose()
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func thawsAScriptOnAnotherHandFromASnapshotLongerThanAFrame() async throws {
+    // The script fills 1,200,000 bytes with random numbers, and waits on `sleep 30`.
+    let work = try HandServers.temporary("zeptos-hand-")
+    let record = try HandServers.temporary("zeptos-hand-rec-")
+    defer { for dir in [work, record] { try? FileManager.default.removeItem(atPath: dir) } }
+    let mock = try Scenario.Mock(
+      fixture: "zeptos/hand-cell-thaw.json", mode: "script", record: record)
+    defer { mock.close() }
+    let store = Store.memory()
+    let first = try Self.onHand(work, mock, store: store)
+    let session = try await first.session.create(.init(id: "s1", model: "custom-claude"))
+    var called = false
+    session.on(.events) { events in
+      for event in events {
+        if case .toolCall(_, _, _, tool: "Bash") = event.payload { called = true }
+      }
+    }
+    _ = try await session.send(.init(prompt: "go", requestId: "r1"))
+    #expect(try await Self.until { called })
+    await first.dispose()
+
+    let second = try Self.onHand(work, mock, store: store)
+    let again = try await second.session.create(.init(id: "s1", model: "custom-claude"))
+    #expect(try await again.wait(requestId: "r1").result?.ok?.message == "Done.")
+    let last = try HandServers.sent(record, []).last ?? ""
+    // The Park-Miller generator from seed 1 reaches 1,323,815,419 at step 300,000.
+    #expect(last.contains("state 300000 1323815419 48271 cut"))
+    #expect(Self.read("\(work)/frames").contains(#""more":true"#))
+    // The command never ran a second time.
+    #expect(Self.read("\(work)/runs").utf8.count <= "run\n".utf8.count)
+    await second.dispose()
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  @ZeptosActor func failsAScriptOnAnOlderHandAndNeverRunsItHere() async throws {
+    let sent = try await Self.run(fixture: "zeptos/codex-cell-pwd.json") { run in
+      // The renamed operation is one the hand does not know, as `CellStep` is to an older one.
+      let command =
+        "sed -l 's/\"CellStep\"/\"Unheard\"/' | \(Self.zeptos) hand --stdio -C \(run.handDir)"
+      try await Self.swift(
+        [try hand(.init(cells: .hand, command: command, root: run.work))], run,
+        orchestration: "code-mode")
+    }
+    try #require(sent.count == 2)
+    #expect(sent[1].contains("Update zeptos on the hand."))
+  }
+
+  // Frame 0 of the brain is its `ack`, and frame 0 of the hand its catalog. A cut at the brain's
+  // step keeps it from the hand, and a cut at the hand's reply loses a report that the hand holds.
+  @Test(.timeLimit(.minutes(1)), arguments: [
+    Relay.Cut(frame: 1, from: "brain"), .init(frame: 1, from: "hand"),
+    .init(frame: 2, from: "hand"), .init(frame: 3, from: "hand"),
+  ])
+  @ZeptosActor func aScriptGoesOnAfterItsLinkDrops(_ cut: Relay.Cut) async throws {
+    let sent = try await Self.run(fixture: "zeptos/codex-cell-pwd.json") { run in
+      let listener = try HandServers.nativeHand(run.handDir)
+      let relay = try Relay(target: Self.port(listener.url), cuts: [cut])
+      defer {
+        relay.close()
+        listener.process.terminate()
+      }
+      try await Self.swift(
+        [try hand(.init(cells: .hand, root: run.work, token: "t", url: relay.url))], run,
+        orchestration: "code-mode")
+    }
+    try #require(sent.count == 2)
+    #expect(sent[1].contains("Script completed"))
+    #expect(sent[1].contains("<hand-workdir>"))
+  }
+
   @Test(.timeLimit(.minutes(1)), arguments: [nil, "cloud"] as [String?])
   @ZeptosActor func sendsOnlyWorkspaceCallsToTheHand(id: String?)
     async throws
@@ -748,8 +891,10 @@ import Testing
     await client.dispose()
   }
 
-  @Test(.timeLimit(.minutes(1)))
-  @ZeptosActor func givesEachAgentAHandWhoseCommandReadsTheAgentsSession() async throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [Hand.Options.Cells.brain, .hand])
+  @ZeptosActor func givesEachAgentAHandWhoseCommandReadsTheAgentsSession(
+    cells: Hand.Options.Cells
+  ) async throws {
     // The same fixture. Two hands in one folder run the agents' calls side by side, so agent 2 finds
     // `a-busy` and submits `PAR1ALLEL`.
     let work = try HandServers.temporary("zeptos-hand-")
@@ -766,7 +911,9 @@ import Testing
       .init(
         plugins: [
           try hand(
-            .init(command: command, idleMs: 20, root: work, scope: .isolate, workspace: work))
+            .init(
+              cells: cells, command: command, idleMs: 20, root: work, scope: .isolate,
+              workspace: work))
         ],
         providers: [anthropic(.init(apiKey: "sk-test", baseUrl: mock.url))]))
     let session = try await client.session.create(.init(maxDepth: 2, model: "custom-claude"))
@@ -780,9 +927,11 @@ import Testing
     try await session.settle()
     #expect(texts.contains("Parallel."))
     #expect(!texts.contains("Serial."))
-    // Only the agents call Bash, so the root's hand never starts.
+    // Only the agents call Bash, so the root's hand starts only for its scripts.
     let started = Self.read("\(work).started").split(separator: "\n").map(String.init)
-    let agents = session.tree().nodes.dropFirst().map { "agent=\($0.sessionId)" }
+    let agents =
+      session.tree().nodes.dropFirst().map { "agent=\($0.sessionId)" }
+      + (cells == .hand ? ["agent=root"] : [])
     let names = started.compactMap { $0.split(separator: " ").first.map(String.init) }
     #expect(names.sorted() == agents.sorted())
     // Each agent's hand ends after its idle turn, while the session stays open.

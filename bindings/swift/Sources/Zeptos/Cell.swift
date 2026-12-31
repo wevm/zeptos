@@ -18,6 +18,78 @@ enum CellModule {
     var memoryBytes: Int
   }
 
+  /// One engine operation on a cell in the sandbox of a hand.
+  struct Step {
+    /// Checks the owner's lease before each request goes to the hand.
+    var dispatch: @ZeptosActor @Sendable () async throws -> Bool
+    /// The limits of the sandbox that the hand opens.
+    var limits: Limits
+    var op: UInt64
+    var payload: String
+    var sessionId: String
+    var signal: AbortSignal
+  }
+
+  /// A cell operation's report and its status: waiting, finished, or failed.
+  typealias Outcome = (report: String, status: UInt32)
+
+  /// The report of an operation that failed with `error`, which ends the cell.
+  static func failed(_ error: String) -> Outcome {
+    (JSON.object([("error", .string(error))]).text, 2)
+  }
+
+  /// One engine's cells in the sandbox of a hand, as `remote` in `internal/Cell.ts`. `drop` ends
+  /// the cell that an operation last drove, or with nil every cell of the session. `close` may
+  /// come after each turn: it interrupts the operations that run and drops what the hand holds,
+  /// and later operations open new cells.
+  @ZeptosActor final class Remote: Engine.Cells {
+    private let drop: @ZeptosActor (UInt64?) -> Void
+    private let step: @ZeptosActor (UInt64, String, AbortSignal) async -> Outcome
+    // The operation that last drove each live cell, by the cell's slot.
+    private var live: [String: UInt64] = [:]
+    private var running: [UInt64: AbortController] = [:]
+    // An operation reached the hand since the last `close`.
+    private var used = false
+
+    init(
+      drop: @escaping @ZeptosActor (UInt64?) -> Void,
+      step: @escaping @ZeptosActor (UInt64, String, AbortSignal) async -> Outcome
+    ) {
+      self.drop = drop
+      self.step = step
+    }
+
+    var beside: Bool { true }
+
+    func cancel(_ op: UInt64) {
+      // The engine cancels calls and streams here too.
+      guard let slot = live.first(where: { $0.value == op })?.key else { return }
+      live[slot] = nil
+      running[op]?.abort()
+      drop(op)
+    }
+
+    func close() {
+      guard used else { return }
+      used = false
+      live = [:]
+      for controller in Array(running.values) { controller.abort() }
+      drop(nil)
+    }
+
+    func perform(_ op: UInt64, _ payload: String) async -> Outcome {
+      let slot = (try? JSON.parse(payload))?["slot"]?.string ?? ""
+      let controller = AbortController()
+      used = true
+      live[slot] = op
+      running[op] = controller
+      let answer = await step(op, payload, controller.signal)
+      running[op] = nil
+      if answer.status != 0 && live[slot] == op { live[slot] = nil }
+      return answer
+    }
+  }
+
   /// Whether this build runs cells.
   static let available = true
 
@@ -182,6 +254,8 @@ enum CellModule {
   }
 
   @ZeptosActor private final class Cells: Engine.Cells {
+    var beside: Bool { false }
+
     fileprivate let opening: Task<Runtime, Error>
     private var running: [[UInt8]: Running] = [:]
 
