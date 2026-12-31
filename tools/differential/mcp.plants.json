@@ -1,0 +1,26 @@
+[
+  {
+    "name": "header-space",
+    "file": "blood/mcp/send.blood",
+    "find": "(text[0] == ' ' || text[text.len() - 1] == ' ')",
+    "replace": "(text[0] == ' ')"
+  },
+  {
+    "name": "header-case",
+    "file": "blood/mcp/read.blood",
+    "find": "if core.text.eq_ignore_case(earlier.header, header)",
+    "replace": "if core.text.eq_ignore_case(earlier.header, header) && earlier.header == header"
+  },
+  {
+    "name": "last-event",
+    "file": "blood/mcp/read.blood",
+    "find": "    let _ = try framer.push(end)\n",
+    "replace": ""
+  },
+  {
+    "name": "repeated-key",
+    "file": "blood/mcp/read.blood",
+    "find": "if d.repeats(at) { fail core.json.Malformed {} }\n        if key == b\"id\"",
+    "replace": "if key == b\"id\""
+  }
+]
