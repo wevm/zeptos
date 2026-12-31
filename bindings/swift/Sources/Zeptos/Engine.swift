@@ -443,17 +443,27 @@ import Foundation
 
   private func performFetch(_ op: Op) async {
     let deadline = now() + host.deadlines.attemptMs
+    // A close before the head ends the request, so the next one does not wait for a silent model.
+    let closing = AbortController()
+    calls[op.id] = closing
     let sent = Future<Result<Transport.Response, Error>>.run {
-      do { return .success(try await self.fetch(op.payload, deadline: deadline)) } catch {
-        return .failure(error)
-      }
+      do {
+        return .success(
+          try await self.fetch(op.payload, deadline: deadline, signal: closing.signal))
+      } catch { return .failure(error) }
     }
     let stopped = Future<Result<Transport.Response, Error>?>()
+    closing.signal.onAbort { stopped.resolve(nil) }
     let token = waitsStopped.then { stopped.resolve(nil) }
     let response = await Future.race([sent.mapped { Optional($0) }, stopped]).value
     waitsStopped.off(token)
-    // A drain leaves the request unanswered, and the close aborts it.
+    calls[op.id] = nil
+    // A drain or a close leaves the request unanswered, and the close aborts it.
     guard let response else { return }
+    if closing.signal.aborted {
+      if case let .success(late) = response { late.body?.cancel() }
+      return
+    }
     switch response {
     case let .failure(error):
       // A transport's timeout, or the head deadline, is a failure a retry may fix. Without a
@@ -526,6 +536,7 @@ import Foundation
       // the operations behind it need not wait for a stall.
       let stream = streams.removeValue(forKey: op.stream)
       stream?.body.cancel()
+      calls[op.stream]?.abort()
     case OpKind.cancel:
       calls[op.stream]?.abort()
       calls[op.stream] = nil
@@ -805,7 +816,9 @@ import Foundation
 
   /// Sends the engine's request: a request line, header lines, a blank line, then the body.
   /// Throws a `TimeoutError` once the head deadline passes, and aborts the request.
-  private func fetch(_ payload: [UInt8], deadline: Double) async throws -> Transport.Response {
+  private func fetch(
+    _ payload: [UInt8], deadline: Double, signal: AbortSignal
+  ) async throws -> Transport.Response {
     var split = payload.count
     for i in 0..<max(0, payload.count - 1) where payload[i] == 10 && payload[i + 1] == 10 {
       split = i
@@ -827,7 +840,7 @@ import Foundation
     var request = Transport.Request(
       body: split + 2 <= payload.count ? Array(payload[(split + 2)...]) : [], headers: headers,
       method: method, session: host.session,
-      signal: AbortSignal.any([controller.signal, sending.signal]),
+      signal: AbortSignal.any([controller.signal, sending.signal, signal]),
       url: host.provider.baseUrl + path)
     for (name, value) in try await host.provider.headers?(request) ?? [] {
       request.headers.set(name, value)

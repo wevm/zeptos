@@ -1281,6 +1281,21 @@
     ]
   },
   {
+    "name": "cancel-no-head",
+    "note": "A cancel ends a request that got no response head, so the next one starts at once and not after the 600 s head deadline.",
+    "fixture": "zeptos/cancel-no-head.json",
+    "mode": "script",
+    "ops": [
+      { "op": "client" },
+      { "op": "session" },
+      { "op": "send", "prompt": "Say lime.", "requestId": "r1" },
+      { "op": "eventsBreak", "requestId": "r1", "at": "run.started" },
+      { "op": "cancel" },
+      { "op": "send", "prompt": "Say kiwi.", "requestId": "r2" },
+      { "op": "wait", "requestId": "r2" }
+    ]
+  },
+  {
     "name": "session-lease-takeover",
     "note": "Another process writes its lease row, and the owner reads it at its next renewal and closes before it acts again.",
     "ops": [
