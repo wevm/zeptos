@@ -351,6 +351,12 @@ const examples: readonly {
     stdout: 'mcp__everything__echo: [{"type":"text","text":"Echo: hi"}]\nDone.\n',
   },
   {
+    file: 'examples/labels.ts',
+    fixture: 'zeptos/cell-agents-labels.json',
+    mode: 'script',
+    stdout: 'agent 1: helper\nagent 2: no label\n',
+  },
+  {
     file: 'examples/lead-providers.ts',
     fixture: 'zeptos/lead-providers.json',
     mode: 'script',

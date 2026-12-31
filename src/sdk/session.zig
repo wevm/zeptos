@@ -533,6 +533,10 @@ pub const Session = struct {
         /// `list_agents` takes a `relation` of `up` and `down` steps, as `Tree.relation` counts
         /// them. Off, they take neither. TypeScript's `relativeAddressing` option is the same.
         relative_addressing: bool = false,
+        /// Labels that the model may give an agent it starts, as `label` in `spawn_agent`. Say in
+        /// `system` what each one means. `Tree.Node.label` returns it. At most 16, each of 1 to 64
+        /// bytes. TypeScript's `agentLabels` option is the same.
+        agent_labels: []const []const u8 = &.{},
         /// Stable resource and API version for recovery, for example `room/42/v1`.
         resource_id: ?[]const u8 = null,
         /// `next` also returns every event of every agent's engine, as it publishes them, each
@@ -1237,6 +1241,9 @@ pub const Session = struct {
             self.places.options.system = if (options.system) |s| try data.dupe(u8, s) else null;
             self.places.options.resource_id =
                 if (options.resource_id) |r| try data.dupe(u8, r) else null;
+            const labels = try data.alloc([]const u8, options.agent_labels.len);
+            for (labels, options.agent_labels) |*kept, label| kept.* = try data.dupe(u8, label);
+            self.places.options.agent_labels = labels;
             self.places.options.model = null;
             self.places.options.effort = null;
             self.places.options.max_tokens = null;
@@ -1337,6 +1344,7 @@ pub const Session = struct {
             .max_drives = options.max_drives,
             .policy = options.policy,
             .relative_addressing = options.relative_addressing,
+            .labels = self.places.options.agent_labels,
             // Each agent runs cells of its own, on the root's runtime with the root's limits.
             .cells = if (self.cells) |c| .{ .runtime = c.runtime, .limits = c.limits } else null,
             .events = .{
@@ -3188,6 +3196,7 @@ pub const Session = struct {
         try put(&json, "timezone", facts.timezone);
         if (options.max_depth > 0) try put(&json, "max_depth", options.max_depth);
         if (options.relative_addressing) try put(&json, "relative_addressing", true);
+        if (options.agent_labels.len > 0) try put(&json, "agent_labels", options.agent_labels);
         if (on.agents.len > 0) try put(&json, "agent_providers", on.agents);
         if (options.resource_id) |id| try put(&json, "resource_id", id);
         if (on.code_mode) try put(&json, "orchestration", "code-mode");

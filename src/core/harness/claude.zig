@@ -66,8 +66,8 @@ pub const Options = struct {
     /// With `agents`, coordination also takes `agent_id: "parent"` and `list_agents` filters by
     /// `relation` (`relative_splices`). Off, the agent tools are `agents.json` as written.
     relative_addressing: bool = false,
-    /// With `agents`, the `provider` field of `spawn_agent`. Empty leaves it out.
-    agent_providers: AgentProviders = .{},
+    /// With `agents`, the fields of `spawn_agent` that the session adds.
+    agent_fields: AgentFields = .{},
     /// Tools the host defines, as comma-joined `{"name","description","input_schema"}`
     /// objects, sent after the catalog.
     host_tools: []const u8 = "",
@@ -439,7 +439,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         if (options.agents) try writeAgentNested(
             out,
             options.relative_addressing,
-            options.agent_providers,
+            options.agent_fields,
         );
         // A cell reaches the host's tools last, as Codex CLI declares a session's dynamic tools.
         try out.raw(options.host_nested);
@@ -477,7 +477,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
     if (options.agents and !options.code_mode) try writeAgentTools(
         out,
         options.relative_addressing,
-        options.agent_providers,
+        options.agent_fields,
         .messages,
     );
     if (options.host_tools.len != 0 and !options.code_mode) {
@@ -1157,16 +1157,20 @@ const agent_tools: [agent_names.len]Tool = blk: {
 /// no such scalar, and the tree decodes a string that holds the value its contract asks for.
 pub const AgentShape = enum { messages, responses, plain, loose, chat };
 
-/// The `provider` field of `spawn_agent`, which only a session whose agents may run on several
-/// providers offers (`Engine.setAgentProviders`): its member of the input schema, and its
-/// property of the TypeScript declaration, escaped for a JSON string. Both are empty otherwise.
-pub const AgentProviders = struct {
-    schema: []const u8 = "",
-    types: []const u8 = "",
+/// The fields of `spawn_agent` that only some sessions offer. `provider` is there when agents may
+/// run on several providers (`Engine.setAgentProviders`), and `label` when the host lists labels
+/// (`Engine.setAgentLabels`).
+pub const AgentFields = struct {
+    provider: Field = .{},
+    label: Field = .{},
+
+    /// A field's member of the input schema, and its property of the TypeScript declaration,
+    /// escaped for a JSON string. Both are empty when the session does not offer it.
+    pub const Field = struct { schema: []const u8 = "", types: []const u8 = "" };
 };
 
-/// Where `AgentProviders` goes in `spawn_agent`, after `model`, whose provider it names.
-const provider_at: struct { schema: u32, types: u32 } = blk: {
+/// Where `AgentFields` goes in `spawn_agent`, after `model`, whose provider it names.
+const fields_at: struct { schema: u32, types: u32 } = blk: {
     @setEvalBranchQuota(1_000_000);
     std.debug.assert(std.mem.eql(u8, agent_names[1], "spawn_agent"));
     break :blk .{
@@ -1184,7 +1188,7 @@ const provider_at: struct { schema: u32, types: u32 } = blk: {
 pub fn writeAgentTools(
     out: *json.Out,
     relative: bool,
-    providers: AgentProviders,
+    fields: AgentFields,
     shape: AgentShape,
 ) json.Error!void {
     std.debug.assert(out.len > 0);
@@ -1207,7 +1211,8 @@ pub fn writeAgentTools(
         var at: u32 = 0;
         for ([_]?Splice{
             if (relative) edit else null,
-            if (i == 1) .{ .at = provider_at.schema, .len = 0, .new = providers.schema } else null,
+            if (i == 1) .{ .at = fields_at.schema, .len = 0, .new = fields.provider.schema } else null,
+            if (i == 1) .{ .at = fields_at.schema, .len = 0, .new = fields.label.schema } else null,
             switch (shape) {
                 .messages, .responses => null,
                 .plain, .loose, .chat => cut,
@@ -1229,7 +1234,7 @@ pub fn writeAgentTools(
 pub fn writeAgentNested(
     out: *json.Out,
     relative: bool,
-    providers: AgentProviders,
+    fields: AgentFields,
 ) json.Error!void {
     std.debug.assert(agent_types[1].relative == null);
     for (agent_tools, agent_types, 0..) |tool, types, i| {
@@ -1243,9 +1248,10 @@ pub fn writeAgentNested(
         try out.raw(tool.name);
         try out.raw("(args: ");
         const args = if (relative) types.relative orelse types.plain else types.plain;
-        const at = if (i == 1) provider_at.types else 0;
+        const at = if (i == 1) fields_at.types else 0;
         try out.raw(args[0..at]);
-        if (i == 1) try out.raw(providers.types);
+        if (i == 1) try out.raw(fields.provider.types);
+        if (i == 1) try out.raw(fields.label.types);
         try out.raw(args[at..]);
         try out.raw("): Promise<");
         try out.raw(types.result);

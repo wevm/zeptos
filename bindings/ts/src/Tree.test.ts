@@ -589,6 +589,50 @@ describe('createChild', () => {
     }
   })
 
+  test('keeps the label of an agent across a restart whose session lists others', async () => {
+    const server = await Replay.start({ fixture: 'zeptos/agents-labels.json', mode: 'script' })
+    const store = Store.memory()
+    for (const agentLabels of [['thread', 'helper'], ['other']]) {
+      const client = Client.create({
+        plugins: [workspace({ root: '.' })],
+        providers: [anthropic({ apiKey: 'sk-replay', baseUrl: server.url })],
+        store,
+      })
+      const session = await client.session.create({
+        agentLabels,
+        id: 'lead',
+        maxDepth: 1,
+        orchestration: 'direct',
+      })
+      if (agentLabels.length > 1) {
+        await session.send({ prompt: 'ping' })
+        await session.settle()
+      }
+      // The call with the unlisted label started no agent.
+      expect(session.child.list().map(({ id, label }) => [id, label])).toStrictEqual([
+        [1, 'helper'],
+        [2, undefined],
+      ])
+      await client.dispose()
+    }
+    await server.close()
+  })
+
+  test('refuses labels that spawn_agent cannot list', async () => {
+    const client = Client.create({
+      plugins: [workspace({ root: '.' })],
+      providers: [anthropic({ apiKey: 'sk-replay' })],
+    })
+    const many = Array.from({ length: 17 }, (_, i) => `label-${i}`)
+    // 22 characters of 3 bytes are 66 bytes.
+    for (const agentLabels of [[''], ['a\n'], ['a', 'a'], many, ['\u20ac'.repeat(22)]])
+      await expect(client.session.create({ agentLabels, maxDepth: 1 })).rejects.toThrow(
+        'agentLabels',
+      )
+    await client.session.create({ agentLabels: many.slice(1), maxDepth: 1 })
+    await client.dispose()
+  })
+
   test('ends a spawn past its deadline while its provider is readied, and holds up no other call', async () => {
     const server = await Replay.start({ fixture: 'zeptos/agents-lead-late.json', mode: 'script' })
     // The rules for the other provider's harness take longer than the call may.

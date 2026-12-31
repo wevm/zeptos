@@ -82,6 +82,8 @@ export type Node = {
   harness: (typeof harnesses)[number]
   /** The node's id. The root is 0. */
   id: number
+  /** What `spawn_agent` labeled the node, absent without a label. */
+  label?: string
   /** The node's execution mode. */
   mode: Tree.Node['mode']
   /** The node's model, empty for the root. */
@@ -253,6 +255,9 @@ type Exports = {
     policyLen: number,
     /** Bit 0 for the agent tools' relative forms, and above it the index in {@link harnesses}. */
     flags: number,
+    /** A JSON array of the labels that `spawn_agent` takes, empty for none. */
+    labelsPtr: number,
+    labelsLen: number,
   ): number
   zt_page(tree: number, start: number, limit: number, depth: number): number
   zt_report(tree: number, caller: number, node: number): number
@@ -316,6 +321,8 @@ export declare namespace open {
     defaultHand: string | undefined
     /** The latest tree row marks the host child as safe to put to sleep. */
     idle(node: number): boolean
+    /** The labels that `spawn_agent` takes. */
+    labels?: readonly string[] | undefined
     /** Reads a sleeping node's journal and committed log length on its first mail. */
     load(node: number): Promise<Resume>
     /** A failed load must not start the child's original assignment again. */
@@ -423,13 +430,16 @@ export async function load(module: WebAssembly.Module): Promise<Module> {
   return {
     open(options) {
       const policy = options.policy ? encodePolicy(options.policy) : new Uint8Array()
-      const handle = withBytes(exports, [policy], (pointers) =>
+      const labels = encoder.encode(options.labels?.length ? JSON.stringify(options.labels) : '')
+      const handle = withBytes(exports, [policy, labels], (pointers) =>
         exports.zt_open(
           options.maxDepth,
           options.maxNodes,
           pointers[0]!,
           policy.length,
           (options.relativeAddressing ? 1 : 0) | (harnesses.indexOf(options.profile.harness) << 1),
+          pointers[1]!,
+          labels.length,
         ),
       )
       if (handle === 0) throw new Errors.BaseError('The agent tree could not open.')

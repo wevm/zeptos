@@ -36,6 +36,8 @@
 //!   The row of a node on another provider than the root's holds its session under `agent`, where
 //!   versions that know one provider per tree miss it and refuse the log. They would otherwise
 //!   send the node's history to the root's provider.
+//! - A `label` in `spawn_agent` is one of `Config.labels`, which only the host reads a meaning into.
+//!   The tree keeps it with the node, and refuses one that the tool does not list.
 //! - With `relative_addressing`, `send_agent_message` takes `"parent"` for the caller's parent
 //!   and `list_agents` a `relation` filter over `State.relation` (D-7). Off, agents are
 //!   addressed by id only.
@@ -97,6 +99,9 @@ pub const Config = struct {
     relative_addressing: bool = false,
     /// The root's harness, which every node on the root's provider runs.
     harness: Harness = .claude,
+    /// The labels that `spawn_agent` takes, as `agent_labels` in the engine's settings. They outlive
+    /// the table.
+    labels: []const []const u8 = &.{},
 };
 
 /// The harnesses, which all offer the agent tools. `zt_open` takes the value as an index, so a new
@@ -179,6 +184,8 @@ pub const Agent = struct {
     harness: ?Harness = null,
     /// The spawning turn's hand stays with this node across revisions and restarts.
     hand: []u8 = &.{},
+    /// What `spawn_agent` labeled the node, empty without one.
+    label: []u8 = &.{},
     thinking: []u8 = &.{},
     session: [32]u8 = @splat('0'),
     mail: std.ArrayList(Mail) = .empty,
@@ -217,7 +224,7 @@ pub const Agent = struct {
 
     fn free(a: *Agent, gpa: std.mem.Allocator) void {
         for ([_][]u8{
-            a.role, a.task, a.schema, a.model, a.provider, a.thinking, a.hand, a.create_id,
+            a.role, a.task, a.schema, a.model, a.provider, a.thinking, a.hand, a.create_id, a.label,
         }) |s| gpa.free(s);
         for (a.mail.items) |m| m.free(gpa);
         a.mail.deinit(gpa);
@@ -265,6 +272,8 @@ pub const Table = struct {
     relative_addressing: bool,
     /// `Config.harness`.
     harness: Harness,
+    /// `Config.labels`.
+    labels: []const []const u8,
     messages: u64 = 0,
     backpressure: bool = false,
     /// Two-party message threads, as pairs of node ids with the smaller first.
@@ -295,6 +304,7 @@ pub const Table = struct {
             .resident_limit = config.max_nodes,
             .relative_addressing = config.relative_addressing,
             .harness = config.harness,
+            .labels = config.labels,
         };
     }
 
@@ -712,6 +722,10 @@ pub const Table = struct {
                     try j.objectField("hand");
                     try j.write(ag.hand);
                 }
+                if (ag.label.len != 0) {
+                    try j.objectField("label");
+                    try j.write(ag.label);
+                }
                 if (ag.to_chat) {
                     try j.objectField("to_chat");
                     try j.write(true);
@@ -830,7 +844,7 @@ pub const Table = struct {
                     @field(a, field) = v.bool;
                 }
             }
-            inline for (.{ "role", "task", "schema", "model", "thinking", "hand", "create_id" }) |name| @field(
+            inline for (.{ "role", "task", "schema", "model", "thinking", "hand", "create_id", "label" }) |name| @field(
                 a,
                 name,
             ) = try gpa.dupe(u8, stringField(row, name) orelse "");
@@ -1439,6 +1453,8 @@ pub const Table = struct {
         route: Route = .{},
         /// Where a `spawn_agent` call puts its child. Only that tool reads it.
         place: Place = .parent,
+        /// The child's label, one of `Config.labels` or empty.
+        label: []const u8 = "",
     };
 
     pub const Target = union(enum) { host, parent, node: Id };
@@ -1755,6 +1771,16 @@ pub const Table = struct {
                 .{ model, id },
             ) },
         }
+        if (input.get("label")) |v| {
+            if (v != .string) return .{ .err = "label must be a string" };
+            for (t.labels) |label| {
+                if (std.mem.eql(u8, label, v.string)) break;
+            } else return .{ .err = try arena.print(
+                "label {s} is not one that spawn_agent lists",
+                .{v.string},
+            ) };
+            defaults.label = v.string;
+        }
         // Agent budgets are not served, so a budget is refused before the child exists.
         if (input.get("budget_usd")) |budget| if (budget != .null)
             return .{
@@ -1905,6 +1931,7 @@ pub const Table = struct {
         const inherited = if (caller == 0) context.hand else t.agents[caller].hand;
         a.hand = try gpa.dupe(u8, context.options.hand orelse inherited);
         a.thinking = try gpa.dupe(u8, context.effort);
+        a.label = try gpa.dupe(u8, context.label);
         a.session = std.fmt.bytesToHex(context.random, .lower);
         if (task.len != 0) {
             try a.mail.ensureUnusedCapacity(gpa, 1);
@@ -2265,6 +2292,10 @@ pub const Table = struct {
         try s.write(id);
         try s.objectField("mode");
         try s.write(if (id == 0 or a.foreground) "foreground" else "background");
+        if (a.label.len != 0) {
+            try s.objectField("label");
+            try s.write(a.label);
+        }
         try s.objectField("prompt");
         try s.write(a.task);
         try s.objectField("parent_agent_id");

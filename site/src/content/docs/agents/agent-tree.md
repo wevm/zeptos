@@ -40,6 +40,7 @@ Claude uses the same tools directly and in [Code Mode](/docs/tools/code-mode). `
 
 - **Delegate:** `spawn_agent({ prompt: 'Check the build' })` starts a background task. Only background tasks accept `output_contract`.
 - **Pick a provider:** `spawn_agent({ prompt, provider: 'openai', model: 'gpt-6.1-sol' })` runs the agent [on another provider](/docs/agents/child-sessions#let-the-model-pick-the-provider) of the client.
+- **Say what kind it is:** `spawn_agent({ prompt, label: 'helper' })` gives the agent one of the session's [agentLabels](https://github.com/wevm/zeptos/blob/main/bindings/ts/examples/labels.ts), which `session.child.list()` returns.
 - **Open a conversation:** `spawn_agent({ mode: 'foreground' })` waits without a model call. Add `prompt` to start work immediately.
 - **Follow up:** `send_agent_message({ agent_id: 1, prompt: 'Summarize', completion: 'parent' })` asks a direct child to [report back](/docs/agents/completion-routing).
 - **Coordinate:** `send_agent_message({ agent_id: 1, message: 'I found the log' })` sends a note across the tree. Omit `prompt` and `completion`.

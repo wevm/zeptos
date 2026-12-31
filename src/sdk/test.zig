@@ -6683,6 +6683,56 @@ test "a lead starts an agent on another provider, whose key and history stay its
     }
 }
 
+test "a label stays with its agent across a restart whose session lists others" {
+    var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    var memory: zeptos.store.Memory = .init(testing.allocator);
+    defer memory.deinit();
+    var mock: Mock = try .startIn("script", "zeptos/agents-labels.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    for ([_][]const []const u8{ &.{ "thread", "helper" }, &.{"other"} }, 0..) |labels, run| {
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{zeptos.providers.anthropic(.{ .api_key = "key", .base_url = mock.url() })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
+            .store = memory.store(),
+        });
+        defer client.deinit();
+        const session = try client.session(.{
+            .id = "lead",
+            .max_depth = 1,
+            .orchestration = .direct,
+            .agent_labels = labels,
+        });
+        defer session.deinit();
+        if (run == 0) {
+            _ = try session.send(.{ .prompt = "ping" });
+            while (try session.next()) |_| {}
+        }
+        // The call with the unlisted label started no agent.
+        const nodes = try session.child().list(arena, .{});
+        try testing.expectEqual(2, nodes.len);
+        try testing.expectEqualStrings("helper", nodes[0].label.?);
+        try testing.expectEqual(null, nodes[1].label);
+    }
+}
+
+test "a session refuses labels that spawn_agent cannot list" {
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .api_key = "key" })},
+        .plugins = &.{zeptos.plugins.workspace(.{ .root = "." })},
+    });
+    defer client.deinit();
+    const many: [17][]const u8 = .{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q" };
+    for ([_][]const []const u8{ &.{""}, &.{"a\n"}, &.{ "a", "a" }, &many, &.{&@as([65]u8, @splat('a'))} }) |labels|
+        try testing.expectError(error.InvalidCommand, client.session(.{ .max_depth = 1, .agent_labels = labels }));
+    const session = try client.session(.{ .max_depth = 1, .agent_labels = many[0..16] });
+    session.deinit();
+}
+
 test "child create pages retained threads and wakes the first after restart" {
     var scratch: std.heap.ArenaAllocator = .init(testing.allocator);
     defer scratch.deinit();

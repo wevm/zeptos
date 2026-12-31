@@ -6,6 +6,8 @@ public struct Tree: Sendable {
     /// The harness that runs the node's model. Empty when decoded from data that predates it.
     public let harness: String
     public let id: Int
+    /// Which of the session's `agentLabels` the agent that started the node gave it, or nil.
+    public let label: String?
     public let mode: Session.ChildMode
     /// The model the node runs. Empty when decoded from data that predates it.
     public internal(set) var model: String
@@ -18,7 +20,7 @@ public struct Tree: Sendable {
     public internal(set) var sessionId: String
 
     private enum CodingKeys: String, CodingKey {
-      case depth, harness, id, mode, model, parentId = "parent", prompt, provider, status
+      case depth, harness, id, label, mode, model, parentId = "parent", prompt, provider, status
       case sessionId = "session"
     }
   }
@@ -129,9 +131,9 @@ extension Session {
     let state = session.brain ?? session
     if let agents = state.agents { return Tree(nodes: agents.snapshot()) }
     return Tree(nodes: [
-      .init(depth: 0, harness: state.lead.harness, id: 0, mode: .foreground, model: state.model,
-        parentId: nil, prompt: "", provider: state.lead.provider, status: "running",
-        sessionId: session.id)
+      .init(depth: 0, harness: state.lead.harness, id: 0, label: nil, mode: .foreground,
+        model: state.model, parentId: nil, prompt: "", provider: state.lead.provider,
+        status: "running", sessionId: session.id)
     ])
   }
 
@@ -337,6 +339,7 @@ extension Tree.Node {
       depth: try values.decode(Int.self, forKey: .depth),
       harness: try values.decodeIfPresent(String.self, forKey: .harness) ?? "",
       id: try values.decode(Int.self, forKey: .id),
+      label: try values.decodeIfPresent(String.self, forKey: .label),
       mode: try values.decode(Session.ChildMode.self, forKey: .mode),
       model: try values.decodeIfPresent(String.self, forKey: .model) ?? "",
       parentId: try values.decodeIfPresent(Int.self, forKey: .parentId),

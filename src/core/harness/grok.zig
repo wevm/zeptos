@@ -69,8 +69,8 @@ pub const Options = struct {
     agents: bool = false,
     /// The agent tools take their relative forms (`claude.relative_splices`).
     relative_addressing: bool = false,
-    /// With `agents`, the `provider` field of `spawn_agent`. Empty leaves it out.
-    agent_providers: claude.AgentProviders = .{},
+    /// With `agents`, the fields of `spawn_agent` that the session adds.
+    agent_fields: claude.AgentFields = .{},
     /// The request is a compaction's summary call.
     summary: bool = false,
 };
@@ -231,7 +231,7 @@ pub fn writeBody(out: *json.Out, options: Options, history: []const []const u8) 
         if (options.agents) try claude.writeAgentTools(
             out,
             options.relative_addressing,
-            options.agent_providers,
+            options.agent_fields,
             .loose,
         );
         if (options.tools and options.host_tools.len > 0) try out.byte(',');

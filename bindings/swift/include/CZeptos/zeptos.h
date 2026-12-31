@@ -210,7 +210,7 @@ void zw_result_free(zw_result *result);
 
 // The tree owns node records and mail. Swift owns the engines and answers zt_host callbacks.
 typedef struct zt_result zt_result;
-uintptr_t zt_open(uint32_t, uint32_t, const uint8_t *, uint32_t, uint32_t);
+uintptr_t zt_open(uint32_t, uint32_t, const uint8_t *, uint32_t, uint32_t, const uint8_t *, uint32_t);
 void zt_close(uintptr_t);
 zt_result *zt_call(uintptr_t, uint32_t, const uint8_t *, uint32_t, const uint8_t *, uint32_t,
                    const uint8_t *, uint32_t, const uint8_t *, uint32_t, const uint8_t *,
