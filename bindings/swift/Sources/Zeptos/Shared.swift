@@ -307,15 +307,15 @@ extension Session {
   /// Cancels an open request of a shared session. A pending one that this device never tried to
   /// send ends at once. A cancel names a request the brain holds, so one that may be on its way gets
   /// there first.
-  func cancelShared(_ request: Request) async throws {
+  func cancelShared(_ request: Request, note: Bool = true) async throws {
     let requestId = request.requestId
     if requests[requestId]?.status == .pending {
       if try await withdraw(requestId) { return }
       try await reached(requestId)
     }
     guard let now = requests[requestId], Session.open(now) else { return }
-    if let brain { _ = try await brain.cancel(requestId: requestId) }
-    else { _ = try await ask("cancel", requestId) }
+    if let brain { _ = try await brain.cancel(requestId: requestId, note: note) }
+    else { _ = try await ask("cancel", requestId, [("note", .bool(note))]) }
   }
 
   /// Takes back a pending request. Returns false once an attempt to send it began.

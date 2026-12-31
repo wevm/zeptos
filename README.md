@@ -268,6 +268,27 @@ const log = await client.store.read('log/main', 0, 100) // the events as the eng
 
 In Zig, `store.Sqlite` and `store.Postgres` keep the same tables, so either binding resumes a session the other wrote. Both SQLite stores switch the file to WAL mode, so processes that share it do not starve each other. Examples: [`sqlite.ts`](./bindings/ts/examples/sqlite.ts), [`postgres.ts`](./bindings/ts/examples/postgres.ts), [`sqlite.zig`](./examples/sqlite.zig), [`server.zig`](./examples/server.zig) on Postgres, and the Swift [`SQLiteStore`](./bindings/swift/Examples/SQLiteStore/main.swift) and [`PostgresStore`](./bindings/swift/Examples/PostgresStore/main.swift).
 
+### Stop a turn
+
+`session.cancel` stops a running request, and the next prompt tells the model that the turn was interrupted. For a turn that the host ends itself, `note: false` leaves that out:
+
+```ts
+import { Client } from 'zeptos'
+import { anthropic } from 'zeptos/providers'
+
+const client = Client.create({
+  providers: [anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })],
+})
+const session = await client.session.create()
+
+const { requestId } = await session.send({ prompt: 'Which database should I use?' })
+// The host has read enough once the reply begins.
+for await (const event of session.events({ requestId })) if (event.type === 'assistant.delta') break
+await session.cancel({ note: false, requestId })
+```
+
+Examples: [`stop.ts`](./bindings/ts/examples/stop.ts) and [`stop.zig`](./examples/stop.zig).
+
 ### Resume
 
 A persistent session commits `send`, `move`, `replace`, `steer` and `cancel` before it reports success, including inbox replies and `zeptos send`. For a running request, `cancel` commits the stop request. Use `wait` for the outcome. The next prompt tells the model that the turn before it was interrupted, except on the `plain` harness.

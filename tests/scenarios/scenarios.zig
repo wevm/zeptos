@@ -227,7 +227,7 @@ const Step = struct {
     childSend: ?struct { id: u32, prompt: []const u8, requestId: []const u8 } = null,
     childWait: ?struct { id: u32, requestId: []const u8 } = null,
     steer: ?[]const u8 = null,
-    cancel: ?struct { requestId: ?[]const u8 = null } = null,
+    cancel: ?struct { note: bool = true, requestId: ?[]const u8 = null } = null,
     compact: ?bool = null,
     settings: ?struct { model: []const u8 } = null,
     until: ?struct { event: []const u8, count: u32 = 1 } = null,
@@ -1538,7 +1538,7 @@ const Run = struct {
         } else if (s.steer) |id| {
             _ = try session.steer(id);
         } else if (s.cancel) |c| {
-            _ = try session.cancel(.{ .request_id = c.requestId });
+            _ = try session.cancel(.{ .note = c.note, .request_id = c.requestId });
         } else if (s.compact != null) {
             _ = try session.compact();
         } else if (s.settings) |settings| {

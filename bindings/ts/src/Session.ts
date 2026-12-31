@@ -3114,6 +3114,7 @@ export async function cancel(
     return cancelled.filter((request) => request !== undefined)
   }
 
+  const { note = true } = options
   const request = lookup(state, options.requestId)
   if (state.follow) {
     if (!request || !open(request)) return request
@@ -3125,11 +3126,11 @@ export async function cancel(
     if (!open(state.requests.get(options.requestId)!)) return request
     const brain = state.follow.brain()
     if (brain) await cancel(brain, options)
-    else await ask(session, { type: 'cancel', request_id: options.requestId })
+    else await ask(session, { type: 'cancel', request_id: options.requestId, note })
     return request
   }
   if (request && open(request)) {
-    const status = state.engine.command({ type: 'cancel', request_id: options.requestId })
+    const status = state.engine.command({ type: 'cancel', request_id: options.requestId, note })
     // The engine may have ended it already, with the store write of its end still pending.
     if (status !== 'ok' && status !== 'not-queued') throw new CommandError({ code: status })
     await commit(state)
@@ -3162,6 +3163,13 @@ function reached(session: Session, requestId: string): Promise<void> {
 /** Types of {@link cancel}. */
 export declare namespace cancel {
   type Options = {
+    /**
+     * Whether the next prompt tells the model that the turn was interrupted. `false` suits a turn
+     * that the host ends itself, such as one whose question the next prompt answers.
+     *
+     * @default true
+     */
+    note?: boolean | undefined
     /** The request to cancel. */
     requestId: string
   }

@@ -417,13 +417,25 @@ pub const Shared = struct {
     /// once it ended. A `pending` one that this device never tried to send ends at once, also
     /// without a network. Otherwise waits first until a brain holds it.
     pub fn cancel(s: *Shared, request_id: []const u8) Error!Request {
+        return s.cancelWith(.{ .request_id = request_id });
+    }
+
+    pub const CancelOptions = struct {
+        /// Whether the next prompt tells the model that the turn was interrupted.
+        note: bool = true,
+        request_id: []const u8,
+    };
+
+    /// `cancel` with the options of `Session.cancel`.
+    pub fn cancelWith(s: *Shared, options: CancelOptions) Error!Request {
+        const request_id = options.request_id;
         try s.poll();
         if (try s.reader.withdraw(request_id)) {
             s.stir();
             if (s.lost) return error.OutOfMemory;
             return s.requests.get(request_id).?;
         }
-        const command = .{ .type = "cancel", .request_id = request_id };
+        const command = .{ .type = "cancel", .request_id = request_id, .note = options.note };
         _ = try s.ask(request_id, command) orelse {};
         return s.requests.get(request_id).?;
     }

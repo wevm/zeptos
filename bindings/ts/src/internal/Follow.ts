@@ -112,7 +112,8 @@ export type Follow = {
 
 /** A command that a device sends without keeping it. */
 export type Named =
-  | ({ request_id: string; type: 'cancel' | 'move' | 'replace' | 'steer' } & Record<string, string>)
+  | ({ request_id: string; type: 'move' | 'replace' | 'steer' } & Record<string, string>)
+  | { note: boolean; request_id: string; type: 'cancel' }
   | { agent: number; request_id: string; steer: boolean; text: string; type: 'agent' }
   | { model: string; type: 'switch' }
 

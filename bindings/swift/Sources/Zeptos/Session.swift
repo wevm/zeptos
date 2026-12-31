@@ -1750,20 +1750,26 @@ import Foundation
   /// Cancels the request `requestId`, and returns it as it was. In a shared session, a `pending`
   /// request that this device never tried to send ends at once, also without a network.
   /// Reports `busy` until an interrupted turn's named hand confirms the workspace.
-  public static func cancel(_ session: Session, requestId: String) async throws -> Request? {
+  ///
+  /// With `note` false, the next prompt does not tell the model that the turn was interrupted. That
+  /// suits a turn that the host ends itself, such as one whose question the next prompt answers.
+  public static func cancel(_ session: Session, requestId: String, note: Bool = true) async throws
+    -> Request?
+  {
     let state = try session.active()
     let request = state.requests[requestId]
     if let request, open(request), state.shared != nil {
-      try await state.cancelShared(request)
+      try await state.cancelShared(request, note: note)
     } else if let request, open(request) {
-      try state.cancelRequest(requestId)
+      try state.cancelRequest(requestId, note: note)
       guard await state.engine.committed() else { throw ClosedError() }
     }
     return request
   }
 
-  private func cancelRequest(_ requestId: String) throws {
-    let status = engine.command(.object([("type", "cancel"), ("request_id", .string(requestId))]))
+  private func cancelRequest(_ requestId: String, note: Bool = true) throws {
+    let status = engine.command(
+      .object([("type", "cancel"), ("request_id", .string(requestId)), ("note", .bool(note))]))
     // The engine may have ended it already, with the store write of its end still pending.
     if status != "ok" && status != "not-queued" { throw CommandError(code: status) }
   }
@@ -1986,8 +1992,8 @@ import Foundation
   }
 
   public func cancel() async throws -> [Request] { try await Session.cancel(self) }
-  public func cancel(requestId: String) async throws -> Request? {
-    try await Session.cancel(self, requestId: requestId)
+  public func cancel(requestId: String, note: Bool = true) async throws -> Request? {
+    try await Session.cancel(self, requestId: requestId, note: note)
   }
   public func compact() async throws -> String { try await Session.compact(self) }
   public func dispose() async { await Session.dispose(self) }

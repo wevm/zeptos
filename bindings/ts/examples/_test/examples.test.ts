@@ -253,6 +253,11 @@ const examples: readonly {
     stdout: 'claude-sonnet-5-5: Waiting.\nagent 1: Said bye.\n',
   },
   {
+    file: 'examples/stop.ts',
+    fixture: 'zeptos/interrupted-claude.json',
+    stdout: 'first: cancelled\nsecond: Hello from zeptos.\n',
+  },
+  {
     // Nothing listens on port 9, so the device stays offline.
     args: ['http://127.0.0.1:9'],
     file: 'examples/take-back.ts',
