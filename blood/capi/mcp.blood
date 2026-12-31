@@ -1,0 +1,141 @@
+// The MCP client behind `zm_*` (mcp.c). Each function returns 0 for a result the host does not get.
+namespace capi
+
+/// The client's version, as `zeptos` sends it.
+const CLIENT_VERSION: str = "0.0.0"
+
+fn era_of(era: u32) -> Option<mcp.Era> {
+    match era {
+        0 => .Some(.Modern),
+        1 => .Some(.Legacy),
+        _ => .None,
+    }
+}
+
+@export("zeptos_blood_mcp_message")
+pub fn mcp_message(reply: u64, era: u32, id: i64, method: [u8], params: u32, a: [u8], b: [u8]) -> u32 needs { Shim } {
+    let .Some(spoken) = era_of(era) else { return 0 }
+    // Exactly the notifications carry no id, which a host may get wrong.
+    if method.is_empty() || id > std.u32.MAX.to_i64() || (id < 0) != mcp.is_notification(method) { return 0 }
+    let sent: mcp.Params = match params {
+        0 => .None,
+        1 => .Initialize,
+        2 => .Cursor(a.to_vec()),
+        3 => .Call { name: a.to_vec(), arguments: b.to_vec() },
+        4 => {
+            let .Some(request) = core.json.plain_uint(a, std.u32.MAX.to_u64()) else { return 0 }
+            if id >= 0 { return 0 }
+            .Cancelled(request.to_u32())
+        },
+        _ => { return 0 },
+    }
+    let out: Vec<u8> = []
+    mcp.write_message(mut out, spoken, CLIENT_VERSION, if id < 0 { .None } else { .Some(id.to_u32()) }, method, sent)
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_mcp_headers")
+pub fn mcp_headers(reply: u64, era: u32, method: [u8], session: [u8], call: u32, name: [u8], arguments: [u8], schema: [u8]) -> u32 needs { Shim } {
+    let .Some(spoken) = era_of(era) else { return 0 }
+    let called: Option<mcp.Call> = if call == 1 {
+        // Only a 2025 server's tool reaches a call with a schema that breaks the rules, and its era sends
+        // none of these headers.
+        .Some(mcp.Call { name: name.to_vec(), arguments: arguments.to_vec(), params: (try mcp.header_params(schema)).ok() ?? [] })
+    } else {
+        .None
+    }
+    let out: Vec<u8> = b"["
+    for h in mcp.headers(spoken, method, if session.is_empty() { .None } else { .Some(session) }, called) {
+        if out.len() > 1 { out.push(',') }
+        out.push('[')
+        core.json.push_string(mut out, h.name)
+        out.push(',')
+        core.json.push_string(mut out, h.value)
+        out.push(']')
+    }
+    out.push(']')
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_mcp_read")
+pub fn mcp_read(reply: u64, bytes: [u8]) -> u32 needs { Shim } {
+    let .Ok(m) = try mcp.read_message(bytes) else { return 0 }
+    let out: Vec<u8> = b"{\"id\":"
+    match m.id {
+        .Some(id) => core.json.push_int(mut out, id),
+        .None => { out.push_bytes("null") },
+    }
+    out.push_bytes(",\"method\":")
+    push_nullable(mut out, m.method)
+    out.push_bytes(",\"error\":")
+    match m.error {
+        .Some(e) => {
+            out.push_bytes("{\"code\":")
+            core.json.push_int(mut out, e.code)
+            out.push_bytes(",\"message\":")
+            core.json.push_string(mut out, e.message)
+            out.push('}')
+        },
+        .None => { out.push_bytes("null") },
+    }
+    match m.result {
+        .Some(result) => {
+            out.push_bytes(",\"result\":true}\n")
+            out.push_bytes(result)
+        },
+        .None => { out.push_bytes(",\"result\":false}\n") },
+    }
+    Shim.give(reply, out)
+}
+
+fn push_nullable(mut out: Vec<u8>, text: Option<Vec<u8>>) {
+    match text {
+        .Some(t) => core.json.push_string(mut out, t),
+        .None => { out.push_bytes("null") },
+    }
+}
+
+@export("zeptos_blood_mcp_body")
+pub fn mcp_body(reply: u64, content_type: [u8], body: [u8]) -> u32 needs { Shim } {
+    let out: Vec<u8> = b"["
+    for m in mcp.body_messages(content_type, body) {
+        if out.len() > 1 { out.push(',') }
+        core.json.push_string(mut out, m)
+    }
+    out.push(']')
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_mcp_instructions")
+pub fn mcp_instructions(reply: u64, result: [u8]) -> u32 needs { Shim } {
+    let .Ok(text) = try mcp.read_instructions(result) else { return 0 }
+    Shim.give(reply, text)
+}
+
+@export("zeptos_blood_mcp_tools")
+pub fn mcp_tools(reply: u64, server: [u8], result: [u8]) -> u32 needs { Shim } {
+    if !mcp.valid_server(server) { return 0 }
+    let .Ok(page) = try mcp.read_tools(result) else { return 0 }
+    let out: Vec<u8> = b"{\"next\":"
+    push_nullable(mut out, page.next)
+    out.push_bytes(",\"tools\":[")
+    for i in 0..page.tools.len() {
+        let tool = page.tools[i]
+        let name: Vec<u8> = []
+        mcp.push_tool_name(mut name, server, tool.name)
+        out.push_bytes(if i == 0 { "{\"name\":" } else { ",{\"name\":" })
+        core.json.push_string(mut out, name)
+        out.push_bytes(",\"tool\":")
+        core.json.push_string(mut out, tool.name)
+        out.push_bytes(",\"description\":")
+        core.json.push_string(mut out, tool.description)
+        out.push_bytes(",\"inputSchema\":")
+        out.push_bytes(tool.input_schema)
+        out.push_bytes(if tool.params.is_none() { ",\"invalidHeaders\":true}" } else { "}" })
+    }
+    out.push_bytes("]}")
+    Shim.give(reply, out)
+}
+
+@export("zeptos_blood_mcp_valid_server")
+pub fn mcp_valid_server(name: [u8]) -> u32 { if mcp.valid_server(name) { 1 } else { 0 } }

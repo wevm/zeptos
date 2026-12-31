@@ -1,0 +1,45 @@
+namespace core.sse
+
+/// The events of `body`, pushed `step` bytes at a time, as `name=data;`.
+fn events(body: [u8], step: u64) -> Vec<u8> fails { EventTooLarge } {
+    let f = Framer.new(256)
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < body.len() {
+        let to = std.num.min(at + step, body.len())
+        f.push(body[at..to])?
+        at = to
+        while f.next()? is .Some(e) {
+            out.push_bytes(e.name)
+            out.push('=')
+            out.push_bytes(e.data)
+            out.push(';')
+        }
+    }
+    out
+}
+
+test "every split point of a stream gives the same events" {
+    // A BOM, each line ending, a joined pair, a comment, an event without data, no space after a colon,
+    // a field without one, and a line longer than two vectors.
+    let body: Vec<u8> = b"\xef\xbb\xbfevent: a\r\ndata: 1\r\ndata:2\r\n\r\n: ping\n\nevent: lost\n\ndata\rdata:  x\r\rdata: "
+    for _ in 0..70 { body.push('y') }
+    body.push_bytes("\nid: 7\n\ndata: unfinished\n")
+    let want: Vec<u8> = b"a=1\n2;=\n x;="
+    for _ in 0..70 { want.push('y') }
+    want.push(';')
+    for step in 1..body.len() + 1 { assert events(body, step)? == want }
+}
+
+test "unread input past the bound and a long name fail" {
+    let f = Framer.new(16)
+    f.push(b"data: 1\n\ndata: 2")?
+    assert (f.next()? is .Some(_))
+    // The event that was read leaves room for what follows.
+    f.push(b"34\n\n")?
+    assert (try f.push(b"0123456789abcdef")).is_err()
+    let long: Vec<u8> = b"event: "
+    for _ in 0..65 { long.push('n') }
+    long.push_bytes("\ndata: 1\n\n")
+    assert (try events(long, 99)).is_err()
+}

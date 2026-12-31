@@ -1,0 +1,7 @@
+/// The client side of MCP: what a client sends, and the reading of what a server answers.
+Package {
+    name: "mcp"
+    caps: []
+    deps: [Dep { name: "core" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

@@ -1,0 +1,188 @@
+// The client side of MCP for each host: the messages a client sends, the headers of a Streamable HTTP
+// request, and the reading of what a server answers. A host owns the process or the connection,
+// writes what this package renders, and passes back each message it reads. Ports src/mcp/client.zig at
+// 1ae7751b.
+//
+// A session speaks one of two protocol eras, as the reference server does
+// (tests/fixtures/mcp/README.md). The 2026-07-28 era opens with `server/discover`, and each request
+// carries `_meta` with the protocol version, the client's info and its capabilities. The 2025 era
+// opens with `initialize` and `notifications/initialized`, and over HTTP names the session that the
+// server returned. A client tries the modern era first, and falls back when the server refuses
+// discovery, which the legacy reference server does with -32601 on stdio and HTTP 400.
+//
+// Over HTTP a modern request also sends `Mcp-Method`, `Mcp-Name` for a call, and `Mcp-Param-<Name>` for
+// each argument whose schema property names `x-mcp-header`, with a value outside printable ASCII in the
+// `=?base64?…?=` form. `zeptos-mock mcp` checks each rule (tools/mock/README.md).
+//
+// A property names a header only on a chain of `properties` from the schema's root. An annotation
+// elsewhere, such as under `items`, is ignored, where the specification asks a client to drop the tool.
+namespace mcp
+
+const MODERN_VERSION: str = "2026-07-28"
+const LEGACY_VERSION: str = "2025-11-25"
+
+@derive(Copy, Eq)
+pub enum Era { Modern, Legacy }
+
+/// What a request asks of the server.
+pub enum Params {
+    /// `server/discover`, `notifications/initialized`, and the list methods without a cursor.
+    None
+    /// `initialize` with the legacy version and no capabilities.
+    Initialize
+    /// A list method's next page.
+    Cursor { cursor: Vec<u8> }
+    /// `tools/call` with the tool's own name, and its arguments as a JSON object.
+    Call { name: Vec<u8>, arguments: Vec<u8> }
+    /// `notifications/cancelled` for the request with this id.
+    Cancelled { request: u32 }
+}
+
+/// Whether `method` carries no id, as each notification does.
+pub fn is_notification(method: [u8]) -> bool { method.starts_with(b"notifications/") }
+
+/// Appends one JSON-RPC message without a line break. `version` is the client's. Exactly a
+/// notification has no `id`.
+pub fn write_message(mut out: Vec<u8>, era: Era, version: [u8], id: Option<u32>, method: [u8], params: Params) {
+    assert !method.is_empty()
+    assert id.is_none() == is_notification(method)
+    out.push_bytes("{\"jsonrpc\":\"2.0\"")
+    if id is .Some(n) {
+        out.push_bytes(",\"id\":")
+        core.json.push_uint(mut out, n.to_u64())
+    }
+    out.push_bytes(",\"method\":")
+    core.json.push_string(mut out, method)
+    if era == .Legacy && params is .None {
+        out.push('}')
+        return
+    }
+    out.push_bytes(",\"params\":{")
+    match params {
+        .None => {},
+        .Initialize => {
+            out.push_bytes("\"protocolVersion\":\"$LEGACY_VERSION\",\"capabilities\":{},\"clientInfo\":")
+            push_info(mut out, version)
+        },
+        .Cursor(cursor) => {
+            out.push_bytes("\"cursor\":")
+            core.json.push_string(mut out, cursor)
+        },
+        .Call { name, arguments } => {
+            out.push_bytes("\"name\":")
+            core.json.push_string(mut out, name)
+            out.push_bytes(",\"arguments\":")
+            if arguments.is_empty() { out.push_bytes("{}") }
+            // A raw line break is white space between two tokens, and over stdio it would end the message.
+            for c in arguments { out.push(if c == '\n' || c == '\r' { ' ' } else { c }) }
+        },
+        .Cancelled(request) => {
+            out.push_bytes("\"requestId\":")
+            core.json.push_uint(mut out, request.to_u64())
+        },
+    }
+    if era == .Modern {
+        if !(params is .None) { out.push(',') }
+        out.push_bytes("\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MODERN_VERSION\",\"io.modelcontextprotocol/clientInfo\":")
+        push_info(mut out, version)
+        out.push_bytes(",\"io.modelcontextprotocol/clientCapabilities\":{}}")
+    }
+    out.push_bytes("}}")
+}
+
+fn push_info(mut out: Vec<u8>, version: [u8]) {
+    out.push_bytes("{\"name\":\"zeptos\",\"version\":")
+    core.json.push_string(mut out, version)
+    out.push('}')
+}
+
+/// An HTTP header a request sends.
+pub struct Header {
+    pub name: Vec<u8>
+    pub value: Vec<u8>
+}
+
+/// A call as its headers name it: the tool's own name, its arguments as a JSON object, and the
+/// properties that its schema marks.
+pub struct Call {
+    pub name: Vec<u8>
+    pub arguments: Vec<u8>
+    pub params: Vec<HeaderParam>
+}
+
+/// The headers of a Streamable HTTP POST besides its content type. `session` is the one a legacy server
+/// named.
+pub fn headers(era: Era, method: [u8], session: Option<[u8]>, call: Option<Call>) -> Vec<Header> {
+    let list: Vec<Header> = [
+        header(b"accept", b"application/json, text/event-stream"),
+        header(b"mcp-protocol-version", if era == .Modern { MODERN_VERSION } else { LEGACY_VERSION }),
+    ]
+    if session is .Some(s) { list.push(header(b"mcp-session-id", s)) }
+    if era == .Legacy { return move list }
+    list.push(header(b"mcp-method", method))
+    let .Some(c) = call else { return move list }
+    list.push(Header { name: b"mcp-name", value: encoded_text(c.name) })
+    if c.params.is_empty() { return move list }
+    let .Ok(d) = try core.json.parse(c.arguments) else { return move list }
+    if d.repeats(core.json.ROOT) { return move list }
+    for param in c.params {
+        let .Some(at) = value_at(d, param.path) else { continue }
+        // A number stays as the client wrote it.
+        let text: [u8] = match d.kind(at) {
+            .String | .Number => d.text(at),
+            .True => b"true",
+            .False => b"false",
+            _ => { continue },
+        }
+        let name: Vec<u8> = b"mcp-param-"
+        name.push_bytes(param.header)
+        list.push(Header { name: move name, value: encoded_text(text) })
+    }
+    list
+}
+
+fn header(name: [u8], value: [u8]) -> Header { Header { name: name.to_vec(), value: value.to_vec() } }
+
+/// The value that `path` leads to, or none when a call leaves it out.
+fn value_at(d: core.json.Doc, path: Vec<Vec<u8>>) -> Option<u32> {
+    assert !path.is_empty()
+    let at = core.json.ROOT
+    for name in path { at = d.get(at, name)? }
+    .Some(at)
+}
+
+/// `text` as a header carries it: as it is, or in the base64 form when it holds a byte outside
+/// printable ASCII, a space at an end, or what reads as that form.
+fn encoded_text(text: [u8]) -> Vec<u8> {
+    let plain = !(text.starts_with(b"=?base64?") && text.ends_with(b"?="))
+    if !text.is_empty() && (text[0] == ' ' || text[text.len() - 1] == ' ') { plain = false }
+    for c in text { if c < 0x20 || c > 0x7e { plain = false } }
+    if plain { return text.to_vec() }
+    let out: Vec<u8> = b"=?base64?"
+    out.push_bytes(std.enc.base64_str(text, .Standard))
+    out.push_bytes("?=")
+    out
+}
+
+/// Appends the name the model calls `tool` of `server` by, `mcp__<server>__<tool>`, each part with every
+/// character outside `[A-Za-z0-9_-]` as `_`, as Claude Code 2.1.337 names it
+/// (tests/oracle/claude-code/mcp.json). A call goes to the server under the tool's own name.
+pub fn push_tool_name(mut out: Vec<u8>, server: [u8], tool: [u8]) {
+    assert !server.is_empty()
+    out.push_bytes("mcp__")
+    for c in server { out.push(normalized(c)) }
+    out.push_bytes("__")
+    for c in tool { out.push(normalized(c)) }
+}
+
+fn normalized(c: u8) -> u8 { if is_alphanumeric(c) || c == '-' { c } else { '_' } }
+
+fn is_alphanumeric(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || core.json.is_digit(c) }
+
+/// Whether `name` can name a server: it is not empty and keeps each character of a tool name, so the
+/// model's name for each of its tools starts with `mcp__<name>__`.
+pub fn valid_server(name: [u8]) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for c in name { if normalized(c) != c { return false } }
+    true
+}

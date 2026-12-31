@@ -1,0 +1,167 @@
+// Server-sent events framing, push style: the host feeds bytes as they arrive, and the engine pulls
+// whole events. Its bound is the caller's, and passing it is a typed failure.
+//
+// It follows the WHATWG event stream rules: lines end in CRLF, LF or CR, a blank line ends an event,
+// and `data` lines join with LF. One leading space after the colon is dropped, comments and unknown
+// fields are ignored, and a leading UTF-8 BOM is skipped. Ports src/core/sse.zig at 1ae7751b.
+namespace core.sse
+
+/// Unread input passed the framer's bound, or an event name passed `MAX_NAME`.
+@derive(Copy)
+pub struct EventTooLarge {}
+
+/// Event names are short protocol words, so a longer one is a failure, not a truncation.
+pub const MAX_NAME: u64 = 64
+
+const BOM: [u8; 3] = b"\xef\xbb\xbf"
+
+/// An event's `event` field, empty when it named none, and its joined `data` lines.
+@derive(Copy)
+pub struct Event {
+    pub name: [u8]
+    pub data: [u8]
+}
+
+pub struct Framer {
+    /// `buffer[start..]` is unread input. The bytes before `start` belong to the last event.
+    buffer: Vec<u8>
+    start: u64 = 0
+    /// The most bytes `buffer` holds.
+    cap: u64
+    first: bool = true
+    /// The previous line ended in CR, so a leading LF belongs to it.
+    skip_lf: bool = false
+    name: Vec<u8>
+}
+
+pub fn Framer.new(cap: u64) -> Framer {
+    assert cap >= 2
+    Framer { buffer: [], cap, name: [] }
+}
+
+/// Appends input, and fails when unread input would pass the bound.
+pub fn Framer.push(mut f: Framer, bytes: [u8]) fails { EventTooLarge } {
+    f.compact()
+    if bytes.len() > f.cap - f.buffer.len() { fail EventTooLarge {} }
+    f.buffer.push_bytes(bytes)
+}
+
+fn Framer.compact(mut f: Framer) {
+    if f.start == 0 { return }
+    let unread = f.buffer.len() - f.start
+    f.buffer.items.copy_within(0, f.start, unread)
+    f.buffer.truncate(unread)
+    f.start = 0
+}
+
+/// Returns the next whole event, or none when it needs more input. It consumes nothing until an
+/// event is complete.
+pub fn Framer.next(mut f: Framer) -> Option<Event> fails { EventTooLarge } {
+    if f.first {
+        let head = f.buffer[f.start..]
+        if head.len() < BOM.len() && BOM[..head.len()] == head { return .None }
+        let marked = head.starts_with(BOM)
+        f.first = false
+        if marked { f.start += BOM.len() }
+    }
+    // Each pass returns, consumes an event without data, or stops for more input.
+    while true {
+        let from = f.start
+        let .Some(blank) = f.event_end() else { return .None }
+        // An event without data is not dispatched.
+        if f.join(from, blank)? is .Some(len) {
+            return .Some(Event { name: f.name, data: f.buffer[from..from + len] })
+        }
+    }
+    .None
+}
+
+/// Finds the blank line that ends the next event, moves past it, and returns where that line starts
+/// and whether the line before the event ended in CR. It changes nothing without one.
+fn Framer.event_end(mut f: Framer) -> Option<(u64, bool)> {
+    let at = f.start
+    let skip_lf = f.skip_lf
+    while true {
+        if skip_lf && at < f.buffer.len() && f.buffer[at] == '\n' { at += 1 }
+        let end = line_end(f.buffer, at)?
+        skip_lf = f.buffer[end] == '\r'
+        if end == at { break }
+        at = end + 1
+    }
+    let entered = f.skip_lf
+    f.start = at + 1
+    f.skip_lf = skip_lf
+    .Some((at, entered))
+}
+
+/// Joins the `data` lines of the event at `from` in place, and keeps its name. Joined data is never
+/// longer than its lines, so a write never passes the read position. None without a `data` line.
+fn Framer.join(mut f: Framer, from: u64, end: (u64, bool)) -> Option<u64> fails { EventTooLarge } {
+    let (blank, skip_lf) = end
+    let at = from
+    let len: Option<u64> = .None
+    f.name.clear()
+    while true {
+        if skip_lf && f.buffer[at] == '\n' { at += 1 }
+        if at >= blank { break }
+        let stop = line_end(f.buffer, at) ?? blank
+        skip_lf = f.buffer[stop] == '\r'
+        let (field, value) = classify(f.buffer[at..stop])
+        let value_at = stop - value
+        match field {
+            .Data => {
+                let to = from
+                if len is .Some(n) {
+                    f.buffer[from + n] = '\n'
+                    to = from + n + 1
+                }
+                f.buffer.items.copy_within(to, value_at, value)
+                len = .Some(to + value - from)
+            },
+            .Event => {
+                if value > MAX_NAME { fail EventTooLarge {} }
+                f.name.clear()
+                f.name.push_bytes(f.buffer[value_at..stop])
+            },
+            .Ignored => {},
+        }
+        at = stop + 1
+    }
+    len
+}
+
+@derive(Copy)
+enum Field { Data, Event, Ignored }
+
+/// The field of a line, and the length of its value, which ends the line.
+fn classify(line: [u8]) -> (Field, u64) {
+    assert !line.is_empty()
+    let colon = std.bytes.find_byte(line, 0, line.len(), ':')
+    let field: Field = if line[..colon] == b"data" {
+        .Data
+    } else if line[..colon] == b"event" {
+        .Event
+    } else {
+        return (.Ignored, 0)
+    }
+    let from = std.num.min(colon + 1, line.len())
+    if from < line.len() && line[from] == ' ' { from += 1 }
+    (field, line.len() - from)
+}
+
+/// The index of the first CR or LF at or after `from`, or none when no line is complete. A reply's text
+/// arrives in lines of up to 16 KiB, so it compares 32 bytes at a time.
+fn line_end(s: [u8], from: u64) -> Option<u64> {
+    let i = from
+    while i + 32 <= s.len() {
+        let v = std.simd.u8x32.load(s, i)
+        let hits = std.simd.u8x32.min(v ^ std.simd.u8x32.splat('\r'), v ^ std.simd.u8x32.splat('\n')) == std.simd.u8x32.splat(0)
+        if std.simd.boolx32.any(hits) { return .Some(i + std.simd.boolx32.bitmask(hits).trailing_zeros().to_u64()) }
+        i += 32
+    }
+    while i < s.len() {
+        if s[i] == '\r' || s[i] == '\n' { return .Some(i) }
+        i += 1
+    }
+    .None
+}

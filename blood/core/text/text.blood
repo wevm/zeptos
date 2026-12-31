@@ -1,0 +1,23 @@
+// Bytes that hold text of the outside, such as header names and lines.
+namespace core.text
+
+@inline
+fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c | 0x20 } else { c } }
+
+/// Whether `a` and `b` are equal but for the case of ASCII letters.
+pub fn eq_ignore_case(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return false } }
+    true
+}
+
+/// `text` without the bytes of `drop` at both ends.
+pub fn trim(text: [u8], drop: [u8]) -> [u8] from { text } {
+    let from: u64 = 0
+    let to = text.len()
+    while from < to && holds(drop, text[from]) { from += 1 }
+    while to > from && holds(drop, text[to - 1]) { to -= 1 }
+    text[from..to]
+}
+
+pub fn holds(text: [u8], c: u8) -> bool { std.bytes.find_byte(text, 0, text.len(), c) != text.len() }

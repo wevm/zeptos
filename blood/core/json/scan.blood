@@ -1,0 +1,28 @@
+// The search for the bytes that end a run of a JSON string.
+namespace core.json
+
+/// The index of the first control byte, quote or backslash of `s` at or after `from`, or its length.
+/// It compares bytes, since SSE2 has no byte shuffle and a mask of `bool` lanes is slow there.
+@inline(never)
+pub fn find_escape(s: [u8], from: u64) -> u64
+    requires from <= s.len()
+    ensures { at => at >= from && at <= s.len() }
+{
+    let i = from
+    while s.len() - i >= 32 {
+        let hits = escape_lanes(std.simd.u8x32.load(s, i))
+        if std.simd.boolx32.any(hits) {
+            return i + std.simd.boolx32.bitmask(hits).trailing_zeros().to_u64()
+        }
+        i += 32
+    }
+    while i < s.len() && s[i] >= 0x20 && s[i] != '"' && s[i] != '\\' { i += 1 }
+    i
+}
+
+@inline(always)
+fn escape_lanes(v: simd<u8, 32>) -> simd<bool, 32> {
+    let marks = std.simd.u8x32.min(v ^ std.simd.u8x32.splat('"'), v ^ std.simd.u8x32.splat('\\'))
+    // A control byte is below 0x20, and a mark leaves 0.
+    std.simd.u8x32.min(marks, std.simd.u8x32.sat_sub(v, std.simd.u8x32.splat(0x1F))) == std.simd.u8x32.splat(0)
+}

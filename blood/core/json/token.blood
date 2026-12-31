@@ -1,0 +1,147 @@
+// The tokens of JSON: where a string or a number ends, and what an escape writes.
+namespace core.json
+
+@inline
+fn closer(object: bool) -> u8 { if object { '}' } else { ']' } }
+
+@inline
+pub fn skip_space(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '\r') { i += 1 }
+    i
+}
+
+@inline
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn read_word(s: [u8], at: u64, word: [u8]) -> u64 fails { Malformed } {
+    let to = at + word.len()
+    if to > s.len() || s[at..to] != word { fail Malformed {} }
+    to
+}
+
+fn digits_end(s: [u8], from: u64) -> u64 fails { Malformed } {
+    let i = from
+    while i < s.len() && is_digit(s[i]) { i += 1 }
+    if i == from { fail Malformed {} }
+    i
+}
+
+/// The end of the number at `from`.
+fn number_end(s: [u8], from: u64) -> u64 fails { Malformed } {
+    let i = if s[from] == '-' { from + 1 } else { from }
+    if i < s.len() && s[i] == '0' { i += 1 } else { i = digits_end(s, i)? }
+    if i < s.len() && s[i] == '.' { i = digits_end(s, i + 1)? }
+    if i < s.len() && (s[i] == 'e' || s[i] == 'E') {
+        i += 1
+        if i < s.len() && (s[i] == '+' || s[i] == '-') { i += 1 }
+        i = digits_end(s, i)?
+    }
+    i
+}
+
+/// The value of `s` when it is plain decimal digits: a sign, a fraction, an exponent or a value past
+/// `most` is none.
+pub fn plain_uint(s: [u8], most: u64) -> Option<u64> {
+    if s.is_empty() { return .None }
+    let v: u64 = 0
+    for b in s {
+        if !is_digit(b) { return .None }
+        let digit = (b - '0').to_u64()
+        if v > (std.u64.MAX - digit) / 10 { return .None }
+        v = v * 10 + digit
+    }
+    if v > most { .None } else { .Some(v) }
+}
+
+fn hex4(s: [u8], at: u64) -> u32 fails { Malformed } {
+    if at + 4 > s.len() { fail Malformed {} }
+    let v: u32 = 0
+    for b in s[at..at + 4] {
+        let digit: u8 = match b {
+            '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => b - '0',
+            'a' | 'b' | 'c' | 'd' | 'e' | 'f' => b - 'a' + 10,
+            'A' | 'B' | 'C' | 'D' | 'E' | 'F' => b - 'A' + 10,
+            _ => fail Malformed {},
+        }
+        v = v << 4 | digit.to_u32()
+    }
+    v
+}
+
+/// Appends what the escape at the backslash `at` stands for, and returns the index after it.
+fn unescape(mut out: Vec<u8>, s: [u8], at: u64) -> u64 fails { Malformed } {
+    if at + 1 >= s.len() { fail Malformed {} }
+    let c: u8 = match s[at + 1] {
+        '"' => '"',
+        '\\' => '\\',
+        '/' => '/',
+        'b' => 8,
+        'f' => 12,
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'u' => {
+            let high = hex4(s, at + 2)?
+            if high < 0xD800 || high >= 0xE000 {
+                push_scalar(mut out, high)
+                return at + 6
+            }
+            // A surrogate stands only for the first half of a pair.
+            if high >= 0xDC00 || at + 8 > s.len() || s[at + 6] != '\\' || s[at + 7] != 'u' { fail Malformed {} }
+            let low = hex4(s, at + 8)?
+            if low < 0xDC00 || low >= 0xE000 { fail Malformed {} }
+            push_scalar(mut out, 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+            return at + 12
+        },
+        _ => fail Malformed {},
+    }
+    out.push(c)
+    at + 2
+}
+
+pub fn push_scalar(mut out: Vec<u8>, c: u32) {
+    assert c < 0x110000
+    if c < 0x80 {
+        out.push(c.to_u8())
+        return
+    }
+    if c < 0x800 {
+        out.push((0xC0 | c >> 6).to_u8())
+    } else {
+        if c < 0x10000 {
+            out.push((0xE0 | c >> 12).to_u8())
+        } else {
+            out.push((0xF0 | c >> 18).to_u8())
+            out.push((0x80 | (c >> 12 & 63)).to_u8())
+        }
+        out.push((0x80 | (c >> 6 & 63)).to_u8())
+    }
+    out.push((0x80 | (c & 63)).to_u8())
+}
+
+/// Reads the string whose first byte is `from` into `span`, and returns the index after its quote.
+/// Only a string with an escape takes room in `decoded`.
+fn read_string(mut decoded: Vec<u8>, s: [u8], from: u64, mut span: Span) -> u64 fails { Malformed } {
+    let run = from
+    let start = decoded.len()
+    let escaped = false
+    while true {
+        let i = find_escape(s, run)
+        if i == s.len() || s[i] < 0x20 { fail Malformed {} }
+        if !std.bytes.is_valid_utf8(s[run..i]) { fail Malformed {} }
+        if s[i] == '"' {
+            span = if escaped {
+                decoded.push_bytes(s[run..i])
+                Span { at: start.to_u32(), len: (decoded.len() - start).to_u32(), decoded: true }
+            } else {
+                Span { at: from.to_u32(), len: (i - from).to_u32() }
+            }
+            return i + 1
+        }
+        escaped = true
+        decoded.push_bytes(s[run..i])
+        run = unescape(mut decoded, s, i)?
+    }
+    fail Malformed {}
+}

@@ -1,0 +1,6 @@
+/// The pure cores: decisions, protocols and parsers without I/O, a clock or entropy.
+Package {
+    name: "core"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

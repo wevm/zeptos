@@ -1,0 +1,43 @@
+/**
+ * Runs one Wasm module of the Zig engine and its Blood port on the same calls, and stops at the first
+ * call whose results differ. The Zig module is the oracle (tools/reference.sh):
+ * `node tools/differential/main.ts MODULE ZIG.wasm BLOOD.wasm [CALLS] [SEED]`.
+ *
+ * Each module's calls come from `tools/differential/MODULE.ts`, which exports `calls`.
+ * @module
+ */
+import * as Fs from 'node:fs'
+import * as Path from 'node:path'
+
+import * as Module from './internal/Module.ts'
+import * as Random from './internal/Random.ts'
+
+const [name, zig, blood, count = '20000', seed = '1'] = process.argv.slice(2)
+if (!name || !zig || !blood) throw new Error('usage: main.ts MODULE ZIG.wasm BLOOD.wasm [CALLS] [SEED]')
+
+const suite = (await import(Path.join(import.meta.dirname, `${name}.ts`))) as Module.Suite
+const oracle = Module.load(Fs.readFileSync(zig), suite)
+const port = Module.load(Fs.readFileSync(blood), suite)
+const random = Random.create(Number(seed))
+
+const results = new Map<string, Set<string>>()
+let made = 0
+for (const call of suite.calls(random)) {
+  if (made === Number(count)) break
+  made++
+
+  const [wanted, got] = [oracle.run(call), port.run(call)]
+  if (wanted !== got) {
+    console.log(`call ${made}: ${call.name}`)
+    for (const value of call.values) console.log('  ', Module.show(value))
+    console.log('zig  ', wanted)
+    console.log('blood', got)
+    process.exit(1)
+  }
+
+  const seen = results.get(call.name) ?? new Set()
+  results.set(call.name, seen.add(wanted))
+}
+
+console.log(`${made} equal calls, seed ${seed}`)
+for (const [call, seen] of [...results].sort()) console.log(`  ${call}: ${seen.size} different results`)

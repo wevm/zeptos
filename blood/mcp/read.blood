@@ -1,0 +1,211 @@
+// What a server answers: its messages, the body of an HTTP response, and a page of its tools.
+namespace mcp
+
+/// The server's error of a request.
+pub struct Failure {
+    pub code: i64 = 0
+    pub message: Vec<u8> = []
+}
+
+/// One message a server sent: a response to request `id`, with its raw `result` or its error, or a
+/// notification or request of the server's, which has a method.
+pub struct Message {
+    pub id: Option<i64> = .None
+    pub method: Option<Vec<u8>> = .None
+    /// The bytes of the `result` member as the server wrote them.
+    pub result: Option<Vec<u8>> = .None
+    /// None also for a member that is `null`.
+    pub error: Option<Failure> = .None
+}
+
+/// Reads one JSON-RPC message. A member that repeats keeps its last value, but no other value may name
+/// a key twice.
+pub fn read_message(bytes: [u8]) -> Message fails { core.json.Malformed } {
+    let d = core.json.parse(bytes)?
+    let message = Message {}
+    let next = members(d)?
+    while next is .Some(at) {
+        next = d.next(core.json.ROOT, at)
+        let key = d.key(at)
+        if key == b"result" {
+            message.result = .Some(d.raw(at).to_vec())
+            continue
+        }
+        if d.repeats(at) { fail core.json.Malformed {} }
+        if key == b"id" {
+            message.id = if d.kind(at) == .Number { integer(d.text(at)) } else { .None }
+        } else if key == b"method" {
+            if d.kind(at) == .String { message.method = .Some(d.text(at).to_vec()) }
+        } else if key == b"error" && d.kind(at) != .Null {
+            message.error = .Some(read_failure(d, at))
+        }
+    }
+    message
+}
+
+/// The first member of the object that the document holds.
+fn members(d: core.json.Doc) -> Option<u32> fails { core.json.Malformed } {
+    if d.kind(core.json.ROOT) != .Object { fail core.json.Malformed {} }
+    d.first(core.json.ROOT)
+}
+
+/// The value of a decimal integer, or none for any other number.
+fn integer(s: [u8]) -> Option<i64> { (try std.num.parse_i64_bytes(s)).ok() }
+
+fn read_failure(d: core.json.Doc, at: u32) -> Failure {
+    let .Some(code) = d.get(at, "code") else { return Failure {} }
+    Failure {
+        code: if d.kind(code) == .Number { integer(d.text(code)) ?? 0 } else { 0 },
+        message: (d.get_text(at, "message") ?? b"").to_vec(),
+    }
+}
+
+/// The messages of an HTTP response body: one JSON value, or the `data` of each event of an event
+/// stream. A body may end without the blank line that ends its last event.
+pub fn body_messages(content_type: [u8], body: [u8]) -> Vec<Vec<u8>> {
+    let list: Vec<Vec<u8>> = []
+    let stream: str = "text/event-stream"
+    if content_type.len() < stream.len() || !core.text.eq_ignore_case(content_type[..stream.len()], stream) {
+        let trimmed = core.text.trim(body, b" \t\r\n")
+        if !trimmed.is_empty() { list.push(trimmed.to_vec()) }
+        return move list
+    }
+    let end: [u8; 2] = b"\n\n"
+    let framer = core.sse.Framer.new(body.len() + end.len())
+    // The buffer holds the whole body, and an event name past the framer's bound ends the stream there.
+    let _ = try framer.push(body)
+    let _ = try framer.push(end)
+    while (try framer.next()) is .Ok(.Some(event)) {
+        if !event.data.is_empty() { list.push(event.data.to_vec()) }
+    }
+    list
+}
+
+/// What the opening response gives: the server's instructions, or nothing.
+pub fn read_instructions(result: [u8]) -> Vec<u8> fails { core.json.Malformed } {
+    let d = core.json.parse(result)?
+    if d.kind(core.json.ROOT) != .Object || d.repeats(core.json.ROOT) { fail core.json.Malformed {} }
+    (d.get_text(core.json.ROOT, "instructions") ?? b"").to_vec()
+}
+
+/// A property marked with `x-mcp-header`. `path` holds the names that lead to it from the schema's root.
+pub struct HeaderParam {
+    pub path: Vec<Vec<u8>>
+    pub header: Vec<u8>
+}
+
+/// A schema that breaks the specification's rules for `x-mcp-header`.
+@derive(Copy)
+pub struct InvalidHeader {}
+
+/// A tool a server lists.
+pub struct Tool {
+    /// The tool's own name, which a call sends.
+    pub name: Vec<u8> = []
+    pub description: Vec<u8> = []
+    /// The bytes of the input schema as the server wrote them.
+    pub input_schema: Vec<u8> = b"{\"type\":\"object\"}"
+    /// The marked properties, for the headers of a call over HTTP, or none when one breaks the rules. A
+    /// client then drops the tool of a modern HTTP server.
+    pub params: Option<Vec<HeaderParam>> = .Some([])
+}
+
+/// A page of `tools/list`: its tools, and the cursor of the next page or none on the last.
+pub struct Page {
+    pub tools: Vec<Tool> = []
+    pub next: Option<Vec<u8>> = .None
+}
+
+/// Reads one page of `tools/list`.
+pub fn read_tools(result: [u8]) -> Page fails { core.json.Malformed } {
+    let d = core.json.parse(result)?
+    let page = Page {}
+    let next = members(d)?
+    while next is .Some(at) {
+        next = d.next(core.json.ROOT, at)
+        if d.key(at) == b"nextCursor" {
+            if d.repeats(at) { fail core.json.Malformed {} }
+            if d.kind(at) == .String { page.next = .Some(d.text(at).to_vec()) }
+        } else if d.key(at) == b"tools" {
+            if d.kind(at) != .Array { fail core.json.Malformed {} }
+            let item = d.first(at)
+            while item is .Some(tool) {
+                page.tools.push(read_tool(d, tool)?)
+                item = d.next(at, tool)
+            }
+        }
+    }
+    page
+}
+
+fn read_tool(d: core.json.Doc, holder: u32) -> Tool fails { core.json.Malformed } {
+    if d.kind(holder) != .Object { fail core.json.Malformed {} }
+    let tool = Tool {}
+    let next = d.first(holder)
+    while next is .Some(at) {
+        next = d.next(holder, at)
+        if d.key(at) == b"inputSchema" {
+            tool.input_schema = d.raw(at).to_vec()
+            continue
+        }
+        if d.repeats(at) { fail core.json.Malformed {} }
+        if d.kind(at) != .String { continue }
+        if d.key(at) == b"name" { tool.name = d.text(at).to_vec() }
+        if d.key(at) == b"description" { tool.description = d.text(at).to_vec() }
+    }
+    if tool.name.is_empty() || tool.input_schema[0] != '{' { fail core.json.Malformed {} }
+    tool.params = (try header_params(tool.input_schema)).ok()
+    tool
+}
+
+/// The deepest property that can name a header, zeptos's own bound. A deeper annotation is ignored.
+const MAX_HEADER_DEPTH: u64 = 64
+
+/// A schema still to search, and the names that lead to it.
+struct Level {
+    schema: u32
+    path: Vec<Vec<u8>>
+}
+
+/// The properties of `schema` whose schema names `x-mcp-header`, with the header name it gives. The name
+/// must be an HTTP token that no other property gives, and the property a string, an integer or a
+/// boolean.
+pub fn header_params(schema: [u8]) -> Vec<HeaderParam> fails { InvalidHeader } {
+    let list: Vec<HeaderParam> = []
+    let .Ok(d) = try core.json.parse(schema) else { return move list }
+    if d.repeats(core.json.ROOT) { return move list }
+    let levels: Vec<Level> = [Level { schema: core.json.ROOT, path: [] }]
+    // Each pass takes one object out of the document, whose size bounds the loop.
+    while (try levels.pop()) is .Ok(level) {
+        if level.path.len() == MAX_HEADER_DEPTH { continue }
+        let .Some(properties) = d.get(level.schema, "properties") else { continue }
+        if d.kind(properties) != .Object { continue }
+        let next = d.first(properties)
+        while next is .Some(at) {
+            next = d.next(properties, at)
+            if d.kind(at) != .Object { continue }
+            let path = level.path.clone()
+            path.push(d.key(at).to_vec())
+            if d.get(at, "x-mcp-header") is .Some(mark) {
+                let header = d.text(mark)
+                if d.kind(mark) != .String || !is_token(header) || !is_primitive(d, at) { fail InvalidHeader {} }
+                for earlier in list { if core.text.eq_ignore_case(earlier.header, header) { fail InvalidHeader {} } }
+                list.push(HeaderParam { path: path.clone(), header: header.to_vec() })
+            }
+            levels.push(Level { schema: at, path: move path })
+        }
+    }
+    list
+}
+
+/// Whether the schema's `type` is one that a header can carry.
+fn is_primitive(d: core.json.Doc, schema: u32) -> bool {
+    let kind = d.get_text(schema, "type") ?? b""
+    kind == b"string" || kind == b"integer" || kind == b"boolean"
+}
+
+/// Whether `text` can name an HTTP header: one or more `tchar` (RFC 9110, section 5.6.2).
+pub fn is_token(text: [u8]) -> bool {
+    for c in text { if !is_alphanumeric(c) && !core.text.holds(b"!#$%&'*+-.^_`|~", c) { return false } }
+    !text.is_empty()
+}

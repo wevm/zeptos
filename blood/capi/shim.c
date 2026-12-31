@@ -1,0 +1,55 @@
+// The memory behind the results and arguments that a host holds.
+#include "shim.h"
+
+void *zeptos_blood_take(size_t size) {
+#if defined(__wasm__)
+  return blood_alloc(size, 16);
+#else
+  return malloc(size);
+#endif
+}
+
+void zeptos_blood_drop(void *at, size_t size) {
+  if (at == NULL) return;
+#if defined(__wasm__)
+  blood_free(at, size);
+#else
+  (void)size;
+  free(at);
+#endif
+}
+
+void zeptos_blood_stop(void) {
+#if defined(__wasm__)
+  __builtin_trap();
+#else
+  const char *text = zeptos_last_trap_msg();
+  fprintf(stderr, "zeptos: %s\n", text == NULL ? "trap" : text);
+  abort();
+#endif
+}
+
+struct zeptos_blood_result *zeptos_blood_result_new(void) {
+  struct zeptos_blood_result *r = zeptos_blood_take(sizeof *r);
+  if (r != NULL) *r = (struct zeptos_blood_result){0};
+  return r;
+}
+
+void zeptos_blood_result_free(struct zeptos_blood_result *r) {
+  if (r == NULL) return;
+  zeptos_blood_drop(r->text, r->len == 0 ? 1 : r->len);
+  zeptos_blood_drop(r, sizeof *r);
+}
+
+// Copies `bytes` into the result behind `reply`. Returns 0 when no memory is left. An empty text has
+// an address too, since a host reads a NULL one as no result.
+uint32_t zeptos_blood_give(uint64_t reply, const uint8_t *bytes, size_t len) {
+  struct zeptos_blood_result *r = (struct zeptos_blood_result *)(uintptr_t)reply;
+  if (len > UINT32_MAX) return 0;
+  uint8_t *text = zeptos_blood_take(len == 0 ? 1 : len);
+  if (text == NULL) return 0;
+  if (len > 0) memcpy(text, bytes, len);
+  r->text = text;
+  r->len = (uint32_t)len;
+  return 1;
+}

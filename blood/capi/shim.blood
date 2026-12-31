@@ -1,0 +1,7 @@
+// The C side of a call: where Blood puts what a host reads.
+namespace capi
+
+extern service Shim {
+    /// Copies `bytes` into the result behind `reply`, and returns 0 when no memory is left.
+    fn give(reply: u64, bytes: [u8]) -> u32 = "zeptos_blood_give"
+}

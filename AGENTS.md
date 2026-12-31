@@ -253,6 +253,143 @@ Register a new packet with its `dir` in the `packets` table in `build.zig`, with
 
 Use these evidence words and no others: proved, model-checked (bounds), compile-time checked, exhaustively tested (domain), conformance-tested, simulated, fuzzed, differential (N). Give the bound or domain every time.
 
+## Blood rules
+
+jxom's decision: Blood replaces the Zig engine, and Zig stays as a binding over the C library, like TypeScript and Swift. The port lives in `blood/` on the `blood` branch until it replaces `src/`. The rules come from [Zembed's `AGENTS.md` at `37d54187`](https://github.com/wevm/zembed/blob/37d54187162409b25bc8021559e36c2f76a725a4/AGENTS.md), which read Blood's docs, skill, standard library and larger packages, and from this port. An entry marked **probed** also ran on the pinned compiler. Explain any departure in the commit body.
+
+Citation keys, all under [`anomalyco/blood`](https://github.com/anomalyco/blood/tree/v0.0.28):
+
+- **BA**: `AGENTS.md`. **ST**: `docs/style.md`. **TGT**: `docs/targets.md`.
+- **LANG / TRAP / ERR**: `skills/blood/references/language.md`, `traps.md` and `errors.md`.
+- **G:name**: `docs/guide/name.md`, which `blood guide name` prints.
+- **#N**: an issue in that repository.
+
+```sh
+sh tools/toolchain.sh                 # install the pinned compiler
+blood check && blood lint             # the gate, over every package
+blood test                            # the inner loop, which runs only what a change reached
+tools/reference.sh                    # build the Zig engine that is the oracle, and print its folder
+tools/wasm/build.sh mcp /tmp/mcp.wasm # one Wasm module of the JavaScript package
+node tools/differential/main.ts mcp ZIG.wasm /tmp/mcp.wasm   # the same calls on both engines
+```
+
+### Blood toolchain
+
+- **Pin the fork, on the commit Zembed pins.** Both build with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.28 plus the fixes upstream has not shipped. `tools/toolchain.sh` names the commit. Check that `blood --version` prints `wevm/blood` before a measurement.
+- **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs every suite, the differential calls and the benchmarks, and moves Zembed too.
+- **Compiler fixes go to the fork.** Upstream takes issues and no outside pull request. Draft the issue, and jxom approves it before it is filed.
+- **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`.
+- **Read signatures with `blood map --sig 'std.*word*'`.** Do not guess a `std` name.
+- **Name the CPU of a benchmark and a release.** Blood defaults to `x86-64-v3` (G:perf), and `BLOOD_CPU=generic` builds for every processor. In Zembed, text search was at par on `x86-64-v3` and 2.4 times slower as shipped.
+
+### Blood layout
+
+- **One package per layer,** with the import rules of [Layers](#layers). A package root is flat, without `src/` (ST 2). `core`, `mcp` and the other pure packages declare `caps: []`.
+- **Folder is the namespace.** A module with its own API is a folder, such as `blood/core/json/` in `namespace core.json`. Split a large module into files of one concept each inside that folder.
+- **`blood/capi` is the only package with exports.** `NAME.c` defines a library's C symbols, checks each pointer and owns each result, and `NAME.blood` exports `zeptos_blood_NAME_*` for it. A Blood export returns 0 for no result and fills a result through `Shim`. The symbols, their arguments and the bytes they return are those of the Zig library, so the TypeScript and Swift suites run on either.
+- **Name one module's files `NAME.blood` and `NAME_part.blood`.** `tools/wasm/build.sh` compiles only those.
+- **Open each file with a comment above `namespace`.** It states the module's responsibility, its laws if it has a packet, and what it departs from. A ported file names its `.zig` counterpart at `1ae7751b` there once.
+- **Write Blood, not Zig in Blood's syntax.** Port the contract: read the Zig module, its packet and its tests, then design owned structs, `Vec`, enums with payloads and typed indices. A script may generate data tables, not function bodies. Zig's caller buffers, out pointers, arenas and `bool` success results have no place here.
+- **Tests live in `foo_tests.blood`** beside `foo.blood`.
+
+### Blood naming
+
+- **`UpperCamel` types and variants, `snake_case` functions and fields, `SCREAMING_SNAKE_CASE` constants** (ST 2).
+- **The path is the first word.** Write `sse.Framer`, never `sse.SseFramer` (ST 1).
+- **The verb predicts ownership.** `as_*` borrows, `to_*` copies, `into_*` consumes and `from_*` constructs (ST 4).
+- **Write `pub` on what another package or namespace uses, and nothing else.**
+- **Fixed argument order.** Put a `mut` output last in `*_into` functions and first in `push_*` and `write_*` functions (ST 6).
+- **No `get_` prefix, no `_opt` suffix and no 2-letter file prefixes** (ST 4, ST 2).
+
+### Blood memory
+
+- **No `std.Unsafe` outside `capi` and the host.** Blood's repository allows none (BA, Zero `unsafe`).
+- **Pure packages reach the outside through a service.** A library cannot `provide` an extern service, so the program's layer provides it.
+- **Pass state down as `mut e: Engine`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`. Claim it with a `BoxKey` constant and `try_box_lease`: `try_box_take` hashes the type, about 150 ns a call.
+- **Copy scalars out before a mutation.** A live view blocks writes to its place (G:ownership, rule 4). Keep an index or a span, end the view, then write.
+- **Borrow first, move second, clone last** (G:ownership, Clone ladder). `v.get(i)`, `Map.get`, `Vec.slice` and `Vec.filter` clone. Use `v[i]`, `get_view`, range slices and `retain`.
+- **Never pass a field of a returned view to a call.** `f(vars.at(i).items)` copies the whole field. Pass the place, or bind the view with `let` first. A copy per step of a long history is the likeliest slowdown here.
+- **Hold the history once.** The history, the journal frame and the request each have one buffer, which `clear()` empties for the next use. A streamed token allocates nothing after warm-up, which `@budget(max_heap_allocs: 0)` checks on a test wrapper.
+- **Take `[u8]` parameters for text**, not `Vec<u8>` (ST 1). Model text, paths and JSON are bytes: a `str` slice traps on a split UTF-8 scalar (TRAP).
+- **Annotate string slices** as `let tail: view str = s[a..b]`. Without the annotation Blood builds an owned `str` (TRAP).
+- **Bound every loop, queue and buffer,** and turn a reached bound into a typed error.
+- **Link a large file with `#embed`.** A Blood byte string costs about 170 bytes of compiler memory for each byte. Name such a file `*.inc`, since Blood's cache of compiled C watches it like a header.
+
+### Blood types and arithmetic
+
+- **Refine with one-field structs,** so a request id and a segment index never mix.
+- **`+`, `-`, `*` and shifts trap in every build mode** (LANG, Numbers). Write `wrapping_add`, or put `@overflow(wrap)` on a function whose every operation wraps, such as a hash.
+- **`x.to_u32()` truncates without a trap** (LANG, Numbers). Assert the range first, or truncate on purpose.
+- **Write `@derive(Copy)` on enums and small structs**, up to 64 bytes (ST 1).
+- **Match closed enums without `_ =>`** (ST 1), so a new event or operation fails to compile until each site handles it.
+- **An unannotated `[...]` is a fixed array.** Write `let xs: Vec<T> = [...]`. **Probed.**
+- **Compare byte slices with `b"..."`.** `"..."` is a `str`. **Probed.**
+- **`copy_within(at, from, count)` takes the destination first.** **Probed.**
+
+### Blood errors
+
+- **Declare `fails { Error }` with variants that name the condition** (ST 3). Use `fails` for errors, `Option` for absence, and `Result` only for stored outcomes (ST 1).
+- **Never assert on bytes from outside the process.** An assert traps in every build, and a trap in the native library ends the host's process.
+- **Assert invariants densely**, one condition for each assertion.
+- **Name each error in a `catch`.** End with `_ => ?` to pass on the rest (LANG, Failures).
+
+### Known compiler bugs
+
+Most of these pass `blood check`. Write the safe form always. Remove an entry when its issue closes and the pin moves.
+
+| Issue | Never write | Write |
+| --- | --- | --- |
+| #917 | `f(v, g(mut v))` | bind `g(mut v)` to a `let` first |
+| #1215 | `x += f(mut x)` | bind the call first |
+| #3996 | `v[i] + f()?` | bind `v[i]` first, since a failure skips its bounds check |
+| #5452 (now a false refusal) | `r?` on a `Result` in `try` or in a function that returns `Result` | `match` on the `Result` |
+| #5652 | `?` in a closure with an inferred return type | a named function |
+| #8228 | a write through `let .Some(v) = x else` | assign the field on the owner |
+| #9078 | `fail` in a closure passed to an `@inline` function | return an `Option` |
+| #9382 | a function with a package function's name | a distinct name |
+| #9392 | mixed-width operands with the hinted `.to_u8()` | widen the narrow side |
+| #2119 | a loop body that ends in a value | end the body with a statement |
+| #4424 | `(x << a) >> b` on `u16` in wasm | widen to `u32` first |
+| #717 | a local buffer whose address C keeps | `defer keep(v)` |
+| #5180 | an operator on a refined type with its own `Eq` | call the named function |
+
+- **Report a new miscompile with a minimal case.** Add it to this table with its workaround in the same commit, and to the [slowdown log](https://ampcode.com/artifacts/blood-slowdown-log-fdfd6865-1728-4ea9-9393-ecfbefada322).
+
+### Blood performance
+
+- **Profile first.** Use `blood profile ENTRY --lines`, then `--prove` for the bounds checks left (G:perf).
+- **Split a hot path from its slow path.** Mark the small one `@inline` and the other `@cold`, never both on one function (G:perf).
+- **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
+- **Write SIMD with `std.simd` and a scalar tail,** over byte lanes. A baseline build has SSE2 without a byte shuffle, and a `simd<bool, 32>` that crosses a branch spreads over registers. `core.json.find_escape` shows the form.
+- **Mark a tuned function `@inline(never)` when its caller is not tuned.** A function built for speed loses that mark once a function built for size inlines it.
+- **Measure copies on musl.** Its `memcpy` ran 2.6 to 6.7 times slower than Zig's, and it frees blocks of about 8 KB and up slowly (#9187). Reuse large buffers.
+- **Build Linux programs for `x86_64-unknown-linux-musl`.** An empty static program started in 0.11 ms with 155 KB resident, against 0.59 ms and 1,564 KB with glibc.
+- **Order the functions of a shipped binary.** Linux maps text in windows of 64 KB, so the order decides memory and startup (`tools/order` of Zembed).
+- **Keep stack frames small.** Threads of a Mac have 512 KB, and an iPhone's fewer to spare. Put a large buffer in a `Vec`.
+- **Give a service one pair of layers.** A service compiles its callers again for each pair that `provide` nests.
+- **Run the whole benchmark before a change to a hot path lands.** Tests compare results, not time.
+
+### Blood tests and verification
+
+Blood's own tests are an exception to **No unit tests**, by jxom's choice for the port. A module without its row below does not land.
+
+| Module kind | Needs |
+| --- | --- |
+| Library behind a C or Wasm ABI | `tools/differential/NAME.ts` with equal calls on three seeds or more, and the TypeScript suite unchanged |
+| Parser or codec | a differential run or `verify.property` for its laws, and a fuzz test |
+| Core with a packet in `specs/` | the packet as a `verify` `Model`, explored to `.Proved`, with `conform` on the shipped `step`, and the scenarios its mutations name |
+| Host | the replay cases, the scenarios and the simulations, unchanged |
+
+- **Zig at `1ae7751b` is the oracle, bug for bug.** `tools/reference.sh` builds it. A difference is a decision: state it in the code that makes it and in the commit body, with the oracle that shows Zig wrong. Report a bug of released zeptos to jxom, who decides what `main` releases.
+- **Never change a suite, golden, limit or budget to make Blood pass.**
+- **A differential call passes what a host can pass.** Where Zig accepts damage that no host sends, narrow the calls and say so in the suite.
+- **Plant a bug in each check** and watch it fail. In a Blood test, `verify.breaks(..).assert_caught()` requires it.
+- **Only `.Proved` counts as model-checked.** `.Bounded` and `.Sampled` are evidence, not proofs (`pkg/verify/README.md`). State the bounds.
+- **Drive the shipped `step`, not a copy.** `conform` replays each edge of the model on the real code.
+- **Pin a found failure.** Pass its `bt1_` token through `regress:`.
+- **Keep `verify` out of the product.** It is a `test_deps` entry.
+- **Queue heavy builds.** One Wasm build takes 1 to 2 GB, and an 8 GB orb runs two at most. `blood check` is cheap.
+
 ## Zig rules
 
 These rules come from TigerBeetle, Ghostty, zempo, Bun, libxev, ZLS, the Zig standard library, and the 0.15 to 0.17 release notes. They were collated on 17 Nov 2026 by reading source and notes, not by compiling, so a claim marked unverified needs a check before code depends on it. Explain any departure from these rules in the commit body. The current stable Zig is **0.17.1**, released 2026-11-02 ([download page](https://ziglang.org/download/), `index.json`).

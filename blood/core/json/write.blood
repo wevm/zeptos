@@ -1,0 +1,63 @@
+// JSON output. `push_*` append to a buffer without a bound, and `Out` holds a buffer that the caller
+// bounds, where a full buffer is a typed failure.
+//
+// Escaping follows RFC 8259 section 7: `"`, `\` and the controls \b \f \n \r \t take short escapes,
+// other bytes below 0x20 take \u00XX, and every other byte is copied, non-ASCII text too.
+namespace core.json
+
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+/// Appends the escaped body of a string without its quotes, so a caller can build one from parts.
+pub fn push_escaped(mut out: Vec<u8>, s: [u8]) {
+    let run: u64 = 0
+    while true {
+        let i = find_escape(s, run)
+        out.push_bytes(s[run..i])
+        if i == s.len() { return }
+        let b = s[i]
+        let short: u8 = match b {
+            '"' | '\\' => b,
+            8 => 'b',
+            12 => 'f',
+            '\n' => 'n',
+            '\r' => 'r',
+            '\t' => 't',
+            _ => 0,
+        }
+        out.push('\\')
+        if short != 0 {
+            out.push(short)
+        } else {
+            out.push_bytes("u00")
+            out.push(HEX[(b >> 4).to_u64()])
+            out.push(HEX[(b & 15).to_u64()])
+        }
+        run = i + 1
+    }
+}
+
+/// Appends `s` as a quoted string.
+pub fn push_string(mut out: Vec<u8>, s: [u8]) {
+    out.push('"')
+    push_escaped(mut out, s)
+    out.push('"')
+}
+
+pub fn push_uint(mut out: Vec<u8>, v: u64) {
+    let digits: [u8; 20] = [0; 20]
+    let at: u64 = 20
+    let rest = v
+    while true {
+        at -= 1
+        digits[at] = '0' + (rest % 10).to_u8()
+        rest /= 10
+        if rest == 0 { break }
+    }
+    out.push_bytes(digits[at..])
+}
+
+pub fn push_int(mut out: Vec<u8>, v: i64) {
+    if v < 0 { out.push('-') }
+    // The least i64 has no positive counterpart, so its magnitude is formed after adding 1.
+    push_uint(mut out, if v < 0 { (-(v + 1)).to_u64() + 1 } else { v.to_u64() })
+}

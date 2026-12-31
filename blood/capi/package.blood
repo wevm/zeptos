@@ -1,0 +1,11 @@
+/// The C library: the symbols of bindings/swift/include/CZeptos/zeptos.h, and the exports of each Wasm
+/// module, over the pure packages. The C files define each symbol, own the results a host reads, and
+/// check the pointers a host passes. Blood decides everything else.
+Package {
+    name: "capi"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "mcp" }]
+    ffi: Ffi {
+        symbols: ["zeptos_blood_*"]
+    }
+}
