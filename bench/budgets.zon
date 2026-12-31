@@ -569,9 +569,9 @@
     // A larger result limit in shared code: 199,596 bytes, plus 256 (2026-12-25, media reads).
     // 200,181 bytes on CI with #157, plus 2 KiB, so small changes to shared code fit (2026-12-25,
     // headroom).
-    // Scripts on the hand: 204,223 bytes on CI at d0cc582e, +3,485 for the parser of the three
-    // requests, plus 256 (2026-12-31, scripts on a hand).
-    .hand_server_wasm_bytes = 204_479,
+    // Scripts on the hand: 204,899 bytes on an orb, +4,161 for the parser of the three requests and
+    // the price of a step, plus 256 (2026-12-31, scripts on a hand).
+    .hand_server_wasm_bytes = 205_155,
     // 27,360 bytes measured for zeptos-inbox.wasm, the store inbox's log rules for the
     // TypeScript package, after `wasm-opt -Oz` (2026-11-21, store inbox). +4.2%.
     // 31,689 bytes, +4,460 against 80f574a (27,229), with the lease rows' host and pid, the read

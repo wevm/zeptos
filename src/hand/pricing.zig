@@ -6,8 +6,8 @@
 //!
 //! Screening: a request the rules price above zero is refused when the brain names no
 //! `max_usd`, or one below the price, and is otherwise quoted at the price rounded to the
-//! micro-dollar. Only frames whose text holds `"type":"request"` or `"type":"ack"` are read,
-//! which a compact JSON writer sends.
+//! micro-dollar. Each `CellStep` that runs a script counts as an `execute`. Only frames whose text
+//! holds `"type":"request"` or `"type":"ack"` are read, which a compact JSON writer sends.
 //!
 //! Design choices: the file's errors after "invalid pricing file: " are zeptos's texts, a word
 //! splits on ASCII whitespace only, and at most `max_quotes` quotes are kept, one dropped for each
@@ -425,6 +425,13 @@ fn operation(
             .paths = &.{},
             .max = max,
         };
+    if (std.mem.eql(u8, variant, "CellStep")) {
+        // The last piece of a payload runs the script, so the pieces before it cost nothing.
+        const Step = struct { CellStep: struct { more: bool = false } };
+        const step = json.parse(Step, arena, op.bytes) catch return null;
+        if (step.CellStep.more) return null;
+        return .{ .id = id, .kind = "execute", .access = "cell", .paths = &.{}, .max = max };
+    }
     if (!std.mem.eql(u8, variant, "Call")) return null;
     const Call = struct { Call: struct { name: ?json.Raw = null, input: ?json.Raw = null } };
     const call = (json.parse(Call, arena, op.bytes) catch return null).Call;

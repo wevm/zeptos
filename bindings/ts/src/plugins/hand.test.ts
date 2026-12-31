@@ -939,6 +939,64 @@ describe('hand', () => {
     }
   })
 
+  test('a hand that prices cells charges for each step that runs, and refuses one without a limit', async () => {
+    const work = await Fs.realpath(await Fs.mkdtemp(Path.join(Os.tmpdir(), 'zeptos-hand-')))
+    const rules = Path.join(work, 'rules.json')
+    const payee = '0x00000000000000000000000000000000000000aa'
+    await Fs.writeFile(rules, JSON.stringify({ payee, rules: [{ ops: ['cell'], usd: 0.5 }] }))
+    const source = Buffer.from('{"slot":"0","source":"text(1)"}').toString('base64')
+    const step = (
+      id: number,
+      data: string,
+      options: { at?: number; max?: number; more?: true },
+    ) => ({
+      id,
+      ...(options.max === undefined ? {} : { max_usd: options.max }),
+      operation: {
+        CellStep: {
+          at: options.at ?? 0,
+          data,
+          max_checks: 1_000_000,
+          memory_bytes: 64 << 20,
+          ...(options.more ? { more: true } : {}),
+          op: id < 3 ? id : 3,
+          run: 1,
+          session_id: 's',
+        },
+      },
+      type: 'request',
+    })
+    const requests = [
+      step(1, source, {}),
+      step(2, source, { max: 1 }),
+      // 12 bytes of the payload are 16 characters of its base64.
+      step(3, source.slice(0, 16), { more: true }),
+      step(4, source.slice(16), { at: 12, max: 1 }),
+    ]
+    const child = ChildProcess.spawn(zeptos, ['hand', '--stdio', '-C', work, '--pricing', rules], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    try {
+      const lines = Readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+      await lines.next()
+      const replies: { charge?: { usd: number }; result: { Err?: string } }[] = []
+      for (const request of requests) {
+        child.stdin.write(`${JSON.stringify(request)}\n`)
+        replies.push(JSON.parse((await lines.next()).value as string))
+      }
+      expect(replies[0]?.result.Err).toContain('this hand charges $0.5 for this operation')
+      expect(replies.map((reply) => reply.charge?.usd)).toEqual([undefined, 0.5, undefined, 0.5])
+      expect(replies.slice(1).map((reply) => reply.result.Err)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ])
+    } finally {
+      child.kill('SIGKILL')
+      await Fs.rm(work, { force: true, recursive: true })
+    }
+  })
+
   // Frame 0 of the brain is its `ack`, and frame 0 of the hand its catalog. A cut at the brain's
   // step keeps it from the hand, and a cut at the hand's reply loses a report that the hand holds.
   test.each([

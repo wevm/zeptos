@@ -5645,6 +5645,14 @@ fn treeOnHand(named: bool, cells: zeptos.plugin.Hand.Cells) !void {
     }) |id| {
         const step = try arena.print("{{\"CellStep\":{{\"session_id\":\"{s}\"", .{id});
         try testing.expectEqual(cells == .hand, std.mem.indexOf(u8, sent, step) != null);
+        // Each turn drops its session's cells at its end, while the session stays open.
+        const drop = try arena.print("{{\"CellDrop\":{{\"session_id\":\"{s}\"", .{id});
+        var requests = std.mem.tokenizeScalar(u8, sent, '\n');
+        const dropped = while (requests.next()) |request| {
+            if (std.mem.indexOf(u8, request, drop) != null and
+                std.mem.indexOf(u8, request, "\"op\":") == null) break true;
+        } else false;
+        try testing.expectEqual(cells == .hand, dropped);
     }
     try testing.expect(std.mem.indexOf(u8, sent, "{\"Execute\":{") == null);
     var tree = try session.tree(testing.allocator);

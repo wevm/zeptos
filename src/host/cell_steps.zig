@@ -30,6 +30,9 @@ const missing: core.remote.Result = .{
 /// The sessions whose cells the hand holds. One past it replaces the oldest that runs no step.
 const max_sessions: u32 = 64;
 
+/// The drops that wait for a session's running operations: one for each request a brain can have open.
+const max_dropped: u32 = 64;
+
 const encoder = std.base64.standard.Encoder;
 const decoder = std.base64.standard.Decoder;
 
@@ -128,6 +131,9 @@ pub const Steps = struct {
         for (self.sessions.items, 0..) |s, i| {
             if (s.run != run or !std.mem.eql(u8, s.name, name)) continue;
             if (op) |o| {
+                if (std.mem.indexOfScalar(u64, s.dropped.items, o) != null) return;
+                // The end of the turn still drops the cell that the oldest entry names.
+                if (s.dropped.items.len == max_dropped) _ = s.dropped.orderedRemove(0);
                 try s.dropped.append(self.gpa, o);
                 if (s.uses == 0) self.dropAll(s);
                 return;

@@ -1313,6 +1313,11 @@ const ChildHost = struct {
         const self: *ChildHost = @ptrCast(@alignCast(ctx.?));
         std.debug.assert(event.len > 0);
         std.debug.assert(self.id != 0);
+        const kind = eventTypeStart(event);
+        // As the root does, so a script that an interrupt stopped holds no sandbox of the next turn.
+        if (std.mem.startsWith(u8, kind, "run.completed\"") or
+            std.mem.startsWith(u8, kind, "run.failed\"")) if (self.queue.hand) |h|
+            self.queue.remote.dropCells(h, self.queue.hand_context.session_id);
         if (self.tree.config.events) |events| {
             if (self.tree.historyFailed()) return;
             if (!events.call(events.ctx, self.id, &self.session, &self.rows, event)) {
@@ -1322,7 +1327,6 @@ const ChildHost = struct {
             }
         }
         // Routed turns need the final assistant text, not the streamed tokens.
-        const kind = eventTypeStart(event);
         if (!std.mem.startsWith(u8, kind, "run.") and
             !std.mem.startsWith(u8, kind, "assistant.message\"")) return;
         const t = self.tree;
