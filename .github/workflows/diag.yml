@@ -51,7 +51,7 @@ jobs:
             kill $pid || true
             sleep 3
             echo "round $round"
-            grep -E 'DIAG|NeverAnswers' /tmp/diag-out/round-$round.log | grep -vE 'started' | head -80
+            grep -E 'DIAG|NeverAnswers' /tmp/diag-out/round-$round.log | grep -vE 'started' | head -80 || true
           done
 
       - name: Upload samples

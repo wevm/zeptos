@@ -294,11 +294,11 @@ import Zeptos
     try saved.write(toFile: "\(home)/claude.json", atomically: false, encoding: .utf8)
     let login = Login.create(.init(home: home, issuer: .claude, tokenUrl: issuer.url))
 
-    Diag.log("never \(issuer.url) begins")
+    diagLog("never \(issuer.url) begins")
     let start = Date()
     #expect(await Self.code { try await login.plan() } == "issuer-unreachable")
     let elapsed = Date().timeIntervalSince(start)
-    Diag.log("never \(issuer.url) elapsed \(elapsed)")
+    diagLog("never \(issuer.url) elapsed \(elapsed)")
 
     #expect(elapsed >= 19)
     #expect(elapsed < 29)
@@ -491,3 +491,6 @@ final class Issuer: @unchecked Sendable {
     #expect(credentials.accountId == "acct-1")
   }
 }
+
+/// Temporary: writes a diagnostic line to stderr.
+func diagLog(_ text: String) { FileHandle.standardError.write(Data("DIAG test \(text)\n".utf8)) }
