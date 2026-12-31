@@ -750,8 +750,11 @@ extension Login {
     -> (status: Int, body: String)
   {
     let controller = AbortController()
+    // The deadline counts from here. The timer's task first waits for its turn on the actor, and a
+    // wait counted from that turn could outlast the lock's `staleAge`.
+    let deadline = SuspendingClock.now.advanced(by: .milliseconds(issuerWait))
     let timer = Task { @ZeptosActor in
-      await sleep(ms: issuerWait)
+      try? await Task.sleep(until: deadline, clock: .suspending)
       controller.abort()
     }
     defer { timer.cancel() }

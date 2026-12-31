@@ -69,6 +69,8 @@ let package = Package(
     // A process that holds an inbox lease until it is killed, for the tests, which no product
     // exports.
     .executableTarget(name: "InboxOwner", dependencies: ["Zeptos"], path: "Tests/InboxOwner"),
+    // A login refresh while other work holds the package's actor, for the login tests.
+    .executableTarget(name: "LoginRefresh", dependencies: ["Zeptos"], path: "Tests/LoginRefresh"),
     // One session request, and one writer, on a SQLite file, for the store tests.
     .executableTarget(
       name: "SqliteSession", dependencies: ["Zeptos"], path: "Tests/SqliteSession"),
@@ -76,8 +78,8 @@ let package = Package(
     .testTarget(
       name: "ZeptosTests",
       dependencies: [
-        "Zeptos", "Hands", "InboxOwner", "McpServers", "Ping", "Plan", "PostgresWire",
-        "SessionTrajectory", "SqliteSession", "SqliteWriter",
+        "Zeptos", "Hands", "InboxOwner", "LoginRefresh", "McpServers", "Ping", "Plan",
+        "PostgresWire", "SessionTrajectory", "SqliteSession", "SqliteWriter",
         // The scenarios build sandbox images with Zembed's `Images.build`.
         .product(name: "Zembed", package: "zembed"),
       ]),

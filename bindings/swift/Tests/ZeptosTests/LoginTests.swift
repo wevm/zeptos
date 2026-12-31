@@ -292,14 +292,25 @@ import Zeptos
       #"{"version":1,"access_token":"access-0","refresh_token":"refresh-0","expires_at_ms":0,"#
       + #""account_id":null}"#
     try saved.write(toFile: "\(home)/claude.json", atomically: false, encoding: .utf8)
-    let login = Login.create(.init(home: home, issuer: .claude, tokenUrl: issuer.url))
 
-    let start = Date()
-    #expect(await Self.code { try await login.plan() } == "issuer-unreachable")
-    let elapsed = Date().timeIntervalSince(start)
+    // The refresh runs in a process whose other work holds the package's actor for 5 s once the
+    // request is on its way. The 20 s count from the request all the same.
+    let child = Process()
+    child.executableURL = Scenario.root.appendingPathComponent(
+      "bindings/swift/.build/debug/LoginRefresh")
+    child.arguments = [home, issuer.url]
+    let output = Pipe()
+    child.standardOutput = output
+    try child.run()
+    defer { if child.isRunning { kill(child.processIdentifier, SIGKILL) } }
+    let line = String(decoding: try await HandServers.finish(child, output), as: UTF8.self)
+    let ended = line.split(whereSeparator: \.isWhitespace)
+    try #require(ended.count == 2)
+    let elapsed = try #require(Int(ended[1]))
 
-    #expect(elapsed >= 19)
-    #expect(elapsed < 29)
+    #expect(ended[0] == "issuer-unreachable")
+    #expect(elapsed >= 19_000)
+    #expect(elapsed < 24_000)
     #expect(issuer.requests == ["POST /v1/oauth/token"])
     #expect(try String(contentsOfFile: "\(home)/claude.json", encoding: .utf8) == saved)
     #expect(try FileManager.default.contentsOfDirectory(atPath: home) == ["claude.json"])
