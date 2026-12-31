@@ -3131,13 +3131,12 @@ test "every way to stop an agent ends its wait for a silent model" {
         const arena = scratch.allocator();
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();
-        var mock: Mock = try .start(fixture, null);
+        const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+        var mock: Mock = try .start(fixture, work);
         defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
         var client: zeptos.Client = try .init(testing.allocator, io, .{
             .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
-            .plugins = &.{zeptos.plugins.workspace(.{
-                .root = try tmp.dir.realPathFileAlloc(io, ".", arena),
-            })},
+            .plugins = &.{zeptos.plugins.workspace(.{ .root = work })},
             .deadlines = .{ .first_byte_ms = 10_000, .stall_ms = 10_000 },
         });
         defer client.deinit();
@@ -3152,7 +3151,13 @@ test "every way to stop an agent ends its wait for a silent model" {
         const id = (try child.create(arena, .{ .mode = .foreground })).id;
         _ = try child.send(.{ .id = id, .prompt = "Count to ten.", .request_id = "c1" });
         while (try session.next()) |event| if (event.payload == reached) break;
-        // The event comes just before the wait.
+        // `run_started` comes before the request leaves, which a stop would keep from the mock.
+        for (0..1000) |_| {
+            if (tmp.dir.access(io, "req-0.json", .{})) break else |_| {}
+            try io.sleep(.fromMilliseconds(10), .awake);
+        } else return error.RequestNeverSent;
+        // Nothing shows when the agent starts to wait after the event. A stop that comes earlier
+        // tests less, and still passes.
         try io.sleep(.fromMilliseconds(300), .awake);
 
         const stopped: std.Io.Timestamp = .now(io, .awake);
