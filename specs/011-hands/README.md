@@ -212,8 +212,8 @@ report returns in the reply. A nested call in the report goes to the hand as any
 | `CellDrop` | Drops one cell, or every cell of the session |
 
 A thaw or a report with a snapshot can exceed a frame, so both travel in pieces of 512 KiB. A payload
-holds at most 64 MiB. A hand runs at most 16 steps at once, beside the 16 calls, so a long command never
-holds up a script.
+holds at most 64 MiB. A hand runs at most 64 steps at once, beside the 16 calls, so a long command never
+holds up a script. It refuses a step past that, and a `CellDrop` waits for no step.
 
 Steps run beside the brain's loop. A steer or a cancel therefore does not wait for a script that
 computes. The script goes on until its step ends, and fuel bounds that time.

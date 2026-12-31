@@ -42,7 +42,7 @@
 //! and stamps replies as `src/hand/pricing.zig` states.
 //!
 //! A brain can keep the loop of its cells and run each one's script here (`cell_steps.zig`). Those
-//! steps have 16 slots of their own.
+//! steps have slots of their own.
 //!
 //! The decisions above live in `src/hand/server.zig`, which the Node hand server shares through
 //! `zeptos-hand-server.wasm`. This file owns the socket or stdio, the heartbeat, the tasks, and
@@ -69,9 +69,10 @@ pub const max_frame_bytes = decide.max_frame_bytes;
 /// The most calls that run at once. With every slot taken, the oldest call ends first.
 const max_calls = 16;
 
-/// The most operations on the brain's cells that run at once, apart from the calls, so a script
-/// goes on while every call slot holds a long command.
-const max_steps = 16;
+/// The most operations on the brain's cells that run at once, apart from the calls: every request
+/// that zeptos's brain has open. The reader refuses one past it, since a wait for a script that
+/// computes would hold up every other request.
+const max_steps = @import("hand.zig").max_requests;
 
 /// The most nested calls and timers of cells that run at once. One past it fails at once.
 const max_cell_tasks = 64;
@@ -782,6 +783,15 @@ fn upgrade(io: std.Io, stream: std.Io.net.Stream, token: []const u8) !bool {
 
 /// Runs a call, or a `Notices` wait, on its own task, in a free slot or the oldest's.
 fn spawn(c: *Connection, call: decide.Call) !void {
+    // The reader drops cells itself, so a drop never takes those of a later step, and never waits
+    // for a slot.
+    if (call.cell) |cell| if (cell.does == .drop) {
+        try c.steps.?.drop(call.session, cell.run, cell.does.drop);
+        return answerCell(c, call, .{ .ok = "null" });
+    };
+    if (call.cell != null) for (c.step_slots) |slot| {
+        if (slot == null) break;
+    } else return answerCell(c, call, .{ .err = "the hand runs too many scripts; nothing ran" });
     const slots: []?*Slot = if (call.cell == null) &c.slots else &c.step_slots;
     const slot = for (slots) |*slot| {
         if (slot.* == null) break slot;
@@ -806,11 +816,21 @@ fn spawn(c: *Connection, call: decide.Call) !void {
     if (call.cell) |cell| {
         if (cell.does == .step) s.call.cell.?.does.step.data = try a.dupe(u8, cell.does.step.data);
         // The reader takes the cells here, so a `CellDrop` after this one waits for it.
-        if (cell.does != .drop) s.cells = try c.steps.?.enter(call.session, cell.run);
+        s.cells = try c.steps.?.enter(call.session, cell.run);
     }
     slot.* = s;
     // A host without threads runs the call here, to its end.
     s.future = c.io.concurrent(runCall, .{ c, s }) catch c.io.async(runCall, .{ c, s });
+}
+
+/// Answers a cell operation on the reader's own task.
+fn answerCell(c: *Connection, call: decide.Call, result: core.remote.Result) !void {
+    var arena: std.heap.ArenaAllocator = .init(c.gpa);
+    defer arena.deinit();
+    c.mutex.lockUncancelable(c.io);
+    const text = c.server.finish(arena.allocator(), call, .{ .cell = result });
+    c.mutex.unlock(c.io);
+    try writeFrame(c, .text, try text);
 }
 
 /// Stops call `id`, which ends with the `CALL_CANCELLED` reply unless it ended first.
@@ -855,10 +875,6 @@ fn callRun(c: *Connection, s: *Slot) error{OutOfMemory}!decide.Ran {
     const arena = s.arena.allocator();
     if (s.call.notices_ms) |ms| return noticesRun(c, s, ms);
     if (s.call.cell) |cell| {
-        if (cell.does == .drop) {
-            try c.steps.?.drop(s.call.session, cell.run, cell.does.drop);
-            return .{ .cell = .{ .ok = "null" } };
-        }
         const result = try c.steps.?.perform(arena, s.cells.?, cell.does);
         c.mutex.lockUncancelable(c.io);
         defer c.mutex.unlock(c.io);
@@ -1862,6 +1878,122 @@ test "a cell on the hand outlives a dropped connection, and a new brain finds no
     const lost = try Test.step(arena, hand, 4, answer);
     try std.testing.expect(std.mem.indexOf(u8, lost, "\"error\":\"the cell is not running\"") != null);
     try std.testing.expectEqual(1, t.steps.?.sessions.items.len);
+}
+
+test "a drop takes effect before the next step, and with every step slot taken" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // A runtime whose operations wait for the gate, as scripts that compute would.
+    const Gate = struct {
+        io: std.Io,
+        open: std.Io.Event = .unset,
+
+        fn begin(
+            ctx: ?*anyopaque,
+            _: std.mem.Allocator,
+            _: std.Io,
+            _: CellRuntime.Limits,
+        ) error{ OutOfMemory, Unavailable }!*anyopaque {
+            return ctx.?;
+        }
+        fn run(
+            state: *anyopaque,
+            _: std.mem.Allocator,
+            _: u64,
+            _: []const u8,
+        ) error{OutOfMemory}!CellRuntime.Reply {
+            const gate: *@This() = @ptrCast(@alignCast(state));
+            gate.open.waitUncancelable(gate.io);
+            return .{ .status = 0, .report = "{}" };
+        }
+        fn cancel(_: *anyopaque, _: u64) void {}
+        fn close(_: *anyopaque) void {}
+
+        /// The sessions that hold cells, and the operations that entered and did not leave.
+        fn held(steps: *Steps, testing_io: std.Io) struct { usize, usize } {
+            steps.mutex.lockUncancelable(testing_io);
+            defer steps.mutex.unlock(testing_io);
+            var uses: usize = 0;
+            for (steps.sessions.items) |session_cells| uses += session_cells.uses;
+            return .{ steps.sessions.items.len, uses };
+        }
+    };
+    var gate: Gate = .{ .io = io };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root: [std.fs.max_path_bytes]u8 = undefined;
+    var workspace: Workspace = .init(gpa, io, root[0..try tmp.dir.realPathFile(io, ".", &root)]);
+    defer workspace.deinit();
+    var cells: CellRuntime = .{ .gpa = gpa, .io = io, .runtime = .{
+        .ctx = &gate,
+        .open = Gate.begin,
+        .run = Gate.run,
+        .cancel = Gate.cancel,
+        .close = Gate.close,
+    } };
+    const address: std.Io.net.IpAddress = .{ .ip4 = .loopback(0) };
+    var t: TestHand = .{
+        .listener = try address.listen(io, .{}),
+        .workspace = &workspace,
+        .cells = &cells,
+    };
+    defer {
+        if (t.steps) |*steps| steps.deinit();
+        if (t.server) |*server| server.deinit();
+        t.listener.deinit(io);
+    }
+    var future = try io.concurrent(TestHand.run, .{ &t, gpa, io });
+    const hand = try @import("hand.zig").Hand.dial(gpa, io, .{
+        .url = try arena.print("ws://127.0.0.1:{d}/", .{t.listener.socket.address.getPort()}),
+        .token = "t",
+    }, 40_000);
+    defer {
+        hand.close();
+        future.await(io) catch {};
+    }
+    const drive = @import("drive.zig");
+    var remote: drive.Remote = .{};
+    defer remote.stopAll();
+    // The steps end before `stopAll` and `close` wait for them, also when a check fails.
+    defer gate.open.set(io);
+    gate.open.set(io);
+    const limits: CellRuntime.Limits = .{ .on_hand = true };
+    var op: u64 = 1;
+    // The turn's end drops its cells, and the next turn's step follows on the same connection.
+    for (0..200) |_| {
+        for (0..2) |turn| {
+            if (turn == 1) hand.tell(.{ .cell_drop = .{
+                .session_id = "idle",
+                .run = hand.cell_run,
+                .op = null,
+            } });
+            try remote.startCell(hand, .{ .session_id = "idle" }, op, "{\"slot\":\"0\"}", limits);
+            _ = try remote.jobs.items[0].task.?.await(io);
+            remote.jobs.items[0].task = null;
+            remote.stop(op);
+            op += 1;
+        }
+        try std.testing.expectEqual(1, Gate.held(&t.steps.?, io)[0]);
+    }
+
+    gate.open.reset();
+    const all = @import("hand.zig").max_requests;
+    for (0..all) |i| {
+        const name = try arena.print("busy-{d}", .{i / 2});
+        try remote.startCell(hand, .{ .session_id = name }, op + i, "{\"slot\":\"0\"}", limits);
+    }
+    for (0..1000) |_| {
+        if (Gate.held(&t.steps.?, io)[1] >= all) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.StepsBlockTheReader;
+    hand.tell(.{ .cell_drop = .{ .session_id = "idle", .run = hand.cell_run, .op = null } });
+    for (0..1000) |_| {
+        if (Gate.held(&t.steps.?, io)[0] == all / 2) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.DropBlocksTheReader;
 }
 
 test "a host that runs no steps refuses a script's step, and starts no call for it" {
