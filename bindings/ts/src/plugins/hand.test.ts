@@ -902,6 +902,28 @@ describe('hand', () => {
       drop(300, 'idle')
       step(301, 'idle', { call: 1, failed: false, slot: '0', value: 'sun' })
       expect(await answer(301)).toContain('the cell is not running')
+      // A ninth upload that never ends takes the place of the first, since a session has 8 cells.
+      const upload = (id: number, at: number, data: string, more: boolean) =>
+        tell(id, {
+          CellStep: {
+            at,
+            data: Buffer.from(data).toString('base64'),
+            max_checks: 1_000_000,
+            memory_bytes: 64 << 20,
+            more,
+            op: 400 + (id % 10),
+            run: 1,
+            session_id: 'uploads',
+          },
+        })
+      for (let id = 400; id < 409; id++) {
+        upload(id, 0, '{"slot":"0",', true)
+        await answer(id)
+      }
+      upload(410, 12, '"source":"text(1)"}', false)
+      expect(await answer(410)).toContain('a piece of this cell operation is missing')
+      upload(411, 12, '"source":"text(1)"}', false)
+      expect(await answer(411)).toContain('{"text":"1"}')
       // Two scripts compute, and the steps behind them hold the other 62 slots.
       for (let i = 0; i < 64; i++)
         step(1000 + i, `busy-${i % 2}`, { slot: String(i), source: 'while (true) {}' })

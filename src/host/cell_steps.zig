@@ -23,6 +23,10 @@ pub const piece_bytes: u32 = 512 << 10;
 /// at 32 MiB together, inside JSON strings.
 pub const max_transfer_bytes: u64 = 64 << 20;
 
+const missing: core.remote.Result = .{
+    .err = "a piece of this cell operation is missing; nothing ran",
+};
+
 /// The sessions whose cells the hand holds. One past it replaces the oldest that runs no step.
 const max_sessions: u32 = 64;
 
@@ -44,6 +48,7 @@ pub const Steps = struct {
         run: u64,
         mutex: std.Io.Mutex = .init,
         state: ?*anyopaque = null,
+        /// Oldest first, at most one for each cell.
         transfers: std.ArrayList(Transfer) = .empty,
         /// The operations that entered and did not leave.
         uses: u32 = 0,
@@ -150,13 +155,16 @@ pub const Steps = struct {
             },
             .step => |step| {
                 const i = find(s, step.op) orelse added: {
+                    if (step.at != 0) return missing;
+                    // Each cell has one operation at a time, so the oldest of more is abandoned.
+                    if (s.transfers.items.len == core.cells.max_cells) self.remove(s, 0);
                     try s.transfers.append(self.gpa, .{ .op = step.op });
                     break :added s.transfers.items.len - 1;
                 };
                 const t = &s.transfers.items[i];
                 if (step.at != t.payload.items.len or t.report.len > 0) {
                     self.remove(s, i);
-                    return .{ .err = "a piece of this cell operation is missing; nothing ran" };
+                    return missing;
                 }
                 errdefer self.remove(s, i);
                 const size = decoder.calcSizeForSlice(step.data) catch return self.unreadable(s, i);
@@ -222,7 +230,7 @@ pub const Steps = struct {
     }
 
     fn remove(self: *Steps, s: *Session, i: usize) void {
-        var t = s.transfers.swapRemove(i);
+        var t = s.transfers.orderedRemove(i);
         t.free(self.gpa);
     }
 

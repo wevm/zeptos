@@ -783,6 +783,8 @@ pub const Remote = struct {
     pending: std.ArrayList(struct { op: u64, ack: Hand.Ack }) = .empty,
     /// The live cells on the hand: the hash of each one's slot, and the operation that last drove it.
     cells: [core.cells.max_cells]struct { slot: u64 = 0, op: u64 = 0 } = @splat(.{}),
+    /// The turn ran a cell on the hand. A cancel forgets the cell while its script still computes.
+    reached: bool = false,
 
     /// The hands a `run_on_hand` call can reach. `resolve` runs on the call's own task.
     pub const Named = struct {
@@ -828,6 +830,7 @@ pub const Remote = struct {
             if (cell.op == 0) break cell;
         } else &self.cells[0];
         entry.* = .{ .slot = slot, .op = id };
+        self.reached = true;
         try self.launch(h, context, id, payload, .{ .cell = limits });
     }
 
@@ -842,12 +845,11 @@ pub const Remote = struct {
     }
 
     /// Drops every cell on the hand at the turn's end. The engine's own cancels wait for the host's
-    /// next step, and a session that goes idle takes none, so a script would compute on.
+    /// next step, and a session that goes idle takes none, so a script would compute on. A cancelled
+    /// script still holds the session's sandbox, and only this drop gives the next turn another one.
     pub fn dropCells(self: *Remote, h: *Hand, session_id: []const u8) void {
-        const held = for (self.cells) |cell| {
-            if (cell.op != 0) break true;
-        } else false;
-        if (!held) return;
+        if (!self.reached) return;
+        self.reached = false;
         self.cells = @splat(.{});
         h.tell(.{ .cell_drop = .{ .session_id = session_id, .run = h.cell_run, .op = null } });
     }

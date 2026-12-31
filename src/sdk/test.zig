@@ -5803,6 +5803,58 @@ test "a message does not wait for a script that computes on the hand, and the ha
     try testing.expect(std.mem.indexOf(u8, sent, "{\"CellDrop\":") != null);
 }
 
+test "after a stop, the next turn's script does not wait for the stopped one on the hand" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const work = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const zeptos_bin = try std.Io.Dir.cwd().realPathFileAlloc(io, options.zeptos, arena);
+    // With a store, the cancel reaches the hand before the turn ends.
+    var shared: Shared = .{ .memory = .init(testing.allocator) };
+    defer shared.memory.deinit();
+    var mock: Mock = try .startIn("script", "zeptos/hand-cell-busy.json", null);
+    defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+    var client: zeptos.Client = try .init(testing.allocator, io, .{
+        .providers = &.{zeptos.providers.anthropic(.{ .base_url = mock.url() })},
+        .plugins = &.{
+            zeptos.plugins.hand(.{ .cells = .hand, .root = work, .command = try arena.print(
+                "tee -a {s}/frames | {s} hand --stdio -C {s} 2>/dev/null",
+                .{ work, zeptos_bin, work },
+            ) }),
+            zeptos.plugins.codeMode(),
+        },
+        .store = shared.store(),
+    });
+    defer client.deinit();
+    const session = try client.session(.{ .id = "s1", .inbox = true, .model = "custom-claude" });
+    defer session.deinit();
+    _ = try session.send(.{ .prompt = "start", .request_id = "r1" });
+    var canceler = try io.concurrent(cancelOnHand, .{ &client, tmp.dir });
+    while (try session.next()) |_| {}
+    try canceler.await(io);
+    try testing.expectEqual(.cancelled, session.get("r1").?.status);
+    const started: std.Io.Timestamp = .now(io, .awake);
+    _ = try session.send(.{ .prompt = "run again", .request_id = "r2" });
+    const finished = try session.wait("r2");
+    try testing.expectEqualStrings("Ran.", finished.result.?.ok.message);
+    try testing.expect(started.untilNow(io, .awake).toMilliseconds() < 10_000);
+}
+
+/// Cancels the running request once the hand has the step of its script, whose bytes `tee` copies to
+/// `frames` in `work`.
+fn cancelOnHand(client: *const zeptos.Client, work: std.Io.Dir) !void {
+    for (0..2000) |_| {
+        const sent = work.readFileAlloc(io, "frames", testing.allocator, .limited(1 << 20)) catch "";
+        defer testing.allocator.free(sent);
+        if (std.mem.indexOf(u8, sent, "{\"CellStep\":") != null) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    } else return error.NoStep;
+    const answer = try client.inbox().cancel(.{ .session_id = "s1", .request_id = "r1" });
+    try testing.expectEqual(.cancelled, answer);
+}
+
 test "a hand that cannot run a script fails it, and the script never runs in this process" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
