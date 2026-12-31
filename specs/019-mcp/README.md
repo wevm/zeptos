@@ -51,6 +51,10 @@ A cancel or a deadline can cut a write. If the server may hold part of the line,
 join it, so the host gives the server up and each later call fails at once. A write that stopped
 before its first byte leaves the server as it was.
 
+A cancel or a deadline can also stop the `-32601` before its first byte. The server may wait for that
+answer and read nothing else. The host therefore takes a request off the output only once its refusal is
+written, so the next call reads the request again and refuses it.
+
 ### Canceled calls
 
 The caller of a call can give it up, by a cancel or at its deadline. The server has no way to notice
@@ -158,8 +162,8 @@ answer, a second start and a given-up server occur, so no law holds for want of 
 
 The [simulation](../../src/sim/mcp.zig) runs the native host with seeded servers in virtual time. The
 servers run as processes with bounded pipes or listen for HTTP. Bytes arrive in pieces, and each
-answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 32
-[planted bugs](dst): 28 in the host, 3 in the client and 1 in the HTTP connections.
+answer has one of 17 faults. The host cancels some calls midway. The simulation catches all 33
+[planted bugs](dst): 29 in the host, 3 in the client and 1 in the HTTP connections.
 
 Ten scenarios hold faulty servers against each host, which must send equal requests:
 
@@ -174,6 +178,7 @@ The gaps are:
 
 - A new session keeps the tools of the old one, so a server that lists others needs a new client.
 - The model covers stdio. The simulation alone checks HTTP.
+- The model reads and refuses a request in one step. The simulation alone stops a refusal in between.
 - A server with a full stdout and a client with a long call can wait for each other until the call's deadline.
 - The simulation drives the native host. The TypeScript and Swift hosts run the scenarios.
 

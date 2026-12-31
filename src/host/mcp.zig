@@ -705,6 +705,9 @@ const Connection = struct {
             };
             const from = message.id orelse continue;
             if (message.method != null) {
+                // A cancel may stop the refusal, and the server may wait for it. The line stays unread,
+                // so that the next call refuses it.
+                errdefer s.reader.interface.seek = got.ptr - s.reader.interface.buffer.ptr;
                 var refusal: std.Io.Writer.Allocating = .init(scratch.allocator());
                 refusal.writer.print(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"error\":{{\"code\":-32601,\"message\":" ++
