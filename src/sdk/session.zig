@@ -2688,7 +2688,7 @@ pub const Session = struct {
                 return null;
             }
             if (self.owner != null and
-                !self.model.ready(self.gpa, &self.net, &self.ops, &self.op_head)) continue;
+                !self.model.ready(&self.net, &self.ops, self.op_head)) continue;
             const op = self.ops.items[self.op_head];
             self.op_head += 1;
             defer op.free(self.gpa);
@@ -4019,7 +4019,7 @@ pub const Session = struct {
             self.lost = true;
             return;
         };
-        host.drive.Queue.Pending.dropClosed(&self.ops, self.op_head, header);
+        host.drive.Queue.Pending.dropClosed(self.gpa, &self.ops, self.op_head, header);
         self.model.dropClosed(self.gpa, header);
         self.ops.appendAssumeCapacity(Op.take(self.gpa, header, payload) catch {
             self.lost = true;
