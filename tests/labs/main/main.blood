@@ -49,6 +49,7 @@ fn walk(packet: str, g: graph.Graph, args: [str]) -> Result<str, str> {
 /// The cases of a Lean comparison.
 fn cases(name: str) -> Option<lean.Lines> {
     match name {
+        "hooks" => .Some(hooks_lab.cases()),
         "turn" => .Some(turn_lab.cases()),
         _ => .None,
     }
