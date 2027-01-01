@@ -28,3 +28,26 @@ pub fn push_base64(mut out: Vec<u8>, bytes: [u8]) {
     out.resize_u8(at + std.enc.base64_encoded_len(bytes.len(), .Standard), 0)
     let _ = std.enc.base64_encode_into(bytes, .Standard, mut out[at..])
 }
+
+/// `text` in single quotes for a shell, with each quote in it as `'\\''`.
+pub fn shell_quoted(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 2)
+    out.push('\'')
+    let from: u64 = 0
+    while true {
+        let at = std.bytes.find_byte(text, from, text.len(), '\'')
+        out.push_bytes(text[from..at])
+        if at == text.len() { break }
+        out.push_bytes("'\\''")
+        from = at + 1
+    }
+    out.push('\'')
+    out
+}
+
+/// `text` without the bytes `drop` at its start.
+pub fn trim_left(text: [u8], drop: u8) -> [u8] from { text } {
+    let at: u64 = 0
+    while at < text.len() && text[at] == drop { at += 1 }
+    text[at..]
+}

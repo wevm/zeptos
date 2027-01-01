@@ -1,0 +1,92 @@
+// The Bash tasks that one workspace tracks, and how each ended. Ported from src/workspace/tasks.zig at
+// 1ae7751b. Nothing here calls the host.
+namespace workspace.tasks
+
+/// The limit of `run_in_background` without `timeout`.
+pub const DEFAULT_BACKGROUND_MS: u64 = 600_000
+/// A larger background `timeout` is clamped to this.
+pub const MAX_BACKGROUND_MS: u64 = 7_200_000
+/// A foreground command that moved to the background runs this much longer.
+pub const MOVED_LIMIT_MS: u64 = 600_000
+/// A task file stops growing here, and its command is stopped.
+pub const OUTPUT_CAP: u64 = 5 << 30
+/// Written in place of the chunk that passes the cap.
+pub const OUTPUT_CAP_MARKER: str = " [output truncated: exceeded 5GB disk cap] "
+/// The end of a task file that a notice reads.
+pub const TAIL_BYTES: u64 = 1024
+/// The tasks that one workspace tracks at once.
+pub const MAX_TASKS: u64 = 32
+
+const ALPHABET: [u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz"
+
+/// A task id: `b` and one character for each random byte.
+pub fn id_of(random: [u8; 8]) -> [u8; 9] {
+    let id: [u8; 9] = b"b00000000"
+    for i in 0..8 { id[i + 1] = ALPHABET[random[i].to_u64() % 36] }
+    id
+}
+
+/// How a task ended. An expired or capped run has no exit code.
+@derive(Copy, Eq)
+pub enum End {
+    /// The command exited with this status, 128 + n for signal n.
+    Exited(i32)
+    /// The executor failed, so the exit code is unknown.
+    Failed
+    /// The background limit stopped it.
+    Expired
+    /// The task file reached its cap.
+    Capped
+    /// TaskStop or the end of the turn stopped it. No notice follows.
+    Stopped
+}
+
+/// What a notice names about its background task.
+pub struct Background {
+    /// The tool_use id of the Bash call.
+    pub call_id: Vec<u8>
+    /// The task file, or none when it could not be made.
+    pub output: Option<Vec<u8>>
+    /// The description, or else the command after wrapping.
+    pub label: Vec<u8>
+    /// The command after wrapping, which TaskStop names.
+    pub command: Vec<u8>
+}
+
+pub struct Task {
+    pub id: [u8; 9]
+    /// None for a foreground task.
+    pub background: Option<Background> = .None
+    /// How a background task ended.
+    pub end: Option<End> = .None
+    /// The end was reported, as a notice or, for a stopped task, as nothing.
+    pub reported: bool = false
+}
+
+/// The tracked tasks, oldest first. A foreground task stays until its plan is freed, and a background
+/// task until the table needs its place.
+pub struct Table { tasks: Vec<Task> = [] }
+
+pub fn Table.find(t: Table, id: [u8]) -> Option<u64> { t.tasks.find_index { task => task.id[..] == id } }
+
+/// Where background task `id` stands.
+pub fn Table.find_background(t: Table, id: [u8]) -> Option<u64> {
+    let i = t.find(id)?
+    if t.tasks[i].background is .Some(_) { .Some(i) } else { .None }
+}
+
+/// Tracks a new foreground task. A full table drops its oldest reported background task, and with none of
+/// those the task is refused.
+pub fn Table.add(mut t: Table, id: [u8; 9]) -> bool {
+    if t.tasks.len() == MAX_TASKS {
+        let .Some(oldest) = t.tasks.find_index({ task => task.reported }) else { return false }
+        let _ = try t.tasks.remove(oldest)
+    }
+    t.tasks.push(Task { id })
+    true
+}
+
+/// Forgets task `id` if it is still a foreground task.
+pub fn Table.drop_foreground(mut t: Table, id: [u8]) {
+    if t.find(id) is .Some(i) && t.tasks[i].background is .None { let _ = try t.tasks.remove(i) }
+}

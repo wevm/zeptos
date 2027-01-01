@@ -35,6 +35,9 @@ pub struct Workspace {
     pub resumed: bool = false
     /// The tokens that a Read may still return this turn, which `allow_large` raises its limits to.
     pub read_room: Option<u64> = .None
+    /// The folder that the next command starts in, or empty for the root.
+    cwd: Vec<u8> = []
+    tasks: tasks.Table = tasks.Table {}
 }
 
 /// Why a call failed.
@@ -49,6 +52,12 @@ pub fn Workspace.new(move root: Vec<u8>) -> Workspace { Workspace { root, known:
 pub fn Workspace.run(mut w: Workspace, name: [u8], input: [u8]) -> Reply needs { fs.Files } {
     let .Some(tool) = tool_of(name) else { return refusal(unavailable(name)) }
     if tool == .Bash { return refusal(b"Bash needs the host's shell: call prepareBash, run the plan, then call finishBash.") }
+    if tool == .TaskStop {
+        return match w.prepare_stop(input) {
+            .Reply(reply) => reply.clone(),
+            .Task(_) => refusal(b"TaskStop needs the host's processes: call prepareTaskStop, stop the task, then call finishTaskStop."),
+        }
+    }
     match try admit(tool, input) {
         .Err(reply) => reply.clone(),
         .Ok(p) => {

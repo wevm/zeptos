@@ -179,6 +179,8 @@ fn Input.find(p: Input, name: [u8]) -> Option<u64> {
 
 fn Input.has(p: Input, name: [u8]) -> bool { p.find(name) is .Some(_) }
 
+fn Input.is_object(p: Input) -> bool { p.doc.kind(core.json.ROOT) == .Object }
+
 /// The text member `name`.
 fn Input.text(p: Input, name: [u8]) -> Option<[u8]> from { p } {
     let i = p.find(name)?
