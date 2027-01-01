@@ -2,14 +2,15 @@
 
 Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's description: @.agents/uphill/rules.md
 
-zeptos is an agent kernel in Zig: one engine that does no I/O, runs durable coding-agent sessions against any model provider, and is driven from Zig, C, WebAssembly, and TypeScript. This file holds the principles, the conventions, and how to prove a change works. Each commit body records what its change established and how.
+zeptos is an agent kernel in Blood: one engine that does no I/O, runs durable coding-agent sessions against any model provider, and is driven from Zig, C, Swift, WebAssembly, and TypeScript. This file holds the principles, the conventions, and how to prove a change works. Each commit body records what its change established and how.
 
 > **Keep lessons with their subject.** Update this file for workflow corrections and conventions in the same change. Put hard-won tool and environment facts in **Learned facts**.
 
 ## Commands
 
 ```sh
-zig build                         # zig-out/bin/zeptos and zig-out/bin/zeptos-mock
+blood check && blood test         # the kernel in src, the fastest loop
+zig build                         # zig-out/bin/zeptos and zig-out/bin/zeptos-mock, over the kernel's C library
 zig build check                   # compile everything, run nothing
 zig build test                    # the SDK integration tests, the unit tests not yet moved, and tool and bench tests
 zig build scenarios -Dscenario=hello   # one shared scenario on the Zig SDK, the fastest loop
@@ -54,7 +55,7 @@ cd bindings/ts && pnpm build:docs   # the TypeScript reference in bindings/ts/do
 zig build swift && cd bindings/swift && swift test   # the Swift package on macOS: scenarios, differential, example
 ```
 
-- `verify -j8` takes 173 s after an edit to `src/engine.zig` on a 4-core orb. Without `-j`, the runner runs one step fewer than the machine has cores, and the same run took 343 s. `verify` leaves out `spec`, `lab`, and `mutate`, which take longer than the rest together.
+- `verify -j8` takes 173 s after an edit to the engine on a 4-core orb. Without `-j`, the runner runs one step fewer than the machine has cores, and the same run took 343 s. `verify` leaves out `spec`, `lab`, and `mutate`, which take longer than the rest together.
 - `verify` fails, never skips, when `wasm-opt` is missing, `spec`, `lab`, and `mutate` when Java or `tla2tools.jar` is, and `proofs` without `-Dlean=`. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and Binaryen with their sha256 checks, and Lean 4 with `--lean`. `-Dwasm-opt=` names `wasm-opt`, which otherwise comes from `WASM_OPT` or `PATH`.
 - `-Dfull` runs each simulation over its full `seeds` in ReleaseSafe, and adds the `check.tsv` rows and lab walks marked `deep`. `-Dpackets=` limits `spec`, `lab`, `mutate`, `mutants`, and `trace` to some packets, with `sim-NAME` for a simulation's planted bugs. `-Drows=` limits `spec` and `lab` to some configs, and `-Dsim=` takes a list.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=` and `-Dwasm-opt=` on the command line, as CI does.
@@ -135,12 +136,12 @@ Pick every row the change touches. The checks in a row are the minimum, not the 
 | A pure core in `src/core` with a packet | the scenarios its mutations name, and `spec`, `lab`, `mutate`, `mutants`, and `trace` with `-Dpackets=<packet>`, plus `-Dfull` for a change to a deep row | TLC rows, states and edges walked, mutations caught and by which check |
 | A pure core without a packet (parsers, writers) | replay or scenarios on recorded bytes, `zeptos-mock --jitter` for every split point of streamed input, and its fuzz target | the oracle or reader used, the domain covered |
 | A provider protocol or harness | `replay` against `tests/golden`, and `capture` with no diff when the change touches captured texts | which goldens changed and why, every normalization named |
-| `src/engine.zig` or `src/abi.zig` | `test`, `src/abi.golden`, `wasm`, `replay`, and `traces` for a change to how the engine steps a traced core | allocations per streamed token, ABI diff if any, traces and records checked |
+| `src/engine` or `src/capi` | `test`, `src/abi.golden`, `wasm`, `replay`, and `traces` for a change to how the engine steps a traced core | allocations per streamed token, ABI diff if any, traces and records checked |
 | `bindings/zig/host` or `bindings/zig/cli` | `replay`, a run of `./zig-out/bin/zeptos` | the command and its output, exit code, stderr |
 | `bindings/zig/sdk` or `examples/` | `test` (the SDK against `zeptos-mock`), `examples`, a run of the built example | the command and its output, exit code, stderr |
 | `bindings/ts` | `pnpm check`, `pnpm check:types`, `pnpm test:coverage` after `pnpm build:wasm`, `pnpm test:pack` for a packaging change | the cases that ran on wasm, the coverage table |
 | `bindings/swift` | `zig build swift` and `swift test` from `bindings/swift` on macOS after the build | the shared cases and differential results |
-| `src/tree`, `src/engine.zig`, the host's journal, inbox, login, or hand server, or the store inbox (`src/inbox`, `bindings/zig/sdk/inbox.zig`) | `sim`, `sim -Dfull`, and `mutate -Dpackets=sim-<name>` for each simulation it touches | seeds run, failures, mutations caught |
+| `src/tree`, `src/engine`, the host's journal, inbox, login, or hand server, or the store inbox (`src/inbox`, `bindings/zig/sdk/inbox.zig`) | `sim`, `sim -Dfull`, and `mutate -Dpackets=sim-<name>` for each simulation it touches | seeds run, failures, mutations caught |
 | Anything that can change size or speed | `bench` on Linux | the bench table and the budget row |
 | Markdown | `tidy` | none |
 
@@ -176,7 +177,7 @@ Code that zeptos ported before the rewrite rule names its origin and license in 
 
 Claude Code's source is not public. `zig build capture` (`tools/capture.zig`) runs both clients headless against `zeptos-mock` and writes the texts they send into `src/core/harness`, with each file's sha256 in an `upstream.json`.
 
-- **Read before writing.** Before writing a module, read the upstream code or capture that owns the same behavior and cite it in the module's doc comment or its commit body. `src/core/harness/codex.zig` shows the form.
+- **Read before writing.** Before writing a module, read the upstream code or capture that owns the same behavior and cite it in the module's doc comment or its commit body. `src/core/harness/codex` shows the form.
 - **Research first principles, then rewrite instead of copying.** Study an upstream for its breakthroughs and innovations and the first principles behind them. Then write zeptos's own code from those principles. Never copy another project's code, structure, or texts. The one exception is a captured prompt or tool text that a harness reproduces through `capture`.
 - **Take texts from the upstream.** A prompt, tool definition, or result text the model reads comes from Claude Code or Codex CLI through `capture`, or is zeptos's own and says so where it is defined. Never paste another project's text.
 - **Record goldens from zeptos and review them.** `ZEPTOS_REPLAY_UPDATE=1 zig build replay` writes `tests/golden/<case>/` from the requests zeptos sends (`tests/golden/README.md`). Record them only for an intended change, and name every normalization a comparison applies (machine facts, ids) and the reason it is safe.
@@ -200,17 +201,26 @@ The TypeScript package (`bindings/ts`), the Zig SDK (`bindings/zig/sdk`), the Sw
 ## Layers
 
 ```text
-src/core/        pure: no std.Io, no clock, no entropy, no allocator after init
-src/engine.zig   composes the cores behind command, complete, and poll
-src/reply.zig    assembles a reply and its tool results for the engine
-src/abi.zig      the six boundary functions, natively and from wasm, pinned by abi.golden
-src/workspace/   tool semantics over a host filesystem interface: no std.Io, no processes
-src/tree/        the agent tree's semantics over core.tree, for the native and wasm hosts
-src/remote/      a shared session's device, and the store server's routes and scope rules, for every host
-bindings/zig/host/        native shell on std.Io: net, the workspace filesystem and Bash runner, environment, the drive loop
-bindings/zig/sdk/         the `zeptos` Zig module: clients, sessions, events, and plugins, shaped as the TypeScript package
-bindings/zig/cli/         zeptos
-bindings/zig/sim/         seeded simulations of the real code, and the deterministic std.Io they run on
+src/core/        the pure cores, the harnesses and the protocols, in Blood
+src/engine/      composes the cores behind command, complete, and poll
+src/reply/       assembles a reply and its tool results for the engine
+src/schema/      the JSON Schema checks of structured output
+src/cells/       the Code Mode cells of the claude and codex harnesses
+src/workspace/   tool semantics over a host filesystem interface
+src/tree/        the agent tree's semantics over core.tree
+src/hand/        a hand's frames, calls, and server
+src/mcp/         the MCP client
+src/inbox/       a session's inbox and lease rows
+src/remote/      a shared session's device, and the store server's routes and scope rules
+src/voice/       voice sessions
+src/claude_code/ the bridge that drives Claude Code
+src/capi/        the C and Wasm boundary of every package above, with the layout that src/abi.golden pins
+bindings/zig/*.zig   the Zig binding over the C library, one file per kernel package
+bindings/zig/core/   what the host needs on its own side: JSON, providers, login, and prices
+bindings/zig/host/   native shell on std.Io: net, the workspace filesystem and Bash runner, environment, the drive loop
+bindings/zig/sdk/    the `zeptos` Zig module: clients, sessions, events, and plugins, shaped as the TypeScript package
+bindings/zig/cli/    zeptos
+bindings/zig/sim/    seeded simulations of the real code, and the deterministic std.Io they run on
 tools/           zeptos-mock, tidy, tlc, graph, mutate, trace, the CI bootstrap (Zig)
 bench/           size and speed measurements and their budgets
 specs/           numbered chapters with their models, planted bugs, and research
@@ -219,11 +229,11 @@ bindings/ts/     the TypeScript package over the wasm engine
 examples/        Zig programs on the SDK
 ```
 
-- **`zig build tidy` enforces the import rules.** A file in `src/core` imports only `std` and other `src/core` files, and uses no `std.Io`, clock, entropy, `std.process`, `std.Thread`, or `std.heap.page_allocator`. A file in `src/workspace` follows the same rules for its own directory, and may allocate per call, so the native host and `zeptos-workspace.wasm` share it. A file in `src/tree` may also import `core`, and writes JSON through `std.Io.Writer`, so the native host and `zeptos-tree.wasm` share it.
+- **`zig build tidy` enforces the import rules.** Each package under `src` declares `caps: []`, so the compiler refuses a file, a socket, a clock, entropy, or a process there. `layers` in `tools/tidy.zig` names the packages that each may depend on, and `src/capi` alone has an `ffi` surface.
 - **The engine reaches the outside only through its `Sink`.** It emits operations (`fetch`, `read`, `close`, `tool`, `permit`, `cancel`, `hold`, `wait`, listed in `OpKind`) and the host completes them. The engine never opens a socket, a file, or a process, so the same code runs in `zeptos`, the C library, and wasm.
 - **The host owns credentials and base URLs.** The engine names a request path. Never move a token into the engine.
 - **Decisions live in a `step`, and the engine carries out the plan.** A pure core takes a state and an event and returns a plan. It does not call back into the engine. This is what lets a lab rebuild state from plans alone.
-- **The ABI is frozen by `src/abi.golden` and comptime asserts.** Change the golden only for an intended ABI change recorded in its commit body, never to get past a failure. Unused parameters are not added "for later", since they cannot be removed.
+- **The ABI is frozen by `src/abi.golden`.** `src/capi/engine.c` asserts each offset at compile time, and `tests/engine/abi.zig` compares the Zig binding. Change the golden only for an intended ABI change recorded in its commit body, never to get past a failure. Unused parameters are not added "for later", since they cannot be removed.
 
 ## Proof packets
 
@@ -238,11 +248,11 @@ Each packet holds:
 1. **`README.md` with numbered laws.** One law per line in the form `- **L1. Statement.** Inv `Name`. Mutation `spec:x`, `code:y`. Test `scenario:name`.`, which `tools/trace.zig` parses. The test is an integration test: `scenario:NAME`, `replay:TEXT`, or `sim:NAME`. A law whose bug no host can reach names `lab:NAME`. jxom approves the laws. A law that is not yet approved is marked `Status: pending jxom approval`.
 2. **A TLA+ spec** (`tla/<Packet>.tla`) whose invariants are named after the laws, with configs and expected TLC verdicts in `check.tsv`. A `-` verdict must pass. An invariant name must be the one violated. A row at large bounds ends in `deep`, so only `-Dfull` checks it, and a lab config with a row dumps its graph in the same TLC run. A witness config asserts that a hard state is unreachable and must fail, so a vacuous spec fails.
 3. **Spec mutations.** For each law, a `<module>-mutation-<name>.cfg` that TLC must reject by that law's invariant.
-4. **The pure Zig `step`** in `src/core/<module>.zig`, with each rule commented by the law it serves.
-5. **A lab** (`tests/labs/<module>_lab.zig`) that walks the real module along every edge of the TLC state graph and compares states.
+4. **The pure `step`** in `src/core/<module>/`, with each rule commented by the law it serves.
+5. **A lab** (`tests/labs/<packet>`) that walks the real module along every edge of the TLC state graph and compares states.
 6. **Code mutations.** For each law, a find and replace in `tla/mutations.json`. `find` must match exactly once. Its `check` holds the `zig build` arguments of the integration test that must catch it, such as `["scenarios", "-Dscenario=codex-cells"]`. A mutation that no host can reach holds the reason in `unreachable`, and the lab must catch it. `zig build mutants` plants each one in a copy of the tree (`tools/mutate.zig --tree`), which CI runs per packet on main and daily.
 7. **Traceability.** `zig build trace` fails when a law lacks an invariant, a mutation, or a test, or when its mutation's `check` does not run that test.
-8. **A Lean proof, where a law speaks about every input.** TLC checks the model within bounds. `lean/<Packet>.lean` restates the core's `step` in core Lean, without a library, and proves the law with no bound. Its `main` answers generated cases, and `tests/labs/<packet>_model_lab.zig` requires the Zig core to answer the same. `lean/mutations.json` plants bugs in the Lean model that must break a proof, and the bugs of `tla/mutations.json` must fail the comparison. A bug that the model cannot show holds the reason in `unmodeled`. Register the proof in `lean_proofs` in `build.zig`.
+8. **A Lean proof, where a law speaks about every input.** TLC checks the model within bounds. `lean/<Packet>.lean` restates the core's `step` in core Lean, without a library, and proves the law with no bound. Its `main` answers generated cases, and the packet's lab requires the core to answer the same. `lean/mutations.json` plants bugs in the Lean model that must break a proof, and the bugs of `tla/mutations.json` must fail the comparison. A bug that the model cannot show holds the reason in `unmodeled`. Register the proof in `lean_proofs` in `build.zig`.
 
 Two kinds of chapter have no pure core of their own:
 
@@ -255,9 +265,9 @@ Use these evidence words and no others: proved, model-checked (bounds), compile-
 
 ## Blood rules
 
-jxom's decision: Blood replaces the Zig engine, and Zig stays as a binding over the C library, like TypeScript and Swift. The port lives in `blood/` on the `blood` branch until it replaces `src/`. The rules come from [Zembed's `AGENTS.md` at `37d54187`](https://github.com/wevm/zembed/blob/37d54187162409b25bc8021559e36c2f76a725a4/AGENTS.md), which read Blood's docs, skill, standard library and larger packages, and from this port. An entry marked **probed** also ran on the pinned compiler. Explain any departure in the commit body.
+jxom's decision: Blood replaces the Zig engine, and Zig stays as a binding over the C library, like TypeScript and Swift. The kernel is Blood in `src/`, and the Zig host, SDK, and CLI are in `bindings/zig/`. The rules come from [Zembed's `AGENTS.md` at `37d54187`](https://github.com/wevm/zembed/blob/37d54187162409b25bc8021559e36c2f76a725a4/AGENTS.md), which read Blood's docs, skill, standard library and larger packages, and from this port. An entry marked **probed** also ran on the pinned compiler. Explain any departure in the commit body.
 
-Citation keys, all under [`anomalyco/blood`](https://github.com/anomalyco/src/tree/v0.0.28):
+Citation keys, all under [`anomalyco/blood`](https://github.com/anomalyco/blood/tree/v0.0.28):
 
 - **BA**: `AGENTS.md`. **ST**: `docs/style.md`. **TGT**: `docs/targets.md`.
 - **LANG / TRAP / ERR**: `skills/blood/references/language.md`, `traps.md` and `errors.md`.
@@ -277,7 +287,7 @@ node tools/harness/main.ts --check    # the texts of the harnesses against their
 
 ### Blood toolchain
 
-- **Pin the fork, on the commit Zembed pins.** Both build with [`wevm/blood`](https://github.com/wevm/src/tree/dev-wevm), branch `dev-wevm`: release 0.0.28 plus the fixes upstream has not shipped. `tools/toolchain.sh` names the commit. Check that `blood --version` prints `wevm/blood` before a measurement.
+- **Pin the fork, on the commit Zembed pins.** Both build with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.29 plus the fixes upstream has not shipped. `tools/toolchain.sh` names the commit. Check that `blood --version` prints `wevm/blood` before a measurement.
 - **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs every suite, the differential calls and the benchmarks, and moves Zembed too.
 - **Compiler fixes go to the fork.** Upstream takes issues and no outside pull request. Draft the issue, and jxom approves it before it is filed.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`.
@@ -441,8 +451,8 @@ Citation keys:
 ### Memory
 
 - **Every API that allocates takes an `Allocator`, and a library never picks one.** "best to accept an Allocator as a parameter" (std langref, Choosing an Allocator). Never use a global allocator.
-- **Allocate up front and bound everything.** Buffers are sized at open, loops have a stated maximum, queues have a cap, and reaching a bound is a typed error. Limits a host can set live in `Limits` in `src/engine.zig` and are pinned by `src/abi.golden`. "No memory may be dynamically allocated (or freed and reallocated) after initialization" ([TS L151-L156](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/docs/TIGER_STYLE.md#L151-L156)), and "static allocation is a forcing function to ensure that everything has a limit" (TB `docs/ARCHITECTURE.md#L189-L230`). TB enforces it with an allocator that can be switched off after init ([static_allocator.zig](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/src/static_allocator.zig#L1-L3)). libxev advertises "Zero runtime allocations" (README L39).
-- **The hot path allocates nothing.** A streamed token allocates zero times after warm-up, and a test with a counting allocator in `src/engine.zig` holds that. Keep it so.
+- **Allocate up front and bound everything.** Buffers are sized at open, loops have a stated maximum, queues have a cap, and reaching a bound is a typed error. Limits a host can set live in `Limits` in `src/engine` and are pinned by `src/abi.golden`. "No memory may be dynamically allocated (or freed and reallocated) after initialization" ([TS L151-L156](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/docs/TIGER_STYLE.md#L151-L156)), and "static allocation is a forcing function to ensure that everything has a limit" (TB `docs/ARCHITECTURE.md#L189-L230`). TB enforces it with an allocator that can be switched off after init ([static_allocator.zig](https://github.com/tigerbeetle/tigerbeetle/blob/a2a3c7064519e08233abe26c54a43fca2f9ad9bc/src/static_allocator.zig#L1-L3)). libxev advertises "Zero runtime allocations" (README L39).
+- **The hot path allocates nothing.** A streamed token allocates zero times after warm-up, and `src/engine/stream_tests.blood` holds that. Keep it so.
 - **Use an arena per request or turn** when a full static design is too strict (langref). The arena is lock-free and thread-safe since 0.16 (RN16).
 - **Take caller buffers instead of guessing limits.** "Don't guess. Don't make that choice for the calling code. Accept a buffer as a slice" (RN15, Removal of BoundedArray).
 - **Reserve first, then mutate infallibly.** `ensureUnusedCapacity`, then `errdefer comptime unreachable`, gives strong error safety, so a failure leaves state unchanged ([matklad, Reserve First](https://matklad.github.io/2025/08/16/reserve-first.html)).
@@ -469,7 +479,7 @@ Citation keys:
 ### I/O
 
 - **Every API that blocks takes a `std.Io`,** as with `Allocator` (RN16, Loris Cro). Use `std.testing.io` in tests (std `testing.zig:24`).
-- **Inject clock and randomness. Pure cores read neither.** zempo's tidy bans `std.Io.Clock`, `std.Io.Dir`, and `std.time.*` in simulated files (`src/tidy.zig:181-195`). Our `tools/tidy.zig` enforces the same for `src/core`.
+- **Inject clock and randomness. Pure cores read neither.** zempo's tidy bans `std.Io.Clock`, `std.Io.Dir`, and `std.time.*` in simulated files (`src/tidy.zig:181-195`). Blood's `caps: []` enforces the same for `src`.
 - **Propagate `error.Canceled`.** Only the requester may swallow it. Any other code calls `io.recancel()` (RN16 Cancelation).
 - **Use `std.Io.Threaded`.** `Evented` is "work-in-progress, experimental" (RN16), and it does not compile on 0.17.x (unverified).
 - **Single-threaded builds have no task concurrency or cancelation** (RN16). `io.async` may call the function inline, so wasm code must be correct under that (RN16 Future).
@@ -489,7 +499,7 @@ Citation keys:
 - **Treat ReleaseSmall as its own mode.** It disables safety and is not simply a smaller ReleaseSafe.
 - **Set module flags deliberately.** A size-first wasm build uses `.optimize = .small, .single_threaded = true, .unwind_tables = .none, .error_tracing = false, .strip = true, .omit_frame_pointer = true`. These are fields of `std.Build.Module` (std `Build/Module.zig:28-41`), and `link_gc_sections` is on `Step.Compile`. Our wasm step in `build.zig` follows them.
 - **Run `wasm-opt -Oz --strip-debug --strip-producers` on shipped wasm.**
-- **Rely on lazy analysis and keep exports minimal.** "Zig will only include function calls and features that you actually use" (libxev README L62-L68). Ghostty exports only through explicit `@export` in one file (GH `src/terminal/c/AGENTS.md`). Ours is `src/abi.zig`.
+- **Rely on lazy analysis and keep exports minimal.** "Zig will only include function calls and features that you actually use" (libxev README L62-L68). Ghostty exports only through explicit `@export` in one file (GH `src/terminal/c/AGENTS.md`). Ours is `src/capi`.
 - **Commit byte budgets and fail CI on growth.** Ours are in `bench/budgets.zon`. Raise one only for a change that has to grow the package.
 - **Rank by section and symbol before editing source** (TB copyhound).
 - **Lower the wasm stack.** Ghostty uses 128 KB because it is "preallocated up front in Wasm linear memory" ([GhosttyLibVt.zig](https://github.com/ghostty-org/ghostty/blob/5ebe501a63425b13d9952e8c54682c046386e5af/src/build/GhosttyLibVt.zig#L59-L73)).
@@ -589,7 +599,7 @@ The package in `bindings/ts`, published as `zeptos`, hosts the engine from TypeS
 
 ### WebAssembly boundary
 
-- **`src/internal/Engine.ts` is a thin bridge.** It copies input into linear memory, calls the exports of `src/abi.zig`, and returns output and statuses. Agent logic in it belongs in the engine.
+- **`src/internal/Engine.ts` is a thin bridge.** It copies input into linear memory, calls the exports of `src/capi`, and returns output and statuses. Agent logic in it belongs in the engine.
 - **Imports never call back into the engine synchronously.** `zeptos_host_op` and `zeptos_host_emit` only queue work. The host answers an operation later with `zeptos_complete`, calls `zeptos_poll`, and delivers queued events after `zeptos_poll` returns.
 - **One module instance serves every engine of a client,** and each import takes the engine handle first.
 - **Every operation names one `OpKind`.** The host routes each to exactly one plugin or core capability: a `tool` to the plugin that declared the tool, a `permit` to the client's `permit`.

@@ -58,7 +58,7 @@ footprint:
   wasm-size:
     title: "Wasm download"
     weight: 30
-    description: "Keep the wasm a page loads small. Export only what `src/abi.zig` declares, and build with `wasm-opt -Oz`."
+    description: "Keep the wasm a page loads small. Export only what `src/capi/engine.c` declares, and build with `wasm-opt -Oz`."
   # Bytes of the first main-agent request body, which every turn resends. A diagnostic: more prompt
   # can mean a better agent. It has no description, so rules.md states no rule against the oracle
   # prompts the engine sends.

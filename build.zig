@@ -427,6 +427,7 @@ pub fn build(b: *std.Build) void {
         const path = b.fmt("core/fixtures/{s}", .{name});
         moved_tests.root_module.addAnonymousImport(path, .{ .root_source_file = b.path(b.fmt("src/{s}", .{path})) });
     }
+    moved_tests.root_module.addAnonymousImport("abi.golden", .{ .root_source_file = b.path("src/abi.golden") });
     const moved_run = b.addRunArtifact(moved_tests);
     moved_run.setCwd(b.path("."));
     moved_step.dependOn(&moved_run.step);

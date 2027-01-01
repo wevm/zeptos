@@ -1,13 +1,8 @@
 //! Mechanical rules that review should not have to catch. Run from the repository root.
 //!
-//! 1. Layering: a file under `src/core` imports only `std` and other files under `src/core`.
-//! 2. Purity: `src/core` uses no `std.Io`, clock, entropy, process, environment, or page
-//!    allocator. The engine does no I/O (AGENTS.md, Layers).
-//! 2a. `src/workspace` follows rules 1 and 2 for its own directory: it imports only `std` and its
-//!    own files and does no I/O, so wasm and native hosts share it. It may allocate per call.
-//! 2b. `src/tree`, `src/hand`, `src/voice`, `src/cells`, and `src/mcp` import only `std`, `core`,
-//! `cells`, and their own files and follow the same
-//!    bans, except `std.Io.Writer`, an in-memory buffer here, which `std.json.Stringify` writes to.
+//! 1. Layering: each Blood package under `src` depends only on the packages that `layers` names for it.
+//! 2. Purity: each package under `src` declares `caps: []`, which the compiler holds it to: no file,
+//!    socket, clock, entropy, or process. Only `src/capi` declares an `ffi` surface.
 //! 3. Removed and deprecated APIs from Zig 0.15 to 0.17 (AGENTS.md, Zig rules, Version).
 //! 4. No `anyerror` outside a vtable, which is marked `// tidy: vtable` on the same line.
 //! 5. No semicolons or em dashes in Markdown prose outside code blocks (AGENTS.md, Prose).
@@ -23,9 +18,23 @@
 //! zempo's `src/tidy.zig` at its pinned revision does the same job.
 const std = @import("std");
 
-const banned_in_core = [_][]const u8{
-    "std.Io",                  "std.time",               "std.crypto.random", "std.process", "std.posix", "std.os",
-    "std.heap.page_allocator", "std.heap.smp_allocator", "std.Thread",        "std.fs.",
+/// A package under `src`, and the packages that it may depend on.
+const Layer = struct { name: []const u8, deps: []const []const u8 };
+
+const layers = [_]Layer{
+    .{ .name = "cells", .deps = &.{"core"} },
+    .{ .name = "claude_code", .deps = &.{"core"} },
+    .{ .name = "core", .deps = &.{} },
+    .{ .name = "engine", .deps = &.{ "cells", "core", "reply", "schema" } },
+    .{ .name = "hand", .deps = &.{ "cells", "core" } },
+    .{ .name = "inbox", .deps = &.{"core"} },
+    .{ .name = "mcp", .deps = &.{"core"} },
+    .{ .name = "remote", .deps = &.{ "core", "inbox" } },
+    .{ .name = "reply", .deps = &.{"core"} },
+    .{ .name = "schema", .deps = &.{"core"} },
+    .{ .name = "tree", .deps = &.{"core"} },
+    .{ .name = "voice", .deps = &.{"core"} },
+    .{ .name = "workspace", .deps = &.{"core"} },
 };
 
 const deprecated = [_]struct { []const u8, []const u8 }{
@@ -46,13 +55,15 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     var problems: usize = 0;
     var files: usize = 0;
-    for ([_][]const u8{ "src", "tools", "tests", "bench", "examples", "build.zig" }) |root| {
+    for ([_][]const u8{ "src", "tools", "tests", "bench", "bindings/zig", "examples", "build.zig" }) |root| {
         var walker_paths: std.ArrayList([]const u8) = .empty;
         try collect(arena, io, root, &walker_paths);
         for (walker_paths.items) |path| {
             files += 1;
             const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
             if (std.mem.endsWith(u8, path, ".zig")) problems += checkZig(path, text);
+            if (std.mem.startsWith(u8, path, "src/") and std.mem.endsWith(u8, path, "/package.blood"))
+                problems += checkPackage(path, text);
         }
     }
     var docs: std.ArrayList([]const u8) = .empty;
@@ -146,21 +157,6 @@ fn collect(
 
 fn checkZig(path: []const u8, text: []const u8) usize {
     var problems: usize = 0;
-    const in_core = std.mem.startsWith(u8, path, "src/core/");
-    const in_workspace = std.mem.startsWith(u8, path, "src/workspace/");
-    const in_tree = std.mem.startsWith(
-        u8,
-        path,
-        "src/tree/",
-    ) or std.mem.startsWith(
-        u8,
-        path,
-        "src/hand/",
-    ) or std.mem.startsWith(
-        u8,
-        path,
-        "src/voice/",
-    ) or std.mem.startsWith(u8, path, "src/cells/") or std.mem.startsWith(u8, path, "src/mcp/");
     var lines = std.mem.splitScalar(u8, text, '\n');
     var number: usize = 0;
     var in_tests = false;
@@ -172,102 +168,6 @@ fn checkZig(path: []const u8, text: []const u8) usize {
             line,
             "test \"",
         ) or std.mem.startsWith(u8, line, "const testing = ")) in_tests = true;
-        if (in_core) {
-            if (importOf(code)) |target| {
-                const ok = std.mem.eql(u8, target, "std") or std.mem.eql(u8, target, "builtin") or
-                    (std.mem.endsWith(
-                        u8,
-                        target,
-                        ".zig",
-                    ) and !std.mem.startsWith(u8, target, "../../")) or
-                    (in_tests and std.mem.startsWith(u8, target, "fixtures/"));
-                if (!ok) problems += report(
-                    path,
-                    number,
-                    "src/core imports only std and src/core files",
-                    target,
-                );
-            }
-            // Tests may use the testing allocator and fixtures; the shipped code may not do I/O.
-            if (!in_tests) for (banned_in_core) |name| {
-                if (std.mem.indexOf(u8, code, name) != null) problems += report(
-                    path,
-                    number,
-                    "src/core is pure: no I/O, clock, entropy, or process",
-                    name,
-                );
-            };
-        }
-        if (in_workspace) {
-            if (importOf(code)) |target| {
-                // `options` holds the build's comptime constants, such as `counted_task_ids`.
-                const ok = std.mem.eql(
-                    u8,
-                    target,
-                    "std",
-                ) or std.mem.eql(u8, target, "builtin") or std.mem.eql(u8, target, "wasm_heap") or
-                    std.mem.eql(u8, target, "options") or
-                    (std.mem.endsWith(
-                        u8,
-                        target,
-                        ".zig",
-                    ) and std.mem.indexOf(u8, target, "/") == null);
-                if (!ok) problems += report(
-                    path,
-                    number,
-                    "src/workspace imports only std, wasm_heap, options, and src/workspace files",
-                    target,
-                );
-            }
-            // The same bans as src/core. Allocating per call is allowed here.
-            if (!in_tests) for (banned_in_core) |name| {
-                if (std.mem.indexOf(u8, code, name) != null) problems += report(
-                    path,
-                    number,
-                    "src/workspace does no I/O: no std.Io, clock, entropy, or process",
-                    name,
-                );
-            };
-        }
-        if (in_tree) {
-            if (importOf(code)) |target| {
-                const ok = std.mem.eql(
-                    u8,
-                    target,
-                    "std",
-                ) or std.mem.eql(
-                    u8,
-                    target,
-                    "core",
-                ) or std.mem.eql(u8, target, "cells") or std.mem.eql(u8, target, "wasm_heap") or
-                    (std.mem.endsWith(
-                        u8,
-                        target,
-                        ".zig",
-                    ) and std.mem.indexOf(u8, target, "/") == null);
-                if (!ok) problems += report(
-                    path,
-                    number,
-                    "src/tree, src/hand, src/voice, src/cells, and src/mcp import only std, " ++
-                        "core, cells, wasm_heap, and their own files",
-                    target,
-                );
-            }
-            if (!in_tests) for (banned_in_core) |name| {
-                var at: usize = 0;
-                while (std.mem.indexOfPos(u8, code, at, name)) |i| : (at = i + name.len) {
-                    if (std.mem.startsWith(u8, code[i..], "std.Io.Writer")) continue;
-                    problems += report(
-                        path,
-                        number,
-                        "src/tree, src/hand, src/voice, src/cells, and src/mcp do no I/O: no " ++
-                            "std.Io, clock, entropy, or process",
-                        name,
-                    );
-                    break;
-                }
-            };
-        }
         for (deprecated) |entry| {
             if (std.mem.indexOf(
                 u8,
@@ -293,6 +193,42 @@ fn checkZig(path: []const u8, text: []const u8) usize {
             );
     }
     return problems;
+}
+
+/// The rules of a package's manifest: its layer, no capability, and no foreign surface outside `capi`.
+fn checkPackage(path: []const u8, text: []const u8) usize {
+    const name = path["src/".len .. path.len - "/package.blood".len];
+    if (std.mem.eql(u8, name, "capi")) return pure(path, text);
+    const layer = for (layers) |layer| {
+        if (std.mem.eql(u8, layer.name, name)) break layer;
+    } else return report(path, 1, "each package under src has a layer in tools/tidy.zig", name);
+    var problems = pure(path, text);
+    if (std.mem.indexOf(u8, text, "ffi:") != null)
+        problems += report(path, 1, "only src/capi has an ffi surface", "ffi:");
+
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var number: usize = 0;
+    var in_tests = false;
+    while (lines.next()) |line| {
+        number += 1;
+        if (std.mem.indexOf(u8, line, "test_deps:") != null) in_tests = true;
+        if (in_tests) continue;
+        var rest = line;
+        while (std.mem.indexOf(u8, rest, "Dep { name: \"")) |at| {
+            const dep = rest[at + "Dep { name: \"".len ..];
+            const end = std.mem.indexOfScalar(u8, dep, '"') orelse break;
+            for (layer.deps) |allowed| {
+                if (std.mem.eql(u8, allowed, dep[0..end])) break;
+            } else problems += report(path, number, "a package depends only on its layer's", dep[0..end]);
+            rest = dep[end..];
+        }
+    }
+    return problems;
+}
+
+fn pure(path: []const u8, text: []const u8) usize {
+    if (std.mem.indexOf(u8, text, "    caps: []\n") != null) return 0;
+    return report(path, 1, "src does no I/O: each package declares `caps: []`", "other caps");
 }
 
 fn checkProse(path: []const u8, text: []const u8) usize {
@@ -566,89 +502,18 @@ fn report(path: []const u8, line: usize, rule: []const u8, found: []const u8) us
     return 1;
 }
 
-test "a core file that imports the host or reads the clock is reported" {
+test "a package that leaves its layer or asks for a capability is reported" {
+    const clean = "    caps: []\n    deps: [Dep { name: \"core\" }]\n    test_deps: [Dep { name: \"verify\" }]\n";
+    try std.testing.expectEqual(@as(usize, 0), checkPackage("src/tree/package.blood", clean));
+    try std.testing.expectEqual(@as(usize, 1), checkPackage("src/core/package.blood", clean));
+    try std.testing.expectEqual(@as(usize, 1), checkPackage("src/extra/package.blood", clean));
     try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/core/x.zig", "const host = @import(\"../host/net.zig\");\n"),
+        @as(usize, 2),
+        checkPackage("src/tree/package.blood", "    caps: [.Fs]\n    deps: [Dep { name: \"core\" }, Dep { name: \"engine\" }]\n"),
     );
     try std.testing.expectEqual(
         @as(usize, 1),
-        checkZig("src/core/x.zig", "const now = std.Io.Clock.now(io);\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        checkZig("src/core/x.zig", "const sse = @import(\"sse.zig\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        checkZig("bindings/zig/host/x.zig", "const now = std.Io.Clock.now(io);\n"),
-    );
-}
-
-test "a tree file that imports the engine or blocks on std.Io is reported" {
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/tree/x.zig", "const engine = @import(\"engine\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/hand/x.zig", "const host = @import(\"host\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        checkZig("src/hand/x.zig", "const core = @import(\"core\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/cells/x.zig", "const engine = @import(\"engine\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig(
-            "src/tree/x.zig",
-            "t.mutex.lockUncancelable(t.io); var m: std.Io.Mutex = .init;\n",
-        ),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig(
-            "src/tree/x.zig",
-            "var w: std.Io.Writer.Allocating = .init(gpa); const d = std.Io.Dir.cwd();\n",
-        ),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        checkZig(
-            "src/tree/x.zig",
-            "const core = @import(\"core\");\nvar w: std.Io.Writer.Allocating = .init(gpa);\n",
-        ),
-    );
-}
-
-test "a workspace file that imports the host or opens a file is reported" {
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/workspace/x.zig", "const engine = @import(\"engine\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/workspace/x.zig", "const host = @import(\"../host/workspace.zig\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/workspace/x.zig", "const f = std.Io.Dir.cwd();\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 1),
-        checkZig("src/workspace/x.zig", "var child = std.process.spawn(io, .{});\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        checkZig("src/workspace/x.zig", "const fs = @import(\"fs.zig\");\n"),
-    );
-    try std.testing.expectEqual(
-        @as(usize, 0),
-        checkZig("src/workspace/x.zig", "var arena: std.heap.ArenaAllocator = .init(gpa);\n"),
+        checkPackage("src/mcp/package.blood", "    caps: []\n    ffi: Ffi {}\n"),
     );
 }
 

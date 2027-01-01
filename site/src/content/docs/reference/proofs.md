@@ -1,6 +1,6 @@
 # Proofs
 
-Each stateful core in `src/core` has a numbered chapter in [`specs`](https://github.com/wevm/zeptos/blob/main/specs/README.md). The chapter defines the design and its laws, and holds a TLA+ model that TLC checks. A lab walks the Zig code along every edge of the model's state graph, and each law names a planted bug that a check must catch.
+Each stateful core in `src/core` has a numbered chapter in [`specs`](https://github.com/wevm/zeptos/blob/main/specs/README.md). The chapter defines the design and its laws, and holds a TLA+ model that TLC checks. A lab walks the core along every edge of the model's state graph, and each law names a planted bug that a check must catch.
 
 The parts without a state machine have checks of their own:
 
@@ -8,7 +8,7 @@ The parts without a state machine have checks of their own:
 | --- | --- |
 | `src/core/sse` | Exhaustively tested (every split point of every recorded fixture, and byte at a time) |
 | `src/core/harness/claude` | Conformance-tested: requests equal the reviewed `claude-direct-ping` and `claude-direct-bash` goldens in `tests/golden` after canonicalization |
-| `src/engine`, `src/abi.zig` | Tested at every read size from 1 byte, zero allocations per streamed token, ABI pinned by `src/abi.golden` and comptime asserts |
+| `src/engine`, `src/capi` | Tested at every read size from 1 byte, zero allocations per streamed token, ABI pinned by `src/abi.golden` and comptime asserts |
 | Replay | [Recorded cases](https://github.com/wevm/zeptos/blob/main/tests/replay/cases.json) exercise the engine and CLI. [Shared scenarios](https://github.com/wevm/zeptos/blob/main/tests/scenarios/scenarios.json) compare SDK transcripts. |
 
 ## Check a packet

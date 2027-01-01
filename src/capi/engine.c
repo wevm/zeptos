@@ -37,9 +37,28 @@ typedef struct {
   void (*emit)(void *ctx, const uint8_t *event, size_t len);
 } zeptos_host;
 
-_Static_assert(sizeof(zeptos_op_header) == 40, "src/abi.golden");
-_Static_assert(offsetof(zeptos_op_header, limit) == 36, "src/abi.golden");
-_Static_assert(sizeof(zeptos_limits) == 36, "src/abi.golden");
+// src/abi.golden, line by line.
+_Static_assert(sizeof(zeptos_op_header) == 40, "OpHeader");
+_Static_assert(_Alignof(zeptos_op_header) == 8, "OpHeader");
+_Static_assert(offsetof(zeptos_op_header, id) == 0, "id");
+_Static_assert(offsetof(zeptos_op_header, node) == 8, "node");
+_Static_assert(offsetof(zeptos_op_header, stream) == 16, "stream");
+_Static_assert(offsetof(zeptos_op_header, hand) == 24, "hand");
+_Static_assert(offsetof(zeptos_op_header, kind) == 28, "kind");
+_Static_assert(offsetof(zeptos_op_header, flags) == 30, "flags");
+_Static_assert(offsetof(zeptos_op_header, len) == 32, "len");
+_Static_assert(offsetof(zeptos_op_header, limit) == 36, "limit");
+_Static_assert(sizeof(zeptos_limits) == 36, "Limits");
+_Static_assert(_Alignof(zeptos_limits) == 4, "Limits");
+_Static_assert(offsetof(zeptos_limits, event_bytes) == 0, "event_bytes");
+_Static_assert(offsetof(zeptos_limits, read_bytes) == 4, "read_bytes");
+_Static_assert(offsetof(zeptos_limits, scratch_bytes) == 8, "scratch_bytes");
+_Static_assert(offsetof(zeptos_limits, reply_bytes) == 12, "reply_bytes");
+_Static_assert(offsetof(zeptos_limits, request_bytes) == 16, "request_bytes");
+_Static_assert(offsetof(zeptos_limits, tool_calls) == 20, "tool_calls");
+_Static_assert(offsetof(zeptos_limits, result_bytes) == 24, "result_bytes");
+_Static_assert(offsetof(zeptos_limits, queue) == 28, "queue");
+_Static_assert(offsetof(zeptos_limits, model_calls) == 32, "model_calls");
 
 #define OUT_OF_MEMORY (-1)
 #define INVALID_ARGUMENT (-6)

@@ -2,7 +2,7 @@
  * The bridge to the wasm engine: one module instance per client, one engine per session. The
  * engine asks for operations through `env.zeptos_host_op` and publishes events through
  * `env.zeptos_host_emit`. Both only queue work here and never call back into the engine, as the ABI
- * requires (`src/abi.zig`). The layout constants mirror `src/abi.golden`.
+ * requires (`src/capi/engine.c`). The layout constants mirror `src/abi.golden`.
  *
  * Background notices reach the engine as `notice` commands at two merge points, as
  * `bindings/zig/host/drive.zig` places them: before each tool answer, and at a hold,
