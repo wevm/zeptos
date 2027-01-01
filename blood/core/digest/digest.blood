@@ -1,5 +1,5 @@
-// SHA-256 and XXH64 for a request on a Claude subscription: the device id, the billing fingerprint and
-// the body's checksum. Takes the place of src/core/digest.zig at 1ae7751b.
+// The SHA-256 of a text in parts, for the device id and the billing fingerprint of a Claude subscription.
+// Takes the place of src/core/digest.zig at 1ae7751b, whose XXH64 is that of `std.hash`.
 namespace core.digest
 
 /// The SHA-256 of the parts joined.
@@ -8,6 +8,3 @@ pub fn sha256(parts: [[u8]]) -> [u8; 32] {
     for part in parts { for byte in part { hash.push(byte) } }
     hash.finish()
 }
-
-/// The XXH64 of `bytes` with `seed`.
-pub fn xxh64(bytes: [u8], seed: u64) -> u64 { std.hash.xxh64(bytes, seed) }
