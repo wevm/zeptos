@@ -1,0 +1,428 @@
+// A session's inbox and lease as rows of one log in a store (`specs/008-inbox`). A store has two
+// operations: `append` with the length the writer expects, and `read`. This package reads the rows and
+// writes them, and `core.inbox` makes every decision. Each host carries out the store operations: it
+// reads new rows into `ingest`, and after an append succeeds it ingests the rows it appended. Ports
+// src/inbox/log.zig at 1ae7751b.
+//
+// The log is the scope `inbox/<session id>`. A row is one JSON object:
+//
+// - `{"lease":OWNER,"until":MS,"host":HOST,"pid":PID,"crashes":N,"cut":true,"open":[SEQ,...]}`: OWNER, a
+//   random id for one process, holds the lease until the wall clock reaches MS, which `0` sets at once.
+//   The holder writes a row again every third of its term. HOST and PID name the holder's machine and
+//   process when its host knows them, so a process on the same machine takes over at once from a holder
+//   that no longer runs (`probe`). `crashes` counts the holders before this one that stopped in the
+//   middle of the open turn, 0 when absent. `cut` ends a term early on purpose, so its holder is not one
+//   of them and the count stays. `open` lists the messages that wait unclaimed when the row lands, so a
+//   reader may start at the last lease row (`begin`).
+// - `{"msg":COMMAND}`: a message, an engine command or an `agent` message as `zeptos send` writes it. Its
+//   seq is its row's position plus one.
+// - `{"claim":SEQ}` and `{"withdraw":SEQ}`: the first of the two for one seq decides it (X2).
+// - `{"answer":SEQ,"text":WORD}`: the owner's answer to a message it claimed.
+//
+// Differences from the native host, which holds an exclusive `flock` on files:
+// - The lease ends at its deadline, not with its process. An owner that stalls past it may lose the
+//   lease to another process. Every append names the log's length, so a lease row another process wrote
+//   makes the stalled owner's next append conflict, and the owner then reads that row and stops
+//   (`taken`). A stalled owner can claim nothing after another took the lease, and the session's journal
+//   fences its records the same way (X1).
+// - A sender never takes the lease. It withdraws its message, or reads it as lost, once the lease is
+//   free, then returns, and its host opens the session itself. A withdraw needs no lease, since claim
+//   and withdraw rows are ordered in one log (X2). When another owner's lease row follows the claim of a
+//   message, its sender queues it again.
+//
+// Bounds: the log keeps only the messages that may still change for this process (those that wait, its
+// own, and the one it claimed), so its memory follows the open messages, not the log's length. A reader
+// starts at the last lease row, whose `open` holds the state before it.
+namespace inbox
+
+/// Who holds the lease at a moment.
+@derive(Copy, Eq)
+pub enum Holder { Free, Mine, Other }
+
+/// `Lost`: another process took the lease after an owner claimed this process's message, so no answer
+/// follows (X5).
+@derive(Copy, Eq)
+pub enum Status { Queued, Claimed, Withdrawn, Answered, Lost }
+
+pub struct Message {
+    /// The position of its row plus one.
+    pub seq: u64
+    pub status: Status = .Queued
+    /// The command while it waits. None for a message that `open` named, whose row lies before the log's
+    /// base.
+    command: Option<Vec<u8>>
+    /// The owner's answer, or empty.
+    pub answer: Vec<u8> = []
+}
+
+/// Why no process serves a message. `Unowned` came before the message queued and `Withdrawn` after. An
+/// owner claimed a `Lost` one and stopped (X5).
+@derive(Copy, Eq)
+pub enum Unserved { Unowned, Withdrawn, Lost }
+
+/// What `send` asks the host to do next, or how the message ended.
+pub enum Next {
+    /// Append `row` at `expected`, ingest it on success, and read new rows on a conflict.
+    Append { row: Vec<u8>, expected: u32 }
+    /// Wait about 100 ms, read new rows, and ask again.
+    Wait
+    /// The owner's answer.
+    Answered { text: Vec<u8> }
+    /// The inbox is full (X7).
+    InboxFull
+    /// No process holds the lease, so the host serves the command itself. Another process may hold it
+    /// after `Lost` for a command without a request id.
+    Unowned { why: Unserved }
+}
+
+/// Settled messages between two compactions of the list.
+const COMPACT_EVERY: u32 = 64
+
+/// A lease row below `SHORT_ROW` bytes that lists more than `SHORT_OPEN` messages does not read. The Zig
+/// reader at 1ae7751b parses such a row in 512 bytes, which more messages overflow, and every process of a
+/// session must read the same rows.
+const SHORT_ROW: u64 = 256
+const SHORT_OPEN: u64 = 44
+
+/// The bytes at the start of a journal record that `Log.storing` reads.
+pub const RECORD_HEAD: u64 = 16
+
+/// The type of a journal record that stores an intent, `Type.intent` of src/core/journal.zig.
+const INTENT: u8 = 0
+
+pub struct Log {
+    /// This process's id in lease rows.
+    me: Vec<u8>
+    /// This process's machine and process id in lease rows, or empty and 0 when the host does not know
+    /// them.
+    host: Vec<u8> = []
+    pid: u32 = 0
+    /// Rows ingested, the length the next append names.
+    pub length: u32 = 0
+    lease: Option<Lease> = .None
+    /// The stopped holders that the lease row counts, 0 once `storing` said that they no longer count.
+    crashed: u32 = 0
+    /// The messages that may still change for this process, in seq order.
+    messages: Vec<Message> = []
+    /// Messages that settled since the last compaction.
+    settled: u32 = 0
+    state: core.inbox.State
+    /// The seq of this process's message once it queued one.
+    mine: Option<u64> = .None
+    /// The owner that claimed this process's message stopped, so the message goes to the next owner under
+    /// a new seq. That owner may have admitted it, so `Unowned` and `Withdrawn`, which say that nothing
+    /// ran, read as `Lost`.
+    again: bool = false
+    /// The message this owner claimed and has not answered.
+    claiming: Option<u64> = .None
+    /// The message this owner last made a claim row for, until `claimed` reads it. Its append may land and
+    /// lose its reply.
+    trying: Option<u64> = .None
+    /// Another process wrote a lease row after this one took the lease, so this one no longer holds it,
+    /// whatever the clock says (X1).
+    taken: bool = false
+    /// False after `begin` until the base lease row is ingested.
+    based: bool = true
+}
+
+/// A log for the process `me`, in whose inbox at most `limit` messages wait unclaimed.
+pub fn Log.new(me: [u8], limit: u32) -> Log {
+    Log { me: me.to_vec(), state: core.inbox.State { limit } }
+}
+
+/// Names this process's machine and process in its lease rows.
+pub fn Log.identify(mut l: Log, host: [u8], pid: u32) {
+    l.host = host.to_vec()
+    l.pid = pid
+}
+
+/// Starts reading at `position`, a row `is_base` accepts, instead of at 0. Only before any row.
+pub fn Log.begin(mut l: Log, position: u32) {
+    if l.length != 0 { return }
+    l.length = position
+    l.based = position == 0
+}
+
+/// Reads the row at position `length`. A row that does not read, from another writer's bug, takes its
+/// position and changes nothing.
+pub fn Log.ingest(mut l: Log, bytes: [u8]) {
+    l.length += 1
+    let .Ok(row) = try read_row(bytes) else { return }
+    match move row {
+        .Lease { lease, open } => {
+            let waiting = open ?? []
+            if bytes.len() >= SHORT_ROW || waiting.len() <= SHORT_OPEN { l.ingest_lease(move lease, waiting) }
+        },
+        .Message(command) => { l.messages.push(Message { seq: l.length.to_u64(), command: .Some(move command) }) },
+        .Claim(seq) => l.decide(seq, .Queued, .Claimed, []),
+        .Withdraw(seq) => l.decide(seq, .Queued, .Withdrawn, []),
+        .Answer { seq, text } => l.decide(seq, .Claimed, .Answered, move text),
+        .Unknown => {},
+    }
+}
+
+/// Message `seq` goes from status `from` to `to`, and settles. X2: the first claim or withdraw of a
+/// message decides it, and only a claimed one takes an answer.
+fn Log.decide(mut l: Log, seq: u64, from: Status, to: Status, move answer: Vec<u8>) {
+    let .Some(i) = l.find(seq) else { return }
+    if l.messages[i].status != from { return }
+    l.messages[i].status = to
+    if to != .Claimed { l.messages[i].command = .None }
+    l.messages[i].answer = move answer
+    l.settle()
+}
+
+fn Log.ingest_lease(mut l: Log, move held: Lease, open: Vec<u64>) {
+    if !l.based {
+        // The base row: the messages that waited when it landed, whose rows come before it.
+        for seq in open {
+            let last = if l.messages.is_empty() { 0 } else { l.messages[l.messages.len() - 1].seq }
+            let after = l.messages.is_empty() || last < seq
+            if seq < l.length.to_u64() && after { l.messages.push(Message { seq, command: .None }) }
+        }
+        l.based = true
+    }
+    // X1: another process's lease row ends this process's hold, even one that already ended by the clock.
+    if held.owner != l.me && core.inbox.step(mut l.state, .Stopped) == .Stop { l.taken = true }
+    let moved = match l.lease {
+        .Some(before) => before.owner != held.owner,
+        .None => false,
+    }
+    // X5: another process's lease row makes every later append of the last holder conflict, so a claimed
+    // message without an answer never gets one, however long the new owner holds the lease.
+    if moved && l.mine is .Some(seq) {
+        if l.find(seq) is .Some(i) && l.messages[i].status == .Claimed { l.messages[i].status = .Lost }
+    }
+    l.crashed = held.crashes
+    l.lease = .Some(move held)
+}
+
+/// A message settled for this process: claimed, withdrawn, or answered. Every `COMPACT_EVERY` of them,
+/// drops the messages that can no longer change for it.
+fn Log.settle(mut l: Log) {
+    l.settled += 1
+    if l.settled < COMPACT_EVERY { return }
+    l.settled = 0
+    let (mine, claiming, trying) = (l.mine, l.claiming, l.trying)
+    l.messages.retain { m =>
+        let seq: Option<u64> = .Some(m.seq)
+        m.status == .Queued || seq == mine || seq == claiming || seq == trying
+    }
+}
+
+/// The index of message `seq`. Seqs grow with position, so a binary search finds one.
+fn Log.find(l: Log, seq: u64) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = l.messages.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let at = l.messages[mid].seq
+        if at == seq { return .Some(mid) }
+        if at < seq { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Makes `seq` the message whose answer this process waits for, for a host that queues messages without
+/// `send`.
+pub fn Log.watch(mut l: Log, seq: u64) { l.mine = .Some(seq) }
+
+/// How message `seq` stands and its owner's answer, or none once the log dropped it.
+pub fn Log.standing(l: Log, seq: u64) -> Option<(Status, Vec<u8>)> {
+    let m = l.messages[l.find(seq)?]
+    .Some((m.status, m.answer.clone()))
+}
+
+/// Whether the last holder's term ended without a release, so it may have left a turn open.
+pub fn Log.cut_short(l: Log, now: u64) -> bool {
+    match l.lease {
+        .Some(held) => held.until != 0 && held.until <= now,
+        .None => false,
+    }
+}
+
+pub fn Log.holder(l: Log, now: u64) -> Holder {
+    match l.lease {
+        .Some(held) if held.until > now => if held.owner == l.me { .Mine } else { .Other },
+        _ => .Free,
+    }
+}
+
+/// The process id of the holder when another process on this machine holds the lease, so the host checks
+/// whether it still runs, or 0. A host that names no machine probes nothing.
+pub fn Log.probe(l: Log, now: u64) -> u32 {
+    match l.lease {
+        .Some(held) if l.holder(now) == .Other && !l.host.is_empty() && held.host == l.host => held.pid,
+        _ => 0,
+    }
+}
+
+/// The messages that wait unclaimed.
+pub fn Log.unclaimed(l: Log) -> u32 {
+    let n: u32 = 0
+    for m in l.messages { if m.status == .Queued { n += 1 } }
+    n
+}
+
+/// How many holders stopped in the middle of the turn this process goes on with.
+pub fn Log.crashes(l: Log) -> u32 {
+    match l.lease {
+        .Some(held) if held.owner == l.me || held.cut && held.until != 0 => l.crashed,
+        .Some(held) if held.until != 0 => l.crashed.saturating_add(1),
+        _ => 0,
+    }
+}
+
+/// This owner is about to store a journal record that starts with `head`. When it is the first one of a
+/// new turn, the holders that stopped before the turn no longer count. True when the lease row still
+/// counts them, so the owner writes it again before it stores the record.
+pub fn Log.storing(mut l: Log, head: [u8]) -> bool {
+    if head.len() < RECORD_HEAD || head[12] != INTENT || head[8..12] != b"\0\0\0\0" { return false }
+    if l.crashes() == 0 { return false }
+    l.crashed = 0
+    true
+}
+
+/// A lease row for this process until `until`. `0` releases.
+pub fn Log.lease_row(l: Log, until: u64) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"lease\":"
+    core.json.push_string(mut out, l.me)
+    push_number(mut out, ",\"until\":", until)
+    if !l.host.is_empty() {
+        out.push_bytes(",\"host\":")
+        core.json.push_string(mut out, l.host)
+    }
+    if l.pid != 0 { push_number(mut out, ",\"pid\":", l.pid.to_u64()) }
+    if l.lease is .Some(held) && held.owner == l.me && until != 0 && until < held.until {
+        out.push_bytes(",\"cut\":true")
+    }
+    let count = if until == 0 { 0 } else { l.crashes() }
+    if count > 0 { push_number(mut out, ",\"crashes\":", count.to_u64()) }
+    out.push_bytes(",\"open\":")
+    let sep: u8 = '['
+    for m in l.messages {
+        if m.status != .Queued { continue }
+        out.push(sep)
+        core.json.push_uint(mut out, m.seq)
+        sep = ','
+    }
+    out.push_bytes(if sep == '[' { "[]}" } else { "]}" })
+    out
+}
+
+fn push_number(mut out: Vec<u8>, head: [u8], v: u64) {
+    out.push_bytes(head)
+    core.json.push_uint(mut out, v)
+}
+
+/// Whether this process may take the lease now: free, already its own, or held by a process on this
+/// machine that `dead` says no longer runs (X1).
+pub fn Log.may_lease(l: Log, now: u64, dead: bool) -> bool {
+    !l.taken && (l.holder(now) != .Other || dead && l.probe(now) != 0)
+}
+
+/// After this process's lease row was ingested: whether it still holds the lease, which a later row from
+/// another process takes (X1). The rows decide, not the clock: the host keeps the term on its own
+/// monotonic clock.
+pub fn Log.owned(mut l: Log) -> bool {
+    if l.taken { return false }
+    let held = match l.lease {
+        .Some(held) => held.until != 0 && held.owner == l.me,
+        .None => false,
+    }
+    if held && l.state.role != .Owning {
+        let _ = core.inbox.step(mut l.state, .Lease { acquired: true })
+        // An SDK owner comes with no request of its own, so its own part is served.
+        let _ = core.inbox.step(mut l.state, .Handle { own: true, known: false })
+    }
+    held
+}
+
+/// The message whose claim landed without the owner learning so (X5).
+fn Log.unread(l: Log) -> Option<u64> {
+    let i = l.find(l.trying?)?
+    if l.messages[i].status == .Claimed { l.trying } else { .None }
+}
+
+/// The oldest message that waits, which the owner claims next (X3), or none. A message whose claim landed
+/// without a reply comes first, and a second claim row for it changes nothing.
+pub fn Log.next(l: Log) -> Option<u64> {
+    let unread = l.unread()
+    if unread is .Some(_) { return unread }
+    let seqs: Vec<u64> = []
+    for m in l.messages { if m.status == .Queued { seqs.push(m.seq) } }
+    let state = l.state
+    match core.inbox.step(mut state, .Listed(seqs)) {
+        .Claim(seq) => .Some(seq),
+        _ => .None,
+    }
+}
+
+/// The claim row for `seq`.
+pub fn Log.claim_row(mut l: Log, seq: u64) -> Vec<u8> {
+    l.trying = .Some(seq)
+    number_row(b"{\"claim\":", seq)
+}
+
+/// After its claim row was ingested: the command of `seq` when this process holds the claim, which another
+/// process's withdraw may have taken first. An empty command means the message's row lies before the log's
+/// base, so the host reads row `seq - 1` and passes it to `body`. The claim is this owner's to answer only
+/// then, so a read that fails leaves it to the next `next`.
+pub fn Log.claimed(mut l: Log, seq: u64) -> Option<Vec<u8>> {
+    let i = l.find(seq) ?? l.messages.len()
+    if i == l.messages.len() || l.messages[i].status != .Claimed {
+        l.trying = .None
+        return .None
+    }
+    let command = l.messages[i].command.clone()
+    if command is .Some(_) { l.take(seq) }
+    .Some(command ?? [])
+}
+
+/// This owner answers `seq` from here on.
+fn Log.take(mut l: Log, seq: u64) {
+    l.trying = .None
+    l.claiming = .Some(seq)
+    let seqs: [u64; 1] = [seq]
+    let _ = core.inbox.step(mut l.state, .Listed(seqs))
+}
+
+/// The command of claimed message `seq` from its row, which the host read at `seq - 1`. Empty when the row
+/// holds no message.
+pub fn Log.body(mut l: Log, seq: u64, bytes: [u8]) -> Vec<u8> {
+    let .Some(i) = l.find(seq) else { return [] }
+    let command = read_command(bytes)
+    if !command.is_empty() { l.messages[i].command = .Some(command.clone()) }
+    l.take(seq)
+    command
+}
+
+/// Whether the owner answers a claimed message with the request the journal holds (X6), `known` when it
+/// does.
+pub fn Log.existing(mut l: Log, known: bool) -> bool {
+    core.inbox.step(mut l.state, .Handle { own: false, known }) == .Existing
+}
+
+/// The answer row for `seq`.
+pub fn answer_row(seq: u64, text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"answer\":"
+    core.json.push_uint(mut out, seq)
+    out.push_bytes(",\"text\":")
+    core.json.push_string(mut out, text)
+    out.push('}')
+    out
+}
+
+/// After the answer row was ingested, or once the owner gives the claim up.
+pub fn Log.answered(mut l: Log) {
+    l.claiming = .None
+    let _ = core.inbox.step(mut l.state, .Answered)
+}
+
+/// Whether the owner may release the lease: nothing claimed is unanswered and nothing waits (X4). True
+/// moves the core to done, and the host appends `lease_row(0)`.
+pub fn Log.quiet(mut l: Log) -> bool {
+    if l.unread() is .Some(_) { return false }
+    let unclaimed = l.unclaimed()
+    core.inbox.step(mut l.state, .Quiet(unclaimed)) == .Release
+}
