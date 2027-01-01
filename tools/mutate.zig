@@ -6,7 +6,7 @@
 //!   mutate <mutations.json> --clean <check command...>
 //!   mutate <mutations.json> --index N <check command...>
 //!   mutate <mutations.json> --strict N <check command...>
-//!   mutate <mutations.json> --tree <zig> [--shard I/N]
+//!   mutate <mutations.json> --tree <zig> [--shard I/N] [-Doption...]
 //!
 //! `--clean` runs the check command on the unpatched file, and `--index N` on mutation N, with
 //! `ZEPTOS_MUTANT` set to the file. `build.zig` makes one step of each, so the build runner runs
@@ -29,7 +29,7 @@
 //! the build's output counts as a mutant that does not build. A mutation that no host can reach
 //! holds the reason in `unreachable`, and the run prints it instead of planting it. `--shard I/N`
 //! plants mutations I, I+N, and so on, and checks only the unpatched checks they name, so CI
-//! splits a packet's tree builds across jobs.
+//! splits a packet's tree builds across jobs. Every build of the copy takes the options.
 const std = @import("std");
 const assert = std.debug.assert;
 
@@ -66,7 +66,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len < 4) {
         std.debug.print(
             "usage: mutate <mutations.json> (--clean | --index N) <check command...>\n       " ++
-                "mutate <mutations.json> --tree <zig> [--shard I/N]\n",
+                "mutate <mutations.json> --tree <zig> [--shard I/N] [-Doption...]\n",
             .{},
         );
         std.process.exit(2);
@@ -74,15 +74,15 @@ pub fn main(init: std.process.Init) !void {
     const table_text = try std.Io.Dir.cwd().readFileAlloc(io, args[1], arena, .limited(1 << 20));
     const table = try std.json.parseFromSliceLeaky(Table, arena, table_text, .{});
     const source = try std.Io.Dir.cwd().readFileAlloc(io, table.file, arena, .limited(16 << 20));
-    if (std.mem.eql(u8, args[2], "--tree")) return tree(
-        arena,
-        io,
-        init.environ_map,
-        table,
-        source,
-        args[3],
-        if (args.len == 6 and std.mem.eql(u8, args[4], "--shard")) try parseShard(args[5]) else .{},
-    );
+    if (std.mem.eql(u8, args[2], "--tree")) {
+        const sharded = args.len >= 6 and std.mem.eql(u8, args[4], "--shard");
+        const shard: Shard = if (sharded) try parseShard(args[5]) else .{};
+        const command = try arena.alloc([]const u8, 2 + args.len - @as(usize, if (sharded) 6 else 4));
+        command[0] = args[3];
+        command[1] = "build";
+        for (args[if (sharded) 6 else 4..], command[2..]) |arg, *slot| slot.* = arg;
+        return tree(arena, io, init.environ_map, table, source, command, shard);
+    }
 
     const dir = "/tmp/zeptos-mutants";
     try std.Io.Dir.cwd().createDirPath(io, dir);
@@ -217,7 +217,8 @@ fn tree(
     environ: *const std.process.Environ.Map,
     table: Table,
     source: []const u8,
-    zig: []const u8,
+    /// `zig build` and the options of each build.
+    command: []const []const u8,
     shard: Shard,
 ) !void {
     assert(shard.count > 0);
@@ -266,7 +267,7 @@ fn tree(
         }
         const key = try std.mem.join(arena, " ", m.check);
         if ((try checked.getOrPut(arena, key)).found_existing) continue;
-        const unpatched = try build(arena, io, environ, root, zig, m.check);
+        const unpatched = try build(arena, io, environ, root, command, m.check);
         if (unpatched.end != .pass) {
             // A check such as replay can print its failure first and its passing cases after.
             const tail = unpatched.stderr[unpatched.stderr.len -| (1 << 20)..];
@@ -316,7 +317,7 @@ fn tree(
                 .data = try std.mem.replaceOwned(u8, arena, original, m.find, m.replace),
             },
         );
-        const outcome = try build(arena, io, environ, root, zig, m.check);
+        const outcome = try build(arena, io, environ, root, command, m.check);
         try cwd.writeFile(io, .{ .sub_path = path, .data = original });
         const key = try std.mem.join(arena, " ", m.check);
         switch (outcome.end) {
@@ -350,17 +351,17 @@ const Built = struct {
     stderr: []const u8,
 };
 
-/// How `zig build <args>` ended in `root`.
+/// How `command` with `args` ended in `root`.
 fn build(
     arena: std.mem.Allocator,
     io: std.Io,
     environ: *const std.process.Environ.Map,
     root: []const u8,
-    zig: []const u8,
+    command: []const []const u8,
     args: []const []const u8,
 ) !Built {
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.appendSlice(arena, &.{ zig, "build" });
+    try argv.appendSlice(arena, command);
     try argv.appendSlice(arena, args);
     const result = try std.process.run(arena, io, .{
         .argv = argv.items,
@@ -376,6 +377,10 @@ fn build(
         result.stderr,
         ": error: ",
     ) != null and std.mem.indexOf(u8, result.stderr, "compile ") != null) {
+        return .{ .end = .unbuilt, .stderr = result.stderr };
+    }
+    // tools/library.sh prints this line when the Blood sources do not compile.
+    if (std.mem.indexOf(u8, result.stderr, "library: blood does not build") != null) {
         return .{ .end = .unbuilt, .stderr = result.stderr };
     }
     return .{ .end = .fail, .stderr = result.stderr };

@@ -1,0 +1,31 @@
+// Where a trace build of the engine records what it feeds the turn core and the compaction core, for `zig build traces`.
+// tools/library.sh lays tests/traces/blood over this file for such a build. Here nothing is held and each function folds away, so
+// no other build carries any of it.
+namespace engine
+
+@derive(Copy)
+struct Trace {}
+
+/// The turn core took `event`.
+@inline
+fn Engine.trace_turn(mut e: Engine, event: core.turn.Event) {}
+
+/// The compaction core took `event` and answered with `plan`.
+@inline
+fn Engine.trace_compaction(mut e: Engine, event: core.compaction.Event, plan: core.compaction.Plan) {}
+
+/// The engine appended to history or packed it after the last step of the compaction core.
+@inline
+fn Engine.trace_sync(mut e: Engine) {}
+
+/// A resumed turn is about to take a hold again, whose notices and steers come back with the next step's stored history.
+@inline
+fn Engine.trace_replayed(mut e: Engine) {}
+
+/// A model step's stored history replaced the segments after `mark`.
+@inline
+fn Engine.trace_restore(mut e: Engine, mark: u64) {}
+
+/// The journal set the shape that the compaction core goes on from.
+@inline
+fn Engine.trace_resume(mut e: Engine) {}

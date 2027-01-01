@@ -14,7 +14,11 @@ fn Engine.new_run(mut e: Engine, move id: Vec<u8>) {
 }
 
 /// Steps the turn core.
-fn Engine.turn_step(mut e: Engine, event: core.turn.Event) -> core.turn.Plan { core.turn.step(mut e.run.turn, event) }
+fn Engine.turn_step(mut e: Engine, event: core.turn.Event) -> core.turn.Plan {
+    let plan = core.turn.step(mut e.run.turn, event)
+    e.trace_turn(event)
+    plan
+}
 
 /// Begins the run of the request the queue core started.
 fn Engine.begin(mut e: Engine) {
@@ -185,6 +189,7 @@ fn Engine.hold(mut e: Engine) {
     // A resumed turn whose log goes on had something to report at this hold: it held with notices or steers, or
     // it sent an enforcement message or a Stop hook's reason. The next model step's stored history carries them.
     if replaying {
+        e.trace_replayed()
         if (try e.replay_hold()).is_err() { e.fail(b"the journal holds a history the engine cannot read") }
         return
     }

@@ -151,6 +151,9 @@ extern fn zeptos_poll(engine: ?*anyopaque) u32;
 extern fn zeptos_state(engine: ?*anyopaque, len: *usize) ?[*]const u8;
 extern fn zeptos_requests(engine: ?*anyopaque, len: *usize) ?[*]const u8;
 extern fn zeptos_standing(engine: ?*anyopaque, id: [*]const u8, len: usize) i32;
+// Only a traced library has these two.
+extern fn zeptos_trace(engine: *anyopaque, records: *[*]const u8, len: *usize) ?*anyopaque;
+extern fn zeptos_trace_free(records: *anyopaque) void;
 
 /// One session. Every field but `gpa` is read only.
 pub const Engine = struct {
@@ -182,9 +185,11 @@ pub const Engine = struct {
     /// Why every later run fails, once a store failed or a resume was refused.
     broken: ?[]const u8 = null,
 
-    /// The directory a trace build writes its traces to.
-    pub const trace_dir: ?[]const u8 = null;
-    pub const trace_log: std.ArrayList(u8) = .empty;
+    /// What a traced library recorded (tests/traces/blood), which the host writes to `trace_dir`.
+    trace_log: std.ArrayList(u8) = .empty,
+
+    /// The directory that the host of a trace build (`zig build traces`) writes its traces to.
+    pub const trace_dir: ?[]const u8 = if (@hasDecl(families, "trace_dir")) families.trace_dir else null;
 
     pub fn open(gpa: std.mem.Allocator, limits: Limits, sink: Sink) Error!*Engine {
         const self = try gpa.create(Engine);
@@ -199,6 +204,7 @@ pub const Engine = struct {
 
     pub fn close(self: *Engine) void {
         zeptos_close(self.handle);
+        self.trace_log.deinit(self.gpa);
         self.gpa.destroy(self);
     }
 
@@ -279,6 +285,15 @@ pub const Engine = struct {
         const why = from.text();
         self.broken = if (flags & 64 != 0) why else null;
         std.debug.assert(from.bytes.len == 0);
+        if (trace_dir != null) try self.takeTrace();
+    }
+
+    fn takeTrace(self: *Engine) error{OutOfMemory}!void {
+        var at: [*]const u8 = undefined;
+        var len: usize = 0;
+        const records = zeptos_trace(self.handle, &at, &len) orelse return error.OutOfMemory;
+        defer zeptos_trace_free(records);
+        try self.trace_log.appendSlice(self.gpa, at[0..len]);
     }
 
     /// Names the events the host has hooks for now, when they changed.

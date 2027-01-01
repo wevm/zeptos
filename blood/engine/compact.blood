@@ -22,6 +22,7 @@ fn Engine.boundary(mut e: Engine, steers: Vec<u32>) {
     }
     assert plan is .Call { .. }
     e.read_steers(steers)
+    e.trace_sync()
     e.start_call()
 }
 
@@ -69,6 +70,7 @@ fn Engine.appended(mut e: Engine, tokens: u64) { let _ = e.compact_step(.Appende
 fn Engine.compact_step(mut e: Engine, event: core.compaction.Event) -> core.compaction.Plan {
     let plan = core.compaction.step(mut e.comp.state, event)
     while e.comp.state.stored < e.comp.state.made { let _ = core.compaction.step(mut e.comp.state, .Stored) }
+    e.trace_compaction(event, plan)
     plan
 }
 
@@ -434,6 +436,7 @@ fn Engine.apply_summary(mut e: Engine, move message: Vec<u8>, writer: [u8]) {
     if s.server { e.comp.block_model.push_bytes(writer) }
     // C4: history changes here and nowhere before, in one swap.
     core.compaction.pack(mut e.history, s.cut, move message)
+    e.trace_sync()
     e.digest = core.journal.Conversation.new()
     e.comp.dropped += s.cut
     // The summary is in the step's result, and the kept segments were in earlier records.
@@ -484,6 +487,7 @@ fn Engine.discard_summary(mut e: Engine) {
 fn Engine.after_summary(mut e: Engine) {
     let held = std.mem.take(mut e.comp.held)
     e.read_steers(held)
+    e.trace_sync()
     e.take_steers(.Boundary)
 }
 

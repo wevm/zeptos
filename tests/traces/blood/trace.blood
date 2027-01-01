@@ -1,0 +1,83 @@
+// The traced engine's half of blood/engine/trace.blood: each step of the turn core and of the compaction core as one JSON line.
+// specs/001-turn/tla/TraceTurn.tla and specs/005-compaction/tla/TraceCompaction.tla read the records, which are those of the
+// traced src/engine.zig at 1ae7751b.
+namespace engine
+
+struct Trace { log: Vec<u8> = [] }
+
+/// Takes the records since the last call.
+pub fn Engine.take_trace(mut e: Engine) -> Vec<u8> { std.mem.take(mut e.trace.log) }
+
+/// The name of a variant in snake case, from what `Show` prints of its value, such as `Event.CutOff`.
+fn tag_of(shown: str) -> str {
+    let out = ""
+    for i in (shown.find(".") ?? 0) + 1..shown.len() {
+        let c = shown.byte(i)
+        if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') { break }
+        if c < 'a' && !out.is_empty() { out.push("_") }
+        let letter = std.text.ascii_lower_str(shown[i..i + 1].clone())
+        out.push(letter)
+    }
+    out
+}
+
+fn digit(on: bool) -> str { if on { "1" } else { "0" } }
+
+fn Engine.trace_turn(mut e: Engine, event: core.turn.Event) {
+    // The event's argument: a reply's calls, or whether a hold's answer has notices, a stop was blocked, or a turn asks for
+    // structured output. `h` says that the host may have Stop hooks.
+    let (n, h): (u16, bool) = match event {
+        .Start { schema, stop } => (if schema { 1 } else { 0 }, stop),
+        .Reply(calls) => (calls, false),
+        .Held(notices) => (if notices { 1 } else { 0 }, false),
+        .Stopped(blocked) => (if blocked { 1 } else { 0 }, false),
+        .CutOff | .ModelFailed | .ToolDone | .Output | .Cancel | .Yield => (0, false),
+    }
+    let s = e.run.turn
+    let (taken, phase) = ("${event}", "${s.phase}")
+    e.trace.log.push_str("{\"core\":\"turn\",\"e\":\"${tag_of(taken)}\",\"n\":${n},\"h\":${digit(h)},\"phase\":\"${tag_of(phase)}\",\"pending\":${s.pending},\"sent\":${s.sent}}\n")
+}
+
+/// What a plan says: its cut, its mode, who it asks, and its steers.
+struct Shape { cut: u32 = 0, mode: str = "auto", asking: str = "local", steers: u8 = 0 }
+
+fn shape_of(plan: core.compaction.Plan) -> Shape {
+    match plan {
+        .Compact { cut, mode, asking, steers } => {
+            let (why, who) = ("${mode}", "${asking}")
+            Shape { cut, mode: if mode == .SwitchModel { "switch" } else { tag_of(why) }, asking: tag_of(who), steers }
+        },
+        .Commit { cut, steers, block } => Shape { cut, steers, asking: if block { "provider" } else { "local" } },
+        .Discard(steers) => Shape { steers },
+        .None | .Call(_) | .Local | .Fail | .Busy => Shape {},
+    }
+}
+
+fn Engine.trace_compaction(mut e: Engine, event: core.compaction.Event, plan: core.compaction.Plan) {
+    // `m` says that the reply joined history as a message.
+    let (n, m): (u8, bool) = match event {
+        .Reply { calls, message, .. } => (calls, message),
+        .Boundary { steers, .. } => (steers, false),
+        .Appended { messages, .. } => (messages, false),
+        .Switched(foreign) => (if foreign { 1 } else { 0 }, false),
+        .Prompt(_) | .Result(_) | .Overflow | .Summarized(_) | .Failed | .Cancelled | .Compact | .End | .Stored => (0, false),
+    }
+    let p = shape_of(plan)
+    let (taken, planned) = ("${event}", "${plan}")
+    e.trace.log.push_str("{\"core\":\"compaction\",\"e\":\"${tag_of(taken)}\",\"n\":${n},\"m\":${digit(m)},\"plan\":\"${tag_of(planned)}\",\"cut\":${p.cut},\"mode\":\"${p.mode}\",\"asking\":\"${p.asking}\",\"steers\":${p.steers},\"len\":${e.history.len()},\"clen\":${e.comp.state.len}}\n")
+}
+
+fn Engine.trace_sync(mut e: Engine) { e.trace.log.push_str("{\"core\":\"compaction\",\"e\":\"sync\",\"len\":${e.history.len()}}\n") }
+
+fn Engine.trace_replayed(mut e: Engine) {
+    e.trace.log.push_str("{\"core\":\"compaction\",\"e\":\"replayed\",\"len\":${e.history.len()},\"clen\":${e.comp.state.len}}\n")
+}
+
+fn Engine.trace_restore(mut e: Engine, mark: u64) {
+    e.trace.log.push_str("{\"core\":\"compaction\",\"e\":\"restore\",\"mark\":${mark},\"len\":${e.history.len()},\"clen\":${e.comp.state.len}}\n")
+}
+
+fn Engine.trace_resume(mut e: Engine) {
+    let block = !e.comp.block_model.is_empty()
+    e.trace.log.push_str("{\"core\":\"compaction\",\"e\":\"resume\",\"len\":${e.history.len()},\"summary\":${e.comp.state.summary},\"block\":${block}}\n")
+}

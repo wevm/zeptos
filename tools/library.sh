@@ -8,9 +8,10 @@
 #
 # Run it from anywhere, on Linux or a Mac. It needs the pinned `blood` (tools/toolchain.sh), `zig`, whose C
 # headers stand in for Apple's SDK, and LLVM 22's tools in ZEPTOS_LLVM_BIN (/usr/lib/llvm-22/bin).
-# ZEPTOS_SYMBOLS=1 keeps the line tables of a Linux library.
+# ZEPTOS_SYMBOLS=1 keeps the line tables of a Linux library. ZEPTOS_TRACES=1 builds the traced engine of
+# `zig build traces`, from a copy of the tree with tests/traces/blood laid over it.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,14s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=${tools%/tools}
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
@@ -33,6 +34,21 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zeptos-library.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 mkdir "$work/objects" "$work/c"
+if [ -n "${ZEPTOS_TRACES:-}" ]; then
+  # The path stays the same between runs, so Blood's cache holds.
+  tree=${TMPDIR:-/tmp}/zeptos-traced-$(printf %s "$root" | cksum | cut -d' ' -f1)
+  rm -rf "$tree"
+  mkdir "$tree"
+  trap 'rm -rf "$work" "$tree"' EXIT
+  cp -R "$root/workspace.blood" "$root/package.lock" "$root/blood" "$tree"
+  cp "$root/tests/traces/blood/trace.blood" "$tree/blood/engine"
+  cp "$root"/tests/traces/blood/engine_trace.* "$tree/blood/capi"
+  # The trace spec judges what a core receives, so no assertion of the engine may stop a run before it.
+  sed -i.bak '/^ *assert false$/b
+/^ *assert /d' "$tree"/blood/engine/*.blood
+  rm "$tree"/blood/engine/*.bak
+  root=$tree
+fi
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
 # A library runs on every processor of its architecture.
 export BLOOD_CPU=generic
@@ -59,7 +75,8 @@ if [ $format = elf ]; then
   fi
   lines=--strip-blame
   [ -z "${ZEPTOS_SYMBOLS:-}" ] || lines=--symbols
-  (cd "$root" && blood build blood/capi --release $lines --emit staticlib --rt-prefix zeptos --target "$target" -o "$work/blood.a")
+  (cd "$root" && blood build blood/capi --release $lines --emit staticlib --rt-prefix zeptos --target "$target" -o "$work/blood.a") ||
+    { echo "library: blood does not build" >&2; exit 1; }
   compile() { zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@"; }
 else
   # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for supplies no file. Each
