@@ -7,7 +7,11 @@ import * as Fs from 'node:fs'
 import * as Os from 'node:os'
 import * as Path from 'node:path'
 
-const manifests = ['bindings/ts/package.json', 'build.zig.zon', 'bindings/zig/cli/main.zig'] as const
+const manifests = [
+  'bindings/ts/package.json',
+  'build.zig.zon',
+  'bindings/zig/cli/main.zig',
+] as const
 
 describe('release.ts', () => {
   test('plans one release from the commits since the last tag, and none for a tagged commit', () => {

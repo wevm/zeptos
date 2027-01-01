@@ -1,0 +1,7 @@
+.{
+    .name = .consumer,
+    .version = "0.0.0",
+    .fingerprint = 0x705b3727fb9cd81f,
+    .dependencies = .{},
+    .paths = .{""},
+}

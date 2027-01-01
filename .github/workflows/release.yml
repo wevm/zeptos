@@ -102,13 +102,73 @@ jobs:
           path: ${{ runner.temp }}/plan
           retention-days: 1
 
+  # The C libraries of each target and the wasm modules, which the jobs below link and pack. Linux
+  # builds each of them with the Blood compiler. Outputs of the names that verify.yml has share its
+  # cache. Zembed's pin is a commit without a release, so its libraries come from that commit too.
+  libraries:
+    name: Libraries · ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { name: zembed-linux, outputs: zembed x86_64-unknown-linux-gnu }
+          - { name: zembed-linux-arm64, outputs: zembed aarch64-unknown-linux-gnu }
+          - { name: zembed-linux-arm64-musl, outputs: zembed aarch64-unknown-linux-musl }
+          - { name: zembed-linux-musl, outputs: zembed x86_64-unknown-linux-musl }
+          - { name: zembed-macos, outputs: zembed aarch64-apple-darwin }
+          - { name: zembed-macos-x64, outputs: zembed x86_64-apple-darwin }
+          - { name: library-linux, outputs: library x86_64-linux-gnu }
+          - { name: library-linux-arm64, outputs: library aarch64-linux-gnu }
+          - { name: library-linux-arm64-musl, outputs: library aarch64-linux-musl }
+          - { name: library-linux-musl, outputs: library x86_64-linux-musl }
+          - { name: library-macos, outputs: library macos-arm64 }
+          - { name: library-macos-x64, outputs: library macos-x86_64 }
+          - name: library-ios
+            outputs: |
+              library ios-arm64
+              library ios-arm64-simulator
+          - name: wasm-1
+            outputs: |
+              wasm engine
+              wasm hand
+              wasm inbox
+              wasm mcp
+              wasm remote
+          - name: wasm-3
+            outputs: |
+              wasm claude_code
+              wasm hand_server
+              wasm tree
+              wasm voice
+          - name: wasm-2
+            outputs: |
+              wasm workspace
+              wasm workspace-counted
+    timeout-minutes: 30
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - name: Build outputs
+        uses: ./.github/actions/build
+        with:
+          name: ${{ matrix.name }}
+          outputs: ${{ matrix.outputs }}
+
   # zeptos for each target tools/install.sh serves, and the wasm engine, built with the plan's version
   # so `zeptos --version` names the release. Each target cross-compiles in its own job on Linux, which
   # compiled a ReleaseSafe zeptos in 5 minutes on Main's 0ba4d00. The few macOS runners queue:
   # two of v0.0.8's binaries waited an hour for one.
   zeptos:
     name: Binaries · ${{ matrix.label }}
-    needs: plan
+    needs: [plan, libraries]
     if: needs.plan.outputs.publish
     permissions:
       contents: read
@@ -118,15 +178,19 @@ jobs:
         include:
           - assets: x86_64-linux,wasm
             label: Linux x64
+            libraries: '{zembed-linux-musl,library-linux-musl,wasm-1}'
             triple: x86_64-linux
           - assets: aarch64-linux
             label: Linux arm64
+            libraries: '{zembed,library}-linux-arm64-musl'
             triple: aarch64-linux
           - assets: x86_64-macos
             label: macOS x64
+            libraries: '{zembed,library}-macos-x64'
             triple: x86_64-macos
           - assets: aarch64-macos
             label: macOS arm64
+            libraries: '{zembed,library}-macos'
             triple: aarch64-macos
     timeout-minutes: 10
 
@@ -150,6 +214,11 @@ jobs:
         with:
           cache: release
 
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: ${{ matrix.libraries }}
+
       - name: Build assets
         env:
           ASSETS: ${{ matrix.assets }}
@@ -166,11 +235,11 @@ jobs:
           path: zig-out/release
           retention-days: 1
 
-  # The npm tarball, packed from the plan's manifest on freshly built wasm modules. Publish only
+  # The npm tarball, packed from the plan's manifest on the wasm modules above. Publish only
   # uploads it. Verify runs `test:pack`, with publint and attw, on each commit's tarball.
   npm:
     name: Pack npm package
-    needs: plan
+    needs: [plan, libraries]
     if: needs.plan.outputs.publish
     permissions:
       contents: read
@@ -196,6 +265,11 @@ jobs:
         uses: ./.github/actions/tools
         with:
           cache: release
+
+      - name: Restore modules
+        uses: ./.github/actions/outputs
+        with:
+          names: wasm-*
 
       - name: Install pnpm
         uses: wevm/actions/vendor/pnpm/action-setup/viem-wagmi@6b4fb98f9c9354b9cad7356d3b096dd3065093a2 # v1.0.5
@@ -228,7 +302,7 @@ jobs:
   # The Swift binding's xcframework, whose zip the release names in Package.swift.
   swift:
     name: Swift xcframework
-    needs: plan
+    needs: [plan, libraries]
     if: needs.plan.outputs.publish
     permissions:
       contents: read
@@ -245,6 +319,11 @@ jobs:
         uses: ./.github/actions/tools
         with:
           cache: release-swift
+
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: 'library-{macos,ios}'
 
       - name: Pack xcframework
         run: |
@@ -272,10 +351,77 @@ jobs:
           path: Zeptos.xcframework.zip
           retention-days: 1
 
+  # The Zig package's pins: an archive of each C library, whose content hash goes into build.zig.zon, so
+  # a consumer's build fetches the libraries of its target and needs no Blood compiler. A consumer then
+  # builds and runs from the packed release on those archives, and links for every other target.
+  zig:
+    name: Package · Zig
+    needs: [plan, libraries]
+    if: needs.plan.outputs.publish
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+
+      - name: Download plan
+        uses: actions/download-artifact@v4
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Apply plan
+        run: tar -xf "$RUNNER_TEMP/plan/files.tar"
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: package
+
+      - name: Restore libraries
+        uses: ./.github/actions/outputs
+        with:
+          names: '{zembed,library}-{linux,macos}*'
+
+      - name: Pin libraries
+        env:
+          TAG: ${{ needs.plan.outputs.publish }}
+        run: |
+          for target in aarch64-linux-gnu aarch64-linux-musl macos-arm64 macos-x86_64 x86_64-linux-gnu x86_64-linux-musl; do
+            tools/built.sh library "$target" "$RUNNER_TEMP/libzeptos-$target.a"
+            mkdir -p "$RUNNER_TEMP/libraries"
+            mv "$RUNNER_TEMP/libzeptos-$target.a" "$RUNNER_TEMP/libraries/"
+          done
+          tools/zembed.sh "$RUNNER_TEMP/libraries" aarch64-apple-darwin aarch64-unknown-linux-gnu \
+            aarch64-unknown-linux-musl x86_64-apple-darwin x86_64-unknown-linux-gnu x86_64-unknown-linux-musl
+          tools/pack.sh "$TAG" "$RUNNER_TEMP/libraries" package/archives
+          test "$(find package/archives -type f | wc -l)" = 18
+          "$ZIG" run tools/zigpins.zig -- "$ZIG" build.zig.zon "$TAG" package/archives
+          cp build.zig.zon package/
+
+      - name: Run consumer
+        env:
+          TAG: ${{ needs.plan.outputs.publish }}
+        run: >-
+          node tests/package/package.ts "$TAG" package/archives x86_64-linux-musl aarch64-linux-gnu
+          aarch64-linux-musl aarch64-macos x86_64-macos
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: zig-package
+          path: package
+          retention-days: 1
+
   # The tag, npm, and the GitHub release with every asset, once every build passed.
   publish:
     name: Publish
-    needs: [plan, zeptos, npm, swift]
+    needs: [plan, zeptos, npm, swift, zig]
     if: ${{ !inputs.dry-run }}
     permissions:
       contents: write
@@ -300,6 +446,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/artifacts
+          pattern: '{npm-package,release-plan,swift-xcframework,zeptos-*,zig-package}'
 
       - name: Name assets
         env:
@@ -309,6 +456,7 @@ jobs:
           artifacts=$RUNNER_TEMP/artifacts
           tar -xf "$artifacts/release-plan/files.tar"
           mkdir dist
+          cp "$artifacts"/zig-package/archives/* dist/
           # Each zeptos job's SHA256SUMS covers only its files, and the release writes its own.
           find "$artifacts"/zeptos-* -type f ! -name SHA256SUMS -exec cp -t dist {} +
           # The zeptos jobs only build, so the Linux zeptos runs here. Artifacts drop the mode bits.
@@ -319,11 +467,16 @@ jobs:
           # SwiftPM's checksum of a binary target is the zip's SHA-256.
           zip="Zeptos-$TAG.xcframework.zip"
           cp "$artifacts/swift-xcframework/Zeptos.xcframework.zip" "dist/$zip"
-          # A resumed release keeps the zip its tag's Package.swift already names, if uploaded.
+          # A resumed release keeps the zip and the archives that its tag already names, if uploaded.
           if grep -Fxq "$TAG" <<< "$(git tag --points-at HEAD)"; then
-            if gh release download "$TAG" -p "$zip" -D "$RUNNER_TEMP/uploaded" 2>/dev/null; then
-              cp "$RUNNER_TEMP/uploaded/$zip" "dist/$zip"
+            if gh release download "$TAG" -p "$zip" -p '*.tar.gz' -D "$RUNNER_TEMP/uploaded" 2>/dev/null; then
+              cp "$RUNNER_TEMP"/uploaded/* dist/
             fi
+            # The tag's pins name these archives, or those that the draft holds.
+            cmp "$artifacts/zig-package/build.zig.zon" build.zig.zon ||
+              test "$(find "$RUNNER_TEMP/uploaded" -name '*.tar.gz' | wc -l)" = 18
+          else
+            cp "$artifacts/zig-package/build.zig.zon" build.zig.zon
           fi
           checksum=$(sha256sum "dist/$zip" | cut -d' ' -f1)
           url="https://github.com/wevm/zeptos/releases/download/$TAG/$zip"

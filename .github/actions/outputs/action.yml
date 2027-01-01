@@ -1,0 +1,48 @@
+name: Restore shared outputs
+description: >-
+  Puts what the `build` action uploaded where tools/built.sh and tools/zembed.sh find it, so `zig build`
+  links those libraries and modules, and no job builds one twice.
+
+inputs:
+  names:
+    description: The artifacts' names after `host-`, as a glob such as `{library,zembed}-linux`.
+    required: true
+  pin:
+    default: 'true'
+    description: >-
+      Whether each build takes these outputs without a look at its sources, which a job without the
+      compiler needs. A job that plants bugs in the sources sets `false` and installs the compiler.
+
+runs:
+  using: composite
+
+  steps:
+    # A path under the checkout, since `runner.temp` names the host's folder in a container job.
+    - name: Download outputs
+      uses: actions/download-artifact@v4
+      with:
+        path: zig-out/host
+        pattern: host-${{ inputs.names }}
+
+    # An unknown name must fail here, not as a missing file in a later step.
+    - name: Unpack outputs
+      env:
+        PIN: ${{ inputs.pin }}
+      run: |
+        find zig-out/host -name host.tar | grep .
+        mkdir -p zig-out/host/files blood-out
+        find zig-out/host -name host.tar -print0 | xargs -0 -n 1 tar -C zig-out/host/files -xf
+        if [ -d zig-out/host/files/zembed ]; then
+          cache=${XDG_CACHE_HOME:-$HOME/.cache}/zeptos
+          mkdir -p "$cache"
+          cp -R zig-out/host/files/zembed/. "$cache/"
+        fi
+        if [ -d zig-out/host/files/blood-out ]; then
+          cp -R zig-out/host/files/blood-out/. blood-out/
+          key=$(ls blood-out)
+          [ "$(wc -w <<< "$key")" -eq 1 ]
+          # A Mac takes outputs of a Linux job, whose compiler names itself otherwise.
+          if [ "$PIN" = true ]; then echo "ZEPTOS_BUILT_KEY=$key" >> "$GITHUB_ENV"; fi
+        fi
+        rm -rf zig-out/host
+      shell: bash

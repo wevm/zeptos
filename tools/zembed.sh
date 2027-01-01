@@ -16,8 +16,12 @@ home=${XDG_CACHE_HOME:-$HOME/.cache}/zeptos/zembed-$commit
 out=$1
 shift
 mkdir -p "$home/libraries" "$out"
-# One call at a time builds a library.
-if [ -z "${ZEPTOS_ZEMBED:-}" ]; then
+missing=
+for target; do
+  [ -f "$home/libraries/zembedcore-$target-esnext.a" ] && [ -f "$home/libraries/zembedcore-$target-web.a" ] || missing=1
+done
+# One call at a time builds a library, and one that finds its libraries does not wait.
+if [ -n "$missing" ] && [ -z "${ZEPTOS_ZEMBED:-}" ]; then
   export ZEPTOS_ZEMBED=1
   if command -v flock >/dev/null; then exec flock "$home/lock" "$0" "$out" "$@"; fi
   exec lockf -k "$home/lock" "$0" "$out" "$@"

@@ -18,4 +18,4 @@ zeptos runs coding agents from TypeScript, Zig, Swift or the command line. One s
 
 ## Read the source
 
-The SDKs share a Zig engine. Each host handles its own network, files and processes. For exact signatures and defaults, open the [TypeScript](https://github.com/wevm/zeptos/tree/main/bindings/ts/src), [Zig](https://github.com/wevm/zeptos/tree/main/src/sdk) or [Swift](https://github.com/wevm/zeptos/tree/main/bindings/swift/Sources/Zeptos) source on GitHub.
+The SDKs share one engine, written in Blood. Each host handles its own network, files and processes. For exact signatures and defaults, open the [TypeScript](https://github.com/wevm/zeptos/tree/main/bindings/ts/src), [Zig](https://github.com/wevm/zeptos/tree/main/bindings/zig/sdk) or [Swift](https://github.com/wevm/zeptos/tree/main/bindings/swift/Sources/Zeptos) source on GitHub.

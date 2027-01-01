@@ -134,7 +134,7 @@ if [ -n "${ZEPTOS_ALLOCATOR:-}" ]; then
     echo "WEAK void *${ZEPTOS_ALLOCATOR}_realloc(void *at, size_t size) { return realloc(at, size); }"
     echo "WEAK int ${ZEPTOS_ALLOCATOR}_posix_memalign(void **at, size_t alignment, size_t size) { return posix_memalign(at, alignment, size); }"
   } >"$work/allocator.c"
-  compile -std=gnu23 -O2 -c "$work/allocator.c" -o "$work/allocator.o"
+  compile "$@" -c "$work/allocator.c" -o "$work/allocator.o"
 fi
 strip=--strip-debug
 [ -z "${ZEPTOS_SYMBOLS:-}" ] || strip=--enable-deterministic-archives

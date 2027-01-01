@@ -2,7 +2,7 @@
   {
     "name": "split-character",
     "file": "src/voice/conversation.blood",
-    "find": "while end > 0 && is_continuation(rest[end]) { end -= 1 }\n",
+    "find": "while end > 0 && core.text.is_continuation(rest[end]) { end -= 1 }\n",
     "replace": ""
   },
   {

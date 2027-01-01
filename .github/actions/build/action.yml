@@ -1,0 +1,86 @@
+name: Shared outputs
+description: >-
+  Builds C libraries and wasm modules with the Blood compiler, and uploads them for the jobs that the
+  `outputs` action serves, so those need no compiler. A commit that changes no source of an output
+  takes it from the cache, without an installed compiler.
+
+inputs:
+  name:
+    description: The artifact's name after `host-`, such as `library-linux`.
+    required: true
+  outputs:
+    description: >-
+      One output a line: `library TARGET`, `swept TARGET`, or `wasm MODULE` of tools/built.sh, or `zembed TARGET` of
+      tools/zembed.sh.
+    required: true
+
+runs:
+  using: composite
+
+  steps:
+    # Zembed's libraries depend on its pinned commit alone, and the others on the kernel and its scripts.
+    - name: Hash sources
+      id: sources
+      env:
+        OUTPUTS: ${{ inputs.outputs }}
+      run: |
+        hash=$({
+          echo "$OUTPUTS"
+          git ls-files -s tools/ci/install.sh tools/toolchain.sh
+          if [[ $OUTPUTS == zembed* ]]; then
+            grep wevm/zembed build.zig.zon
+            git ls-files -s tools/zembed.sh
+          else
+            git ls-files -s src workspace.blood package.lock tools/built.sh tools/library.sh tools/link tools/wasm |
+              grep -v '_tests\.blood$'
+          fi
+        } | git hash-object --stdin)
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      shell: bash
+
+    - name: Cache outputs
+      id: cache
+      uses: actions/cache@v4
+      with:
+        key: host-${{ runner.os }}-${{ inputs.name }}-${{ steps.sources.outputs.hash }}
+        path: zig-out/host.tar
+
+    - name: Install tools
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/tools
+      with:
+        blood: 'true'
+        cache: build
+
+    # The tar holds the store of tools/built.sh, whose folder names the version of the sources, and the
+    # one of tools/zembed.sh, whose folder names the pinned commit.
+    - name: Build outputs
+      if: steps.cache.outputs.cache-hit != 'true'
+      env:
+        OUTPUTS: ${{ inputs.outputs }}
+      run: |
+        files=$PWD/zig-out/host-files
+        mkdir -p "$files"
+        while read -r kind name; do
+          case $kind in
+          '') ;;
+          zembed) tools/zembed.sh "$RUNNER_TEMP/zembed" "$name" < /dev/null ;;
+          *) tools/built.sh "$kind" "$name" "$RUNNER_TEMP/output" < /dev/null ;;
+          esac
+        done <<< "$OUTPUTS"
+        rm -f blood-out/*.lock
+        if [ -d blood-out ]; then mv blood-out "$files/"; fi
+        for store in "${XDG_CACHE_HOME:-$HOME/.cache}"/zeptos/zembed-*; do
+          [ -d "$store/libraries" ] || continue
+          mkdir -p "$files/zembed/${store##*/}"
+          cp -R "$store/libraries" "$files/zembed/${store##*/}/"
+        done
+        tar -cf zig-out/host.tar -C "$files" .
+      shell: bash
+
+    - name: Upload outputs
+      uses: actions/upload-artifact@v4
+      with:
+        name: host-${{ inputs.name }}
+        path: zig-out/host.tar
+        retention-days: 1
