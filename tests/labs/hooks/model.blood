@@ -1,0 +1,210 @@
+// The merge of hook answers against the executable model in specs/015-hooks/lean/Hooks.lean, whose laws hold for every
+// number of answers.
+//
+// The cases are every single answer at every event, with each field absent, usable or useless, and 20,000 seeded lists
+// of up to six answers. The lab writes each answer as the JSON that a host sends, so the core's parser takes part.
+namespace hooks_lab
+
+const EVENTS: [core.hooks.Event; 5] = [.SessionStart, .UserPromptSubmit, .PreToolUse, .PostToolUse, .Stop]
+const TOPS: [str; 4] = ["absent", "block", "approve", "other"]
+const NAMES: [str; 3] = ["absent", "same", "other"]
+const PERMISSIONS: [str; 5] = ["absent", "allow", "ask", "deny", "other"]
+/// A text that is absent, empty, or usable.
+const TEXTS: [Option<u8>; 3] = [.None, .Some(0), .Some(7)]
+
+/// The answer of one hook as indexes into the tables above. A text is a number, and 0 is the empty text.
+@derive(Copy)
+struct Answer {
+    /// False for a failed hook, whose bytes are no object.
+    ok: bool = true
+    top: u64 = 0
+    reason: Option<u8> = .None
+    /// Whether the answer has a `hookSpecificOutput`, which holds the fields below.
+    specific: bool = false
+    named: u64 = 0
+    permission: u64 = 0
+    why: Option<u8> = .None
+    input: Option<u8> = .None
+    /// Whether `input` is an object.
+    object: bool = true
+    output: Option<u8> = .None
+    context: Option<u8> = .None
+}
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    for event in EVENTS { every(mut lines, event) }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..20000 {
+        let answers: Vec<Answer> = []
+        for _ in 0..rng.below(7) { answers.push(any(mut rng)) }
+        check(mut lines, EVENTS[rng.below(EVENTS.len())], answers)
+    }
+    lines
+}
+
+/// Every answer with its fields at the edges: absent, empty or useless, and usable. Then no answer, and a failed one.
+fn every(mut lines: lean.Lines, event: core.hooks.Event) {
+    for top in 0..TOPS.len() {
+        for reason in TEXTS {
+            let a = Answer { top, reason }
+            check(mut lines, event, [a])
+            a.specific = true
+            for named in 0..NAMES.len() {
+                for permission in 0..PERMISSIONS.len() {
+                    a.named = named
+                    a.permission = permission
+                    every_text(mut lines, event, a)
+                }
+            }
+        }
+    }
+    check(mut lines, event, [])
+    check(mut lines, event, [Answer { ok: false }])
+}
+
+fn every_text(mut lines: lean.Lines, event: core.hooks.Event, answer: Answer) {
+    let a = answer
+    for why in TEXTS {
+        for output in TEXTS {
+            for context in TEXTS {
+                a.why = why
+                a.output = output
+                a.context = context
+                let inputs: [(Option<u8>, bool); 3] = [(.None, true), (.Some(5), true), (.Some(5), false)]
+                for (input, object) in inputs {
+                    a.input = input
+                    a.object = object
+                    check(mut lines, event, [a])
+                }
+            }
+        }
+    }
+}
+
+fn any(mut rng: std.rand.Rng) -> Answer {
+    Answer {
+        ok: rng.below(6) != 0,
+        top: rng.below(TOPS.len()),
+        reason: some(mut rng),
+        specific: rng.below(4) != 0,
+        named: if rng.below(8) == 0 { 2 } else { rng.below(2) },
+        permission: rng.below(PERMISSIONS.len()),
+        why: some(mut rng),
+        input: some(mut rng),
+        object: rng.below(4) != 0,
+        output: some(mut rng),
+        context: some(mut rng),
+    }
+}
+
+fn some(mut rng: std.rand.Rng) -> Option<u8> {
+    if rng.below(2) == 0 { .Some(rng.below(100).to_u8()) } else { .None }
+}
+
+/// Merges the answers, and writes them and the outcome in the model's form.
+fn check(mut lines: lean.Lines, event: core.hooks.Event, answers: [Answer]) {
+    lines.cases.push_bytes(event_name(event))
+    let bytes: Vec<u8> = ['[']
+    for i in 0..answers.len() {
+        if i > 0 { bytes.push(',') }
+        write_json(mut bytes, event, answers[i])
+        write_case(mut lines.cases, answers[i])
+    }
+    bytes.push(']')
+
+    let o = core.hooks.merge(event, bytes)
+    lines.answers.push_bytes("${decision_name(o.decision)} ${number(o.reason)}")
+    for value in [o.updated_input, o.updated_output] {
+        lines.answers.push(' ')
+        match value {
+            .Some(v) => lines.answers.push_bytes(number(v)),
+            .None => lines.answers.push('-'),
+        }
+    }
+    lines.answers.push_bytes(" [")
+    for i in 0..o.contexts.len() {
+        if i > 0 { lines.answers.push(',') }
+        lines.answers.push_bytes(number(o.contexts[i]))
+    }
+    lines.answers.push(']')
+    lines.end_case()
+}
+
+/// The answer as the model reads it.
+fn write_case(mut out: Vec<u8>, a: Answer) {
+    out.push_bytes(" ${bit(a.ok)},${TOPS[a.top]},${field(a.reason)},${bit(a.specific)},${NAMES[a.named]}")
+    out.push_bytes(",${PERMISSIONS[a.permission]},${field(a.why)},${field(a.input)},${bit(a.object)}")
+    out.push_bytes(",${field(a.output)},${field(a.context)}")
+}
+
+fn bit(yes: bool) -> u8 { if yes { 1 } else { 0 } }
+
+fn field(value: Option<u8>) -> str { if value is .Some(v) { "$v" } else { "-" } }
+
+/// The answer as a host sends it. A failed hook alternates between values of another JSON type.
+fn write_json(mut out: Vec<u8>, event: core.hooks.Event, a: Answer) {
+    if !a.ok {
+        out.push_bytes(if a.top % 2 == 0 { "null" } else { "[1]" })
+        return
+    }
+    let members: Vec<str> = []
+    if a.top != 0 { members.push("\"decision\":\"${TOPS[a.top]}\"") }
+    push_text(mut members, "reason", a.reason)
+    if a.specific { members.push("\"hookSpecificOutput\":${specific(event, a)}") }
+    out.push_bytes("{${std.text.join(members, ",")}}")
+}
+
+fn specific(event: core.hooks.Event, a: Answer) -> str {
+    let members: Vec<str> = []
+    if a.named != 0 {
+        let other: core.hooks.Event = if event == .Stop { .PreToolUse } else { .Stop }
+        let named = if a.named == 1 { event } else { other }
+        members.push("\"hookEventName\":\"${std.text.from_utf8_lossy(named.name())}\"")
+    }
+    if a.permission != 0 { members.push("\"permissionDecision\":\"${PERMISSIONS[a.permission]}\"") }
+    push_text(mut members, "permissionDecisionReason", a.why)
+    if a.input is .Some(v) {
+        let value = if a.object { "{\"n\":$v}" } else { "[$v]" }
+        members.push("\"updatedInput\":$value")
+    }
+    push_text(mut members, "updatedToolOutput", a.output)
+    push_text(mut members, "additionalContext", a.context)
+    "{${std.text.join(members, ",")}}"
+}
+
+/// Text `v` is `t<v>`, and 0 is the empty text.
+fn push_text(mut members: Vec<str>, name: str, value: Option<u8>) {
+    let .Some(v) = value else { return }
+    members.push(if v == 0 { "\"$name\":\"\"" } else { "\"$name\":\"t$v\"" })
+}
+
+/// The number of a text or an input that the core returned. Other bytes stay as they are, which no model prints.
+fn number(text: [u8]) -> str {
+    let object = b"{\"n\":"
+    if text.is_empty() { return "0" }
+    if text[0] == 't' { return std.text.from_utf8_lossy(text[1..]) }
+    if text.starts_with(object) && text[text.len() - 1] == '}' {
+        return std.text.from_utf8_lossy(text[object.len()..text.len() - 1])
+    }
+    std.text.from_utf8_lossy(text)
+}
+
+fn event_name(event: core.hooks.Event) -> str {
+    match event {
+        .SessionStart => "session_start",
+        .UserPromptSubmit => "user_prompt_submit",
+        .PreToolUse => "pre_tool_use",
+        .PostToolUse => "post_tool_use",
+        .Stop => "stop",
+    }
+}
+
+fn decision_name(decision: core.hooks.Decision) -> str {
+    match decision {
+        .Proceed => "proceed",
+        .Allow => "allow",
+        .Ask => "ask",
+        .Deny => "deny",
+    }
+}
