@@ -2105,7 +2105,7 @@ The parts without a state machine have checks of their own:
 
 ## Development
 
-Requires Zig 0.17.1 exactly, Java 11 or later with `tla2tools.jar` for the spec steps, and Binaryen's `wasm-opt`. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and `wasm-opt`:
+Requires Zig 0.17.1 exactly, Java 11 or later with `tla2tools.jar` for the spec steps, Binaryen's `wasm-opt`, LLVM 22, and the Blood compiler that builds the kernel. `tools/ci/install.sh <dir> --tla --llvm` installs all but Java and Blood, which `tools/toolchain.sh` installs:
 
 ```sh
 # Build, test, and run the checks

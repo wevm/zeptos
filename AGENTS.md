@@ -25,7 +25,8 @@ zig build traces -Dlibrary=$LIB -Dtla2tools=$JAR # scenarios and engine sim seed
 zig build sim                     # each deterministic simulation in bindings/zig/sim over its gate seeds, Debug
 zig build sim spec lab -Dfull -Dtla2tools=$JAR   # full seeds, ReleaseSafe, and the deep rows and walks, as main runs
 zig build sim -Dsim=inbox -Dseed=N   # replay one seed of one simulation with its trace
-zig build wasm                    # zig-out/bin/zeptos.wasm, wasm32-freestanding ReleaseSmall, then wasm-opt -Oz
+zig build kernel engine-tests     # the tests and models of src with Blood, and the engine through the C library
+zig build wasm                    # the wasm modules of the TypeScript package, by tools/wasm/build.sh, in zig-out/bin
 zig build recordings              # replies recorded from real providers, tests/fixtures/providers, through the Zig SDK
 zig build replay                  # recorded exchanges through the native engine and zeptos exec, against tests/golden
 zig build scenarios               # tests/scenarios through the Zig SDK, against the goldens the TypeScript suite also checks
@@ -46,16 +47,19 @@ uphill rules --write              # rewrite .agents/uphill/rules.md after an edi
 zig build conventions             # the unit-test and parity checks Uphill scores in testing
 zig build release                 # zeptos for four targets, zeptos.wasm, and SHA256SUMS in zig-out/release
 zig build docs                    # the Zig SDK reference in zig-out/docs/zig
-zig build fuzz --fuzz=200K        # search the parsers of untrusted bytes, beyond their corpora
-zig build fuzz -Dfuzz-only=sse --fuzz=200K   # one parser, or several comma-separated
-zig build verify -j8              # check, test, tidy, trace, sim, the wasm builds, replay, scenarios, examples
+zig build fuzz --fuzz=200K        # search the host's parser of untrusted bytes, beyond its corpus
+blood test src/core/sse -k fuzz: --release --seeds 0:200000   # search one parser of src
+tools/differential/suites.sh calls DIR 5000 1 mcp   # one suite against the Zig engine, whose modules `oracle DIR` builds
+tools/differential/suites.sh plants DIR 0/1 mcp     # plant a suite's bugs, and require its calls to find each
+node tests/package/package.ts v0.0.0 ARCHIVES       # a consumer of the Zig package on the archives of tools/pack.sh
+zig build verify -j8              # check, kernel, test, tidy, trace, sim, the wasm builds, replay, scenarios, examples
 cd bindings/ts && pnpm build:wasm && pnpm check && pnpm check:types && pnpm test --run   # the TypeScript package
 cd bindings/ts && pnpm build:docs   # the TypeScript reference in bindings/ts/docs/out, from TSDoc
 zig build swift && cd bindings/swift && swift test   # the Swift package on macOS: scenarios, differential, example
 ```
 
 - `verify -j8` takes 173 s after an edit to `src/engine.zig` on a 4-core orb. Without `-j`, the runner runs one step fewer than the machine has cores, and the same run took 343 s. `verify` leaves out `spec`, `lab`, and `mutate`, which take longer than the rest together.
-- `verify` fails, never skips, when `wasm-opt` is missing, `spec`, `lab`, and `mutate` when Java or `tla2tools.jar` is, and `proofs` without `-Dlean=`. `tools/ci/install.sh <dir>` installs the pinned Zig, jar, and Binaryen with their sha256 checks, and Lean 4 with `--lean`. `-Dwasm-opt=` names `wasm-opt`, which otherwise comes from `WASM_OPT` or `PATH`.
+- `verify` fails, never skips, when `wasm-opt` is missing, `spec`, `lab`, and `mutate` when Java or `tla2tools.jar` is, and `proofs` without `-Dlean=`. `tools/ci/install.sh <dir>` installs the pinned Zig and Binaryen with their sha256 checks, the jar with `--tla`, Lean 4 with `--lean`, and LLVM 22 with `--llvm`. `tools/toolchain.sh` installs the Blood compiler. `-Dwasm-opt=` names `wasm-opt`, which otherwise comes from `WASM_OPT` or `PATH`.
 - `-Dfull` runs each simulation over its full `seeds` in ReleaseSafe, and adds the `check.tsv` rows and lab walks marked `deep`. `-Dpackets=` limits `spec`, `lab`, `mutate`, `mutants`, and `trace` to some packets, with `sim-NAME` for a simulation's planted bugs. `-Drows=` limits `spec` and `lab` to some configs, and `-Dsim=` takes a list.
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=` and `-Dwasm-opt=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it, since a 4-core orb runs it about twice as fast.
@@ -68,14 +72,17 @@ Three workflows split the checks, a fourth deploys the site, and a fifth updates
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
-| Verify (`verify.yml`) | each push and pull request | `bench`, `verify` in nine parts on Linux and four on macOS, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
-| Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, each simulation over up to 50 times its seeds, the crash sweep, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
-| Release (`release.yml`) | each push to `main`, and dispatch | `zeptos`, the npm tarball, and the xcframework, then the tag, npm, and the GitHub release |
+| Verify (`verify.yml`) | each push to `main` or `blood`, and each pull request | the kernel's gate and tests, the differential suites, `bench`, `verify` in nine parts on Linux and four on macOS, `spec lab` and `mutate` in packet shards, `traces`, metrics, Swift, a consumer of the Zig package, and the TypeScript suites, checks, and packed tarball |
+| Main (`main.yml`) | each push to `main`, daily at 02:41 UTC, and dispatch | the deep rows, the simulations' full seeds, `mutants` per packet shard, the differential suites over new seeds and their planted bugs, each simulation over up to 50 times its seeds, the crash sweep, the container check, `fuzz`, the Claude Code tests on the latest `claude`, the shipped ReleaseSafe `zeptos`, and coverage |
+| Release (`release.yml`) | each push to `main`, and dispatch | the C libraries, `zeptos`, the npm tarball, the xcframework, and a consumer of the Zig package, then the tag, npm, and the GitHub release |
 | Providers (`providers.yml`) | Mondays at 05:23 UTC, and dispatch | the import of the newest provider list, `addresses`, and a pull request when the index changed |
 | Site (`site.yml`) | a push to `main` that touches the site's inputs, and dispatch | the site's build and its deploy to zeptos.sh |
 
 Verify runs on each push and pull request, and each of its jobs stays under 5 minutes on its runner. A job that outgrows its budget splits into shards, named `Area · part` with one-based shard numbers. CI splits work with `-Dmutate-shard=I/N` (`mutate` and `mutants`), `-Dsim-shard=I/N` (each simulation's seeds), and `-Dcheck-shard=I/N` (the programs `check` compiles).
 
+- **One job builds each library.** The `Libraries` jobs build every C library and wasm module with the Blood compiler on Linux, also those for Apple systems (`.github/actions/build`). The other jobs restore them (`.github/actions/outputs`) into `blood-out` and `~/.cache/zeptos`, where `tools/built.sh` and `tools/zembed.sh` look first. Those jobs need no compiler, unless they test or change the sources of `src`. A job that links a new library adds it to the matrix of its workflow, or fails with its name.
+- **Outputs come from the cache until a source of theirs changes.** Zembed's libraries depend on the commit in `build.zig.zon` alone. A new pin builds them once per target, in about 10 minutes.
+- **A release pins its C libraries in `build.zig.zon`.** A consumer of the Zig package has no Blood compiler. So each release holds `libzeptos` and, until Zembed's pin is a release, `zembedcore` as an archive per target (`tools/pack.sh`), and its commit names them as lazy dependencies with their hashes (`tools/zigpins.zig`). `main` pins none, so a consumer depends on a tag.
 - **Release publishes each push to `main`, and waits for no tests.** Commits of type `docs`, `test`, and `ci` alone start no release. If Verify fails on a released commit, the fix releases the next version. Pushes close together release once, with every commit since the last tag.
 - **Finish an unfinished release with a new dispatch on the tag's parent commit.** A rerun of failed jobs reuses the old plan, so its publish step builds a second release commit and fails on the existing tag. `gh workflow run release.yml -R wevm/zeptos -f ref=$(git rev-parse vX.Y.Z^)` resumes from the tag.
 - **npm's trusted publisher names `release.yml`.** npm checks the file name of the top-level workflow. A move of `npm publish` to another workflow needs the same change on npmjs.com, or the publish fails with `ENEEDAUTH`.
@@ -498,7 +505,7 @@ Citation keys:
 
 - **GitHub Actions.** Separate YAML sections, jobs and steps with blank lines. Capitalize workflow, action and job display names. Give every step a one- to three-word label, such as `Clone repository` or `Check types`.
 - **Pin zembed by commit and hash in `build.zig.zon`.** Use the same revision for the Zig SDK, the npm `zembed` dependency, and Swift. Keep VM tests and proofs in zembed and host scenarios in zeptos.
-- **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. `build.zig` reads each chapter's tables in `specs` while it configures, so a package without them aborted every consumer's build. Verify's `Package · Zig` job fetches an archive of the tree into a fresh project and runs `examples/basic.zig` from it.
+- **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. A package has no `tools/built.sh`, where `build.zig` stops after the modules and programs that a consumer uses. Verify's `Package · Zig` job fetches an archive of the tree into a fresh project without the Blood compiler, links the C libraries that it pins, and runs `examples/basic.zig`.
 - **Tooling is Zig.** Write tools as `tools/*.zig` run by the build, not system tools (TS L476-L493, build system docs, Generating Files). A shell script is allowed only as a bootstrap before a Zig binary exists or as a thin wrapper with no logic.
 - **Expose `standardTargetOptions` and `standardOptimizeOption`, and pass config through `b.addOptions()`** ([build system docs](https://ziglang.org/learn/build-system/)). A library does not dictate the consumer's optimization mode.
 - **Give each concern a named step.** TB has `check`, `test:unit`, `fuzz`, `vopr`, `ci`, and `test:fmt` (TB `build.zig#L152-L185`). ZLS has `check`. zempo has `tidy`. Ours are listed under **Commands**.

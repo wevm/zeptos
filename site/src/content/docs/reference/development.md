@@ -4,7 +4,7 @@ Build the native host first. The SDK examples use `zeptos-mock` to replay record
 
 ## Build the tools
 
-Use Zig 0.17.1 and Binaryen’s `wasm-opt`. The [CI installer](https://github.com/wevm/zeptos/blob/main/tools/ci/install.sh) lists the pinned tools. From the repository root:
+Use Zig 0.17.1, Binaryen’s `wasm-opt`, LLVM 22, and the Blood compiler that builds the kernel. The [CI installer](https://github.com/wevm/zeptos/blob/main/tools/ci/install.sh) lists the pinned tools, and [`tools/toolchain.sh`](https://github.com/wevm/zeptos/blob/main/tools/toolchain.sh) installs Blood. From the repository root:
 
 ```sh
 # Run native examples, then the checks that cover the engine and hosts.
