@@ -204,6 +204,7 @@ Scripted provider exchanges for scenarios the recorded fixtures do not cover. Sa
 - `codex-cell-hand.json`: a code-mode `exec` cell with call id `call_zcCell` that runs `tools.exec_command({ cmd: "echo hi", hand: "h1" })` and returns `r.output`, then `Done.`.
 - `codex-apply-patch.json`: an `exec_command` call whose command is an `apply_patch <<'EOF'` heredoc that replaces `old line` with `new line` in `notes.txt`, then `cat notes.txt`, then `Done.`.
 - `codex-apply-patch-context.json`: `codex-apply-patch-crlf.json` with a hunk of the context lines `keep` and `old line` alone, then `cat notes.txt`. Built in Python by replacing the patch and the second command.
+- `codex-apply-patch-raw.json`: a command that writes `z` and five 0x80 bytes to `raw.txt`, then an `apply_patch` of a line the file does not hold, then `Done.`, for `codex-apply-patch-raw`. Built in Python from `codex-apply-patch-crlf.json`.
 - `codex-heredoc-refused.json`: `codex-apply-patch.json` with the heredoc's delimiter unquoted and `$HOME` in the patch body, which zeptos refuses, so `notes.txt` keeps `old line`. Generated from `codex-apply-patch.json` by rewriting the call's arguments.
 - `codex-errors.json`: a `Bash` call, which the codex catalog lacks, an `apply_patch` heredoc for a missing `missing.txt`, `echo out; echo err >&2; exit 3`, then `Done.`.
 - `codex-two-turns.json`: `pong`, then `Hello again.` for a resumed session's second prompt.

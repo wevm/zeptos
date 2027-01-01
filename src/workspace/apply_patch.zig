@@ -958,6 +958,9 @@ fn trimEndUnicode(text: []const u8) []const u8 {
     var end = text.len;
     while (end > 0) {
         const last = lastCodepoint(text[0..end]);
+        // `utf8Decode` needs as many bytes as the first one names, and other bytes are no space.
+        const len = std.unicode.utf8ByteSequenceLength(last[0]) catch break;
+        if (len != last.len) break;
         const c = std.unicode.utf8Decode(last) catch break;
         if (!isUnicodeSpace(c)) break;
         end -= last.len;

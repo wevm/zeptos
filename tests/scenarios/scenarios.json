@@ -9606,6 +9606,22 @@
     ]
   },
   {
+    "name": "codex-apply-patch-raw",
+    "note": "A patch names a line that the file does not hold, and the file's only line ends in five UTF-8 continuation bytes. The patch fails, and the turn goes on.",
+    "fixture": "zeptos/codex-apply-patch-raw.json",
+    "provider": "openai",
+    "workspace": {},
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      { "send": { "prompt": "fix it", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "codex-error-event",
     "note": "A bare Responses `error` event whose code is neither terminal nor named by a rule retries as a server error, and the next attempt answers.",
     "fixture": "zeptos/codex-error-event.json",
