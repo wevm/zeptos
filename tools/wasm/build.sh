@@ -40,6 +40,11 @@ for file in "$tree"/blood/capi/*.blood; do
   done
   case $owner in "$module" | package | probe | shim) ;; *) rm "$file" ;; esac
 done
+# A shell script that a C file embeds loses its comments and indentation.
+for file in "$tree"/blood/capi/*.sh.inc; do
+  sed -e 's/^ *//' -e '/^#/d' -e '/^$/d' "$file" >"$file.short"
+  mv "$file.short" "$file"
+done
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
   mv "$file.hint" "$file"

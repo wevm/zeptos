@@ -1,0 +1,124 @@
+namespace core.websocket
+
+/// What a reader does with `input`, pushed `step` bytes at a time: each message, each frame it owes, and the
+/// failure that ends it.
+fn trace(role: Role, limit: u64, input: [u8], step: u64) -> Vec<u8> {
+    let r = Reader.new(role, limit)
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < input.len() {
+        at += r.push(input[at..std.num.min(at + step, input.len())])
+        while true {
+            match try r.next() {
+                .Ok(.None) => { break },
+                .Ok(.Some(m)) => push_message(mut out, m),
+                .Err(e) => {
+                    out.push_bytes("$e")
+                    return out
+                },
+            }
+            if std.mem.take(mut r.reply) is .Some(reply) {
+                out.push_bytes("owes ${reply.opcode} ")
+                out.push_bytes(reply.payload)
+                out.push(';')
+            }
+        }
+    }
+    out
+}
+
+fn push_message(mut out: Vec<u8>, m: Message) {
+    match m {
+        .Text(b) => push_named(mut out, "t", b),
+        .Binary(b) => push_named(mut out, "b", b),
+        .Ping(b) => push_named(mut out, "p", b),
+        .Pong(b) => push_named(mut out, "q", b),
+        .Close { code, reason } => push_named(mut out, "${code ?? 0}c", reason),
+    }
+}
+
+fn push_named(mut out: Vec<u8>, name: str, bytes: [u8]) {
+    out.push_bytes(name)
+    out.push_bytes(bytes)
+    out.push(';')
+}
+
+fn push_frame(mut out: Vec<u8>, opcode: Opcode, fin: bool, payload: [u8], key: Option<[u8; 4]>) {
+    let head = out.len()
+    push_header(mut out, opcode, true, payload.len(), key)
+    // A control frame that is no last one comes only from a peer that breaks the rules.
+    if !fin { out[head] = out[head] & 0x7F }
+    let from = out.len()
+    out.push_bytes(payload)
+    let to = out.len()
+    if key is .Some(k) { mask(mut out.slice_mut(from, to), k, 0) }
+}
+
+test "every split point of a conversation gives the same messages" {
+    // RFC 6455, section 5.7: "Hel" and "lo" with a ping between them, here masked. The cut of the text
+    // splits a character, and the payload of 200 bytes takes a longer header.
+    let key: Option<[u8; 4]> = .Some([0x37, 0xfa, 0x21, 0x3d])
+    let input: Vec<u8> = []
+    push_frame(mut input, .Text, false, b"Hel\xe2\x82", key)
+    push_frame(mut input, .Ping, true, "Hello", key)
+    push_frame(mut input, .Continuation, true, b"\xaclo", key)
+    let long: Vec<u8> = []
+    for _ in 0..200 { long.push('x') }
+    push_frame(mut input, .Binary, true, long, key)
+    push_frame(mut input, .Close, true, close_payload(1005, "gone"), key)
+    let want: Vec<u8> = b"pHello;owes Opcode.Pong Hello;tHel\xe2\x82\xaclo;b"
+    want.push_bytes(long)
+    want.push_bytes(b";1002cProtocol violation;owes Opcode.Close \x03\xeaProtocol violation;")
+    for step in 1..input.len() + 1 { assert trace(.Server, 300, input, step) == want }
+}
+
+test "a frame and the fragments before it share one bound" {
+    // The bound of 139 bytes holds a fragment of 130, and then only a header of 9 bytes or fewer.
+    let input: Vec<u8> = []
+    let part: Vec<u8> = []
+    for _ in 0..130 { part.push('x') }
+    push_frame(mut input, .Binary, false, part, .None)
+    push_frame(mut input, .Continuation, true, "1234567", .None)
+    let want: Vec<u8> = b"b"
+    want.push_bytes(part)
+    want.push_bytes("1234567;")
+    assert trace(.Client, 139, input, 999) == want
+    input.clear()
+    push_frame(mut input, .Binary, false, part, .None)
+    push_frame(mut input, .Continuation, true, "12345678", .None)
+    assert trace(.Client, 139, input, 999) == b"Error.MessageTooLong"
+}
+
+test "a header takes the shortest form, and the accept key is the one of RFC 6455" {
+    let sizes: [(u64, u64); 6] = [(0, 2), (125, 2), (126, 4), (65535, 4), (65536, 10), (1 << 40, 10)]
+    for (size, want) in sizes {
+        let head: Vec<u8> = []
+        push_header(mut head, .Binary, true, size, .None)
+        assert head.len() == want
+    }
+    assert accept_key("dGhlIHNhbXBsZSBub25jZQ==") == b"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+const OPCODES: [Opcode; 8] = [.Continuation, .Continuation, .Text, .Text, .Binary, .Close, .Ping, .Pong]
+
+test "fuzz: any bytes give the same outcome whole and in pieces" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let role: Role = if t.bool() { .Server } else { .Client }
+        let input: Vec<u8> = []
+        for _ in 0..t.pick(7) {
+            if t.pick(6) == 0 {
+                input.push(t.pick(256).to_u8())
+                continue
+            }
+            let opcode = OPCODES[t.pick(8)]
+            let key: Option<[u8; 4]> = if (role == .Server) != (t.pick(20) == 0) { .Some([1, 200, 0, 77]) } else { .None }
+            let text = t.utf8(60)
+            let payload = std.bytes.of_str(text)
+            let cut = t.pick(std.num.min(payload.len(), 125) + 1)
+            push_frame(mut input, opcode, t.pick(3) > 0, payload[..cut], key)
+        }
+        // The bound holds the whole input, so how it arrives changes nothing.
+        let whole = trace(role, 139 + input.len(), input, input.len() + 1)
+        whole == trace(role, 139 + input.len(), input, 1 + t.pick(9))
+    }
+}

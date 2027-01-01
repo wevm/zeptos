@@ -1,0 +1,221 @@
+// What a hand remembers of the requests it answered: the replies it keeps for a `resume`, the ids whose
+// reply it dropped, and the ranges that older ids collapse into. Every part is bounded, and no bound
+// makes a request that ran read as one the hand never received. Ports src/hand/memory.zig at 1ae7751b.
+//
+// Proof: specs/011-hands/lean/Memory.lean, for any bounds and any order of requests, replies and acks.
+// Laws: specs/011-hands/README.md (H2, H3 and H5 on the hand's side).
+namespace hand
+
+/// A request as the hand keeps its reply: the hash of the session its operation names, and its id. Two
+/// brains draw their ids at random, so the session keeps one from reading the other's reply.
+@derive(Copy, Eq, Show)
+pub struct Key {
+    pub session: u64
+    pub id: u64
+}
+
+/// The key of request `id` of `session`, which is empty for an operation that names none.
+pub fn Key.of(session: [u8], id: u64) -> Key { Key { session: core.hash.wyhash(session), id } }
+
+/// Whether `a` comes before `b` in the order of the ranges: by session, then by id.
+fn is_before(a: Key, b: Key) -> bool { a.session < b.session || a.session == b.session && a.id < b.id }
+
+/// The key `n` after `from`, read as one number of 128 bits.
+fn after(k: Key) -> Key {
+    if k.id == std.u64.MAX { Key { session: k.session.wrapping_add(1), id: 0 } } else { Key { session: k.session, id: k.id + 1 } }
+}
+
+/// `b` less `a`, which comes before it, as one number of 128 bits.
+fn distance(a: Key, b: Key) -> Key {
+    assert is_before(a, b)
+    Key { session: b.session - a.session - (if b.id < a.id { 1 } else { 0 }), id: b.id.wrapping_sub(a.id) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Bounds {
+    /// Replies kept for a `resume`. A brain holds an unacked reply for each call it runs, at most the 16
+    /// that run at once, and one more for each ack that a drop lost.
+    pub kept: u64 = 256
+    /// Requests that ran and whose reply is not kept, each with an entry of its own. The ranges of
+    /// forgotten ids have the same bound.
+    pub dropped: u64 = 4096
+    /// The bytes of the kept replies. The newest reply stays whatever its size. 16 of the largest frames
+    /// fit, one for each call that runs at once.
+    pub kept_bytes: u64 = 16_777_216
+}
+
+/// What the hand answers for a request id that it may have seen.
+@derive(Copy, Eq, Show)
+pub enum Recall {
+    /// The kept reply, as its place in the memory.
+    Reply { at: u64 }
+    /// The call still runs, and its end answers.
+    Runs
+    /// The request ran, and the bounds dropped its reply.
+    NotKept
+    /// The request ran, and it was sent without `resumable`.
+    NotResumable
+    /// The hand never ran it.
+    Fresh
+}
+
+struct Kept {
+    key: Key
+    text: Vec<u8>
+}
+
+@derive(Copy)
+struct Dropped {
+    key: Key
+    /// True for a reply that the bounds dropped, and false for a request sent without `resumable`.
+    resumable: bool
+}
+
+/// The ids from `first` to `last`. Adjacent ids from one attachment collapse to one range. A fresh
+/// attachment can start below any earlier id, so one highest id cannot decide a repeat.
+@derive(Copy)
+struct Range {
+    first: Key
+    last: Key
+}
+
+pub struct Memory {
+    bounds: Bounds
+    /// Replies kept until the brain acks them, oldest first. They outlive a connection.
+    kept: Vec<Kept> = []
+    kept_bytes: u64 = 0
+    /// Requests that ran and whose reply is not kept, oldest first.
+    dropped: Vec<Dropped> = []
+    /// The highest id of a request that `dropped` forgot. A `resume` of an id up to it never reads as fresh.
+    forgotten: u64 = 0
+    /// The resumable requests that `dropped` forgot, in ascending order.
+    expired: Vec<Range> = []
+}
+
+pub fn Memory.new(bounds: Bounds) -> Memory {
+    assert bounds.kept > 0
+    assert bounds.dropped > 0
+    Memory { bounds }
+}
+
+/// The text of a kept reply.
+pub fn Memory.reply(m: Memory, at: u64) -> [u8] { m.kept[at].text }
+
+/// Keeps `text` as the reply to request `key` until the brain acks it, when the request was `resumable`.
+/// No other reply is kept, and its request is remembered as dropped. Past the bounds the oldest replies
+/// go, never the one just kept, and their requests read as `NotKept`.
+pub fn Memory.keep(mut m: Memory, key: Key, text: [u8], resumable: bool) {
+    if !resumable {
+        m.drop(key, false)
+        return
+    }
+    if m.find_kept(key) is .Some(at) { m.forget(at) }
+    m.kept.push(Kept { key, text: text.to_vec() })
+    m.kept_bytes += text.len()
+    while m.kept.len() > 1 && (m.kept.len() > m.bounds.kept || m.kept_bytes > m.bounds.kept_bytes) {
+        let oldest = m.kept[0].key
+        m.forget(0)
+        m.drop(oldest, true)
+    }
+    assert m.kept.len() <= m.bounds.kept
+}
+
+/// Forgets the reply under each id in every session, since an ack names ids only.
+pub fn Memory.acked(mut m: Memory, ids: [u64]) {
+    for id in ids {
+        let at: u64 = 0
+        while at < m.kept.len() { if m.kept[at].key.id == id { m.forget(at) } else { at += 1 } }
+    }
+}
+
+/// The answer to a request: a repeated id is the same request sent again. One sent without `resumable`
+/// reserves no id, so a repeat of it is fresh.
+pub fn Memory.repeated(m: Memory, key: Key, runs: bool) -> Recall {
+    if m.find_kept(key) is .Some(at) { return .Reply(at) }
+    if m.find_dropped(key) is .Some(at) && m.dropped[at].resumable { return .NotKept }
+    if runs { return .Runs }
+    for range in m.expired {
+        if is_before(key, range.first) { break }
+        if !is_before(range.last, key) { return .NotKept }
+    }
+    .Fresh
+}
+
+/// The answer to a `resume` of `id`, which names no session, so a kept reply answers it only when one
+/// session holds that id. H3: an id that the hand may have run is never fresh.
+pub fn Memory.resumed(m: Memory, id: u64, runs: bool) -> Recall {
+    let found: Option<u64> = .None
+    for at in 0..m.kept.len() {
+        if m.kept[at].key.id != id { continue }
+        if found.is_some() { return .NotKept }
+        found = .Some(at)
+    }
+    if found is .Some(at) { return .Reply(at) }
+    for d in m.dropped { if d.key.id == id { return if d.resumable { .NotKept } else { .NotResumable } } }
+    if runs { return .Runs }
+    if id <= m.forgotten { .NotKept } else { .Fresh }
+}
+
+/// Remembers request `key`, which ran and whose reply is not kept. The oldest goes first, and `forgotten`
+/// covers its id.
+pub fn Memory.drop(mut m: Memory, key: Key, resumable: bool) {
+    if m.dropped.len() == m.bounds.dropped {
+        let oldest = m.dropped[0]
+        m.forgotten = std.num.max(m.forgotten, oldest.key.id)
+        if oldest.resumable { m.expire(oldest.key) }
+        m.dropped.drop_front(1)
+    }
+    if m.find_dropped(key) is .Some(at) { m.dropped[at].resumable = resumable } else { m.dropped.push(Dropped { key, resumable }) }
+    assert m.dropped.len() <= m.bounds.dropped
+}
+
+/// Adds `id` to the ranges. Once the ranges fill, the smallest gap closes, since a possible refusal is
+/// better than a second run. No id ever leaves the set.
+fn Memory.expire(mut m: Memory, id: Key) {
+    let at: u64 = 0
+    while at < m.expired.len() && is_before(m.expired[at].last, id) { at += 1 }
+    if at < m.expired.len() && !is_before(id, m.expired[at].first) { return }
+    let left = at > 0 && after(m.expired[at - 1].last) == id
+    let right = at < m.expired.len() && after(id) == m.expired[at].first
+    if left {
+        m.expired[at - 1].last = id
+        if right { m.join(at) }
+    } else if right {
+        m.expired[at].first = id
+    } else {
+        let _ = try m.expired.insert(at, Range { first: id, last: id })
+    }
+    if m.expired.len() <= m.bounds.dropped { return }
+    let best: u64 = 1
+    let least = distance(m.expired[0].last, m.expired[1].first)
+    for i in 2..m.expired.len() {
+        let gap = distance(m.expired[i - 1].last, m.expired[i].first)
+        if is_before(gap, least) {
+            best = i
+            least = gap
+        }
+    }
+    m.join(best)
+}
+
+/// Joins the range at `at` with the one before it.
+fn Memory.join(mut m: Memory, at: u64) {
+    m.expired[at - 1].last = m.expired[at].last
+    let _ = m.expired.try_remove(at)
+}
+
+fn Memory.find_kept(m: Memory, key: Key) -> Option<u64> {
+    for at in 0..m.kept.len() { if m.kept[at].key == key { return .Some(at) } }
+    .None
+}
+
+fn Memory.find_dropped(m: Memory, key: Key) -> Option<u64> {
+    for at in 0..m.dropped.len() { if m.dropped[at].key == key { return .Some(at) } }
+    .None
+}
+
+fn Memory.forget(mut m: Memory, at: u64) {
+    assert m.kept_bytes >= m.kept[at].text.len()
+    m.kept_bytes -= m.kept[at].text.len()
+    let _ = m.kept.try_remove(at)
+}

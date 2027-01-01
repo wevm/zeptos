@@ -1,0 +1,76 @@
+namespace core.declaration
+
+/// The type that the declaration of `schema` gives its arguments.
+fn args(schema: [u8]) -> str {
+    let .Ok(d) = try parse_schema(schema) else { return "refused" }
+    std.text.from_utf8_lossy(render_schema(d))
+}
+
+test "a schema renders as Codex CLI renders it" {
+    assert args("{\"type\":\"object\",\"properties\":{\"b (c\":{\"type\":[\"string\",\"null\"]},\"a\":{\"enum\":[1e2,\"x\"]}},\"required\":[\"a\"],\"additionalProperties\":false}") == "{ a: 1e2 | \"x\"; \"b (c\"?: string | null; }"
+    assert args("{\"properties\":{\"a\":{\"type\":\"integer\",\"description\":\" one \\n\\n two\"},\"b\":{}}}") == "{\n  // one\n  // two\n  a?: number;\n  b?: unknown;\n}"
+    assert args("{\"allOf\":[{\"anyOf\":[{\"type\":\"string\"},true]},{\"items\":false}]}") == "(string | unknown) & Array<never>"
+    // A schema that refers to itself expands twice on one path, and an escape in a pointer decodes.
+    assert args("{\"$$defs\":{\"a/b\":{\"items\":{\"$$ref\":\"#/$$defs/a%7E1b\"}}},\"$$ref\":\"#/$$defs/a~1b\"}") == "Array<Array<unknown>>"
+}
+
+test "a type past the bound is unknown, and a schema of 128 levels is refused" {
+    for (size, want) in [(15_985u64, 16_000u64), (15_986, 7)] {
+        let schema: Vec<u8> = b"{\"properties\":{\""
+        for _ in 0..size { schema.push('x') }
+        schema.push_bytes("\":{}}}")
+        assert args(schema).len() == want
+    }
+    let deep: Vec<u8> = []
+    for _ in 0..127 { deep.push('[') }
+    for _ in 0..127 { deep.push(']') }
+    assert args(deep) == "unknown"
+    deep.insert(0, '[')?
+    deep.push(']')
+    assert args(deep) == "refused"
+}
+
+test "the deepest rendering fits the stack" {
+    // 32 definitions of 120 arrays each, where each leads to the next.
+    let schema: Vec<u8> = b"{\"$$ref\":\"#/$$defs/0\",\"$$defs\":{"
+    for i in 0..32 {
+        schema.push_bytes("\"$i\":")
+        for _ in 0..120 { schema.push_bytes("{\"items\":") }
+        schema.push_bytes("{\"$$ref\":\"#/$$defs/${i + 1}\"}")
+        for _ in 0..120 { schema.push('}') }
+        schema.push(',')
+    }
+    schema.push_bytes("\"x\":{}}}")
+    assert args(schema) == "unknown"
+}
+
+test "an entry names an action in its namespace" {
+    let out: Vec<u8> = []
+    push_entry(mut out, "clock__now", " Reads it. ", "{}", true)?
+    assert std.text.from_utf8_lossy(out) == "### `clock.now` (`clock__now`)\nReads it. \n\nexec tool declaration:\n```ts\ndeclare const tools: { clock: { now(args: unknown): Promise<unknown>; }; };\n```"
+    out.clear()
+    push_entry(mut out, "9 lives", "", "{}", true)?
+    assert std.text.from_utf8_lossy(out).starts_with("### `__lives` (`9 lives`)\nexec tool declaration:")
+    assert is_action_name("a__b", "a.b") && !is_action_name("a__b", "a__b") && action("__b") is .None
+}
+
+/// Pieces of a schema, which reach the renderer far more often than random bytes do.
+const PIECES: [str; 30] = [
+    "{", "}", "[", "]", ",", ":", "\"type\":\"object\"", "\"type\":[\"string\",\"null\",3]", "\"type\":\"array\"", "\"properties\":{",
+    "\"a\":", "\"b (c\":", "\"required\":[\"a\"]", "\"additionalProperties\":", "\"items\":", "\"prefixItems\":[", "\"anyOf\":[", "\"allOf\":[",
+    "\"enum\":[", "\"const\":", "\"$$ref\":\"#\"", "\"$$ref\":\"#/$$defs/a\"", "\"$$defs\":{", "\"$$id\":\"x\"", "\"description\":\"d\\n [e\"",
+    "{\"type\":\"string\"}", "true", "null", "-1.5e3", "{\"$$ref\":\"#\"}",
+]
+
+test "fuzz: a schema renders within the bound, or is refused where the grammar refuses it" (seed: u64) {
+    verify.property(seed: seed, trials: 300) { mut t =>
+        let schema: Vec<u8> = []
+        for _ in 0..t.pick(40) { schema.push_bytes(PIECES[t.pick(30)]) }
+        let name = t.utf8(8)
+        let out: Vec<u8> = []
+        match try push_declaration(mut out, name, schema, "unknown") {
+            .Ok(_) => core.json.valid(schema) && out[..].ends_with(b"): Promise<unknown>; };\n```") && out.len() < MAX_BYTES + 200,
+            .Err(_) => !core.json.valid(schema),
+        }
+    }
+}

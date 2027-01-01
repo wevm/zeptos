@@ -1,0 +1,426 @@
+// One `run_on_hand` call: a command the model sends to another hand than the one that runs its turn, with
+// the files of the turn's workspace. The two workspaces are clones of one git repository. The host runs
+// each step on one of the two hands and returns the reply, and this file decides the next step, so every
+// binding runs the same call. Ports src/core/offload.zig at 1ae7751b, whose header describes the steps.
+//
+// Each step is an `sh.command` call, which every hand serves, with `offload.sh` as its script. Files git
+// ignores never travel. Laws: specs/017-offload/README.md (O1 to O6).
+namespace core.offload
+
+/// The most bytes of one pack, either way, and the same as the script reads it.
+const MAX_PACK_BYTES: u64 = 67_108_864
+const MAX_PACK_TEXT: str = "67108864"
+/// The bytes of a pack in one piece, as `offload.sh` cuts it.
+const PIECE_BYTES: u64 = 393_216
+/// The longest command. One argument of a Linux process holds 128 KiB.
+const MAX_COMMAND_BYTES: u64 = 65_536
+
+/// The model's text for an input that `read_input` refuses.
+pub const INVALID_INPUT: str = "The input needs `command` and `hand`, both strings."
+/// The model's text for a call to the hand that runs the turn, or to one it cannot name.
+pub const OWN_HAND: str = "This turn already runs on that hand. Run the command with your shell tool."
+pub const UNKNOWN_HAND: str = "No hand of that name takes commands."
+
+/// zeptos's own text.
+const DESCRIPTION: str = """
+    Runs a shell command on another machine, with the files of this workspace. Use it for heavy work, such as a full build, a long test suite, or a job that needs more CPU, memory, or another platform than this machine has. Run quick commands and edits with your other tools.
+
+    The files here are copied to that machine first, and the files the command changes are copied back. A file that also changes here in the meantime keeps its version here, and the result names it. Files git ignores, such as installed packages and build output, stay on each machine. The command runs with bash in the workspace's root, and the result holds its exit code and the last 30,000 bytes it printed.
+
+    The machines you can name in `hand`:
+    """
+
+/// The tool as the model reads it.
+pub struct Tool {
+    pub description: Vec<u8>
+    /// The input's JSON Schema.
+    pub input_schema: Vec<u8>
+}
+
+/// The tool for the hands that `list` describes, `[{"id","description"}]`.
+pub fn read_tool(list: [u8]) -> Tool fails { core.json.Malformed } {
+    let d = core.json.parse(list)?
+    if d.kind(core.json.ROOT) != .Array { fail core.json.Malformed {} }
+    let tool = Tool {
+        description: std.bytes.of_str(DESCRIPTION),
+        input_schema: std.bytes.of_str("{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"The bash command to run.\"},\"hand\":{\"type\":\"string\",\"enum\":["),
+    }
+    let next = d.first(core.json.ROOT)
+    let first = true
+    while next is .Some(hand) {
+        next = d.next(core.json.ROOT, hand)
+        if d.kind(hand) != .Object { fail core.json.Malformed {} }
+        match (d.string(hand, "id")?, d.string(hand, "description")?) {
+            (.Some(id), .Some(description)) => {
+                tool.description.push_bytes("\n- `")
+                tool.description.push_bytes(id)
+                tool.description.push_bytes("`: ")
+                tool.description.push_bytes(description)
+                if !first { tool.input_schema.push(',') }
+                core.json.push_string(mut tool.input_schema, id)
+            },
+            _ => fail core.json.Malformed {},
+        }
+        first = false
+    }
+    tool.input_schema.push_bytes("],\"description\":\"The machine to run it on.\"}},\"required\":[\"command\",\"hand\"],\"additionalProperties\":false}")
+    tool
+}
+
+/// What the model sent.
+pub struct Input {
+    pub command: Vec<u8>
+    /// The id of the hand that runs the command.
+    pub hand: Vec<u8>
+}
+
+pub fn read_input(text: [u8]) -> Input fails { core.json.Malformed } {
+    let d = core.json.parse(text)?
+    if d.kind(core.json.ROOT) != .Object { fail core.json.Malformed {} }
+    match (d.string(core.json.ROOT, "command")?, d.string(core.json.ROOT, "hand")?) {
+        (.Some(command), .Some(hand)) if !command.is_empty() => Input { command: command.to_vec(), hand: hand.to_vec() },
+        _ => fail core.json.Malformed {},
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Side { Here, There }
+
+/// What the host does next.
+pub enum Step {
+    /// Run `sh.command` with this input on the hand of `side`, and pass its reply to `next`.
+    Call { side: Side, input: Vec<u8> }
+    /// The result the model reads.
+    Done { text: Vec<u8>, is_error: bool }
+}
+
+@derive(Copy, Eq, Show)
+enum Phase { Start, Snapshot, Have, Pack, Get, Put, Run, GetBack, PutBack, Land, Ended }
+
+/// One call.
+pub struct Call {
+    command: Vec<u8>
+    hand: Vec<u8>
+    /// The workspaces' directories, as the hands report them.
+    here: Vec<u8>
+    there: Vec<u8>
+    /// Names the call's files on both sides. No other call has it.
+    key: u64
+    phase: Phase = .Start
+    tree: Vec<u8> = []
+    commit: Vec<u8> = []
+    result: Vec<u8> = []
+    /// The pack that travels: its bytes, and the pieces that were read.
+    bytes: u64 = 0
+    piece: u64 = 0
+    /// The command's own result, once it ran.
+    status: u32 = 0
+    output: Vec<u8> = []
+}
+
+/// Why a step went no further. `Unreadable` is a reply that breaks the script's format.
+priv enum Stop {
+    Unreadable
+    Reason { text: Vec<u8> }
+}
+
+pub fn Call.new(input: Input, here: [u8], there: [u8], key: u64) -> Call {
+    Call {
+        command: input.command.clone(),
+        hand: input.hand.clone(),
+        here: here.to_vec(),
+        there: there.to_vec(),
+        key,
+    }
+}
+
+/// The next step after `reply`, whose `failed` marks a call the hand did not answer with a command's end.
+/// The first step passes no reply. None when the call ended, or when the reply holds more escapes than a
+/// pack does. `script` is `offload.sh`.
+pub fn Call.next(mut c: Call, script: [u8], reply: [u8], failed: bool) -> Option<Step> {
+    if c.phase == .Ended { return .None }
+    if c.phase == .Start {
+        if c.command.len() > MAX_COMMAND_BYTES { return .Some(c.end(b"The command is longer than 64 KiB.", true)) }
+        let name = c.hand_ref()
+        return c.call(script, .Snapshot, .Here, "snapshot", [move name], "")
+    }
+    if failed { return .Some(c.fail_with(reply)) }
+    let .Ok((status, text)) = try read_reply(reply) else { return .Some(c.fail_with("It sent a reply that does not read.")) }
+    let line_end = std.bytes.find_byte(text, 0, text.len(), '\n')
+    let line = text[..line_end]
+    if line.starts_with(b"error ") {
+        // Every error of `run` comes before the command starts.
+        if c.phase == .Run { c.phase = .Put }
+        return .Some(c.fail_with(line[6..]))
+    }
+    if status != 0 || !line.starts_with(b"ok") {
+        if text.is_empty() { return .Some(c.fail_with("bash could not run there.")) }
+        return .Some(c.fail_with(text))
+    }
+    // The fields follow the word that starts with `ok`.
+    let fields = Fields { line, at: std.bytes.find_byte(line, 0, line.len(), ' ') }
+    let rest = text[std.num.min(line_end + 1, text.len())..]
+    match move try c.advance(script, mut fields, rest) {
+        .Ok(step) => step,
+        .Err(.Unreadable) => .Some(c.fail_with("It sent a reply that does not read.")),
+        .Err(.Reason(text)) => .Some(c.fail_with(text)),
+    }
+}
+
+/// The status and the output of a command's reply.
+fn read_reply(reply: [u8]) -> (u64, Vec<u8>) fails { core.json.Malformed } {
+    let d = core.json.parse(reply)?
+    if d.kind(core.json.ROOT) != .Object { fail core.json.Malformed {} }
+    match (d.uint(core.json.ROOT, "status", std.u32.MAX.to_u64())?, d.string(core.json.ROOT, "stdout")?) {
+        (.Some(status), .Some(text)) => (status, text.to_vec()),
+        _ => fail core.json.Malformed {},
+    }
+}
+
+/// The words of a reply's first line.
+@derive(Copy)
+struct Fields {
+    line: [u8]
+    at: u64
+}
+
+fn Fields.next(mut f: Fields) -> [u8] fails { Stop } {
+    while f.at < f.line.len() && f.line[f.at] == ' ' { f.at += 1 }
+    let from = f.at
+    if from == f.line.len() { fail Stop.Unreadable }
+    f.at = std.bytes.find_byte(f.line, from, f.line.len(), ' ')
+    f.line[from..f.at]
+}
+
+/// The next field, a git object's id: SHA-1 or SHA-256 in hex.
+fn Fields.object(mut f: Fields) -> Vec<u8> fails { Stop } {
+    let id = f.next()?
+    if id.len() != 40 && id.len() != 64 { fail Stop.Unreadable }
+    for c in id { if std.num.digit_value(c) >= 16 { fail Stop.Unreadable } }
+    id.to_vec()
+}
+
+fn Fields.number(mut f: Fields) -> u64 fails { Stop } {
+    let word = f.next()?
+    number(word)?
+}
+
+fn number(text: [u8]) -> u64 fails { Stop } {
+    let .Ok(n) = try core.text.parse_uint(text, std.u64.MAX) else { fail Stop.Unreadable }
+    n
+}
+
+fn Call.advance(mut c: Call, script: [u8], mut fields: Fields, rest: [u8]) -> Option<Step> fails { Stop } {
+    match c.phase {
+        .Start | .Ended => .None,
+        .Snapshot => {
+            c.tree = fields.object()?
+            c.call(script, .Have, .There, "have", [], rest)
+        },
+        .Have => {
+            let base = fields.object()?
+            let tree = c.tree.clone()
+            c.call(script, .Pack, .Here, "pack", [move tree, move base, limit()], "")
+        },
+        .Pack => {
+            c.commit = fields.object()?
+            c.bytes = fields.number()?
+            c.piece = 0
+            c.send(script, rest)
+        },
+        .Get => c.send(script, rest),
+        .Put => c.get(script, .Get, .Here),
+        .Run => {
+            let status = fields.number()?
+            if status > std.u32.MAX { fail Stop.Unreadable }
+            c.status = status.to_u32()
+            let total = fields.number()?
+            c.result = fields.object()?
+            let bytes = fields.next()?
+            let line_end = std.bytes.find_byte(rest, 0, rest.len(), '\n')
+            c.output = printed(rest[..line_end], total)?
+            if bytes == b"-1" { fail Stop.Reason(b"git could not read the workspace there.") }
+            c.bytes = number(bytes)?
+            if c.bytes > MAX_PACK_BYTES {
+                let reason: Vec<u8> = b"They take "
+                core.json.push_uint(mut reason, c.bytes)
+                reason.push_bytes(" bytes compressed, above the limit of $MAX_PACK_TEXT.")
+                fail Stop.Reason(move reason)
+            }
+            c.piece = 0
+            let after = std.num.min(line_end + 1, rest.len())
+            let second = std.bytes.find_byte(rest, after, rest.len(), '\n')
+            c.send_back(script, rest[after..second])
+        },
+        .GetBack => c.send_back(script, rest),
+        .PutBack => c.get(script, .GetBack, .There),
+        .Land => {
+            let text = c.outcome()
+            let files = trim_end(rest, "\n")
+            if !files.is_empty() {
+                text.push('\n')
+                text.push_bytes(files)
+            }
+            let is_error = c.status != 0
+            .Some(c.end(text, is_error))
+        },
+    }
+}
+
+fn limit() -> Vec<u8> { std.bytes.of_str(MAX_PACK_TEXT) }
+
+/// Passes piece `data` of the pack on, the last with the command.
+fn Call.send(mut c: Call, script: [u8], data: [u8]) -> Option<Step> {
+    c.piece += 1
+    if c.more() { return c.call(script, .Put, .There, "put", [], data) }
+    let args: Vec<Vec<u8>> = [c.commit.clone(), limit(), c.command.clone()]
+    c.call(script, .Run, .There, "run", args, data)
+}
+
+/// Passes piece `data` of the changes back, the last with the step that applies them.
+fn Call.send_back(mut c: Call, script: [u8], data: [u8]) -> Option<Step> {
+    c.piece += 1
+    if c.more() { return c.call(script, .PutBack, .Here, "put", [], data) }
+    let args: Vec<Vec<u8>> = [c.hand_ref(), c.tree.clone(), c.result.clone()]
+    c.call(script, .Land, .Here, "land", args, data)
+}
+
+/// Whether a piece of the pack is left. A pack past the limit has none, as its reply never comes.
+fn Call.more(c: Call) -> bool { c.piece * PIECE_BYTES < c.bytes }
+
+fn Call.get(mut c: Call, script: [u8], phase: Phase, side: Side) -> Option<Step> {
+    let piece: Vec<u8> = []
+    core.json.push_uint(mut piece, c.piece)
+    c.call(script, phase, side, "get", [move piece], "")
+}
+
+/// The hand's id as the name of a git ref.
+fn Call.hand_ref(c: Call) -> Vec<u8> {
+    let hash = core.hash.wyhash(c.hand)
+    let name: Vec<u8> = []
+    let shift: u64 = 64
+    while shift > 0 {
+        shift -= 4
+        let digit = (hash >> shift & 15).to_u8()
+        if name.is_empty() && digit == 0 && shift > 0 { continue }
+        name.push(hex(digit))
+    }
+    name
+}
+
+fn hex(digit: u8) -> u8 { if digit < 10 { '0' + digit } else { 'a' + (digit - 10) } }
+
+/// What the command printed, from the base64 of its end and the bytes of all of it. The cut can split a
+/// character, whose rest goes too. JSON holds only UTF-8, and a command can print any byte.
+fn printed(encoded: [u8], total: u64) -> Vec<u8> fails { Stop } {
+    let .Ok(bytes) = try std.enc.base64_decode_vec_with(encoded, .Standard, .Strict) else { fail Stop.Unreadable }
+    let size = bytes.len()
+    let from: u64 = 0
+    if total > size { while from < std.num.min(3, size) && bytes[from] & 0xC0 == 0x80 { from += 1 } }
+    let plain = std.bytes.is_valid_utf8(bytes[from..])
+    let text: Vec<u8> = []
+    if total > size {
+        text.push('[')
+        core.json.push_uint(mut text, total - size)
+        text.push_bytes(" earlier bytes not shown]\n")
+    }
+    for c in trim_end(bytes[from..], "\n") { text.push(if plain || c < 0x80 { c } else { '?' }) }
+    text
+}
+
+fn trim_end(text: [u8], drop: [u8]) -> [u8] from { text } {
+    let to = text.len()
+    while to > 0 && core.text.holds(drop, text[to - 1]) { to -= 1 }
+    text[..to]
+}
+
+/// The step that runs `name` of the script. None when its input takes more room than `stdin` needs with one
+/// escape a line, since a piece is base64 and the commits of a snapshot are one line each.
+fn Call.call(mut c: Call, script: [u8], phase: Phase, side: Side, name: str, args: Vec<Vec<u8>>, stdin: [u8]) -> Option<Step> {
+    c.phase = phase
+    let input: Vec<u8> = b"{\"argv\":[\"bash\",\"-c\",\""
+    let room = push_script(mut input, script) + name.len() + 28
+    input.push_bytes("\",\"zeptos\",\"")
+    input.push_bytes(name)
+    input.push_bytes("\",")
+    let root = if side == .Here { c.here.view_of() } else { c.there.view_of() }
+    core.json.push_string(mut input, root)
+    room += root.len()
+    input.push_bytes(",\"")
+    // The key's bytes from the lowest one on.
+    for i in 0..8 {
+        let byte = (c.key >> (i * 8) & 255).to_u8()
+        input.push(hex(byte >> 4))
+        input.push(hex(byte & 15))
+    }
+    input.push('"')
+    for arg in args {
+        input.push(',')
+        core.json.push_string(mut input, arg)
+        room += arg.len()
+    }
+    input.push_bytes("],\"stdin\":")
+    core.json.push_string(mut input, stdin)
+    input.push('}')
+    // The script, five short words and the root come first. Each argument may take 6 bytes for one.
+    room = room * 6 + (7 + args.len()) * 3 + stdin.len() + 6 * std.bytes.count_byte(stdin, '\n') + 64
+    if input.len() > room { return .None }
+    .Some(.Call { side, input: move input })
+}
+
+/// Appends the script without its comments and indentation, since each step carries it, as the body of a
+/// JSON string. Returns the bytes it stands for.
+fn push_script(mut out: Vec<u8>, script: [u8]) -> u64 {
+    let size: u64 = 0
+    let from: u64 = 0
+    while from < script.len() {
+        let end = std.bytes.find_byte(script, from, script.len(), '\n')
+        while from < end && script[from] == ' ' { from += 1 }
+        if from < end && script[from] != '#' {
+            core.json.push_escaped(mut out, script[from..end])
+            out.push_bytes("\\n")
+            size += end - from + 1
+        }
+        from = end + 1
+    }
+    size
+}
+
+/// Ends the call on `reason`. Once the command ran, its output comes first.
+fn Call.fail_with(mut c: Call, reason: [u8]) -> Step {
+    let why = trim_end(reason, " \n")
+    let text: Vec<u8> = []
+    if c.phase == .Snapshot || c.phase == .Pack || c.phase == .Get {
+        text.push_bytes("The command did not run, since this workspace could not be copied. ")
+    } else if c.phase == .Have || c.phase == .Put {
+        text.push_bytes("The command did not run on ")
+        text.push_bytes(c.hand)
+        text.push_bytes(". ")
+    } else if c.phase == .Run && c.result.is_empty() {
+        text.push_bytes(c.hand)
+        text.push_bytes(" could not complete the call. ")
+    } else {
+        text = c.outcome()
+        text.push_bytes("\n\nThe files the command changed on ")
+        text.push_bytes(c.hand)
+        text.push_bytes(" did not reach this workspace. ")
+    }
+    text.push_bytes(why)
+    c.end(text, true)
+}
+
+fn Call.outcome(c: Call) -> Vec<u8> {
+    let text: Vec<u8> = []
+    if c.status != 0 {
+        text.push_bytes("Exit code ")
+        core.json.push_uint(mut text, c.status.to_u64())
+        text.push('\n')
+    }
+    if c.output.is_empty() { text.push_bytes("(no output)") } else { text.push_bytes(c.output) }
+    text
+}
+
+fn Call.end(mut c: Call, text: [u8], is_error: bool) -> Step {
+    c.phase = .Ended
+    .Done { text: text.to_vec(), is_error }
+}

@@ -1,0 +1,213 @@
+// The reply frames of a hand, `{"type":"reply","id":N,"result":{"Ok":VALUE}}` or with `{"Err":MESSAGE}`, and
+// the values inside them. Ports the writing half of src/hand/server.zig at 1ae7751b.
+namespace hand
+
+/// What a request came to.
+@derive(Copy)
+pub enum Result {
+    /// A JSON value.
+    Value { json: [u8] }
+    Refused { reason: [u8] }
+}
+
+fn reply_frame(id: u64, result: Result) -> Vec<u8> {
+    let size = match result {
+        .Value(json) => json.len(),
+        .Refused(reason) => reason.len(),
+    }
+    let out: Vec<u8> = Vec.with_capacity(size + 64)
+    out.push_bytes("{\"type\":\"reply\",\"id\":")
+    core.json.push_uint(mut out, id)
+    match result {
+        .Value(json) => {
+            out.push_bytes(",\"result\":{\"Ok\":")
+            out.push_bytes(json)
+        },
+        .Refused(reason) => {
+            out.push_bytes(",\"result\":{\"Err\":")
+            core.json.push_string(mut out, reason)
+        },
+    }
+    out.push_bytes("}}")
+    out
+}
+
+/// Appends `texts` as JSON strings with commas.
+fn push_texts(mut out: Vec<u8>, texts: [Vec<u8>]) {
+    for i in 0..texts.len() {
+        if i > 0 { out.push(',') }
+        core.json.push_string(mut out, texts[i])
+    }
+}
+
+/// The value of a call that ended with `text`. Background tasks that ended join it as the text blocks
+/// `notices`.
+fn output_value(name: [u8], input: [u8], text: [u8], is_error: bool, notices: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 160)
+    out.push_bytes("{\"output\":")
+    if notices.is_empty() {
+        core.json.push_string(mut out, text)
+    } else {
+        out.push_bytes("[{\"type\":\"input_text\",\"text\":")
+        core.json.push_string(mut out, text)
+        for notice in notices {
+            out.push_bytes("},{\"type\":\"input_text\",\"text\":")
+            core.json.push_string(mut out, notice)
+        }
+        out.push_bytes("}]")
+    }
+    out.push_bytes(if is_error { ",\"success\":false" } else { ",\"success\":true" })
+    // An apply_patch that applies carries an empty structured result.
+    out.push_bytes(if !is_error && name == b"apply_patch" { ",\"structured_result\":{}" } else { ",\"structured_result\":null" })
+    let paths = if is_error { [] } else { written_paths(name, input) }
+    if paths.is_empty() {
+        out.push_bytes(",\"metadata\":null")
+    } else {
+        out.push_bytes(",\"metadata\":{\"written\":[")
+        push_texts(mut out, paths)
+        out.push_bytes("]}")
+    }
+    out.push_bytes(",\"process_trace\":null}")
+    out
+}
+
+/// The paths that a successful call declared it writes: the `file_path` of Write and Edit as given, and every
+/// path that an apply_patch adds, deletes, updates or moves to, normalized. Each stands once, in byte order.
+fn written_paths(name: [u8], input: [u8]) -> Vec<Vec<u8>> {
+    let edits = name == b"Write" || name == b"Edit"
+    if !edits && name != b"apply_patch" { return [] }
+    let .Ok(d) = try core.json.parse(input) else { return [] }
+    let top = core.json.ROOT
+    let object = d.kind(top) == .Object
+    if edits {
+        if !object { return [] }
+        let .Ok(.Some(path)) = try d.string(top, "file_path") else { return [] }
+        return [path.to_vec()]
+    }
+    // The patch is the input string, or an object's `input`.
+    let patch: [u8] = if object {
+        let .Ok(.Some(text)) = try d.string(top, "input") else { return [] }
+        text
+    } else if d.kind(top) == .String { d.text(top) } else { return [] }
+    let paths: Vec<Vec<u8>> = []
+    // A hunk header is the only line of a patch that starts with `***`.
+    let lines = Lines { text: patch }
+    while lines.next() is .Some(raw) {
+        let line = core.text.trim(raw, b" \t\r")
+        for mark in PATCH_MARKS { if line.starts_with(mark) { paths.push(normalize(line[mark.len()..])) } }
+    }
+    paths.sort_by { a, b => std.bytes.cmp(a, b) }
+    paths.dedup()
+    paths
+}
+
+/// A path without `.`, where each `..` takes off the name before it, as apply_patch normalizes it: a `..` at
+/// the root goes, and a leading one stays.
+fn normalize(path: [u8]) -> Vec<u8> {
+    let rooted = path.starts_with(b"/")
+    let parts: Vec<[u8]> = []
+    let at: u64 = 0
+    while at < path.len() {
+        let to = std.bytes.find_byte(path, at, path.len(), '/')
+        let part = path[at..to]
+        at = to + 1
+        if part.is_empty() || part == b"." { continue }
+        if part == b".." {
+            if !parts.is_empty() && parts[parts.len() - 1] != b".." {
+                parts.truncate(parts.len() - 1)
+                continue
+            }
+            if rooted { continue }
+        }
+        parts.push(part)
+    }
+    let out: Vec<u8> = []
+    for i in 0..parts.len() {
+        if rooted || i > 0 { out.push('/') }
+        out.push_bytes(parts[i])
+    }
+    if rooted && parts.is_empty() { out.push('/') }
+    out
+}
+
+/// The parts of an `exec_command` result, read back from the text that the workspace writes, so a cell on the
+/// brain reads `output` and `exit_code` from the structured result.
+struct Process {
+    text: [u8]
+    chunk: [u8]
+    seconds: [u8]
+    code: [u8]
+    tokens: [u8]
+    /// Where the command's output starts in `text`.
+    from: u64
+}
+
+const OUTPUT_HEAD: str = "Output:\n"
+
+fn Process.read(text: [u8]) -> Option<Process> {
+    let at: u64 = 0
+    let chunk = take_field(text, mut at, "Chunk ID: ", "\n")?
+    let seconds = take_field(text, mut at, "Wall time: ", " seconds\n")?
+    let code = take_field(text, mut at, "Process exited with code ", "\n")?
+    let tokens = take_field(text, mut at, "Original token count: ", "\n")?
+    if !text[at..].starts_with(OUTPUT_HEAD) { return .None }
+    .Some(Process { text, chunk, seconds, code, tokens, from: at + OUTPUT_HEAD.len() })
+}
+
+fn take_field(text: [u8], mut at: u64, prefix: str, end: str) -> Option<[u8]> from { text } {
+    if !text[at..].starts_with(prefix) { return .None }
+    let from = at + prefix.len()
+    let to = std.bytes.find(text, from, text.len(), end)
+    if to == text.len() { return .None }
+    at = to + end.len()
+    .Some(text[from..to])
+}
+
+/// The reply's value. Split, it is the compact form, with the text before the output as `output_prefix`.
+/// Otherwise it is the full form, with the whole text as `output`.
+fn Process.value(p: Process, split: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(p.text.len() * 2 + 256)
+    if split {
+        out.push('{')
+        p.push_trace(mut out)
+        out.push_bytes(",\"success\":true,")
+        p.push_structured(mut out)
+        out.push_bytes(",\"metadata\":null,\"output_prefix\":")
+        core.json.push_string(mut out, p.text[..p.from])
+    } else {
+        out.push_bytes("{\"output\":")
+        core.json.push_string(mut out, p.text)
+        out.push_bytes(",\"success\":true,")
+        p.push_structured(mut out)
+        out.push_bytes(",\"metadata\":null,")
+        p.push_trace(mut out)
+    }
+    out.push('}')
+    out
+}
+
+fn Process.push_trace(p: Process, mut out: Vec<u8>) {
+    out.push_bytes("\"process_trace\":{\"exit_code\":")
+    out.push_bytes(p.code)
+    out.push_bytes(",\"session_id\":null,\"original_token_count\":")
+    out.push_bytes(p.tokens)
+    out.push_bytes(",\"output_bytes\":")
+    core.json.push_uint(mut out, p.text.len() - p.from)
+    out.push_bytes(",\"wall_time_seconds\":")
+    out.push_bytes(p.seconds)
+    out.push('}')
+}
+
+fn Process.push_structured(p: Process, mut out: Vec<u8>) {
+    out.push_bytes("\"structured_result\":{\"chunk_id\":")
+    core.json.push_string(mut out, p.chunk)
+    out.push_bytes(",\"wall_time_seconds\":")
+    out.push_bytes(p.seconds)
+    out.push_bytes(",\"exit_code\":")
+    out.push_bytes(p.code)
+    out.push_bytes(",\"original_token_count\":")
+    out.push_bytes(p.tokens)
+    out.push_bytes(",\"output\":")
+    core.json.push_string(mut out, p.text[p.from..])
+    out.push('}')
+}
