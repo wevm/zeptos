@@ -13,20 +13,20 @@ namespace workspace.delegate
 /// The mode of a file that the command made, 0o644.
 const NEW_FILE: u32 = 420
 
-struct File { path: Vec<u8>, data: Vec<u8>, mode: u32 = NEW_FILE }
-struct Link { path: Vec<u8>, target: Vec<u8> }
-struct Mode { path: Vec<u8>, mode: u32 }
-struct Move { from: Vec<u8>, to: Vec<u8> }
+pub struct File { pub path: Vec<u8>, pub data: Vec<u8>, pub mode: u32 = NEW_FILE }
+pub struct Link { pub path: Vec<u8>, pub target: Vec<u8> }
+pub struct Mode { pub path: Vec<u8>, pub mode: u32 }
+pub struct Move { pub from: Vec<u8>, pub to: Vec<u8> }
 
 /// Changes as they travel, with the bytes of each file in base64.
-struct Changes {
-    files: Vec<File> = []
-    directories: Vec<Vec<u8>> = []
-    deleted: Vec<Vec<u8>> = []
-    links: Vec<Link> = []
-    modes: Vec<Mode> = []
-    moved: Vec<Move> = []
-    version: Option<Vec<u8>> = .None
+pub struct Changes {
+    pub files: Vec<File> = []
+    pub directories: Vec<Vec<u8>> = []
+    pub deleted: Vec<Vec<u8>> = []
+    pub links: Vec<Link> = []
+    pub modes: Vec<Mode> = []
+    pub moved: Vec<Move> = []
+    pub version: Option<Vec<u8>> = .None
 }
 
 /// What stands at a path of a tree.
@@ -62,7 +62,7 @@ fn is_dropped(kind: Kind, now: Option<Kind>) -> bool { match now { .Some(k) => k
 fn kind_at(kinds: std.OrderedMap<Vec<u8>, Kind>, path: Vec<u8>) -> Option<Kind> { kinds.get_cloned(path) }
 
 /// The changes against the mount of a tree that started from `base` and now holds `tree`.
-fn record(base: Changes, move tree: Changes) -> Changes {
+pub fn record(base: Changes, move tree: Changes) -> Changes {
     let made = kinds_of(base)
     let now = kinds_of(tree)
     // The folders that stand in the tree for one of the mount's: those above an entry of the base, and

@@ -249,6 +249,14 @@ export function hand(options: hand.Options): Plugin.Plugin {
             inTurn = false
             rest()
           },
+          hold() {
+            running++
+            return () => {
+              running--
+              // No end of a turn follows the call of an agent that outlives the session's.
+              if (!inTurn) rest()
+            }
+          },
           // A flagged `exec` or `wait` runs as a cell on the hand, its nested calls beside it,
           // and its calls to the session's plugin tools come back here.
           async run(call: Parameters<Plugin.Workspace['run']>[0]) {
@@ -313,6 +321,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
                 }
               : undefined,
           hand,
+          hold: root.hold,
           offload: description === undefined ? undefined : { codec: load, description },
           async selectHand(signal, rootTurn) {
             // Restored siblings can request the same connection before the first catalog.
@@ -326,6 +335,7 @@ export function hand(options: hand.Options): Plugin.Plugin {
         },
       }
     },
+    handDescribed: description !== undefined,
     handId: id,
     id: id === undefined ? 'hand' : `hand:${id}`,
   })
@@ -443,7 +453,11 @@ export declare namespace hand {
      * @default the model cannot run commands here from a session on another hand
      */
     description?: string | undefined
-    /** A selector for `session.create` and `session.send`. Required for multiple hands. */
+    /**
+     * A selector for `session.create` and `session.send`. One hand of a client may have none if
+     * each other one has a `description`. Every turn then runs on it, and the others only take
+     * `run_on_hand` calls.
+     */
     id?: string | undefined
     /**
      * With `workspace`, closes the connection or ends the command's process this many milliseconds

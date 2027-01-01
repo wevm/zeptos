@@ -159,8 +159,17 @@ export function create<
   for (const list of [defaults, plugins]) {
     const ids = new Set<string>()
     const hands = list.filter((plugin) => 'handId' in plugin)
-    if (hands.length > 1 && hands.some((plugin) => plugin.handId === undefined))
-      throw new Session.InvalidOptionError({ option: 'hand', reason: 'needs an id on each hand' })
+    const unnamed = hands.filter((plugin) => plugin.handId === undefined)
+    if (unnamed.length > 1)
+      throw new Session.InvalidOptionError({
+        option: 'hand',
+        reason: 'needs an id on each hand but one',
+      })
+    if (unnamed.length > 0 && hands.some((plugin) => plugin.handId && !plugin.handDescribed))
+      throw new Session.InvalidOptionError({
+        option: 'hand',
+        reason: 'needs a description on each hand beside one without an id',
+      })
     for (const plugin of list) {
       if (Session.reserved.has(plugin.id)) throw new Plugin.ReservedError({ id: plugin.id })
       if (plugin.clientActions && reserved.has(plugin.id))

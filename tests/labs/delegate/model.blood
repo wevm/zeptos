@@ -1,0 +1,65 @@
+// The core of a delegated call against the executable model in specs/012-delegate/lean/Delegate.lean, whose laws hold
+// for any files and any number of crashes.
+//
+// The cases are every sequence of 4 events and 2,000 seeded runs of 40. In a run three events in four are the one
+// that the phase waits for, so runs cross the end of the call many times.
+namespace delegate_lab
+
+/// Each event and its name in the model.
+const EVENTS: [(str, core.delegate.Event); 10] = [
+    ("pass", .Pass), ("stored_intent", .StoredIntent), ("replied", .Replied), ("stored_result", .StoredResult), ("answered", .Answered),
+    ("committed", .Applied { conflict: false }), ("conflict", .Applied { conflict: true }),
+    ("restarted_none", .Restarted { settled: .Pending }), ("restarted_ok", .Restarted { settled: .Success }),
+    ("restarted_conflict", .Restarted { settled: .Conflict }),
+]
+
+pub fn cases() -> lean.Lines {
+    let lines = lean.Lines {}
+    for n in 0..10_000 {
+        let s = core.delegate.State {}
+        for place in [1000u64, 100, 10, 1] { ask_model(mut lines, mut s, n / place % 10) }
+        lines.end_case()
+    }
+    let rng = std.rand.seeded(20261225)
+    for _ in 0..2000 {
+        let s = core.delegate.State {}
+        for _ in 0..40 {
+            let event = if rng.below(4) == 0 { rng.below(10) } else { due(mut rng, s.phase) }
+            ask_model(mut lines, mut s, event)
+        }
+        lines.end_case()
+    }
+    lines
+}
+
+/// The event that the phase waits for, or a restart once the call ended.
+fn due(mut rng: std.rand.Rng, phase: core.delegate.Phase) -> u64 {
+    match phase {
+        .Idle => 0,
+        .Based => 1,
+        .Sent => 2,
+        .Ran => 3,
+        .Saved => 5 + rng.below(2),
+        .Landed | .Unknown => 7 + rng.below(3),
+    }
+}
+
+/// Steps the core, and writes the event, the plan and the state after it.
+fn ask_model(mut lines: lean.Lines, mut s: core.delegate.State, event: u64) {
+    let plan = step(mut s, EVENTS[event].1)
+    lines.cases.push_bytes(EVENTS[event].0)
+    lines.cases.push(' ')
+    lines.answers.push_bytes(match plan {
+        .Nothing => "none",
+        .WriteBase => "write_base",
+        .Send => "send",
+        .Save => "save",
+        .Answer => "answer",
+        .Apply => "apply",
+        .Settle(_) => "settle ",
+        .Interrupt => "interrupt",
+    })
+    if plan is .Settle(outcome) { lines.answers.push_bytes(outcome_name(outcome)) }
+    lines.answers.push_bytes(shown(s))
+    lines.answers.push(';')
+}

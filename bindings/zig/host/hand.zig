@@ -427,7 +427,9 @@ pub const Hand = struct {
     idle_ms: ?u32 = null,
     /// The session's turn used the hand and has not ended.
     in_turn: bool = false,
-    /// The task that parks the hand, which only the session's thread starts and cancels.
+    /// How many `run_on_hand` calls of agents use the hand. Each pauses between its requests.
+    agent_calls: u32 = 0,
+    /// The task that parks the hand.
     idle: ?std.Io.Future(void) = null,
     /// The ledger of the requests. A request's slot there is its flight, and its frames carry the id
     /// in its flight.
@@ -736,7 +738,7 @@ pub const Hand = struct {
     }
 
     pub fn close(self: *Hand) void {
-        if (self.idle) |*idle| idle.cancel(self.io);
+        self.stopIdle();
         // A close with no payload.
         if (self.wire != .down and self.reader.sendClose()) self.writeFrame(.close, "") catch {};
         self.hangUp();
@@ -865,18 +867,50 @@ pub const Hand = struct {
         if (self.leaveTurn()) self.restLater();
     }
 
+    /// Notes that an agent's `run_on_hand` call uses the hand, which then stays until `endCall`.
+    /// Several agents may call it at once.
+    pub fn beginCall(self: *Hand) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.agent_calls += 1;
+    }
+
+    /// Ends what `beginCall` began, and counts `idle_ms` from here. While the session's own turn
+    /// uses the hand, its end counts.
+    pub fn endCall(self: *Hand) void {
+        self.stopIdle();
+        {
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            self.agent_calls -= 1;
+        }
+        self.restLater();
+    }
+
     /// Returns whether the hand is still connected, or not yet.
     fn leaveTurn(self: *Hand) bool {
-        if (self.idle) |*idle| idle.cancel(self.io);
-        self.idle = null;
+        self.stopIdle();
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         self.in_turn = false;
         return !self.parked;
     }
 
+    fn stopIdle(self: *Hand) void {
+        self.mutex.lockUncancelable(self.io);
+        var idle = self.idle;
+        self.idle = null;
+        self.mutex.unlock(self.io);
+        // `rest` takes the mutex, so the wait for its end must not hold it.
+        if (idle) |*task| task.cancel(self.io);
+    }
+
     fn restLater(self: *Hand) void {
         const ms = self.idle_ms orelse return;
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        // Another caller's wait counts from its own start, and starts over with each request.
+        if (self.in_turn or self.idle != null) return;
         // Without a task the hand stays until `close`.
         self.idle = self.io.concurrent(rest, .{ self, ms }) catch null;
     }
@@ -910,7 +944,7 @@ pub const Hand = struct {
                 self.io.sleep(.fromMilliseconds(ms), .awake) catch return;
             }
             if (self.in_turn or self.parked) return;
-            if (self.next_id != seen or self.active > 0 or self.busy) continue;
+            if (self.next_id != seen or self.active > 0 or self.busy or self.agent_calls > 0) continue;
             // A request that comes meanwhile waits for `busy`, then reaches the hand again.
             self.busy = true;
             self.ledger.dropped();
