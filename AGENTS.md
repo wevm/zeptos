@@ -271,6 +271,8 @@ blood test                            # the inner loop, which runs only what a c
 tools/reference.sh                    # build the Zig engine that is the oracle, and print its folder
 tools/wasm/build.sh mcp /tmp/mcp.wasm # one Wasm module of the JavaScript package
 node tools/differential/main.ts mcp ZIG.wasm /tmp/mcp.wasm   # the same calls on both engines
+tools/library.sh x86_64-linux-gnu /tmp/libzeptos.a   # the C library, for `zig build ... -Dlibrary=/tmp/libzeptos.a`
+node tools/harness/main.ts --check    # the texts of the harnesses against their captured files
 ```
 
 ### Blood toolchain
@@ -287,7 +289,8 @@ node tools/differential/main.ts mcp ZIG.wasm /tmp/mcp.wasm   # the same calls on
 - **One package per layer,** with the import rules of [Layers](#layers). A package root is flat, without `src/` (ST 2). `core`, `mcp` and the other pure packages declare `caps: []`.
 - **Folder is the namespace.** A module with its own API is a folder, such as `blood/core/json/` in `namespace core.json`. Split a large module into files of one concept each inside that folder.
 - **`blood/capi` is the only package with exports.** `NAME.c` defines a library's C symbols, checks each pointer and owns each result, and `NAME.blood` exports `zeptos_blood_NAME_*` for it. A Blood export returns 0 for no result and fills a result through `Shim`. The symbols, their arguments and the bytes they return are those of the Zig library, so the TypeScript and Swift suites run on either.
-- **Name one module's files `NAME.blood` and `NAME_part.blood`.** `tools/wasm/build.sh` compiles only those.
+- **Name one module's files `NAME.blood` and `NAME_part.blood`.** `tools/wasm/build.sh` compiles only those. A file belongs to the longest module that its name starts with.
+- **Put test-only exports in `tools/differential/probes`,** never in `blood/capi`. `tools/wasm/build.sh probe_NAME` builds one, and `tools/differential/oracle/build.sh probe_NAME` builds the Zig side.
 - **Open each file with a comment above `namespace`.** It states the module's responsibility, its laws if it has a packet, and what it departs from. A ported file names its `.zig` counterpart at `1ae7751b` there once.
 - **Write Blood, not Zig in Blood's syntax.** Port the contract: read the Zig module, its packet and its tests, then design owned structs, `Vec`, enums with payloads and typed indices. A script may generate data tables, not function bodies. Zig's caller buffers, out pointers, arenas and `bool` success results have no place here.
 - **Tests live in `foo_tests.blood`** beside `foo.blood`.
