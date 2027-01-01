@@ -21,3 +21,26 @@ pub fn trim(text: [u8], drop: [u8]) -> [u8] from { text } {
 }
 
 pub fn holds(text: [u8], c: u8) -> bool { std.bytes.find_byte(text, 0, text.len(), c) != text.len() }
+
+/// The value of a decimal integer from 0 to `most` in the grammar of Zig's `std.fmt.parseInt`, which
+/// the texts of prices and models follow: one sign may lead, and `_` may stand between digits.
+pub fn parse_uint(text: [u8], most: u64) -> Option<u64> {
+    let signed = !text.is_empty() && (text[0] == '+' || text[0] == '-')
+    let digits = text[if signed { 1 } else { 0 }..]
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let v: u64 = 0
+    for c in digits {
+        if c == '_' { continue }
+        if c < '0' || c > '9' { return .None }
+        let digit = (c - '0').to_u64()
+        if digit > most || v > (most - digit) / 10 { return .None }
+        v = v * 10 + digit
+    }
+    if signed && text[0] == '-' && v > 0 { .None } else { .Some(v) }
+}
+
+/// The part of `text` before its first `mark`, and the part after it when it holds one.
+pub fn cut(text: [u8], mark: u8) -> ([u8], Option<[u8]>) from { text } {
+    let at = std.bytes.find_byte(text, 0, text.len(), mark)
+    if at == text.len() { (text, .None) } else { (text[..at], .Some(text[at + 1..])) }
+}

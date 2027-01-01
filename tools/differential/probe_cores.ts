@@ -9,6 +9,7 @@ import * as Cells from './internal/cores/Cells.ts'
 import * as Classify from './internal/cores/Classify.ts'
 import * as Compaction from './internal/cores/Compaction.ts'
 import * as Journal from './internal/cores/Journal.ts'
+import * as Price from './internal/cores/Price.ts'
 import * as Queue from './internal/cores/Queue.ts'
 import * as Record from './internal/cores/Record.ts'
 import * as Retry from './internal/cores/Retry.ts'
@@ -28,6 +29,7 @@ const scripts = {
   classify: Classify.script,
   compaction: Compaction.script,
   journal: Journal.script,
+  price: Price.script,
   queue: Queue.script,
   record: Record.script,
   retry: Retry.script,

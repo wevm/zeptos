@@ -1,0 +1,118 @@
+// What a model call costs at its provider's list price. Ports src/core/price.zig at 1ae7751b.
+//
+// A price is a text, so a host passes on what the catalog or a caller wrote and only this file reads
+// it: `INPUT/OUTPUT/CACHE_READ/CACHE_WRITE` in dollars for a million tokens, such as `4/20/0.2/5`. A
+// cache part may be missing or empty, and then costs what input costs. A longer context may cost more:
+// `2/10/0.2>272000:4/15/0.4` charges the second rates for a whole call whose input, cached tokens
+// included, passes 272,000 tokens.
+//
+// Costs add up in pico-dollars, millionths of a dollar for a million tokens, so the sums are exact.
+namespace core.price
+
+/// The most rates one price holds: its own and those of longer contexts.
+const MAX_TIERS: u64 = 4
+/// The highest rate, a million dollars for a million tokens. It keeps a call's cost in a `u64`.
+const MAX_RATE: u64 = 1_000_000_000_000
+const PICOS: u64 = 1_000_000_000_000
+
+/// The tokens of one model call, as its provider counts them.
+@derive(Copy, Eq, Show, Default)
+pub struct Usage {
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+}
+
+/// Pico-dollars for one token of each kind, for a call whose context passes `above` tokens.
+@derive(Copy, Eq, Show)
+struct Tier {
+    above: u64 = 0
+    rates: Usage
+}
+
+@derive(Eq, Show)
+pub struct Price {
+    /// The first tier holds for every context, and each later one for a longer context.
+    tiers: Vec<Tier>
+}
+
+/// Reads a price's text, or returns none for another form.
+pub fn parse(text: [u8]) -> Option<Price> {
+    let p = Price { tiers: [] }
+    let rest: Option<[u8]> = .Some(text)
+    while rest is .Some(left) {
+        let count = p.tiers.len()
+        if count == MAX_TIERS { return .None }
+        let (part, after) = core.text.cut(left, '>')
+        rest = after
+        if count == 0 {
+            p.tiers.push(Tier { rates: read_rates(part)? })
+            continue
+        }
+        let (above, rates) = core.text.cut(part, ':')
+        let tier = Tier { above: core.text.parse_uint(above, std.u32.MAX.to_u64())?, rates: read_rates(rates?)? }
+        if tier.above <= p.tiers[count - 1].above { return .None }
+        p.tiers.push(tier)
+    }
+    .Some(p)
+}
+
+/// The cost of one call in pico-dollars.
+pub fn Price.cost(p: Price, u: Usage) -> u64 {
+    assert !p.tiers.is_empty()
+    let context = u.input.saturating_add(u.cache_read).saturating_add(u.cache_write)
+    let rates = p.tiers[0].rates
+    for tier in p.tiers { if context > tier.above { rates = tier.rates } }
+    u.input.saturating_mul(rates.input)
+        .saturating_add(u.output.saturating_mul(rates.output))
+        .saturating_add(u.cache_read.saturating_mul(rates.cache_read))
+        .saturating_add(u.cache_write.saturating_mul(rates.cache_write))
+}
+
+fn read_rates(text: [u8]) -> Option<Usage> {
+    let (first, rest) = core.text.cut(text, '/')
+    let input = read_rate(first)?
+    let (second, caches) = core.text.cut(rest?, '/')
+    let output = read_rate(second)?
+    let (read, last) = core.text.cut(caches ?? b"", '/')
+    let write = last ?? b""
+    // A fifth part leaves a slash in the last rate, which no rate holds.
+    .Some(Usage {
+        input,
+        output,
+        cache_read: if read.is_empty() { input } else { read_rate(read)? },
+        cache_write: if write.is_empty() { input } else { read_rate(write)? },
+    })
+}
+
+/// Dollars with at most six decimals, as pico-dollars for a token.
+fn read_rate(text: [u8]) -> Option<u64> {
+    let (whole, decimals) = core.text.cut(text, '.')
+    let rate = core.text.parse_uint(whole, std.u32.MAX.to_u64())? * 1_000_000
+    if decimals is .Some(digits) {
+        if digits.is_empty() || digits.len() > 6 { return .None }
+        let unit: u64 = 100_000
+        for c in digits {
+            if !core.json.is_digit(c) { return .None }
+            rate += (c - '0').to_u64() * unit
+            unit /= 10
+        }
+    }
+    if rate > MAX_RATE { .None } else { .Some(rate) }
+}
+
+/// Appends pico-dollars as dollars, a JSON number without an exponent or trailing zeros.
+pub fn push_dollars(mut out: Vec<u8>, pico: u64) {
+    core.json.push_uint(mut out, pico / PICOS)
+    let rest = pico % PICOS
+    if rest == 0 { return }
+    out.push('.')
+    let unit = PICOS / 10
+    // Each pass writes one of twelve decimals.
+    while rest > 0 {
+        out.push('0' + (rest / unit).to_u8())
+        rest %= unit
+        unit /= 10
+    }
+}
