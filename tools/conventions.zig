@@ -1,7 +1,7 @@
 //! Measures two of AGENTS.md's conventions as Uphill checks, scored in the `testing` category
 //! of `.agents/uphill/uphill.yaml`, whose descriptions `uphill rules --write` turns into rules.
 //!
-//! - `unit-tests`: one item per Zig file under `src`, which passes when it holds no unit test
+//! - `unit-tests`: one item per Zig file under `bindings/zig`, which passes when it holds no unit test
 //!   (AGENTS.md, Testing). `bindings/zig/sdk/test.zig` drives the SDK against `zeptos-mock`, so it is an
 //!   integration root and skips. A fuzz test, named `fuzz: ...`, stays (AGENTS.md, Testing), and
 //!   a bare `test { ... }` only references declarations, so neither counts.
@@ -22,7 +22,7 @@ pub fn main(init: std.process.Init) !void {
     const w = &out.writer;
 
     var sources: std.ArrayList([]const u8) = .empty;
-    try walk(arena, io, "src", &sources);
+    try walk(arena, io, "bindings/zig", &sources);
     std.mem.sort([]const u8, sources.items, {}, lessThan);
     for (sources.items) |path| {
         if (!std.mem.endsWith(u8, path, ".zig")) continue;

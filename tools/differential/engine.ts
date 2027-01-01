@@ -5,8 +5,8 @@
  * events, byte for byte. A reply is a recorded one of `tests/fixtures` in pieces of any size, whole, cut or damaged.
  * Tools, permits, hooks, cells, timers and stores answer in any order that the engine's contract allows, and a
  * session ends and resumes from its records. Settings change between turns, and some are malformed or refused. A
- * session also switches its model, provider and harness, and cancels a compaction. `stalePrompt` names the one
- * difference that is allowed. Prints each other difference with the call before it, and exits 1.
+ * session also switches its model, provider and harness, and cancels a compaction. `stalePrompt` and `lostText` name
+ * the two differences that are allowed. Prints each other difference with the call before it, and exits 1.
  * @module
  */
 import * as fs from 'node:fs'
@@ -283,7 +283,8 @@ function session(seed: number, oracle: Machine, port: Machine): string | undefin
     const wanted = [`= ${want}`, ...oracle.left.lines]
     const gotten = [`= ${got}`, ...port.left.lines]
     wanted.forEach((line, i) => {
-      if (line !== gotten[i] && stalePrompt(line, gotten[i], fetches)) {
+      if (line !== gotten[i] && lostText(line, gotten[i])) wanted[i] = gotten[i]!
+      else if (line !== gotten[i] && stalePrompt(line, gotten[i], fetches)) {
         stale++
         wanted[i] = gotten[i]!
       }
@@ -544,6 +545,22 @@ function stalePrompt(want: string, got: string | undefined, fetches: readonly st
   const rest = port.messages.toSpliced(own, 1).join()
   const earlier = (message: string) => message.startsWith(genericPrompt) || fetches.some((line) => readRequest(line)?.messages.at(-1) === message)
   return zig.messages.some((message, i) => message !== claudePrompt && zig.messages.toSpliced(i, 1).join() === rest && earlier(message))
+}
+
+/**
+ * Zig reports a refusal whose status and body need more than 256 bytes as its format, `HTTP {d}: {s}`, and loses both.
+ * The port reports them. Everything around the text is the same.
+ */
+function lostText(want: string, got: string | undefined): boolean {
+  const format = 'HTTP {d}: {s}'
+  const at = want.indexOf(format)
+  if (at < 0 || !got) return false
+
+  const after = want.slice(at + format.length)
+  if (!got.startsWith(want.slice(0, at)) || !got.endsWith(after)) return false
+
+  const text = got.slice(at, got.length - after.length)
+  return text.length > 200 && /^HTTP \d{3}: /.test(text)
 }
 
 /** The messages of a request, and the rest of it without its digest. None for a request that is no JSON. */

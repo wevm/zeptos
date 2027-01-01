@@ -178,7 +178,7 @@ documentation:
 testing:
   # tools/conventions.zig writes zeptos's two checks here, and the typescript pack writes its own.
   run: "${ZIG:-zig} build conventions"
-  # One item per Zig file under src, which passes without a named test outside the fuzz tests.
+  # One item per Zig file under bindings/zig, which passes without a named test outside the fuzz tests.
   # bindings/zig/sdk/test.zig drives the SDK against zeptos-mock and skips.
   unit-tests:
     title: "No unit tests"

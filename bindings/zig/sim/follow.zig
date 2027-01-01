@@ -166,10 +166,24 @@ const Process = struct {
     /// The server streams every new row to it.
     streaming: bool = false,
     host: ?*Host = null,
+    /// The brain it runs, on its server or beside its follower.
+    brain: ?*Brain = null,
     /// The user closes the app.
     closing: bool = false,
     done: bool = false,
     killed: bool = false,
+
+    /// Ends the process where it stands. The system would free its kernel objects with its memory, and the
+    /// kernel of this program holds at most 65,535 at once, so the run closes them.
+    fn kill(p: *Process) void {
+        if (p.brain) |brain| brain.owner.log.deinit();
+        if (p.host) |h| if (!p.done) {
+            if (h.follower.owner) |*owner| owner.log.deinit();
+            h.follower.device.deinit();
+        };
+        p.w.sim.killProcess(p.number);
+        p.killed = true;
+    }
 
     fn store(p: *Process) Store {
         return .{
@@ -686,7 +700,10 @@ const Brain = struct {
         };
         var b: Brain = .{ .p = p, .owner = owner };
         // The lease ends at its deadline. A release would say that no turn is open.
-        b.load() catch return null;
+        b.load() catch {
+            b.deinit();
+            return null;
+        };
         const place = if (p.device) |d| d.number else 0;
         w.note("p{d} is the brain", .{p.number});
         if (w.last_brain) |last| totals.moves += @intFromBool(last != place);
@@ -697,6 +714,11 @@ const Brain = struct {
             if (turn.admitted and !turn.ended and w.chance(64)) turn.shown = false;
         }
         return b;
+    }
+
+    fn deinit(b: *Brain) void {
+        b.p.brain = null;
+        b.owner.deinit(b.p.heap.allocator());
     }
 
     fn load(b: *Brain) !void {
@@ -847,6 +869,7 @@ const Led = struct {
             .mailbox = .init(gpa, io, .{ .ctx = null, .heard = unheard }),
             .task = undefined,
         };
+        p.brain = &led.brain;
         led.task = try io.concurrent(run, .{led});
         return led;
     }
@@ -902,6 +925,8 @@ fn serve(p: *Process) void {
     const w = p.w;
     defer p.done = true;
     var brain = (Brain.open(p) catch return w.fail("out of memory", .{})) orelse return;
+    p.brain = &brain;
+    defer brain.deinit();
     var quiet_at = w.nowMs() + w.below(1000);
     while (true) {
         const turns = brain.turns.items.len;
@@ -992,6 +1017,7 @@ const Host = struct {
         const h = of(ctx);
         if (!h.brain.?.ended) return true;
         h.brain.?.close();
+        h.brain.?.brain.deinit();
         h.brain = null;
         return false;
     }
@@ -1002,6 +1028,7 @@ const Host = struct {
         led.close();
         h.brain = null;
         if (!led.ended) _ = led.brain.release();
+        led.brain.deinit();
     }
 
     fn admit(ctx: ?*anyopaque, command: []const u8, after: u32) sdk.follow.Admission {
@@ -1400,8 +1427,7 @@ fn strike(w: *World) !void {
     w.crashes_left -= 1;
     totals.crashes += 1;
     w.note("p{d} crashes", .{p.number});
-    w.sim.killProcess(p.number);
-    p.killed = true;
+    p.kill();
 }
 
 /// The clock of a device's idle process passes the term of the one that syncs, so it takes the
@@ -1518,7 +1544,7 @@ fn runSeed(gpa: std.mem.Allocator, seed: u64, trace: bool) !?[]const u8 {
     const calm_at: i64 = if (w.chance(16)) 0 else 5000 + w.below(35_000);
     try drive(&w, calm_at);
     for (w.processes.items) |p| if (!p.killed) {
-        if (Sim.finished(p.future.?)) p.future.?.await(sim.io()) else sim.killProcess(p.number);
+        if (Sim.finished(p.future.?)) p.future.?.await(sim.io()) else p.kill();
     };
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
