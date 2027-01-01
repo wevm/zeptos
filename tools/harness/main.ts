@@ -54,7 +54,7 @@ for (const [name, parts] of Object.entries(outputs)) {
   const text = [
     '// Written by tools/harness/main.ts from the files in src/core/harness. Do not edit it.',
     `namespace core.harness.${name.replace('/', '.')}\n`,
-    parts.join('\n'),
+    `${parts.join('\n').trimEnd()}\n`,
   ].join('\n')
   if (!process.argv.includes('--check')) {
     Fs.mkdirSync(Path.dirname(path), { recursive: true })

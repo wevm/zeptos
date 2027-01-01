@@ -24,4 +24,3 @@ const PERMISSIONS: core.harness.Text = core.harness.Text { from: 8, to: 9 }
 
 /// Full access, for a host that asks before a call.
 const PERMISSIONS_ASK: core.harness.Text = core.harness.Text { from: 9, to: 11 }
-

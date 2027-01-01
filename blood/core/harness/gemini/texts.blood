@@ -18,4 +18,3 @@ const SYSTEM: core.harness.Text = core.harness.Text { from: 0, to: 1 }
 
 /// The harness's own tools.
 const TOOLS: core.harness.Text = core.harness.Text { from: 1, to: 10 }
-

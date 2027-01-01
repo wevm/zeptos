@@ -165,4 +165,3 @@ const SCHEMAS_REST: [core.harness.Text; 24] = [
     core.harness.Text { from: 425, to: 425 },
     core.harness.Text { from: 425, to: 425 },
 ]
-

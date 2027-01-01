@@ -26,4 +26,3 @@ const TOOLS: core.harness.Text = core.harness.Text { from: 1, to: 31 }
 
 /// What comes before a summary.
 const SUMMARY_PREFIX: core.harness.Text = core.harness.Text { from: 32, to: 33 }
-

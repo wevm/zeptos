@@ -136,4 +136,3 @@ const PROMPTS: [core.harness.Text; 6] = [
 
 /// What comes before a summary.
 const SUMMARY_PREFIX: core.harness.Text = core.harness.Text { from: 736, to: 737 }
-

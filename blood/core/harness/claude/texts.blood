@@ -147,4 +147,3 @@ const TOOLS_REST: core.harness.Text = core.harness.Text { from: 219, to: 241 }
 
 /// `TOOLS` for a model that works through Bash.
 const TOOLS_STEERED: core.harness.Text = core.harness.Text { from: 87, to: 157 }
-
