@@ -3,10 +3,10 @@ namespace capi
 
 @export("zeptos_blood_engine_internals")
 pub fn engine_internals(raw: u64, reply: u64) -> u32 needs { Shim } {
-    let .Claimed((lease, e)) = move std.hot.try_box_lease<engine.Engine>(raw, ENGINE) else { return 0 }
+    let .Claimed((lease, held)) = move std.hot.try_box_lease<Box<engine.Engine>>(raw, ENGINE) else { return 0 }
     let out: Vec<u8> = []
-    e.push_internals(mut out)
-    std.hot.box_restore(move lease, move e)
+    held.view().push_internals(mut out)
+    std.hot.box_restore(move lease, move held)
     Shim.give(reply, out)
 }
 
