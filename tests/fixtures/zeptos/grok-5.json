@@ -1,0 +1,86 @@
+[
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grokv1\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv1\", \"status\": \"in_progress\", \"summary\": []}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv1\", \"status\": \"completed\", \"summary\": [], \"encrypted_content\": \"ZW5jcnlwdGVk1==\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grokv1_1\", \"call_id\": \"call-v1-0\", \"name\": \"run_terminal_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 1, \"item_id\": \"fc_grokv1_1\", \"delta\": \"{\\\"command\\\": \\\"seq 1 900\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 1, \"item_id\": \"fc_grokv1_1\", \"arguments\": \"{\\\"command\\\": \\\"seq 1 900\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grokv1_1\", \"call_id\": \"call-v1-0\", \"name\": \"run_terminal_command\", \"arguments\": \"{\\\"command\\\": \\\"seq 1 900\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grokv1\", \"status\": \"completed\", \"model\": \"grok-5-beta\", \"output\": [], \"usage\": {\"input_tokens\": 255999, \"input_tokens_details\": {\"cached_tokens\": 200000}, \"output_tokens\": 40, \"output_tokens_details\": {\"reasoning_tokens\": 20}, \"total_tokens\": 256039}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grokv2\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv2\", \"status\": \"in_progress\", \"summary\": []}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv2\", \"status\": \"completed\", \"summary\": [], \"encrypted_content\": \"ZW5jcnlwdGVk2==\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"message\", \"id\": \"msg_grokv2\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 1, \"item_id\": \"msg_grokv2\", \"content_index\": 0, \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"message\", \"id\": \"msg_grokv2\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grokv2\", \"status\": \"completed\", \"model\": \"grok-5-beta\", \"output\": [], \"usage\": {\"input_tokens\": 256000, \"input_tokens_details\": {\"cached_tokens\": 255000}, \"output_tokens\": 40, \"output_tokens_details\": {\"reasoning_tokens\": 20}, \"total_tokens\": 256040}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grokv3\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv3\", \"status\": \"in_progress\", \"summary\": []}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv3\", \"status\": \"completed\", \"summary\": [], \"encrypted_content\": \"ZW5jcnlwdGVk3==\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grokv3_1\", \"call_id\": \"call-v3-0\", \"name\": \"run_terminal_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 1, \"item_id\": \"fc_grokv3_1\", \"delta\": \"{\\\"command\\\": \\\"echo hi\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 1, \"item_id\": \"fc_grokv3_1\", \"arguments\": \"{\\\"command\\\": \\\"echo hi\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grokv3_1\", \"call_id\": \"call-v3-0\", \"name\": \"run_terminal_command\", \"arguments\": \"{\\\"command\\\": \\\"echo hi\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grokv3\", \"status\": \"completed\", \"model\": \"grok-5-beta\", \"output\": [], \"usage\": {\"input_tokens\": 450000, \"input_tokens_details\": {\"cached_tokens\": 256000}, \"output_tokens\": 40, \"output_tokens_details\": {\"reasoning_tokens\": 20}, \"total_tokens\": 450040}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grokv4\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv4\", \"status\": \"in_progress\", \"summary\": []}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv4\", \"status\": \"completed\", \"summary\": [], \"encrypted_content\": \"ZW5jcnlwdGVk4==\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grokv4_1\", \"call_id\": \"call-v4-0\", \"name\": \"run_terminal_command\", \"arguments\": \"\", \"status\": \"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\": \"response.function_call_arguments.delta\", \"output_index\": 1, \"item_id\": \"fc_grokv4_1\", \"delta\": \"{\\\"command\\\": \\\"echo hi\\\"}\"}\n\nevent: response.function_call_arguments.done\ndata: {\"type\": \"response.function_call_arguments.done\", \"output_index\": 1, \"item_id\": \"fc_grokv4_1\", \"arguments\": \"{\\\"command\\\": \\\"echo hi\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"function_call\", \"id\": \"fc_grokv4_1\", \"call_id\": \"call-v4-0\", \"name\": \"run_terminal_command\", \"arguments\": \"{\\\"command\\\": \\\"echo hi\\\"}\", \"status\": \"completed\"}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grokv4\", \"status\": \"completed\", \"model\": \"grok-5-beta\", \"output\": [], \"usage\": {\"input_tokens\": 470000, \"input_tokens_details\": {\"cached_tokens\": 450000}, \"output_tokens\": 40, \"output_tokens_details\": {\"reasoning_tokens\": 20}, \"total_tokens\": 470040}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grokv5\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv5\", \"status\": \"in_progress\", \"summary\": []}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv5\", \"status\": \"completed\", \"summary\": [], \"encrypted_content\": \"ZW5jcnlwdGVk5==\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"message\", \"id\": \"msg_grokv5\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 1, \"item_id\": \"msg_grokv5\", \"content_index\": 0, \"delta\": \"Goal: print hi. Done: `seq 1 900` printed 1 to 900. Next: report hi.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"message\", \"id\": \"msg_grokv5\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Goal: print hi. Done: `seq 1 900` printed 1 to 900. Next: report hi.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grokv5\", \"status\": \"completed\", \"model\": \"grok-5-beta\", \"output\": [], \"usage\": {\"input_tokens\": 470100, \"input_tokens_details\": {\"cached_tokens\": 470000}, \"output_tokens\": 40, \"output_tokens_details\": {\"reasoning_tokens\": 20}, \"total_tokens\": 470140}}}\n\n"
+  }
+ },
+ {
+  "request": {
+   "method": "POST",
+   "path": "/v1/responses",
+   "body": null
+  },
+  "response": {
+   "status": 200,
+   "headers": {
+    "content-type": "text/event-stream"
+   },
+   "body": "event: response.created\ndata: {\"type\": \"response.created\", \"response\": {\"id\": \"resp_grokv6\", \"status\": \"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv6\", \"status\": \"in_progress\", \"summary\": []}}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": {\"type\": \"reasoning\", \"id\": \"rs_grokv6\", \"status\": \"completed\", \"summary\": [], \"encrypted_content\": \"ZW5jcnlwdGVk6==\"}}\n\nevent: response.output_item.added\ndata: {\"type\": \"response.output_item.added\", \"output_index\": 1, \"item\": {\"type\": \"message\", \"id\": \"msg_grokv6\", \"role\": \"assistant\", \"status\": \"in_progress\", \"content\": []}}\n\nevent: response.output_text.delta\ndata: {\"type\": \"response.output_text.delta\", \"output_index\": 1, \"item_id\": \"msg_grokv6\", \"content_index\": 0, \"delta\": \"Done.\"}\n\nevent: response.output_item.done\ndata: {\"type\": \"response.output_item.done\", \"output_index\": 1, \"item\": {\"type\": \"message\", \"id\": \"msg_grokv6\", \"role\": \"assistant\", \"status\": \"completed\", \"content\": [{\"type\": \"output_text\", \"text\": \"Done.\", \"annotations\": []}]}}\n\nevent: response.completed\ndata: {\"type\": \"response.completed\", \"response\": {\"id\": \"resp_grokv6\", \"status\": \"completed\", \"model\": \"grok-5-beta\", \"output\": [], \"usage\": {\"input_tokens\": 1500, \"input_tokens_details\": {\"cached_tokens\": 0}, \"output_tokens\": 40, \"output_tokens_details\": {\"reasoning_tokens\": 20}, \"total_tokens\": 1540}}}\n\n"
+  }
+ }
+]
