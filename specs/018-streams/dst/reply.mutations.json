@@ -1,29 +1,29 @@
 {
-  "about": "Planted bugs in src/reply.zig that bindings/zig/sim/streams.zig must catch. `zig build mutate -Dpackets=sim-streams` requires the simulation to catch each.",
-  "file": "src/reply.zig",
+  "about": "Planted bugs in src/reply/reply.blood that bindings/zig/sim/streams.zig must catch. `zig build mutate -Dpackets=sim-streams` requires the simulation to catch each.",
+  "file": "src/reply/reply.blood",
   "code": [
     {
       "id": "blank_text_kept",
       "breaks": "history holds no blank text block, which the Messages API refuses",
-      "find": ".text => if (self.drop_blank and blank(",
-      "replace": ".text => if (false and blank("
+      "find": "if core.families.ANTHROPIC && r.drop_blank && is_blank(",
+      "replace": "if false && is_blank("
     },
     {
       "id": "partial_input_kept",
       "breaks": "history is JSON after a reply cut off inside a call",
-      "find": "        if (!std.mem.startsWith(u8, input, \"{\") or\n            !try std.json.validate(self.gpa, input))",
-      "replace": "        if (input.len == 0)"
+      "find": "let good = input.starts_with(\"{\") && core.json.valid(input)",
+      "replace": "let good = !input.is_empty()"
     },
     {
       "id": "spaces_in_strings_dropped",
       "breaks": "an input keeps the white space inside its strings",
-      "find": "if (!quoted and std.ascii.isWhitespace(c)) continue;",
-      "replace": "if (std.ascii.isWhitespace(c)) continue;"
+      "find": "        let c = content[i]\n",
+      "replace": "        let c = content[i]\n        if c == ' ' || c >= 9 && c <= 13 { continue }\n"
     },
     {
       "id": "empty_input_missing",
       "breaks": "a call without input takes an empty object",
-      "find": "if (self.len() == self.input_start) try self.raw(\"{}\");",
+      "find": "    if r.content.len() == start { r.raw(\"{}\")? }\n",
       "replace": ""
     }
   ]

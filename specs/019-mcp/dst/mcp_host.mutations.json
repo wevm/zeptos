@@ -161,8 +161,8 @@
     {
       "id": "renewal_not_announced",
       "breaks": "M4: a new session's opening ends with its notification",
-      "find": "        try c.postNotice(mcp, arena, body.written(), method, session);\n",
-      "replace": ""
+      "find": "        try c.postNotice(mcp, arena, notice, method, session);\n",
+      "replace": "        _ = notice;\n"
     },
     {
       "id": "renewed_name_lent",

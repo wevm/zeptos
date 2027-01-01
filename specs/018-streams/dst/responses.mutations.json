@@ -1,48 +1,48 @@
 {
-  "about": "Planted bugs in src/core/protocol/openai_responses.zig that bindings/zig/sim/streams.zig must catch. `zig build mutate -Dpackets=sim-streams` requires the simulation to catch each.",
-  "file": "src/core/protocol/openai_responses.zig",
+  "about": "Planted bugs in src/core/protocol/responses/reducer.blood that bindings/zig/sim/streams.zig must catch. `zig build mutate -Dpackets=sim-streams` requires the simulation to catch each.",
+  "file": "src/core/protocol/responses/reducer.blood",
   "code": [
     {
       "id": "late_message_end_fails",
       "breaks": "a message may end after the calls that follow it",
-      "find": "if (item_kind == .message and self.ended == indexOf(event)) {",
-      "replace": "if (false and self.ended == indexOf(event)) {"
+      "find": "if r.ended is .Some(at) && at == index {",
+      "replace": "if r.ended is .Some(at) && at == index && false {"
     },
     {
       "id": "unknown_item_fails",
       "breaks": "a later item type fails no reply",
-      "find": "            else => self.unread(data),",
-      "replace": "            else => error.InvalidEvent,"
+      "find": "    let .Some(event) = read else { return r.unread(data)? }\n",
+      "replace": "    let .Some(event) = read else { fail .InvalidEvent }\n"
     },
     {
       "id": "late_text_lost",
       "breaks": "text that comes only with its finished item is kept",
-      "find": "if (parts.len == 1) break :text value(parts[0].text) orelse \"\";",
-      "replace": "if (parts.len == 1) break :text \"\";"
+      "find": "{ return r.content[0].text ?? core.text.Range {} }",
+      "replace": "{ return core.text.Range {} }"
     },
     {
       "id": "late_text_doubled",
       "breaks": "streamed text is not taken twice",
-      "find": "                if (open.streamed) return .{ .item_done = .{ .index = open.index, .rest = \"\" } };\n",
-      "replace": ""
+      "find": "let done = if open.streamed { absent } else if kind == .Message",
+      "replace": "let done = if kind == .Message"
     },
     {
       "id": "late_arguments_lost",
       "breaks": "arguments that come only with their finished item are kept",
-      "find": ".function_call => value(item.arguments) orelse \"\",",
-      "replace": ".function_call => \"\","
+      "find": "(.FunctionCall, item[ARGUMENTS] ?? absent)",
+      "replace": "(.FunctionCall, absent)"
     },
     {
       "id": "incomplete_completes",
       "breaks": "a reply cut at its token limit runs no call",
-      "find": "                    .length\n",
-      "replace": "                    if (self.calls > 0) .tool_calls else .length\n"
+      "find": "                .Length\n",
+      "replace": "                if r.called { .ToolCalls } else { .Length }\n"
     },
     {
       "id": "unknown_event_fails",
       "breaks": "a later item type fails no reply",
-      "find": "orelse return .none;\n        if (kind != .@\"response.output_item.added\"",
-      "replace": "orelse return error.InvalidEvent;\n        if (kind != .@\"response.output_item.added\""
+      "find": "else { return }\n    if kind != .ItemAdded",
+      "replace": "else { fail .InvalidEvent }\n    if kind != .ItemAdded"
     }
   ]
 }
