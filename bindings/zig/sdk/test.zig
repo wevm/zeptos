@@ -8481,6 +8481,16 @@ fn resumeAfter(turn: SweepTurn, after: u32) SweepTurn {
 /// Fails one allocation, the one after `inner.fail_index` others, and allocates again after it.
 const FailsOnce = struct {
     inner: std.testing.FailingAllocator,
+    /// The threads of a turn allocate at once, and two that count together would pass over the index that fails.
+    held: std.atomic.Value(bool) = .init(false),
+
+    fn lock(self: *FailsOnce) void {
+        while (self.held.swap(true, .acquire)) std.atomic.spinLoopHint();
+    }
+
+    fn unlock(self: *FailsOnce) void {
+        self.held.store(false, .release);
+    }
 
     fn allocator(self: *FailsOnce) std.mem.Allocator {
         return .{ .ptr = self, .vtable = &.{
@@ -8493,6 +8503,8 @@ const FailsOnce = struct {
 
     fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
         const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        self.lock();
+        defer self.unlock();
         const failed = self.inner.has_induced_failure;
         const result = self.inner.allocator().rawAlloc(len, alignment, ra);
         if (!failed and self.inner.has_induced_failure)
@@ -8508,6 +8520,8 @@ const FailsOnce = struct {
         ra: usize,
     ) bool {
         const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        self.lock();
+        defer self.unlock();
         return self.inner.allocator().rawResize(memory, alignment, len, ra);
     }
 
@@ -8519,11 +8533,15 @@ const FailsOnce = struct {
         ra: usize,
     ) ?[*]u8 {
         const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        self.lock();
+        defer self.unlock();
         return self.inner.allocator().rawRemap(memory, alignment, len, ra);
     }
 
     fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ra: usize) void {
         const self: *FailsOnce = @ptrCast(@alignCast(ctx));
+        self.lock();
+        defer self.unlock();
         self.inner.allocator().rawFree(memory, alignment, ra);
     }
 };
@@ -8617,7 +8635,10 @@ fn sweepRun(
     }
     var out: std.ArrayList(u8) = .empty;
     for (0..32) |index| {
-        const request = recorded(arena, requests, @intCast(index)) catch break;
+        const request = recorded(arena, requests, @intCast(index)) catch |err| {
+            if (err == error.FileNotFound and index > 0) break;
+            return err;
+        };
         const messages = request.object.get("messages") orelse request.object.get("input").?;
         const text = try std.json.Stringify.valueAlloc(arena, messages, .{});
         try out.appendSlice(arena, try midnight.undated(arena, clock, try steady(arena, text)));
