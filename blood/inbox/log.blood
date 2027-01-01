@@ -248,6 +248,17 @@ pub fn Log.holder(l: Log, now: u64) -> Holder {
     }
 }
 
+/// When the last lease row ends the lease, or 0 when none does.
+pub fn Log.until(l: Log) -> u64 {
+    match l.lease {
+        .Some(held) => held.until,
+        .None => 0,
+    }
+}
+
+/// What this process is to the inbox.
+pub fn Log.role(l: Log) -> core.inbox.Role { l.state.role }
+
 /// The process id of the holder when another process on this machine holds the lease, so the host checks
 /// whether it still runs, or 0. A host that names no machine probes nothing.
 pub fn Log.probe(l: Log, now: u64) -> u32 {
