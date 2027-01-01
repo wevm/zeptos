@@ -11643,6 +11643,31 @@
     ]
   },
   {
+    "name": "cancel-torn-cell",
+    "note": "A cell waits on its nested call while the next model call streams. The process dies once the cancel is stored, before the outcomes that the same append holds. The resumed session stores the nested call's outcome, then the model call's (J3, J12).",
+    "fixture": "zeptos/claude-cell-stall.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 7,
+      "rows": true,
+      "times": 1,
+      "torn": true
+    },
+    "codeMode": true,
+    "workspace": {},
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "until": { "event": "assistant.delta" } },
+      { "cancel": { "requestId": "r1" } },
+      { "reopen": true },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "meta-restart",
     "note": "A running and a queued prompt carry metadata, and the session stops at a yield. A session created on the same store reports each prompt's metadata on its `input.accepted`, and no request holds it.",
     "fixture": "zeptos/queue-full.json",
