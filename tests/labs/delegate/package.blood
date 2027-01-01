@@ -1,0 +1,7 @@
+/// The labs of specs/012-delegate: the core of a delegated call along TLC's graphs, and the cases of that core and of
+/// the record of a command's files for their Lean models.
+Package {
+    name: "delegate_lab"
+    caps: []
+    deps: [Dep { name: "core" }, Dep { name: "graph" }, Dep { name: "lean" }, Dep { name: "workspace" }]
+}

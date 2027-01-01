@@ -5,8 +5,8 @@ beyond those bounds.
 
 `step` is `src/core/delegate`, rule for rule. `World` adds the journal's checkpoint, the hand and
 the sandbox's files, and it changes the call only through `step`. `merge` is Zembed's merge of one
-apply, path by path: what a landing writes, keeps and refuses. `tests/labs/delegate_model_lab.zig`
-compares `step` with the Zig core.
+apply, path by path: what a landing writes, keeps and refuses. `tests/labs/delegate/model.blood`
+compares `step` with the core.
 -/
 
 inductive Phase where
@@ -396,7 +396,7 @@ end World
 /-! ## The executable model
 
 `lean --run Delegate.lean CASES` reads one case per line, the events in order. It prints each plan
-and the state after it, and `tests/labs/delegate_model_lab.zig` compares them with the Zig core's. -/
+and the state after it, and `tests/labs/delegate/model.blood` compares them with the core's. -/
 
 def last {α : Type} [Repr α] (x : α) : String := (reprStr x).splitOn "." |>.getLast!
 
