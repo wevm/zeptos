@@ -401,6 +401,58 @@ test "with plan, sessions run on the saved Claude and ChatGPT logins, shaped for
     try testing.expectError(error.NoLogin, client.session(.{}));
 }
 
+test "a turn on a Claude subscription goes on after a turn_end listener continues it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "home");
+    try tmp.dir.createDirPath(io, "record");
+    const home = try tmp.dir.realPathFileAlloc(io, "home", arena);
+    const record = try tmp.dir.realPathFileAlloc(io, "record", arena);
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "home/claude.json",
+        .data = "{\"version\":1,\"access_token\":\"access-1\",\"refresh_token\":\"refresh-1\"," ++
+            "\"expires_at_ms\":9999999999999}",
+    });
+    {
+        var mock: Mock = try .startWith("replay", "anthropic/two-turns.json", record, true);
+        defer mock.stop() catch |err| std.debug.panic("zeptos-mock: {t}", .{err});
+        var client: zeptos.Client = try .init(testing.allocator, io, .{
+            .providers = &.{
+                zeptos.providers.anthropic(.{ .base_url = mock.url(), .plan = .{ .home = home } }),
+            },
+        });
+        defer client.deinit();
+        var end: Leaving(.turn_end) = .{ .client = &client, .answer = .{ .@"continue" = "Go on." } };
+        try client.on(.turn_end, .{ .ctx = &end, .run = Leaving(.turn_end).run });
+        const session = try client.session(.{});
+        defer session.deinit();
+        _ = try session.send(.{ .prompt = "ping", .request_id = "r1" });
+        const finished = try session.wait("r1");
+        try testing.expectEqualStrings("Hello again.", finished.result.?.ok.message);
+    }
+    // The listener's reason is a message of plain text, which holds no block to cache.
+    const text = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        try std.fs.path.join(arena, &.{ record, "req-1.json" }),
+        arena,
+        .limited(1 << 22),
+    );
+    const Entry = struct { body: []const u8 };
+    const ignore: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+    const entry = try std.json.parseFromSliceLeaky(Entry, arena, text, ignore);
+    const Body = struct { messages: []const struct { role: []const u8, content: std.json.Value } };
+    const body = try std.json.parseFromSliceLeaky(Body, arena, entry.body, ignore);
+    const last = body.messages[body.messages.len - 1];
+    const reason = body.messages[body.messages.len - 2];
+    try testing.expectEqualStrings("system", last.role);
+    try testing.expect(std.mem.indexOf(u8, reason.content.string, "Go on.") != null);
+    const block = last.content.array.items[last.content.array.items.len - 1];
+    try testing.expect(block.object.get("cache_control") != null);
+}
+
 test "an openaiCompatible session runs the generic harness over Chat Completions" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();

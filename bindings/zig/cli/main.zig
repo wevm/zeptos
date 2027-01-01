@@ -1258,9 +1258,10 @@ fn exec(
         const hand_harness: []const u8 = if (codex) "codex" else if (generic) "generic" else if (gemini)
             "gemini"
         else if (grok) "grok" else "claude";
+        const model = options.model orelse engine.default_model;
         host.queue.hand = h;
         host.queue.hand_context = .{
-            .model = options.model.?,
+            .model = model,
             .session_id = session_id,
             .host_context = &host_context,
             .harness = hand_harness,

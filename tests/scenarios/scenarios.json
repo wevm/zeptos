@@ -2989,6 +2989,19 @@
     ]
   },
   {
+    "name": "agents-contract-empty",
+    "note": "A model asks for an object without fields, and the agent submits one.",
+    "fixture": "zeptos/agents-contract-empty.json",
+    "mode": "script",
+    "concurrent": true,
+    "workspace": { "README.md": "# demo\n" },
+    "session": { "id": "s", "model": "custom-claude", "maxDepth": 1 },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "agents-wait",
     "fixture": "zeptos/agents-wait.json",
     "mode": "script",
@@ -9593,6 +9606,22 @@
     ]
   },
   {
+    "name": "codex-apply-patch-raw",
+    "note": "A patch names a line that the file does not hold, and the file's only line ends in five UTF-8 continuation bytes. The patch fails, and the turn goes on.",
+    "fixture": "zeptos/codex-apply-patch-raw.json",
+    "provider": "openai",
+    "workspace": {},
+    "session": {
+      "id": "s",
+      "model": "custom-gpt",
+      "harness": "codex"
+    },
+    "steps": [
+      { "send": { "prompt": "fix it", "requestId": "r1" } },
+      { "wait": "r1" }
+    ]
+  },
+  {
     "name": "codex-error-event",
     "note": "A bare Responses `error` event whose code is neither terminal nor named by a rule retries as a server error, and the next attempt answers.",
     "fixture": "zeptos/codex-error-event.json",
@@ -11611,6 +11640,31 @@
       {
         "wait": "r1"
       }
+    ]
+  },
+  {
+    "name": "cancel-torn-cell",
+    "note": "A cell waits on its nested call while the next model call streams. The process dies once the cancel is stored, before the outcomes that the same append holds. The resumed session stores the nested call's outcome, then the model call's (J3, J12).",
+    "fixture": "zeptos/claude-cell-stall.json",
+    "storeFails": {
+      "prefix": "journal/",
+      "after": 7,
+      "rows": true,
+      "times": 1,
+      "torn": true
+    },
+    "codeMode": true,
+    "workspace": {},
+    "session": {
+      "id": "s",
+      "model": "custom-claude"
+    },
+    "steps": [
+      { "send": { "prompt": "ping", "requestId": "r1" } },
+      { "until": { "event": "assistant.delta" } },
+      { "cancel": { "requestId": "r1" } },
+      { "reopen": true },
+      { "wait": "r1" }
     ]
   },
   {

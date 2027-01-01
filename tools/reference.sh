@@ -5,7 +5,7 @@
 # changes, and a second run builds nothing. It needs Zig 0.17.1 and wasm-opt 133 (tools/ci/install.sh).
 # ZEPTOS_REFERENCE names another folder than ~/.cache/zeptos-reference.
 set -eu
-commit=1dfddad9bd8403daa6aa104f99cbc1a3ee718249
+commit=d8207ed606806fc83fb22cbf36174138b1590a02
 root=$(CDPATH='' cd "$(dirname "$0")/.." && pwd)
 out=${ZEPTOS_REFERENCE:-$HOME/.cache/zeptos-reference}
 if [ "$(cat "$out/built" 2>/dev/null)" != "$commit" ]; then

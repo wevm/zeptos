@@ -150,9 +150,17 @@ export type Scenario = {
   /**
    * The store refuses `times` appends to scopes that start with `prefix` once `after` such appends
    * succeeded, or with `rows` once they wrote `after` rows, as a store that went away does.
+   * With `torn` the append that reaches `after` rows keeps those it has room for, as a process
+   * killed between two rows leaves them.
    */
   storeFails?:
-    | { after: number; prefix: string; rows?: boolean | undefined; times?: number | undefined }
+    | {
+        after: number
+        prefix: string
+        rows?: boolean | undefined
+        times?: number | undefined
+        torn?: boolean | undefined
+      }
     | undefined
   /** Host tools the client declares with `tools()`. */
   tools?: readonly ToolSpec[] | undefined
@@ -349,6 +357,14 @@ export async function run(scenario: Scenario): Promise<unknown> {
         if (appended >= fails.after && refused < (fails.times ?? Infinity)) {
           refused += 1
           throw new Error('unavailable')
+        }
+        const room = fails.after - appended
+        if (fails.torn && refused < (fails.times ?? Infinity) && rows.length > room) {
+          appended = fails.after
+          refused += 1
+          return Promise.resolve(memory.append(scope, expected, rows.slice(0, room))).then(() =>
+            Promise.reject(new Error('unavailable')),
+          )
         }
         appended += fails.rows ? rows.length : 1
       }

@@ -142,12 +142,14 @@ const Scenario = struct {
     files: ?std.json.ArrayHashMap([]const u8) = null,
     /// The store refuses `times` appends to scopes that start with `prefix` once `after` such
     /// appends succeeded, or with `rows` once they wrote `after` rows, as a store that went away
-    /// does (`Failing`).
+    /// does (`Failing`). With `torn` the append that reaches `after` rows keeps those it has room
+    /// for, as a process killed between two rows leaves them.
     storeFails: ?struct {
         prefix: []const u8,
         after: u32,
         times: u32 = std.math.maxInt(u32),
         rows: bool = false,
+        torn: bool = false,
     } = null,
     workspace: ?std.json.ArrayHashMap([]const u8) = null,
     /// The workspace plugin's `rules`, with the workspace's `home` directory as the user's `HOME`.
@@ -1052,6 +1054,7 @@ fn run(
         .after = if (scenario.storeFails) |f| f.after else std.math.maxInt(u32),
         .times = if (scenario.storeFails) |f| f.times else 0,
         .rows = if (scenario.storeFails) |f| f.rows else false,
+        .torn = if (scenario.storeFails) |f| f.torn else false,
         .io = io,
     };
     if (probe) |p| p.inner = if (scenario.storeFails != null) failing.store() else memory.store();
@@ -1717,6 +1720,8 @@ const Failing = struct {
     after: u32,
     times: u32,
     rows: bool,
+    /// The append that passes `after` rows keeps the rows up to `after`, then fails.
+    torn: bool,
     appended: u32 = 0,
     refused: u32 = 0,
     io: std.Io,
@@ -1740,6 +1745,13 @@ const Failing = struct {
         if (std.mem.startsWith(u8, scope, self.prefix)) {
             if (self.appended >= self.after and self.refused < self.times) {
                 self.refused += 1;
+                return error.Unavailable;
+            }
+            if (self.torn and self.refused < self.times and rows.len > self.after - self.appended) {
+                const room = self.after - self.appended;
+                self.appended = self.after;
+                self.refused += 1;
+                try self.inner.append(self.inner.ctx, scope, expected, rows[0..room]);
                 return error.Unavailable;
             }
             self.appended += if (self.rows) @as(u32, @intCast(rows.len)) else 1;
