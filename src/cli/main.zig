@@ -1258,11 +1258,12 @@ fn exec(
         const hand_harness: []const u8 = if (codex) "codex" else if (generic) "generic" else if (gemini)
             "gemini"
         else if (grok) "grok" else "claude";
+        const model = options.model orelse engine.default_model;
         host.queue.hand = h;
         host.queue.hand_context = .{
-            .model = options.model.?,
+            .model = model,
             .session_id = session_id,
-            .output_token_budget = core.remote.outputTokenBudget(hand_harness, options.model.?),
+            .output_token_budget = core.remote.outputTokenBudget(hand_harness, model),
             .host_context = &host_context,
             .harness = hand_harness,
             .fresh = options.@"resume" == null,
