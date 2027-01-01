@@ -5,6 +5,7 @@
  * @module
  */
 import * as Attachments from './internal/cores/Attachments.ts'
+import * as Catalog from './internal/cores/Catalog.ts'
 import * as Cells from './internal/cores/Cells.ts'
 import * as Classify from './internal/cores/Classify.ts'
 import * as Compaction from './internal/cores/Compaction.ts'
@@ -27,6 +28,7 @@ export const words = /\b(?:Plan|Refusal|Answer|Timer|Kind|Reason)\.[A-Za-z]+/g
 
 const scripts = {
   attachments: Attachments.script,
+  catalog: Catalog.script,
   cells: Cells.script,
   classify: Classify.script,
   compaction: Compaction.script,

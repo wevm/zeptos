@@ -27,3 +27,13 @@ PROBE(attachments)
 PROBE(events)
 PROBE(digest)
 PROBE(price)
+PROBE(catalog)
+
+// The list of providers, which a host of the catalog links in the same way.
+static const uint8_t providers[] = {
+#embed "../core/catalog/providers.inc"
+};
+
+uint64_t zeptos_blood_probe_providers_len(void) { return sizeof providers; }
+
+void zeptos_blood_probe_providers(uint8_t *out, size_t len) { memcpy(out, providers, len < sizeof providers ? len : sizeof providers); }
